@@ -11,14 +11,9 @@ use goat2_mesh::pen::{PenChannel, PenNode, Snapshot, set_direct};
 
 /// The split-feature switch (docs/lanes/PART1.md "Split features ship behind a switch"): the host drives Pen's switch
 /// only once the web half (Settings › Machines switch, Add a machine lease, code-join discovery) lands with it. Until
-/// then the host starts Pen with GOAT2_PEN_DIRECT=lan as before (Windows stays relay only in Pen itself), stores no
-/// advice and shows no switch.
+/// then the host leaves GOAT2_PEN_DIRECT as it inherited it (Pen's own default, an operator's off or address; Windows
+/// stays relay only in Pen itself), stores no advice and shows no switch.
 pub const LIVE: bool = goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH;
-
-/// GOAT2_PEN_DIRECT for a Pen this host starts while the switch is not live: as before the switch existed.
-pub fn legacy_spawn_env(channel: PenChannel) -> (String, String) {
-    (channel.direct_env().to_owned(), "lan".to_owned())
-}
 
 /// How long to wait after a direct.set that failed (an older Pen without the op, a busy socket).
 const RETRY_AFTER_ERROR: Duration = Duration::from_secs(30);
@@ -33,12 +28,17 @@ pub struct LanParts {
 }
 
 impl LanParts {
-    /// The variable and value for a Pen this host starts.
+    /// The variable and value for a Pen this host starts, read at each start so a restart follows the setting and
+    /// any open lease (slice 2a review r1).
     pub fn spawn_env(&self, channel: PenChannel) -> (String, String) {
-        let value = self
-            .switch
-            .spawn_value(self.settings.get().lan_connections, Instant::now());
-        (channel.direct_env().to_owned(), value.to_owned())
+        let key = channel.direct_env();
+        let inherited = std::env::var(key).ok();
+        let value = self.switch.spawn_value(
+            self.settings.get().lan_connections,
+            Instant::now(),
+            inherited.as_deref(),
+        );
+        (key.to_owned(), value)
     }
 
     /// One snapshot: Pen's listener state, and while the setting is undecided its advice, stored once (rule 5). A Pen
@@ -48,6 +48,7 @@ impl LanParts {
             self.switch
                 .report(snapshot.direct.clone(), snapshot.direct_error.clone());
         }
+        self.switch.advise(snapshot.lan_advice.clone());
         if self.settings.get().lan_connections.is_some() {
             return;
         }

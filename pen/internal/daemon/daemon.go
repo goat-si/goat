@@ -767,9 +767,10 @@ func (d *Daemon) setUplinkState(sl *uplinkSlot, state string) {
 	d.relaysMu.Lock()
 	defer d.relaysMu.Unlock()
 	sl.set(state)
-	if state == "up" && d.slotConfigured(sl) {
+	if state == "up" && d.slotConfigured(sl) && !d.deletionHolds() {
 		// Latched at the transition, so a relay that comes up and drops between two looks still counts (lanadvice.go).
-		// A slot no longer configured (a late callback) never counts; relaysMu orders this with slot changes.
+		// A slot no longer configured (a late callback) never counts, nor does an up while a deletion hold is on;
+		// relaysMu orders this with slot changes, holds and the advice.
 		d.relayReachedUp.Store(true)
 	}
 	d.publishRelaysLocked()

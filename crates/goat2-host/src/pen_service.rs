@@ -229,10 +229,7 @@ pub fn spawn_managed(
             } else if supervisor.is_none()
                 && let Some(mut config) = supervisor_config(&data_dir)
             {
-                config.extra_env.push(match &lan {
-                    Some(lan) => lan.spawn_env(node.channel),
-                    None => crate::pen_lan::legacy_spawn_env(node.channel),
-                });
+                config.spawn_env = lan_spawn_env(lan.clone(), node.channel);
                 tracing::info!(
                     dir = %node.dir.display(),
                     channel = ?node.channel,
@@ -243,6 +240,18 @@ pub fn spawn_managed(
             tokio::time::sleep(RETRY).await;
         }
     })
+}
+
+/// GOAT2_PEN_DIRECT for a Pen the host starts: nothing while the switch is not live (lan None), so Pen gets it as the
+/// host inherited it (slice 2a review r1 P1); when live, read at every spawn, so a restart follows the setting.
+fn lan_spawn_env(
+    lan: Option<crate::pen_lan::LanParts>,
+    channel: goat2_mesh::pen::PenChannel,
+) -> Option<crate::pen_supervisor::SpawnEnv> {
+    let lan = lan?;
+    Some(crate::pen_supervisor::SpawnEnv(Arc::new(move || {
+        vec![lan.spawn_env(channel)]
+    })))
 }
 
 /// What a run needs to link the other members' cards (R-D S16).
@@ -1101,6 +1110,34 @@ impl Drop for AbortOnDrop {
 mod tests {
     use super::*;
     use goat2_mesh::pen::PenChannel;
+
+    // Slice 2a review r1 P1: with the switch not live the host sets no GOAT2_PEN_DIRECT (Pen keeps what the host
+    // inherited); when live, every spawn reads the current setting.
+    #[test]
+    fn the_spawn_environment_is_untouched_until_the_switch_is_live_and_read_at_every_spawn() {
+        assert!(lan_spawn_env(None, PenChannel::Release).is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let lan = crate::pen_lan::LanParts {
+            switch: Arc::new(goat2_host_kit::lan_switch::LanSwitch::new(false)),
+            settings: Arc::new(goat2_host_kit::settings::SettingsStore::open(dir.path())),
+        };
+        lan.settings
+            .update(|s| s.lan_connections = Some(false))
+            .unwrap();
+        let env = lan_spawn_env(Some(lan.clone()), PenChannel::Dev).expect("live switch");
+        assert_eq!(
+            (env.0)(),
+            vec![("GOAT2_DEV_PEN_DIRECT".to_owned(), "off".to_owned())]
+        );
+        lan.settings
+            .update(|s| s.lan_connections = Some(true))
+            .unwrap();
+        assert_ne!(
+            (env.0)()[0].1,
+            "off",
+            "the next spawn follows the changed setting"
+        );
+    }
 
     #[test]
     fn phone_push_target_tracks_scratch_credentials() {

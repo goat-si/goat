@@ -415,8 +415,35 @@ func TestLANAdviceIgnoresARelayUnderADeletionHold(t *testing.T) {
 	if got := a.d.decideLANAdvice(true); got != "off" {
 		t.Fatalf("advice with a usable relay: %q, want off", got)
 	}
-	a.d.deletionHold.Store(true)
+	a.d.relaysMu.Lock()
+	if err := a.d.setDeletionHold(true); err != nil {
+		a.d.relaysMu.Unlock()
+		t.Fatal(err)
+	}
+	a.d.relaysMu.Unlock()
 	if got := a.d.decideLANAdvice(true); got != "lan" {
 		t.Fatalf("advice under a deletion hold with a live invite: %q, want lan", got)
+	}
+	// An up callback of a still-configured slot while the hold is on never counts, also once the hold lifts (slice 2a
+	// review r1).
+	a.d.upMu.Lock()
+	if len(a.d.slots) == 0 {
+		a.d.upMu.Unlock()
+		t.Fatal("no configured uplink slot")
+	}
+	sl := a.d.slots[0]
+	a.d.upMu.Unlock()
+	a.d.setUplinkState(sl, "up")
+	if a.d.relayReachedUp.Load() {
+		t.Fatal("an up under a deletion hold set the relay latch")
+	}
+	a.d.relaysMu.Lock()
+	err := a.d.setDeletionHold(false)
+	a.d.relaysMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.d.decideLANAdvice(true); got != "lan" {
+		t.Fatalf("advice after the hold lifted, with only an up seen under it: %q, want lan", got)
 	}
 }

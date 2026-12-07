@@ -27,11 +27,7 @@ func (d *Daemon) lanAdviceLoop(ctx context.Context) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		if advice := d.decideLANAdvice(time.Since(start) >= window); advice != "" {
-			d.mu.Lock()
-			d.lanAdvice = advice
-			d.publishSnapshotLocked()
-			d.mu.Unlock()
+		if advice := d.publishLANAdvice(time.Since(start) >= window); advice != "" {
 			d.opt.Logf("direct: advice for connections on this network: %s", advice)
 			return
 		}
@@ -45,17 +41,43 @@ func (d *Daemon) lanAdviceLoop(ctx context.Context) {
 	}
 }
 
-// decideLANAdvice is one look at the inputs; "" means undecided. A relay counts once a configured uplink reached up
-// during this run, even if it dropped again (latched in setUplinkState), unless a deletion hold is on now: the hold
-// keeps every uplink down, so the node has no usable relay (slice 1 review r2).
+// publishLANAdvice decides and, once decided, publishes the advice in one step under relaysMu, so no relay transition
+// or deletion hold lands between the look and the published answer (slice 2a review r1). Whether something reaches
+// the node directly is read before relaysMu is taken: it is not relay state, and its locks stay out of relaysMu's order.
+func (d *Daemon) publishLANAdvice(windowOver bool) string {
+	reached := windowOver && d.meantToBeReached()
+	d.relaysMu.Lock()
+	defer d.relaysMu.Unlock()
+	advice := d.lanAdviceLocked(windowOver, reached)
+	if advice != "" {
+		d.mu.Lock()
+		d.lanAdvice = advice
+		d.publishSnapshotLocked()
+		d.mu.Unlock()
+	}
+	return advice
+}
+
+// decideLANAdvice is one look at the inputs without publishing; "" means undecided.
 func (d *Daemon) decideLANAdvice(windowOver bool) string {
+	reached := windowOver && d.meantToBeReached()
+	d.relaysMu.Lock()
+	defer d.relaysMu.Unlock()
+	return d.lanAdviceLocked(windowOver, reached)
+}
+
+// lanAdviceLocked decides from the inputs; relaysMu is held. A relay counts once a configured uplink reached up during
+// this run, even if it dropped again (latched in setUplinkState), unless a deletion hold is on: the hold keeps every
+// uplink down, so the node has no usable relay (slice 1 review r2); setting a hold clears the latch and an up while
+// one holds never sets it, so an up seen under a hold does not count once it lifts.
+func (d *Daemon) lanAdviceLocked(windowOver, reached bool) string {
 	if d.relayReachedUp.Load() && !d.deletionHolds() {
 		return "off"
 	}
 	if !windowOver {
 		return ""
 	}
-	if d.meantToBeReached() {
+	if reached {
 		return "lan"
 	}
 	return "off"

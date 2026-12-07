@@ -16,7 +16,8 @@ pub const HOST_DRIVES_SWITCH: bool = false;
 /// How long a lease holds without renewal: a crashed window cannot leave the listener open (rule 4 B).
 pub const LEASE_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// The reason shown when the first start kept connections on (rule 5).
+/// The reason shown while connections are on and Pen's advice for this run is "lan" (rule 5): no usable relay, and
+/// other machines or phones reach this one directly, so turning it off would disconnect them.
 pub const REASON_RELAYLESS: &str = "relayless";
 
 /// Windows is relay only (rule 3): no listener beyond loopback and no LAN discovery.
@@ -29,7 +30,7 @@ struct Inner {
     leases: HashMap<String, Instant>,
     direct: Option<String>,
     direct_error: Option<String>,
-    reason: Option<String>,
+    advice: Option<String>,
 }
 
 /// The host's switch state. Every change bumps a generation that the Pen service waits on.
@@ -116,12 +117,13 @@ impl LanSwitch {
         self.inner.lock().unwrap().direct.clone()
     }
 
-    /// Why migration kept connections on (REASON_RELAYLESS), shown until the person changes the setting.
-    pub fn set_reason(&self, reason: Option<&str>) {
+    /// Pen's advice for this run ("off" or "lan"), None while undecided or from a Pen older than v1.12. The status
+    /// derives its reason from it, so nothing about the reason is stored and it stays true across restarts and later
+    /// changes (slice 2a review r1).
+    pub fn advise(&self, advice: Option<String>) {
         let mut inner = self.inner.lock().unwrap();
-        let reason = reason.map(str::to_owned);
-        if inner.reason != reason {
-            inner.reason = reason;
+        if inner.advice != advice {
+            inner.advice = advice;
             drop(inner);
             self.bump();
         }
@@ -139,26 +141,35 @@ impl LanSwitch {
         setting
     }
 
-    /// The value the host passes in GOAT2_PEN_DIRECT when it starts Pen: "lan" while undecided (Pen listens as before
-    /// the update until its advice decides), else the desired state.
-    pub fn spawn_value(&self, setting: Option<bool>, now: Instant) -> &'static str {
+    /// The value the host passes in GOAT2_PEN_DIRECT when it starts Pen, given the value the host itself inherited
+    /// (inherited): "off" when the switch wants it off; while undecided, the inherited value when one is set (Pen
+    /// starts as it did before the update until its advice decides) and "lan" otherwise; when on, an inherited custom
+    /// address (an operator's choice) and "lan" otherwise.
+    pub fn spawn_value(
+        &self,
+        setting: Option<bool>,
+        now: Instant,
+        inherited: Option<&str>,
+    ) -> String {
+        let inherited = inherited.map(str::trim).filter(|v| !v.is_empty());
         match self.desired(setting, now) {
-            Some(false) => "off",
-            Some(true) | None => "lan",
+            Some(false) => "off".to_owned(),
+            None => inherited.unwrap_or("lan").to_owned(),
+            Some(true) => match inherited {
+                Some(v) if !is_direct_keyword(v) => v.to_owned(),
+                _ => "lan".to_owned(),
+            },
         }
     }
 
-    /// The setting migration stores from Pen's advice (rule 5): Windows is always off; "lan" keeps it on with the
-    /// relayless reason. None for an unknown advice.
+    /// The setting migration stores from Pen's advice (rule 5): Windows is always off; "lan" keeps it on. None for an
+    /// unknown advice. Pure: the one write is the settings update that stores it.
     pub fn adopt_advice(&self, advice: &str) -> Option<bool> {
         if self.relay_only {
             return Some(false);
         }
         match advice {
-            "lan" => {
-                self.set_reason(Some(REASON_RELAYLESS));
-                Some(true)
-            }
+            "lan" => Some(true),
             "off" => Some(false),
             _ => None,
         }
@@ -170,16 +181,23 @@ impl LanSwitch {
         let inner = self.inner.lock().unwrap();
         LanConnectionsStatus {
             enabled,
-            reason: if setting == Some(true) {
-                inner.reason.clone()
-            } else {
-                None
-            },
+            reason: (setting == Some(true)
+                && !self.relay_only
+                && inner.advice.as_deref() == Some("lan"))
+            .then(|| REASON_RELAYLESS.to_owned()),
             relay_only: self.relay_only,
             direct: inner.direct.clone(),
             direct_error: inner.direct_error.clone(),
         }
     }
+}
+
+/// GOAT2_PEN_DIRECT's keywords (pen/internal/cli/common.go directListen); anything else is an address.
+fn is_direct_keyword(v: &str) -> bool {
+    matches!(
+        v.to_ascii_lowercase().as_str(),
+        "lan" | "on" | "off" | "none" | "false" | "0"
+    )
 }
 
 #[cfg(test)]
@@ -195,9 +213,26 @@ mod tests {
             None,
             "undecided leaves Pen as it started"
         );
-        assert_eq!(s.spawn_value(None, now), "lan");
+        assert_eq!(s.spawn_value(None, now, None), "lan");
+        assert_eq!(
+            s.spawn_value(None, now, Some("off")),
+            "off",
+            "undecided keeps an inherited off"
+        );
+        assert_eq!(s.spawn_value(None, now, Some("127.0.0.1:9")), "127.0.0.1:9");
         assert_eq!(s.desired(Some(false), now), Some(false));
-        assert_eq!(s.spawn_value(Some(false), now), "off");
+        assert_eq!(s.spawn_value(Some(false), now, None), "off");
+        assert_eq!(
+            s.spawn_value(Some(false), now, Some("0.0.0.0:9")),
+            "off",
+            "off wins over an inherited address"
+        );
+        assert_eq!(s.spawn_value(Some(true), now, Some("off")), "lan");
+        assert_eq!(
+            s.spawn_value(Some(true), now, Some(" 127.0.0.1:9 ")),
+            "127.0.0.1:9",
+            "on keeps an operator's address"
+        );
         assert!(s.lease("dialog-1", now));
         assert_eq!(
             s.desired(Some(false), now),
@@ -220,16 +255,24 @@ mod tests {
         let s = LanSwitch::new(true);
         assert!(!s.lease("dialog", now));
         assert_eq!(s.desired(Some(true), now), Some(false));
-        assert_eq!(s.spawn_value(None, now), "off");
+        assert_eq!(s.spawn_value(None, now, Some("lan")), "off");
         assert_eq!(s.adopt_advice("lan"), Some(false));
+        s.advise(Some("lan".into()));
+        assert_eq!(s.status(Some(true), now).reason, None);
         assert!(s.status(Some(true), now).relay_only);
     }
 
     #[test]
-    fn advice_lan_keeps_it_on_with_the_relayless_reason() {
+    fn advice_lan_keeps_it_on_and_the_reason_follows_the_current_advice() {
         let now = Instant::now();
         let s = LanSwitch::new(false);
         assert_eq!(s.adopt_advice("lan"), Some(true));
+        assert_eq!(
+            s.status(Some(true), now).reason,
+            None,
+            "adopting stores nothing here"
+        );
+        s.advise(Some("lan".into()));
         assert_eq!(
             s.status(Some(true), now).reason.as_deref(),
             Some(REASON_RELAYLESS)
@@ -238,6 +281,12 @@ mod tests {
             s.status(Some(false), now).reason,
             None,
             "the reason goes once the person turns it off"
+        );
+        s.advise(Some("off".into()));
+        assert_eq!(
+            s.status(Some(true), now).reason,
+            None,
+            "a run with a usable relay shows no reason"
         );
         assert_eq!(s.adopt_advice("off"), Some(false));
         assert_eq!(s.adopt_advice("later"), None);
