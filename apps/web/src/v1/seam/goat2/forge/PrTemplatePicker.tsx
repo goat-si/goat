@@ -16,18 +16,18 @@ export function PrTemplatePicker({ base, cwd, threadId, load, value, onChange }:
 }) {
   const t = useWebT();
   const id = useId();
-  const [state, setState] = useState<{ base: string; choices: ReadonlyArray<PrTemplateChoice>; error: boolean } | null>(null);
+  const [state, setState] = useState<{ base: string; choices: ReadonlyArray<PrTemplateChoice>; error: string | null } | null>(null);
   // ratchet-allow react-effect-hooks -- discover committed templates when the selected base changes
   useEffect(() => {
     let live = true;
     void load({ cwd, ...(base ? { baseBranch: base } : {}), ...(threadId ? { threadId } : {}) }).then(
-      (choices) => { if (live) setState({ base, choices, error: false }); },
-      () => { if (live) setState({ base, choices: [], error: true }); },
+      (choices) => { if (live) setState({ base, choices, error: null }); },
+      (error: unknown) => { if (live) setState({ base, choices: [], error: error instanceof Error ? error.message : "" }); },
     );
     return () => { live = false; };
   }, [base, cwd, threadId, load]);
   if (state?.base !== base) return <p className="text-xs text-muted-foreground">{t("forge.loadingTemplates")}</p>;
-  if (state.error) return <p role="alert" className="text-xs text-muted-foreground">{t("forge.templatesUnavailable")}</p>;
+  if (state.error !== null) return <p role="alert" className="text-xs text-muted-foreground">{state.error || t("forge.templatesUnavailable")}</p>;
   if (state.choices.length === 0) return null;
   return <div className="space-y-1">
     <label className="text-sm font-medium" htmlFor={id}>{t("forge.prTemplate")}</label>

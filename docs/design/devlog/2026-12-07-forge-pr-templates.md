@@ -75,3 +75,8 @@ The lane cleanup dry run refused the GOAT-managed worktree because its basename 
 the script's accepted lane naming pattern; no files were removed. The branch is pinned to the
 tested integration commit above; newer tip `7b62a855fb` was observed afterward and must be
 incorporated before opening a PR.
+
+Review follow-up: switching templates now preserves a manually edited body. The browser regression
+failed first because the second template replaced the edits, then passed. Template discovery reads
+raw blob bytes, skips binary and invalid UTF-8, and rejects blobs over 8000 bytes with a visible
+explanation. The two corresponding host tests failed first and passed after the change.

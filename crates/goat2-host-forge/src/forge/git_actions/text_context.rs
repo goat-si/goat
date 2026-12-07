@@ -436,8 +436,40 @@ pub(super) async fn list_pr_templates(
                 "Too many pull request templates.".into(),
             ));
         }
-        let content =
-            run_limited(git, cwd, &args(&["cat-file", "blob", oid]), &[], 8000, true).await?;
+        let output = git
+            .run(
+                "git_actions.pr_template_blob",
+                cwd,
+                &args(&["cat-file", "blob", oid]),
+                GitOptions {
+                    raw_stdout: true,
+                    max_stdout: Some(8000),
+                    env: non_interactive_env(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(context_git_error)?;
+        if output.stdout_truncated {
+            return Err(GitActionError::Precondition(
+                "A pull request template exceeds the 8000-byte limit.".into(),
+            ));
+        }
+        if output.stdout_unfinished {
+            return Err(GitActionError::GitFailed(
+                "Could not read a complete pull request template.".into(),
+            ));
+        }
+        if output
+            .stdout_bytes
+            .iter()
+            .any(|byte| *byte == 0 || (*byte < 0x20 && !matches!(*byte, b'\n' | b'\r' | b'\t')))
+        {
+            continue;
+        }
+        let Ok(content) = std::str::from_utf8(&output.stdout_bytes) else {
+            continue;
+        };
         if !content.trim().is_empty() {
             choices.push((path.to_owned(), content.trim().to_owned()));
         }

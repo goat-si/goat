@@ -38,6 +38,14 @@ it("loads choices for the base and returns the selected committed body", async (
   expect(load).toHaveBeenCalledWith({ cwd: "/repo", threadId: "t1", baseBranch: "release" });
 });
 
+it("shows the host's size-limit explanation", async () => {
+  const load = async () => { throw new Error("A pull request template exceeds the 8000-byte limit."); };
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<V1Boundary><PrTemplatePicker base="main" cwd="/repo" threadId="t1" load={load} value="" onChange={() => {}} /></V1Boundary>);
+  await expect.element(page.getByRole("alert")).toHaveTextContent("A pull request template exceeds the 8000-byte limit.");
+});
+
 it.each([
   { generation: true, edit: null },
   { generation: false, edit: null },
@@ -85,4 +93,30 @@ it("does not use local template capability for an unresolved remote thread", asy
   await expect.element(page.getByRole("heading", { name: "Create PR" })).toBeVisible();
   expect(document.querySelector('select[aria-label="Pull request template"]')).toBeNull();
   expect(getPrTemplates).not.toHaveBeenCalled();
+});
+
+it("keeps a manually edited body when the user switches templates", async () => {
+  const sent: ForgeGitActionInput[] = [];
+  const base = createTestForgePort({ enabled: true, onGitAction: (action) => sent.push(action) });
+  installForgePort({ ...base, supportsPrTemplates: () => true, getPrTemplates: async () => [
+    { path: ".github/PULL_REQUEST_TEMPLATE/bug.md", body: "Bug template" },
+    { path: ".github/PULL_REQUEST_TEMPLATE/feature.md", body: "Feature template" },
+  ] });
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }),
+    watchHostStatus: (callback: (status: { gitTextGeneration: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; },
+  } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" /></V1Boundary></HostProvider>);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Create PR" }).click();
+  await expect.element(page.getByRole("option", { name: ".github/PULL_REQUEST_TEMPLATE/bug.md" })).toBeInTheDocument();
+  const picker = page.getByRole("combobox", { name: "Pull request template" });
+  await picker.selectOptions(".github/PULL_REQUEST_TEMPLATE/bug.md");
+  await page.getByRole("textbox", { name: "Pull request description" }).fill("My edits");
+  await picker.selectOptions(".github/PULL_REQUEST_TEMPLATE/feature.md");
+  await expect.element(page.getByRole("textbox", { name: "Pull request description" })).toHaveValue("My edits");
+  await page.getByRole("button", { name: "Create PR", exact: true }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]?.prBody).toBe("My edits");
 });

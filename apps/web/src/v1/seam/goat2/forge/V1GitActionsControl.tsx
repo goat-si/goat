@@ -526,8 +526,7 @@ function LocalGitActionsControl({
   };
   const changeTemplate = (choice: PrTemplateChoice | null) => {
     setPrTemplate(choice);
-    setPrBody(choice?.body ?? "");
-    setPrBodyEdited(false);
+    if (!prBodyEdited) setPrBody(choice?.body ?? "");
   };
   const defaultBranchCopy = visiblePendingDefaultBranch
     ? resolveDefaultBranchActionDialogCopy({

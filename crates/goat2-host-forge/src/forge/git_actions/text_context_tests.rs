@@ -433,3 +433,39 @@ async fn pr_template_choices_ignore_symlinks_and_nested_files() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn pr_template_choices_skip_binary_and_non_utf8_blobs() {
+    let (_dir, cwd) = repo();
+    let templates = cwd.join(".github/PULL_REQUEST_TEMPLATE");
+    std::fs::create_dir_all(&templates).unwrap();
+    std::fs::write(templates.join("good.md"), "Valid template").unwrap();
+    std::fs::write(templates.join("binary.md"), b"binary\0bytes").unwrap();
+    std::fs::write(templates.join("invalid.md"), b"invalid\xffbytes").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "templates"]);
+    let choices = list_pr_templates(&Git::default(), &cwd, "HEAD")
+        .await
+        .unwrap();
+    assert_eq!(
+        choices,
+        vec![(
+            ".github/PULL_REQUEST_TEMPLATE/good.md".into(),
+            "Valid template".into()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn pr_template_choices_refuse_oversized_blobs() {
+    let (_dir, cwd) = repo();
+    let templates = cwd.join(".github/PULL_REQUEST_TEMPLATE");
+    std::fs::create_dir_all(&templates).unwrap();
+    std::fs::write(templates.join("large.md"), "x".repeat(8001)).unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "templates"]);
+    let error = list_pr_templates(&Git::default(), &cwd, "HEAD")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("8000"));
+}
