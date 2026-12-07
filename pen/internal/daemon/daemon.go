@@ -280,7 +280,9 @@ type Daemon struct {
 	svc serviceBook
 
 	// controlSlots holds one token per open control connection (serveControl).
-	controlSlots      chan struct{}
+	controlSlots chan struct{}
+	// dialSlots holds one token per open service stream (op service.dial, servicedial.go).
+	dialSlots         chan struct{}
 	entRefreshCh      chan struct{}
 	entAuthRejectedCh chan struct{}
 
@@ -348,6 +350,9 @@ type live struct {
 	// deferred is set on the mesh session that carried its own peer's revoke; it closes itself
 	// after its done.
 	deferred bool
+	// dial marks a service stream a program opened through op service.dial; it also closes when this node is no
+	// longer a member of its own view (a pipe closes on its own node's revoke).
+	dial bool
 	// client marks a session from a key that is not a member, admitted under reg (contract "Service clients"); k is
 	// its key in d.sessions.
 	client bool
@@ -1011,12 +1016,13 @@ func (d *Daemon) viewChanged() {
 	var doomed []*live
 	// A client session closes only when the view makes its key a member or a revoked member.
 	clients, _ := d.selectLocked(func(l *live) bool { return l.inv == nil && memberOrRevoked(v, l.remote) })
+	_, selfOK := v.MemberByNoise(d.id.NoisePub)
 	for k, l := range d.sessions {
 		if l.deferred || l.client {
 			continue
 		}
 		pub, _ := ident.DecodeKey(l.remote)
-		if _, ok := v.MemberByNoise(pub); !ok {
+		if _, ok := v.MemberByNoise(pub); !ok || l.dial && !selfOK {
 			doomed = append(doomed, l)
 			delete(d.sessions, k)
 		}

@@ -37,7 +37,6 @@ use goat2_mesh::connect::{DialRank, slots_for_mesh_size};
 use goat2_mesh::link::{CardConn, CardSource, LinkError, SourceFrame};
 use goat2_mesh::pen::{
     DirectClass, PathWatch, PenChannel, PenNode, PenPath, ServiceTarget, SnapshotMember,
-    open_service,
 };
 use goat2_mesh::remote::AttachError;
 use tokio::sync::watch;
@@ -642,7 +641,8 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 /// Transport opening one authenticated Pen 2 service stream to a mesh member.
-/// Production uses [PenServiceTransport] (`goat2-pen pipe`); tests inject an in-process duplex/loopback peer.
+/// Production uses [PenServiceTransport] (the Pen node's `service.dial`, else `goat2-pen pipe`); tests inject an
+/// in-process duplex/loopback peer.
 pub type TransportFuture = Pin<Box<dyn Future<Output = Result<PeerIo, LinkError>> + Send>>;
 
 /// A stream with the path its session won, when the transport can tell (`goat2-pen pipe` from Pen 1.9 on).
@@ -668,7 +668,8 @@ pub fn with_path(open: TransportFuture, path: PenPath) -> PathTransportFuture {
     })
 }
 
-/// Production Pen 2 service transport (`goat2-pen pipe ... @goat2`).
+/// Production Pen 2 service transport: the stream through the Pen node's control socket (`service.dial`, no process),
+/// or `goat2-pen pipe ... @goat2` with a node that cannot (crate::pen_dial).
 pub struct PenServiceTransport {
     node: PenNode,
     binary: PathBuf,
@@ -690,9 +691,14 @@ impl PeerTransport for PenServiceTransport {
         let node = self.node.clone();
         let binary = self.binary.clone();
         Box::pin(async move {
-            let stream = open_service(&node, &binary, &target, crate::pen_service::SERVICE)
-                .await
-                .map_err(|_| LinkError::Unreachable)?;
+            let stream = crate::pen_dial::open_pen_service(
+                &node,
+                &binary,
+                &target,
+                crate::pen_service::SERVICE,
+            )
+            .await
+            .map_err(|_| LinkError::Unreachable)?;
             let path = stream.path();
             Ok((Box::pin(stream) as PeerIo, Some(path)))
         })

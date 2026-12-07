@@ -1,0 +1,47 @@
+# PERF-P1-01: Pen service streams over control.sock (zero pipe processes per peer)
+
+## Goal
+goat2-host started one `goat2-pen pipe --node --noise --home @goat2` per Pen stream (cards and mux per peer,
+`crates/goat2-host-mesh/src/pen_links.rs` PenServiceTransport, plus `control_plane/transport.rs` PenRaftDialer for
+`goat2-raft`). Measured on the owner's MacBook Pro: 20 peers, 39 persistent pipe processes, about 900 MB RSS. Goal: no
+process per stream, with zero regression (owner: "절대 회귀는 안된다").
+
+## Baseline
+`origin/goat2` 5b45bd1fd14 (2026-12-08).
+
+## Design
+- Go: control op `service.dial` (`pen/internal/daemon/servicedial.go`, contract "Service dial", v1.13, feature
+  `service.dial/1`). Exact member by nodeId and noisePub text, the same `OpenServicePath` call the exact pipe makes
+  (pipe's direct candidates, the node's relays and entitlement), one answer line (`ready` with the pipe's path line,
+  `refused`, `failed`, `busy`), then the control connection is the stream.
+- Program bytes are framed (4-byte length, zero length = FIN); node bytes are raw with a socket half-close for FIN. A
+  socket end without the FIN frame, or after it while the stream runs, aborts the session (a dropped stream is told
+  apart from a half-close; Terra plan audit P1-2).
+- Streams hold their own 512 places and give the shared control place back (Terra P1-1); the session is registered in
+  `d.sessions`, so a member revoke, a JWT revoke kick, losing this node's own membership and daemon stop close it
+  (Terra P1-3). Traffic is counted by the node itself under the won path.
+- Rust: `crates/goat2-host-mesh/src/pen_dial.rs` `open_pen_service` tries the socket first, after the channel
+  check, and falls back to `goat2_mesh::pen::open_service` (the pipe, unchanged) when the node opened nothing: no
+  socket, no answer, unknown op or a plain error, `busy`, Windows, `GOAT2_PEN_RELAYS` set. `refused`/`failed`,
+  another identity, a malformed answer and the 25 s deadline end without a pipe.
+- `goat2-pen pipe` is unchanged (ssh ProxyCommand, other callers); its path line now comes from the shared
+  `daemon.PathLine`.
+
+## Known difference
+A daemon restart ends the streams it carries (pipes outlived it). Inbound streams already ended there; links reconnect
+after 125-250 ms, through the pipe while the daemon is down. Reported to the origin.
+
+## Verification
+- `cd pen && go test ./...`: pass. New `pen/internal/daemon/servicedial_test.go` (two real daemons + relaytest):
+  relay and direct echo, path line, both nodes count 5/5 under the won path, early bytes, exact-member refusals, no
+  program ends after ready, offline fails, drop with and without FIN aborts against a quiet member, revoke ends the
+  stream, daemon stop under backpressure returns, busy past the cap with status still served, hangup cancels the dial,
+  features. `go test -race ./internal/daemon -run ServiceDial -count=3`: pass.
+- `cargo test -p goat2-host-mesh`: see below. New `pen_dial_tests.rs` (stand-in node + recording stand-in goat2-pen):
+  UDS stream with 0 pipe starts, 300 KB framed write, early bytes, drop = abort, older node / no node / busy / hangup
+  fall back to the pipe, failed/refused/identity/malformed/deadline end with 0 pipe starts, other channel never
+  connected, relay override.
+- `pen_dial_e2e_tests.rs` (ignored, real binaries): real relay, real nodes a and b, service registered by
+  goat2-mesh on a; b's host stream through b's node echoes 200 KB, path = relay URL, b counts it, 0 pipe starts. Run
+  2026-12-08: pass.
+

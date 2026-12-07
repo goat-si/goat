@@ -1,0 +1,312 @@
+package daemon
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/relay"
+	"github.com/goat-si/goat/apps/pen/internal/stream"
+	"github.com/goat-si/goat/apps/pen/internal/traffic"
+	"github.com/goat-si/goat/apps/pen/internal/wire"
+)
+
+// Service dial (contract "Service dial", v1.13): a program on this machine opens a service stream to a member through
+// the running node instead of starting a goat2-pen pipe for it. The control connection becomes the stream: after the
+// ready answer the node writes the member's bytes raw and half-closes the socket at the member's FIN; the program
+// writes length-prefixed frames, a zero-length frame being its FIN. A socket that ends without that frame (the
+// program dropped the stream or died) aborts the session, as a pipe whose process is killed does.
+
+// serviceDialCap bounds the service streams open at once. They hold no shared control slot (controlConnCap): a
+// service stream gives its slot back once its op is known, so streams never starve watches, status or stop. A dial
+// past the cap is answered {"t":"busy"} and the program uses a pipe (variable for tests).
+var serviceDialCap = 512
+
+// maxDialFrame bounds one frame from the program: a larger header is a broken program and aborts the stream.
+const maxDialFrame = 1 << 20
+
+// ServiceDialFeature is the status feature naming op service.dial.
+const ServiceDialFeature = "service.dial/1"
+
+// release gives the connection's shared control slot back before the connection ends (a service stream).
+func (b boundedConn) release() { b.closed() }
+
+func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Reader, req Request, reply func(any), fail func(error)) {
+	if !ValidServiceName(req.Name) {
+		fail(errors.New("a service name is 1 to 32 of a-z 0-9 -, starts with a letter, and is not pen"))
+		return
+	}
+	if !ident.ValidNodeID(req.NodeID) {
+		fail(errors.New("bad nodeId"))
+		return
+	}
+	if _, ok := decodeKey32(req.NoisePub); !ok {
+		fail(errors.New("the noisePub must be 32 bytes, base64url without padding"))
+		return
+	}
+	bc, ok := c.(boundedConn)
+	if !ok {
+		fail(errors.New("service.dial runs on the control socket only"))
+		return
+	}
+	select {
+	case d.dialSlots <- struct{}{}:
+	default:
+		reply(map[string]string{"t": "busy", "error": "too many service streams"})
+		return
+	}
+	defer func() { <-d.dialSlots }()
+	bc.release()
+	raw := bc.Conn
+	// Exactly the member the program named, by nodeId and Noise key text (cli.ResolveExact): no name or prefix lookup.
+	m, err := exactMember(d.view(), req.NodeID, req.NoisePub)
+	if err != nil {
+		reply(map[string]string{"t": "refused", "error": err.Error()})
+		return
+	}
+	pre, _ := r.Peek(r.Buffered())
+	pre = append([]byte(nil), pre...)
+	dctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// One read runs while the dial does: the program sends nothing before the ready answer, so an end of the
+	// socket there means it hung up and the dial is cancelled. Bytes it reads are handed to the frame reader.
+	// It ends at the latest when the socket is closed, which every way out of this function does.
+	hung := make(chan struct{})
+	first := &handoff{ready: make(chan struct{})}
+	go func() {
+		buf := make([]byte, 4096)
+		n, err := raw.Read(buf)
+		first.res = readResult{b: buf[:n], err: err}
+		close(first.ready)
+		if n == 0 && err != nil {
+			close(hung)
+			cancel()
+		}
+	}()
+	tok := d.entitlementToken()
+	if tok == "" {
+		tok = LoadEntitlementToken(d.st)
+	}
+	sec, used, winner, err := OpenServicePath(relay.WithEntitlement(dctx, tok), d.relays(), d.id, m, req.Name)
+	if err != nil {
+		select {
+		case <-hung:
+			return
+		default:
+		}
+		reply(map[string]string{"t": "failed", "error": dialErr(err, m, req.Name).Error()})
+		return
+	}
+	l := &live{remote: m.NoisePub, sec: sec, dial: true}
+	k, ok := d.register(l)
+	if !ok {
+		sec.Close(wire.CodeNotAdmitted)
+		reply(map[string]string{"t": "refused", "error": fmt.Sprintf("node %s is no longer a member", m.NodeID)})
+		return
+	}
+	defer d.unregister(k)
+	if !d.selfMember() {
+		sec.Close(wire.CodeNotAdmitted)
+		reply(map[string]string{"t": "refused", "error": "this node left the mesh or was revoked"})
+		return
+	}
+	reply(map[string]string{"t": "ready", "nodeId": m.NodeID, "noisePub": m.NoisePub, "path": PathLine(used, winner)})
+	if raw.SetWriteDeadline(time.Time{}) != nil {
+		sec.Close(wire.CodeNormal)
+		return
+	}
+	path := used
+	if !slices.Contains(d.trafficPaths(), path) {
+		path = ""
+	}
+	link := traffic.Meter(sec, func(in, out uint64) { _ = d.traffic.Add(m.NodeID, path, in, out) })
+	sctx, scancel := context.WithCancel(ctx)
+	defer scancel()
+	abort := sync.OnceFunc(func() {
+		scancel()
+		sec.Close(wire.CodeOffline)
+		raw.Close()
+	})
+	fr := &frameReader{src: io.MultiReader(&prefixReader{b: pre}, first, raw), raw: raw, abort: abort}
+	closeWrite := func() error {
+		if cw, ok := raw.(interface{ CloseWrite() error }); ok {
+			return cw.CloseWrite()
+		}
+		return errors.ErrUnsupported
+	}
+	// On error Splice has closed the session; closing the socket ends the copies still blocked on it. On success
+	// both sides sent FIN and the socket is done too.
+	_ = stream.Splice(sctx, link, fr, raw, closeWrite)
+	raw.Close()
+}
+
+// exactMember is the member with exactly nodeID and exactly the Noise key text noise.
+func exactMember(v *mesh.View, nodeID, noise string) (mesh.Member, error) {
+	m, ok := v.MemberByNodeID(nodeID)
+	if !ok {
+		return mesh.Member{}, fmt.Errorf("node %s is not a member", nodeID)
+	}
+	if m.NoisePub != noise {
+		return mesh.Member{}, fmt.Errorf("node %s has a different Noise key in this machine's view than noisePub", nodeID)
+	}
+	return m, nil
+}
+
+// PathLine names the path a session won, without LF (contract "Exact dial and the ready line"): `pen-path v1 direct
+// <class>` with the winning address's class (DirectClass), or `pen-path v1 relay <url>` with the relay's scheme, host,
+// port and path only (relayLabel). A relay without such a label is left out, so the line stays one line of words. The
+// exact pipe writes it after its ready line; op service.dial answers it as "path".
+func PathLine(used, winner string) string {
+	if used == relay.DirectLabel {
+		return "pen-path v1 direct " + DirectClass(winner)
+	}
+	if label := relayLabel(used); label != "" {
+		return "pen-path v1 relay " + label
+	}
+	return "pen-path v1 relay"
+}
+
+// relayLabel is a relay URL as a path line may carry it: never userinfo, a query or a fragment (a relay list may hold
+// a token there, and the host shows the label). "" when the URL does not parse or has no host, or when the label is
+// longer than 512 bytes or holds a space or a control character.
+func relayLabel(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	label := (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+	if len(label) > 512 || strings.ContainsFunc(label, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return ""
+	}
+	return label
+}
+
+// selfMember reports whether this node is still a member of its own view.
+func (d *Daemon) selfMember() bool {
+	_, ok := d.view().MemberByNoise(d.id.NoisePub)
+	return ok
+}
+
+// dialErr explains a failed service dial as the exact pipe does (cli openServiceErr, first attempt).
+func dialErr(err error, m mesh.Member, service string) error {
+	switch relay.CodeOf(err) {
+	case wire.CodeNotAdmitted:
+		return fmt.Errorf("%s has Pen older than 1.2, or does not count this machine as a member (4401)", m.Name)
+	case wire.CodeCaps:
+		return fmt.Errorf("%s is busy (relay or direct session limit reached) (4429)", m.Name)
+	case wire.CodeOffline:
+		return fmt.Errorf("%s is offline", m.Name)
+	case wire.CodeCrypto:
+		return fmt.Errorf("handshake with %s failed (4400)", m.Name)
+	case wire.CodeTimeout:
+		return fmt.Errorf("%s timed out", m.Name)
+	}
+	return fmt.Errorf("%s @%s: %w", m.Name, service, err)
+}
+
+type readResult struct {
+	b   []byte
+	err error
+}
+
+// handoff yields what the read started during the dial got: its bytes, then io.EOF so MultiReader moves on to the
+// socket. A read that ended the socket yields that end (the socket's next read ends the same way). Only the frame
+// reader reads it, from one goroutine; res is written before ready closes.
+type handoff struct {
+	ready chan struct{}
+	res   readResult
+}
+
+func (h *handoff) Read(p []byte) (int, error) {
+	<-h.ready
+	if len(h.res.b) > 0 {
+		n := copy(p, h.res.b)
+		h.res.b = h.res.b[n:]
+		return n, nil
+	}
+	if h.res.err != nil && !errors.Is(h.res.err, io.EOF) {
+		return 0, h.res.err
+	}
+	return 0, io.EOF
+}
+
+// prefixReader yields b, then io.EOF.
+type prefixReader struct{ b []byte }
+
+func (p *prefixReader) Read(b []byte) (int, error) {
+	if len(p.b) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(b, p.b)
+	p.b = p.b[n:]
+	return n, nil
+}
+
+// frameReader decodes the program's frames: a 4-byte big-endian length, then that many stream bytes. A zero length
+// is the program's FIN (io.EOF to Splice); the socket must then stay open and quiet until the stream ends, and its
+// end or any byte aborts the stream. A socket that ends anywhere else (mid-frame or between frames) aborts it too.
+type frameReader struct {
+	src   io.Reader
+	raw   net.Conn
+	abort func()
+	left  int
+	fin   bool
+	hdr   [4]byte
+}
+
+var errDialAbort = errors.New("the program dropped the service stream")
+
+func (f *frameReader) Read(p []byte) (int, error) {
+	if f.fin {
+		return 0, io.EOF
+	}
+	for f.left == 0 {
+		if _, err := io.ReadFull(f.src, f.hdr[:]); err != nil {
+			f.abort()
+			return 0, errDialAbort
+		}
+		n := binary.BigEndian.Uint32(f.hdr[:])
+		if n == 0 {
+			f.fin = true
+			go f.watchAfterFin()
+			return 0, io.EOF
+		}
+		if n > maxDialFrame {
+			f.abort()
+			return 0, errDialAbort
+		}
+		f.left = int(n)
+	}
+	if len(p) > f.left {
+		p = p[:f.left]
+	}
+	n, err := f.src.Read(p)
+	f.left -= n
+	if n > 0 {
+		return n, nil
+	}
+	if err == nil {
+		return 0, nil
+	}
+	f.abort()
+	return 0, errDialAbort
+}
+
+// watchAfterFin aborts the stream when the socket ends or carries a byte after the program's FIN: the program
+// dropped the stream while the member was still sending. The read ends with the socket when the stream ends.
+func (f *frameReader) watchAfterFin() {
+	var b [1]byte
+	_, _ = f.src.Read(b[:])
+	f.abort()
+}
