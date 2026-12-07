@@ -1,0 +1,720 @@
+//! Startup recovery: hot lines, segment recovery, folder replay and rebuild, tail checks and refolds.
+
+use super::*;
+
+impl Store {
+    /// Seq of the first line of `goat.jsonl` (1 until the log is compacted), the end of its header,
+    /// and the start offset of the line with seq `find`, if asked for and present.
+    pub(super) fn hot_lines(
+        &self,
+        dir: &Path,
+        id: &ThreadId,
+        find: Option<u64>,
+    ) -> Result<(u64, u64, Option<u64>)> {
+        let file = self.open_log_read(&dir.join(LOG_FILE))?;
+        self.hot_lines_in(&file, id, find)
+    }
+
+    /// [Self::hot_lines] on a handle the caller already holds (and checked).
+    pub(super) fn hot_lines_in(
+        &self,
+        file: &File,
+        id: &ThreadId,
+        find: Option<u64>,
+    ) -> Result<(u64, u64, Option<u64>)> {
+        let len = file.metadata()?.len();
+        let (_, header_end) = log::read_header(file, len).map_err(|e| tail_error(id, e))?;
+        let mut first = None;
+        let mut found = None;
+        log::scan_forward(file, header_end, len, |start, raw| -> Result<bool> {
+            let seq = line::decode(raw)
+                .map_err(|detail| StoreError::CorruptLog {
+                    thread: id.to_string(),
+                    detail,
+                })?
+                .seq();
+            first.get_or_insert(seq);
+            if find == Some(seq) {
+                found = Some(start);
+            }
+            Ok(find.is_some_and(|f| seq < f))
+        })?;
+        let first = first.ok_or_else(|| StoreError::CorruptLog {
+            thread: id.to_string(),
+            detail: "goat.jsonl has no lines".into(),
+        })?;
+        Ok((first, header_end, found))
+    }
+
+    /// Check the sealed segments of a compacted thread against `goat.jsonl` and finish an
+    /// interrupted compaction (segment renamed, hot file not yet swapped) by doing the swap.
+    /// Segments that do not tile the history exactly are CorruptLog; nothing is deleted then.
+    ///
+    /// It runs before the tail check, so it takes its own first checked baseline (H): one handle,
+    /// opened once, whose identity is read and compared with `expected` before the layout, the cut
+    /// or the checkpoint is read from it; nothing else opens the path. Returns the identity the next
+    /// step must match, and what a read-only store left unfinished.
+    pub(super) fn recover_segments(
+        &self,
+        dir: &Path,
+        id: &ThreadId,
+        expected: Option<FileId>,
+    ) -> Result<(Option<FileId>, Option<String>)> {
+        let path = dir.join(LOG_FILE);
+        // No goat.jsonl at all: tail verification reports the missing log as before.
+        if self.probe(&path)?.is_none() {
+            return Ok((expected, None));
+        }
+        let writable = self.read_only.is_none();
+        let segments = segment::list(dir, writable)?;
+        let corrupt = |detail: String| StoreError::CorruptLog {
+            thread: id.to_string(),
+            detail,
+        };
+        let file = self.open_log_read(&path)?;
+        // Fail closed (review R1 P1-3): see [Self::verify_tail_checked].
+        let identity = if writable {
+            match self.handle_identity(&file, &path) {
+                Some(identity) => Some(identity),
+                None => return Err(self.identity_refusal(id, dir)),
+            }
+        } else {
+            None
+        };
+        if let (Some(before), Some(now)) = (expected, identity)
+            && before != now
+        {
+            return Err(corrupt(REPLACED_OUTSIDE.into()));
+        }
+        let baseline = identity.or(expected);
+        let (hot_first, _, _) = self.hot_lines_in(&file, id, None)?;
+        match segment::check(segments, hot_first).map_err(corrupt)? {
+            segment::Layout::Tiled(_) => Ok((baseline, None)),
+            segment::Layout::Interrupted { pending, .. } => {
+                let cut_seq = pending.last + 1;
+                let (_, header_end, cut) = self.hot_lines_in(&file, id, Some(cut_seq))?;
+                let Some(cut) = cut else {
+                    return Err(corrupt(format!(
+                        "segment {}-{} has no line at seq {cut_seq} to continue from",
+                        pending.first, pending.last
+                    )));
+                };
+                let mut is_checkpoint = false;
+                log::scan_forward(
+                    &file,
+                    cut,
+                    file.metadata()?.len(),
+                    |_, raw| -> Result<bool> {
+                        is_checkpoint = matches!(
+                            line::decode(raw),
+                            Ok(Parsed::Event(ref line)) if matches!(line.event, LogEvent::Checkpoint(_))
+                        ) && line::checkpoint_is_complete(raw);
+                        Ok(false)
+                    },
+                )?;
+                if !is_checkpoint {
+                    return Err(corrupt(format!(
+                        "seq {cut_seq} after segment {}-{} is not a complete checkpoint",
+                        pending.first, pending.last
+                    )));
+                }
+                if !writable {
+                    return Ok((
+                        baseline,
+                        Some(format!(
+                            "interrupted compaction at seq {cut_seq} not finished: the data folder is read-only"
+                        )),
+                    ));
+                }
+                let Some(src_id) = identity else {
+                    return Err(self.identity_refusal(id, dir));
+                };
+                let (_, new_id) =
+                    self.rewrite_hot_checked(id, dir, &file, src_id, header_end, cut)?;
+                Ok((Some(new_id), None))
+            }
+        }
+    }
+
+    /// Read a whole log and fold it: from `thread.created` at seq 1, or from the complete checkpoint a
+    /// compacted log starts with. `Ok(None)` when it starts with neither.
+    ///
+    /// The segments step, the tail check and the fold use one chain of checked handles: the tail
+    /// is verified (and repaired) on a handle compared with the segments step's baseline (or
+    /// `expected`), and the fold reads that same handle.
+    pub(super) fn replay_folder(
+        &self,
+        id: &ThreadId,
+        expected: Option<FileId>,
+    ) -> Result<Option<Replayed>> {
+        let dir = self.thread_dir(id);
+        let (baseline, segments_note) = self.recover_segments(&dir, id, expected)?;
+        let path = dir.join(LOG_FILE);
+        self.logs_opened
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.faults().fail_log_reads {
+            return Err(StoreError::Io(injected("log read")));
+        }
+        // Repair an incomplete tail first so a torn last write does not hide the thread.
+        let checked = self.verify_tail_checked(id, &path, baseline)?;
+        let file = &checked.file;
+        let len = checked.tail.len;
+        let (header, header_end) = log::read_header(file, len).map_err(|e| tail_error(id, e))?;
+        let mut state: Option<(ThreadCard, Fold)> = None;
+        let mut health = Health::Ready;
+        // A compacted log starts with the checkpoint it was cut at instead of seq 1.
+        let mut expected: Option<u64> = None;
+        log::scan_forward(file, header_end, len, |_, bytes| -> Result<bool> {
+            if bytes.is_empty() || bytes.iter().all(|&b| b == 0) {
+                // verify_tail already cut a trailing incomplete fragment, so this line is interior.
+                return Err(StoreError::CorruptLog {
+                    thread: id.to_string(),
+                    detail: format!(
+                        "empty or zero-filled line where seq {} should be",
+                        expected.unwrap_or(1)
+                    ),
+                });
+            }
+            let parsed = line::decode(bytes).map_err(|detail| StoreError::CorruptLog {
+                thread: id.to_string(),
+                detail,
+            })?;
+            if let Some(expected) = expected
+                && parsed.seq() != expected
+            {
+                return Err(StoreError::CorruptLog {
+                    thread: id.to_string(),
+                    detail: format!("expected seq {expected}, found {}", parsed.seq()),
+                });
+            }
+            expected = Some(parsed.seq() + 1);
+            match (parsed, &mut state) {
+                (Parsed::Event(line), None) => match &line.event {
+                    LogEvent::Checkpoint(cp) if line::checkpoint_is_complete(bytes) => {
+                        // A checkpoint from an older build can lack a derived count.
+                        let (mut card, fold) = (cp.card.clone(), cp.fold.clone());
+                        strip_wire_only(&mut card);
+                        fold::refresh_counts(&mut card, &fold);
+                        state = Some((card, fold));
+                        Ok(true)
+                    }
+                    LogEvent::ThreadCreated(created) if line.seq == 1 => {
+                        state = Some(fold::initial(
+                            id,
+                            created,
+                            &header.epoch,
+                            line.seq,
+                            &line.at,
+                        ));
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                },
+                (Parsed::Event(line), Some((card, f))) => {
+                    fold::apply(card, f, &line);
+                    Ok(true)
+                }
+                (Parsed::Skip { seq, .. }, Some((card, _))) => {
+                    card.applied_seq = seq;
+                    Ok(true)
+                }
+                (Parsed::Unsupported { seq, v, kind }, Some(_)) => {
+                    health = Health::Unsupported { seq, v, kind };
+                    Ok(false)
+                }
+                (_, None) => Ok(false),
+            }
+        })?;
+        let untouched = segments_note.or_else(|| checked.tail.pending.as_ref().map(pending_text));
+        let identity = checked.identity.or(baseline);
+        Ok(state.map(|(card, fold)| Replayed {
+            card,
+            fold,
+            health,
+            identity,
+            untouched,
+            tail: checked.tail,
+        }))
+    }
+
+    /// Rebuild the card index from the folders. Returns whether every folder was indexed; only then
+    /// is the completion marker written with the rows, so an interrupted or partial rebuild is
+    /// redone at the next start. I/O errors fail `open`; corrupt folders are kept and reported.
+    pub(super) fn rebuild_from_folders(&self, report: &mut StartupReport) -> Result<bool> {
+        let mut complete = true;
+        let mut built: Vec<ThreadId> = Vec::new();
+        let mut entries = self.thread_entries()?;
+        entries.sort_by_key(|e| e.file_name());
+        // Leftover trash means a delete renamed a folder; make those renames durable before the
+        // contents go, so a power loss cannot bring back an emptied folder.
+        let has_trash = entries.iter().any(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(".trash-"))
+        });
+        if has_trash && self.opts.fsync && self.read_only.is_none() {
+            if self.faults().fail_delete_dir_sync {
+                return Err(StoreError::Io(injected("threads directory sync")));
+            }
+            sync_dir(&self.threads_dir())?;
+        }
+        for entry in entries {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.starts_with(".trash-") || name.starts_with(".restore-staging-") {
+                if self.read_only.is_none() {
+                    let _ = fs::remove_dir_all(entry.path());
+                }
+                continue;
+            }
+            if name.starts_with('.')
+                || !entry.file_type()?.is_dir()
+                || validate_thread_id(name).is_err()
+            {
+                continue;
+            }
+            let id = ThreadId::new(name);
+            let mut unindexed = |detail: String| {
+                complete = false;
+                report.unindexed.push(Problem {
+                    thread_id: id.to_string(),
+                    detail,
+                });
+            };
+            if self.faults().fail_log_reads {
+                return Err(StoreError::Io(injected("log read")));
+            }
+            self.logs_opened
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // The segments step takes the first checked baseline; the tail is verified on a handle
+            // compared with it. A refusal (identity unavailable) leaves the folder unindexed and
+            // untouched; the next start tries again.
+            let (baseline, segments_note) = match self.recover_segments(&entry.path(), &id, None) {
+                Ok(found) => found,
+                Err(StoreError::CorruptLog { detail, .. }) => {
+                    unindexed(detail);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let checked =
+                match self.verify_tail_checked(&id, &entry.path().join(LOG_FILE), baseline) {
+                    Ok(checked) => checked,
+                    Err(StoreError::CorruptLog { detail, .. }) => {
+                        unindexed(detail);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+            if let Some(note) =
+                segments_note.or_else(|| checked.tail.pending.as_ref().map(pending_text))
+            {
+                report.untouched.push(Problem {
+                    thread_id: id.to_string(),
+                    detail: note,
+                });
+            }
+            let identity = checked.identity.or(baseline);
+            let tail = checked.tail;
+            drop(checked.file);
+            if let Some(repair) = &tail.repair {
+                report.repaired.push(Repaired {
+                    thread_id: id.to_string(),
+                    repair: repair_text(repair),
+                });
+            }
+            let cached = read_card_file(&entry.path())?.filter(|f| {
+                f.card.id == id
+                    && f.card.epoch == tail.epoch
+                    && f.card.applied_seq <= tail.last_seq()
+            });
+            let mut slot = match cached {
+                Some(file) => {
+                    let mut slot =
+                        self.new_slot(id.clone(), file.card, file.fold, Health::Unverified);
+                    slot.log_file_id = identity;
+                    fold::refresh_counts(&mut slot.card, &slot.fold);
+                    match self.apply_tail(&mut slot, &tail) {
+                        Ok(()) => slot,
+                        Err(StoreError::CorruptLog { detail, .. }) => {
+                            unindexed(detail);
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                None => match self.replay_folder(&id, identity) {
+                    Ok(Some(replayed)) => {
+                        report.refolded.push(id.to_string());
+                        let mut slot = self.new_slot(
+                            id.clone(),
+                            replayed.card,
+                            replayed.fold,
+                            replayed.health,
+                        );
+                        slot.header_end = tail.header_end;
+                        slot.len = tail.len;
+                        slot.synced_len = 0;
+                        slot.log_file_id = replayed.identity;
+                        slot
+                    }
+                    Ok(None) => {
+                        unindexed("no thread.created line".into());
+                        continue;
+                    }
+                    Err(StoreError::CorruptLog { detail, .. }) => {
+                        unindexed(detail);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                },
+            };
+            // The tail seen here may not be durable yet: sync it before its row is stored.
+            self.sync_log(&mut slot)?;
+            built.push(id.clone());
+            self.insert_slot(slot);
+        }
+        let mut writes: Vec<(ThreadCard, bool, String)> = Vec::new();
+        {
+            let entries: Vec<Arc<Mutex<Slot>>> = {
+                let slots = self.slots.read().unwrap_or_else(|p| p.into_inner());
+                built
+                    .iter()
+                    .filter_map(|id| slots.get(id).cloned())
+                    .collect()
+            };
+            for slot in &entries {
+                {
+                    let slot = lock(slot);
+                    let active = needs_startup_check(&slot.fold, &slot.card);
+                    writes.push((
+                        slot.card.clone(),
+                        active,
+                        index_doc(&slot.card, &slot.fold)?,
+                    ));
+                }
+            }
+        }
+        if self.faults().stop_rebuild_before_rows {
+            return Err(StoreError::Io(injected("rebuild stopped before rows")));
+        }
+        let refs: Vec<(&ThreadCard, bool, bool, String)> = writes
+            .iter()
+            .map(|(c, active, doc)| (c, *active, *active, doc.clone()))
+            .collect();
+        lock(&self.shared).index.finish_rebuild(&refs, complete)?;
+        self.index_complete
+            .store(complete, std::sync::atomic::Ordering::Relaxed);
+        Ok(complete)
+    }
+
+    /// Startup recovery for a row marked dirty / creating / active.
+    pub(super) fn recover_startup(&self, id: &ThreadId, report: &mut StartupReport) -> Result<()> {
+        let Some(slot) = self.slot(id) else {
+            return Ok(());
+        };
+        let mut slot = lock(&slot);
+        if self.probe(&slot.dir)?.is_none() {
+            // Deleted (row marked dirty before the folder moved to trash) or never created.
+            if self.read_only.is_some() {
+                report.leave(id, "unfinished delete kept: the data folder is read-only");
+                return Ok(());
+            }
+            drop(slot);
+            self.slots
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(id);
+            lock(&self.shared).forget(id);
+            self.finish_missing_folder_delete(id)?;
+            report.removed_deleted.push(id.to_string());
+            return Ok(());
+        }
+        // Prefer card.json when it is newer than the index row.
+        if let Some(file) = read_card_file(&slot.dir)?
+            && file.card.id == *id
+            && file.card.epoch == slot.card.epoch
+            && file.card.applied_seq > slot.card.applied_seq
+        {
+            let slot = &mut *slot;
+            let card_seq = slot.card.card_seq;
+            slot.card = file.card;
+            strip_wire_only(&mut slot.card);
+            slot.card.card_seq = card_seq;
+            slot.fold = file.fold;
+            slot.native_loaded = true;
+            fold::refresh_counts(&mut slot.card, &slot.fold);
+        }
+        let before = slot.card.applied_seq;
+        match self.verify_and_refold(&mut slot, report) {
+            Ok(()) => {
+                if slot.card.applied_seq != before {
+                    report.refolded.push(id.to_string());
+                }
+                if let Health::Unsupported { seq, v, kind } = &slot.health {
+                    report.unsupported.push(Problem {
+                        thread_id: id.to_string(),
+                        detail: format!("line {seq}: type {kind:?} v {v}"),
+                    });
+                }
+                if needs_startup_check(&slot.fold, &slot.card)
+                    && matches!(slot.health, Health::Ready)
+                {
+                    // Settlement appends and persists this thread right after recovery.
+                    slot.stale = true;
+                } else {
+                    self.persist(&mut slot)?;
+                }
+            }
+            // Refused by the write gate (a repair on a log whose identity could not be read):
+            // nothing was written and nothing is known to be wrong; the thread stays unverified.
+            Err(e) if is_refusal(&e) => {
+                slot.health = Health::Unverified;
+                report.leave(id, refusal_detail(&e));
+            }
+            Err(StoreError::CorruptLog { detail, .. }) => {
+                slot.health = Health::Corrupt(detail.clone());
+                report.corrupt.push(Problem {
+                    thread_id: id.to_string(),
+                    detail,
+                });
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
+    /// Verify the log tail (repairing an incomplete tail) and fold lines after `appliedSeq`.
+    pub(super) fn verify_and_refold(
+        &self,
+        slot: &mut Slot,
+        report: &mut StartupReport,
+    ) -> Result<()> {
+        self.logs_opened
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.faults().fail_log_reads {
+            return Err(StoreError::Io(injected("log read")));
+        }
+        let dir = slot.dir.clone();
+        // The segments step takes the first checked baseline (compared with the identity this run
+        // recorded, if any); the tail is verified on a handle compared with it.
+        let (baseline, segments_note) = self.recover_segments(&dir, &slot.id, slot.log_file_id)?;
+        self.restore_native(slot)?;
+        let checked = self.verify_tail_checked(&slot.id, &slot.log_path(), baseline)?;
+        if let Some(note) =
+            segments_note.or_else(|| checked.tail.pending.as_ref().map(pending_text))
+        {
+            report.leave(&slot.id, note);
+        }
+        // From here on in this run the thread's identity is the one this check read; it never
+        // goes back to None (after a restart the first checked file is trusted: lane doc,
+        // "Offline replacement").
+        if let Some(identity) = checked.identity.or(baseline) {
+            slot.log_file_id = Some(identity);
+        }
+        let tail = checked.tail;
+        drop(checked.file);
+        if let Some(repair) = &tail.repair {
+            report.repaired.push(Repaired {
+                thread_id: slot.id.to_string(),
+                repair: repair_text(repair),
+            });
+        }
+        self.apply_tail(slot, &tail)
+    }
+
+    /// Put back the native agent history the index doc leaves out, from card.json when it holds
+    /// exactly the row's state. Otherwise `apply_tail` replays the log (rare: card.json is written
+    /// before the row, so it only lags after outside damage).
+    pub(super) fn restore_native(&self, slot: &mut Slot) -> Result<()> {
+        if slot.native_loaded {
+            return Ok(());
+        }
+        if let Some(file) = read_card_file(&slot.dir)?
+            && file.card.id == slot.id
+            && file.card.epoch == slot.card.epoch
+            && file.card.applied_seq == slot.card.applied_seq
+        {
+            slot.fold.native_agents = file.fold.native_agents;
+            slot.fold.native_agents_truncated = file.fold.native_agents_truncated;
+            slot.fold.native_agents_from = file.fold.native_agents_from;
+            slot.native_loaded = true;
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_tail(&self, slot: &mut Slot, tail: &Tail) -> Result<()> {
+        slot.header_end = tail.header_end;
+        slot.len = tail.len;
+        // What was read may not be durable yet (written by a process that crashed before syncing).
+        slot.synced_len = if self.opts.fsync { 0 } else { tail.len };
+        let last_seq = tail.last_seq();
+        if tail.epoch != slot.card.epoch || last_seq < slot.card.applied_seq || !slot.native_loaded
+        {
+            // The cache does not belong to this log, or its native agent history is not at hand:
+            // replay the whole log.
+            match self.replay_folder(&slot.id, slot.log_file_id)? {
+                Some(mut replayed) => {
+                    if replayed.card.epoch == slot.card.epoch
+                        && replayed.card.applied_seq >= slot.card.applied_seq
+                        && slot.card.has_delivered_conversation == Some(true)
+                    {
+                        replayed.card.has_delivered_conversation = Some(true);
+                    }
+                    let card_seq = slot.card.card_seq;
+                    slot.card = replayed.card;
+                    slot.card.card_seq = card_seq;
+                    slot.fold = replayed.fold;
+                    slot.health = replayed.health;
+                    slot.native_loaded = true;
+                    if let Some(identity) = replayed.identity {
+                        slot.log_file_id = Some(identity);
+                    }
+                    return Ok(());
+                }
+                None => {
+                    return Err(StoreError::CorruptLog {
+                        thread: slot.id.to_string(),
+                        detail: "no thread.created line".into(),
+                    });
+                }
+            }
+        }
+        if last_seq > slot.card.applied_seq {
+            self.fold_after(slot)?;
+        } else {
+            slot.health = Health::Ready;
+        }
+        Ok(())
+    }
+
+    /// Fold the lines after `appliedSeq` (read backwards from the end, applied in order).
+    pub(super) fn fold_after(&self, slot: &mut Slot) -> Result<()> {
+        // A new handle on the path: it must be the file this run checked.
+        let path = slot.log_path();
+        let file = self.open_log_read(&path)?;
+        if self.read_only.is_none() {
+            // Fail closed (review R1 P1-3): the handle must be the file this run checked.
+            match (slot.log_file_id, self.handle_identity(&file, &path)) {
+                (Some(before), Some(now)) if before == now => {}
+                (Some(_), Some(_)) => {
+                    return Err(StoreError::CorruptLog {
+                        thread: slot.id.to_string(),
+                        detail: REPLACED_OUTSIDE.into(),
+                    });
+                }
+                _ => return Err(self.identity_refusal(&slot.id, &slot.dir)),
+            }
+        }
+        let mut after = slot.card.applied_seq;
+        let mut lines: Vec<(Parsed, bool)> = Vec::new();
+        let id = slot.id.to_string();
+        log::scan_back(
+            &file,
+            slot.header_end,
+            slot.len,
+            |_, bytes| -> Result<bool> {
+                let parsed = line::decode(bytes).map_err(|detail| StoreError::CorruptLog {
+                    thread: id.clone(),
+                    detail,
+                })?;
+                if parsed.seq() <= after {
+                    return Ok(false);
+                }
+                let complete_checkpoint = matches!(
+                    &parsed,
+                    Parsed::Event(line) if matches!(line.event, LogEvent::Checkpoint(_))
+                ) && line::checkpoint_is_complete(bytes);
+                lines.push((parsed, complete_checkpoint));
+                Ok(true)
+            },
+        )?;
+        lines.reverse();
+        slot.health = Health::Ready;
+        // The cache is older than the start of a compacted log: continue from the checkpoint the
+        // log now starts with (it carries the whole fold).
+        if let Some((first, complete)) = lines.first()
+            && first.seq() > after + 1
+        {
+            let (Parsed::Event(line), true) = (first, *complete) else {
+                return Err(StoreError::CorruptLog {
+                    thread: id,
+                    detail: format!(
+                        "goat.jsonl starts at seq {} without a checkpoint; the cache is at {after}",
+                        first.seq()
+                    ),
+                });
+            };
+            if let LogEvent::Checkpoint(cp) = &line.event {
+                let card_seq = slot.card.card_seq;
+                let known_conversation = slot.card.epoch == cp.card.epoch
+                    && slot.card.has_delivered_conversation == Some(true);
+                slot.card = cp.card.clone();
+                if known_conversation {
+                    slot.card.has_delivered_conversation = Some(true);
+                }
+                strip_wire_only(&mut slot.card);
+                slot.card.card_seq = card_seq;
+                slot.fold = cp.fold.clone();
+                fold::refresh_counts(&mut slot.card, &slot.fold);
+                after = line.seq;
+                lines.remove(0);
+            }
+        }
+        let lines: Vec<Parsed> = lines.into_iter().map(|(parsed, _)| parsed).collect();
+        for (expected, parsed) in (after + 1..).zip(lines) {
+            if parsed.seq() != expected {
+                return Err(StoreError::CorruptLog {
+                    thread: id,
+                    detail: format!("expected seq {expected}, found {}", parsed.seq()),
+                });
+            }
+            match parsed {
+                Parsed::Event(line) => fold::apply(&mut slot.card, &mut slot.fold, &line),
+                Parsed::Skip { seq, .. } => slot.card.applied_seq = seq,
+                Parsed::Unsupported { seq, v, kind } => {
+                    slot.health = Health::Unsupported { seq, v, kind };
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn slot(&self, id: &ThreadId) -> Option<Arc<Mutex<Slot>>> {
+        self.slots
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    /// First touch in this process: verify the tail and catch up the card.
+    pub(super) fn ensure_ready(&self, slot: &mut Slot) -> Result<()> {
+        if matches!(slot.health, Health::Unverified) {
+            let mut scratch = StartupReport::empty();
+            let before = slot.card.applied_seq;
+            let checked = self.verify_and_refold(slot, &mut scratch);
+            lock(&self.later_untouched).append(&mut scratch.untouched);
+            match checked {
+                Ok(()) => {
+                    if slot.card.applied_seq != before {
+                        match self.persist(slot) {
+                            Ok(()) => {}
+                            // The cache cannot be written through the gate now; the next flush
+                            // retries. Reading the thread does not depend on it.
+                            Err(e) if is_refusal(&e) => slot.stale = true,
+                            Err(e) => return Err(e),
+                        }
+                    }
+                }
+                // A repair the write gate refused: nothing was written, the thread stays unverified
+                // and the next touch tries again.
+                Err(e) if is_refusal(&e) => return Err(e),
+                Err(StoreError::CorruptLog { detail, .. }) => slot.health = Health::Corrupt(detail),
+                Err(e) => return Err(e),
+            }
+        }
+        slot.check_health()
+    }
+}

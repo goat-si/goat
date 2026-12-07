@@ -1,0 +1,698 @@
+//! `FleetBackend` for the live backend: discovery, probes and applies.
+
+use super::*;
+
+#[async_trait]
+impl FleetBackend for LiveFleetBackend {
+    async fn discover_targets(&self, hosts_filter: Option<&[String]>) -> Vec<FleetTarget> {
+        let mut targets = vec![FleetTarget {
+            id: "local".to_string(),
+            host: "local".to_string(),
+            machine_label: self.local_host_label.clone(),
+            is_local: true,
+            platform: current_platform_string(),
+            aliases: vec![
+                "local".to_string(),
+                "localhost".to_string(),
+                self.local_host_label.clone(),
+            ],
+        }];
+
+        targets.extend((self.remote_peers)());
+
+        // Pen members are the fleet; an `~/.ssh/config` host joins only when named exactly.
+        let named: HashSet<_> = hosts_filter
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|h| normalize_alias(h))
+            .collect();
+        if !named.is_empty()
+            && let Some(ref ssh_config_path) = self.ssh_config_path
+            && let Ok(contents) = tokio::fs::read_to_string(ssh_config_path).await
+        {
+            let is_named = |a: &String| normalize_alias(a).is_some_and(|k| named.contains(&k));
+            for alias in parse_ssh_config_hosts(&contents)
+                .into_iter()
+                .filter(is_named)
+            {
+                targets.push(FleetTarget {
+                    id: alias.clone(),
+                    host: alias.clone(),
+                    machine_label: alias.clone(),
+                    is_local: false,
+                    platform: "unknown".to_string(),
+                    aliases: vec![alias],
+                });
+            }
+        }
+
+        filter_targets(deduplicate_targets(targets), hosts_filter)
+    }
+
+    async fn probe_server(&self, target: &FleetTarget) -> Result<Vec<ServerProbeSnapshot>, String> {
+        if target.is_local {
+            let platform = current_platform_string();
+            let mut snapshots = Vec::new();
+
+            // Report this host's GOAT 2 desktop app if it is installed or declared via env.
+            let desktop_version = std::env::var("GOAT_DESKTOP_APP_VERSION")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty());
+            let installed_app = match &self.desktop_app_path {
+                Some(app) if tokio::fs::try_exists(app).await.unwrap_or(false) => Some(app),
+                _ => None,
+            };
+            let desktop_version = match (desktop_version, installed_app) {
+                (None, Some(app)) => tokio::fs::read_to_string(app.join("Contents/Info.plist"))
+                    .await
+                    .ok()
+                    .and_then(|p| goat2_fleet::desktop_app::plist_short_version(&p)),
+                (v, _) => v,
+            };
+            if desktop_version.is_some() || installed_app.is_some() {
+                snapshots.push(ServerProbeSnapshot {
+                    kind: FleetServerKind::DesktopApp,
+                    platform: platform.clone(),
+                    current_version: desktop_version,
+                    available_version: None,
+                    selectable: false,
+                    reason: Some("managed by desktop app updater".to_string()),
+                });
+            }
+
+            let available_version = self.fetch_latest_server_version().await;
+            let update_avail = is_update_available(
+                Some(self.local_version.as_str()),
+                available_version.as_deref(),
+            );
+            let (selectable, reason) = if self.release_base_url.is_none() {
+                (false, Some("release base URL not configured".to_string()))
+            } else if available_version.is_none() {
+                (
+                    false,
+                    Some("unable to determine latest release version".to_string()),
+                )
+            } else if !update_avail {
+                (false, Some("up_to_date".to_string()))
+            } else {
+                (true, None)
+            };
+
+            snapshots.push(ServerProbeSnapshot {
+                kind: FleetServerKind::HostServer,
+                platform,
+                current_version: Some(self.local_version.clone()),
+                available_version,
+                selectable,
+                reason,
+            });
+            return Ok(snapshots);
+        }
+
+        let probe_cmd = "printf '%s\\n%s\\n' \"$(uname -s 2>/dev/null || true)\" \"$(uname -m 2>/dev/null || true)\"; \
+                         if command -v goat2-host >/dev/null 2>&1; then goat2-host status 2>/dev/null; else ~/.local/bin/goat2-host status 2>/dev/null; fi";
+        let (ok, stdout, stderr) = self
+            .run_ssh_command(&target.host, probe_cmd, self.command_timeout)
+            .await?;
+        let mut lines = stdout.lines();
+        let uname_s = lines.next().unwrap_or("");
+        let uname_m = lines.next().unwrap_or("");
+        let status_raw: String = lines.collect::<Vec<_>>().join("\n");
+        let platform = normalize_uname_platform(uname_s, uname_m);
+        let current_version = if ok {
+            parse_answering_host_status(&status_raw)
+        } else {
+            Err(())
+        };
+        let Ok(current_version) = current_version else {
+            let detail = failure_detail(&stderr);
+            return Err(format!(
+                "GOAT server unavailable or status invalid on `{}` (SSH login data directory){}",
+                target.host,
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {detail}")
+                }
+            ));
+        };
+        let available_version = self.fetch_latest_server_version().await;
+        let update_avail =
+            is_update_available(current_version.as_deref(), available_version.as_deref());
+        let (selectable, reason) = if current_version.is_none() {
+            (
+                false,
+                Some("unable to determine running server version".to_string()),
+            )
+        } else if self.release_base_url.is_none() {
+            (false, Some("release base URL not configured".to_string()))
+        } else if available_version.is_none() {
+            (
+                false,
+                Some("unable to determine latest release version".to_string()),
+            )
+        } else if !update_avail {
+            (false, Some("up_to_date".to_string()))
+        } else {
+            (true, None)
+        };
+
+        Ok(vec![ServerProbeSnapshot {
+            kind: FleetServerKind::HostServer,
+            platform,
+            current_version,
+            available_version,
+            selectable,
+            reason,
+        }])
+    }
+
+    async fn probe_runtimes(
+        &self,
+        target: &FleetTarget,
+    ) -> Result<Vec<RuntimeProbeSnapshot>, String> {
+        let (facts, login_path) = self.runtime_facts(target).await?;
+        let platform = if target.is_local {
+            local_platform()
+        } else {
+            facts.platform
+        };
+        let installs = runtime_install::installs(&facts);
+        let role = match installs
+            .iter()
+            .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
+        {
+            Some(ocx) => {
+                self.opencodex_role(target, ocx, login_path.as_deref())
+                    .await
+            }
+            None => RoleRead::Unknown("no OpenCodex command to ask".into()),
+        };
+        let mut snapshots = Vec::new();
+        for install in &installs {
+            let current = (!install.version_text.is_empty())
+                .then(|| extract_version_token(&install.version_text))
+                .flatten();
+            self.checked_installs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(
+                    (target.id.clone(), install.row.clone()),
+                    (current.clone(), install.identity()),
+                );
+            let latest = self
+                .fetch_latest_runtime_version(&install.runtime, platform)
+                .await;
+            snapshots.push(install_snapshot(
+                install,
+                current,
+                latest,
+                login_path.is_some(),
+                &role,
+            ));
+        }
+        Ok(snapshots)
+    }
+
+    async fn apply_server_update(
+        &self,
+        target: &FleetTarget,
+        entry: &FleetServerUpdateEntry,
+    ) -> Result<ApplyStepOutcome, String> {
+        let Some(version_arg) = entry
+            .available_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return Err(
+                "latest server release version is unknown; cannot apply update".to_string(),
+            );
+        };
+        if !entry.update_available {
+            return Ok(ApplyStepOutcome {
+                status: FleetApplyItemStatus::AlreadyCurrent,
+                from_version: entry.current_version.clone(),
+                to_version: entry.current_version.clone(),
+            });
+        }
+        if entry.kind == FleetServerKind::DesktopApp {
+            return Err(
+                "desktop app updates must be applied by the desktop app updater".to_string(),
+            );
+        }
+
+        let Some(ref base_url) = self.release_base_url else {
+            return Err("release base URL is not configured".to_string());
+        };
+        crate::update::validate_release_base_url(base_url)?;
+
+        let apply_timeout = Duration::from_secs(120);
+        if target.is_local {
+            let (ok, _stdout, stderr) = self
+                .run_local_command(
+                    "goat2-host",
+                    &[
+                        "update",
+                        "--yes",
+                        "--base-url",
+                        base_url,
+                        "--version",
+                        version_arg,
+                    ],
+                    apply_timeout,
+                )
+                .await?;
+            if !ok {
+                return Err(format!(
+                    "local server update failed: {}",
+                    failure_detail(&stderr)
+                ));
+            }
+        } else {
+            let remote_base_url = crate::update::resolve_installer_base_url(base_url)?;
+            let prep_req = crate::ssh::host_prepare::SshHostPrepareRequest {
+                host: target.host.clone(),
+                base_url: Some(remote_base_url),
+                version: Some(version_arg.to_owned()),
+                force_upgrade: true,
+                ..Default::default()
+            };
+            // Keep inner timeouts strictly bounded below FleetUpdaterConfig::apply_timeout (300s).
+            let prep_cfg = crate::ssh::host_prepare::SshHostPrepareConfig {
+                command_timeout: Duration::from_secs(20),
+                transfer_timeout: Duration::from_secs(90),
+                install_timeout: Duration::from_secs(90),
+                health_wait_timeout: Duration::from_secs(20),
+                ..Default::default()
+            };
+            let prep_res = crate::ssh::host_prepare::prepare_host_with_config(
+                &crate::ssh::host_prepare::ProcessSshTransport::default(),
+                &prep_req,
+                &prep_cfg,
+            )
+            .await;
+            if prep_res.status != goat2_contracts::SshHostPrepareStatus::Ready {
+                return Err(format!(
+                    "remote server update failed on `{}` ({:?}): {}",
+                    target.host,
+                    prep_res.stage,
+                    prep_res
+                        .error
+                        .unwrap_or_else(|| "host prepare did not reach ready state".to_owned())
+                ));
+            }
+        }
+
+        Ok(ApplyStepOutcome {
+            status: FleetApplyItemStatus::Updated,
+            from_version: entry.current_version.clone(),
+            to_version: entry.available_version.clone(),
+        })
+    }
+
+    async fn apply_runtime_update(
+        &self,
+        target: &FleetTarget,
+        entry: &FleetRuntimeUpdateEntry,
+    ) -> Result<ApplyStepOutcome, String> {
+        let Some(version) = entry
+            .available_version
+            .as_deref()
+            .filter(|v| is_valid_version_string(v))
+        else {
+            return Err(format!(
+                "latest version for `{}` is unknown; cannot apply update",
+                entry.runtime
+            ));
+        };
+        if !entry.update_available {
+            return Ok(ApplyStepOutcome {
+                status: FleetApplyItemStatus::AlreadyCurrent,
+                from_version: entry.current_version.clone(),
+                to_version: entry.current_version.clone(),
+            });
+        }
+        // Probe again: the update runs against the install as it is now, never a stale snapshot.
+        let (facts, login_path) = self.runtime_facts(target).await?;
+        let Some(install) = runtime_install::installs(&facts)
+            .into_iter()
+            .find(|i| i.row == entry.runtime)
+        else {
+            return Err(format!(
+                "{} is no longer installed on {}",
+                entry.runtime,
+                where_label(target)
+            ));
+        };
+        let current = extract_version_token(&install.version_text)
+            .filter(|_| !install.version_text.is_empty());
+        if let Some(now) = current.as_deref()
+            && !runtime_update_available(Some(now), Some(version))
+        {
+            return Ok(ApplyStepOutcome {
+                status: FleetApplyItemStatus::AlreadyCurrent,
+                from_version: current.clone(),
+                to_version: current.clone(),
+            });
+        }
+        if current != entry.current_version {
+            return Err(format!(
+                "{} on {} changed from {} to {} since the check; check again",
+                entry.runtime,
+                where_label(target),
+                entry.current_version.as_deref().unwrap_or("unknown"),
+                current.as_deref().unwrap_or("unknown"),
+            ));
+        }
+        // The same install the check offered: same command, real path and update channel.
+        let checked = self
+            .checked_installs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(target.id.clone(), entry.runtime.clone()))
+            .cloned();
+        if checked != Some((entry.current_version.clone(), install.identity())) {
+            return Err(format!(
+                "{} on {} is not the install that was checked (it is now {}); check again",
+                entry.runtime,
+                where_label(target),
+                install.command
+            ));
+        }
+        if let Some(why) = install.refusal() {
+            return Err(why);
+        }
+        // OpenCodex updates in Home-first order, so its role is read again: an unknown role or one
+        // that is no longer the checked one stops the update.
+        if install.row == OPENCODEX_RUNTIME {
+            match self
+                .opencodex_role(target, &install, login_path.as_deref())
+                .await
+            {
+                RoleRead::Unknown(why) => return Err(unknown_role_reason(&why)),
+                now if now.role() != entry.open_codex_role => {
+                    let name = |role: Option<OpenCodexRole>| match role {
+                        Some(OpenCodexRole::Home) => "Home",
+                        Some(OpenCodexRole::Child) => "Child",
+                        None => "standalone",
+                    };
+                    return Err(format!(
+                        "OpenCodex's role on {} changed from {} to {} since the check; check again",
+                        where_label(target),
+                        name(entry.open_codex_role),
+                        name(now.role())
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let Some(login_path) = login_path else {
+            return Err(NO_LOGIN_PATH.to_owned());
+        };
+        let windows = self.windows_local(target);
+        // OpenCodex decides from its own install-local state whether an update may start: its
+        // plan reads its on-disk update mutex, lease and marker (updateInFlight), and the update
+        // is bound to that plan (--expect-plan), so a second controller, a restarted GOAT or an
+        // earlier unverified update (exit 12) never starts another one.
+        let plan_token = if !windows
+            && matches!(
+                install.kind,
+                runtime_install::InstallKind::OpenCodexPackage { .. }
+            ) {
+            match self
+                .opencodex_plan(target, &install, &login_path, version)
+                .await?
+            {
+                OcxPlan::Apply(token) => Some(token),
+                OcxPlan::UpToDate => {
+                    return Ok(ApplyStepOutcome {
+                        status: FleetApplyItemStatus::AlreadyCurrent,
+                        from_version: current.clone(),
+                        to_version: current.clone(),
+                    });
+                }
+            }
+        } else {
+            None
+        };
+        let (label, out) = if windows {
+            // Windows: a native program (node.exe with npm-cli.js, or the CLI's own updater),
+            // never a shell (runtime_install_windows).
+            let native = crate::service::runtime_install_windows::update_command(
+                &install,
+                &login_path,
+                version,
+            )?;
+            let out = self
+                .run_update_child(
+                    target,
+                    &entry.runtime,
+                    Ok(native.command()),
+                    self.update_wait,
+                )
+                .await
+                .map_err(|e| format!("{} on {} {e}", native.label, where_label(target)))?;
+            (native.label, out)
+        } else {
+            let command = runtime_install::update_command(
+                &install,
+                &login_path,
+                version,
+                plan_token.as_deref(),
+            )?;
+            let out = self
+                .run_update_script(target, &entry.runtime, &command.script, self.update_wait)
+                .await
+                .map_err(|e| format!("{} on {} {e}", command.label, where_label(target)))?;
+            (command.label, out)
+        };
+        if out.code != Some(0) {
+            if matches!(
+                install.kind,
+                runtime_install::InstallKind::OpenCodexPackage { .. }
+            ) {
+                return Err(format!(
+                    "{} on {} {}",
+                    label,
+                    where_label(target),
+                    ocx_update_failure(&out)
+                ));
+            }
+            return Err(format!(
+                "{} on {} {}",
+                label,
+                where_label(target),
+                out.failure()
+            ));
+        }
+        let after = if windows {
+            crate::service::runtime_install_windows::current_version(&install, &login_path)
+                .await
+                .and_then(|text| {
+                    extract_version_token(&text).ok_or_else(|| "it printed no version".to_owned())
+                })
+        } else {
+            let check = runtime_install::version_command(&install, &login_path);
+            match self
+                .run_runtime_script(target, &check, self.command_timeout)
+                .await
+            {
+                Ok(out) if out.code == Some(0) => extract_version_token(&out.stdout)
+                    .filter(|_| !out.stdout.trim().is_empty())
+                    .ok_or_else(|| "it printed no version".to_owned()),
+                Ok(out) => Err(out.failure()),
+                Err(e) => Err(e),
+            }
+        };
+        let after = after.map_err(|why| {
+            format!(
+                "{} finished, but GOAT could not read the version of {} afterwards ({why}); check again",
+                label, install.command
+            )
+        })?;
+        let from = current.unwrap_or_default();
+        if same_version(&after, &from) {
+            return Err(format!(
+                "{} finished, but {} still reports {after}{}",
+                label,
+                install.command,
+                if install.shadowed.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " ({}; other copies on the login PATH: {})",
+                        if install.first_on_path {
+                            "it is first on the login PATH"
+                        } else {
+                            "it is the copy GOAT's provider runs, not the first on the login PATH"
+                        },
+                        install.shadowed.join(", ")
+                    )
+                }
+            ));
+        }
+        // OpenCodex goes to exactly the offered version: a newer release must not move a Child
+        // past its Home.
+        if install.runtime == OPENCODEX_RUNTIME && !same_version(&after, version) {
+            return Err(format!("OpenCodex came up on {after} instead of {version}"));
+        }
+        Ok(ApplyStepOutcome {
+            status: FleetApplyItemStatus::Updated,
+            from_version: Some(from),
+            to_version: Some(after),
+        })
+    }
+
+    async fn sync_opencodex(
+        &self,
+        target: &FleetTarget,
+        _role: OpenCodexRole,
+    ) -> Result<u32, String> {
+        let sync_timeout = Duration::from_secs(30);
+        let (facts, login_path) = self.runtime_facts(target).await?;
+        let Some(ocx) = runtime_install::installs(&facts)
+            .into_iter()
+            .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
+        else {
+            return Err(format!(
+                "OpenCodex is not installed on {}",
+                where_label(target)
+            ));
+        };
+        let command = runtime_install::sh_quote(&ocx.command);
+        let path = login_path
+            .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(&p)))
+            .unwrap_or_default();
+        // P1-03.1: an OpenCodex Home's own sync also syncs every connected Child over SSH (its fan-out), with no GOAT
+        // fence. GOAT syncs each Child itself over Pen, so a Home that fans out syncs itself alone (GOAT 1
+        // OpenCodexSync.ts:225-231).
+        let probe =
+            format!("{path}{command} capabilities --contracts --json </dev/null 2>/dev/null\n");
+        let contracts = self
+            .run_runtime_script(target, &probe, self.command_timeout)
+            .await
+            .map_err(|e| format!("ocx capabilities on {}: {e}", where_label(target)))?;
+        let script = crate::service::opencodex_child_sync::home_sync_script(
+            &path,
+            &command,
+            contracts.code,
+            &contracts.stdout,
+        )
+        .map_err(|e| format!("ocx on {}: {e}", where_label(target)))?;
+        let out = self
+            .run_runtime_script(target, &script, sync_timeout)
+            .await
+            .map_err(|e| format!("ocx sync on {}: {e}", where_label(target)))?;
+        if out.code != Some(0) {
+            return Err(format!(
+                "ocx sync on {} {}",
+                where_label(target),
+                out.failure()
+            ));
+        }
+        Ok(parse_opencodex_sync_models_count(&out.stdout))
+    }
+
+    async fn latest_server_release(&self) -> Option<String> {
+        self.fetch_latest_server_version().await
+    }
+
+    async fn home_link_status(&self, home: &FleetTarget) -> Result<String, String> {
+        let (facts, login_path) = self.runtime_facts(home).await?;
+        let Some(ocx) = runtime_install::installs(&facts)
+            .into_iter()
+            .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
+        else {
+            return Err(format!(
+                "OpenCodex is not installed on {}",
+                where_label(home)
+            ));
+        };
+        let command = runtime_install::sh_quote(&ocx.command);
+        let path = login_path
+            .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(&p)))
+            .unwrap_or_default();
+        let script = format!("{path}{command} link status --json </dev/null 2>/dev/null\n");
+        let out = self
+            .run_runtime_script(home, &script, self.command_timeout)
+            .await
+            .map_err(|e| format!("ocx link status on {}: {e}", where_label(home)))?;
+        if out.code != Some(0) {
+            return Err(format!(
+                "ocx link status on {} {}",
+                where_label(home),
+                out.failure()
+            ));
+        }
+        Ok(out.stdout)
+    }
+
+    async fn start_bound_child_sync(
+        &self,
+        link_id: &str,
+    ) -> Result<
+        tokio::sync::oneshot::Receiver<Result<BoundSyncEnd, String>>,
+        OpenCodexChildSyncOutcome,
+    > {
+        let failed = |error: String| OpenCodexChildSyncOutcome::Failed {
+            error: crate::service::opencodex_child_sync::one_line(&error),
+        };
+        if !crate::service::opencodex_child_sync::valid_link_id(link_id) {
+            return Err(failed("not an OpenCodex link id".to_owned()));
+        }
+        let this = FleetTarget {
+            id: "local".to_owned(),
+            host: "local".to_owned(),
+            machine_label: self.local_host_label.clone(),
+            is_local: true,
+            platform: "unknown".to_owned(),
+            aliases: Vec::new(),
+        };
+        let (facts, login_path) = self.runtime_facts(&this).await.map_err(failed)?;
+        let Some(ocx) = runtime_install::installs(&facts)
+            .into_iter()
+            .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
+        else {
+            return Err(failed(
+                "OpenCodex is not installed on this machine".to_owned(),
+            ));
+        };
+        // An older ocx would not bind the sync to the link: never run it unbound.
+        if !crate::service::opencodex_child_sync::supports_expect_link(&ocx.version_text) {
+            return Err(OpenCodexChildSyncOutcome::Deferred {
+                reason: goat2_contracts::OpenCodexSyncDeferralKnown::OpencodexTooOld.into(),
+                busy_threads: None,
+            });
+        }
+        let command = runtime_install::sh_quote(&ocx.command);
+        let path = login_path
+            .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(&p)))
+            .unwrap_or_default();
+        let script =
+            format!("{path}exec {command} sync --json --expect-link {link_id} </dev/null\n");
+        let mut cmd = self.runtime_command(&this, &script).map_err(failed)?;
+        // Never stopped: a sync stopped midway can leave the link half applied.
+        cmd.kill_on_drop(false);
+        let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .map_err(|e| failed(format!("could not start ocx sync: {e}")))?;
+        let (done, result) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let end = match child.wait_with_output().await {
+                Ok(output) => {
+                    let out = ScriptOutput::from(output);
+                    Ok(BoundSyncEnd {
+                        failure: out.failure(),
+                        code: out.code,
+                        stdout: out.stdout,
+                        stderr: out.stderr,
+                    })
+                }
+                Err(err) => Err(format!("could not wait for ocx sync: {err}")),
+            };
+            let _ = done.send(end);
+        });
+        Ok(result)
+    }
+}

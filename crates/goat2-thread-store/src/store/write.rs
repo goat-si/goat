@@ -1,0 +1,264 @@
+//! The locked append path, log writers, flush and close.
+
+use super::*;
+
+impl Store {
+    pub(super) fn append_locked(&self, slot: &mut Slot, events: Vec<LogEvent>) -> Result<Appended> {
+        let mut card = slot.card.clone();
+        let mut fold_state = slot.fold.clone();
+        let old_status = card.status.clone();
+        let mut lines: Vec<LogLine> = Vec::new();
+        let mut pending_blobs: Vec<(usize, String, String)> = Vec::new();
+        let mut finished = false;
+        let at = now_rfc3339();
+        for mut event in events {
+            let blob_text = self.validate(slot, &card, &fold_state, &mut event)?;
+            if !matches!(event, LogEvent::ItemCompleted(_)) {
+                let size = serde_json::to_vec(&event)?.len();
+                if size > BLOB_THRESHOLD_BYTES {
+                    return Err(StoreError::PayloadTooLarge(format!(
+                        "{} event is {size} bytes",
+                        event.type_tag()
+                    )));
+                }
+            }
+            let is_finish = matches!(event, LogEvent::RunFinished(_));
+            if let (Some(text), LogEvent::ItemCompleted(item)) = (blob_text, &event) {
+                pending_blobs.push((lines.len(), item.item.id.to_string(), text));
+            }
+            let line = LogLine::new(card.applied_seq + 1, at.clone(), event);
+            fold::apply(&mut card, &mut fold_state, &line);
+            lines.push(line);
+            if is_finish && WRITE_CHECKPOINTS {
+                let seq = card.applied_seq + 1;
+                let mut snapshot = card.clone();
+                strip_wire_only(&mut snapshot);
+                snapshot.applied_seq = seq;
+                snapshot.updated_at = at.clone();
+                let line = LogLine::new(
+                    seq,
+                    at.clone(),
+                    LogEvent::Checkpoint(Box::new(Checkpoint {
+                        card: snapshot,
+                        fold: fold_state.clone(),
+                    })),
+                );
+                fold::apply(&mut card, &mut fold_state, &line);
+                lines.push(line);
+                finished = true;
+            }
+        }
+        if lines.is_empty() {
+            return Ok(Appended {
+                lines,
+                card: self.with_counts(slot.card.clone()),
+                fold: slot.fold.clone(),
+            });
+        }
+        // The write gate first (H): the hot log's identity is checked on its append handle before
+        // anything is written, the dirty mark and the blobs included. The mark still comes before
+        // any log byte.
+        if let Err(e) = self.writer(slot) {
+            self.drop_writer(slot);
+            return Err(quarantine(slot, e));
+        }
+        // Dirty mark before the log changes.
+        if !slot.durable_dirty {
+            lock(&self.shared)
+                .index
+                .mark(slot.id.as_str(), true, false)?;
+            slot.durable_dirty = true;
+        }
+        // Blobs before the lines that point at them.
+        for (i, name, text) in pending_blobs {
+            let blob_ref = blob::write_blob(&slot.dir, &name, text.as_bytes(), self.opts.fsync)?;
+            if let LogEvent::ItemCompleted(item) = &mut lines[i].event {
+                item.blob = Some(blob_ref);
+            }
+        }
+        let mut bytes = Vec::new();
+        let mut checkpoint_at = None;
+        let mut checkpoint_bytes = 0u64;
+        for line in &lines {
+            let encoded = line::encode(line)?;
+            if matches!(line.event, LogEvent::Checkpoint(_)) {
+                checkpoint_at = Some((line.seq, slot.len + bytes.len() as u64));
+                checkpoint_bytes += encoded.len() as u64;
+            }
+            bytes.extend_from_slice(&encoded);
+        }
+        // Every batch is synced before it is published or returned. A reader's cursor must never
+        // pass lines a power loss could drop: startup settlement would reuse those seqs under the
+        // same epoch, and the reader would resume with no reset. A failure poisons the thread and
+        // nothing is published.
+        if let Err(e) = self.write_log(slot, &bytes) {
+            self.drop_writer(slot);
+            // A log found replaced before anything was written is quarantined like one a read
+            // found; any other failure leaves the write's outcome uncertain.
+            if let StoreError::CorruptLog { detail, .. } = &e
+                && detail == REPLACED_OUTSIDE
+            {
+                return Err(quarantine(slot, e));
+            }
+            // A handle refused because its identity could not be read wrote nothing: the outcome
+            // is certain (not written) and the next append tries again.
+            if let StoreError::CorruptLog { detail, .. } = &e
+                && detail.starts_with(LOG_IDENTITY_UNAVAILABLE)
+            {
+                return Err(e);
+            }
+            slot.health = Health::Poisoned(e.to_string());
+            return Err(e);
+        }
+        if checkpoint_at.is_some() {
+            slot.last_checkpoint = checkpoint_at;
+        }
+        slot.hot_checkpoint_bytes = slot.hot_checkpoint_bytes.saturating_add(checkpoint_bytes);
+        // Card writes go through outside a run, on a status change and at run end; in a run they
+        // are batched until `flush`.
+        let write_through =
+            fold_state.active_run_id.is_none() || old_status != card.status || finished;
+        let card_changed = {
+            let mut a = card.clone();
+            a.card_seq = slot.card.card_seq;
+            a.applied_seq = slot.card.applied_seq;
+            a.updated_at = slot.card.updated_at.clone();
+            a != slot.card
+        };
+        slot.card = card;
+        slot.fold = fold_state;
+        {
+            let slot = &mut *slot;
+            lock(&self.shared).put(&mut slot.card, &slot.fold, card_changed);
+        }
+        if write_through {
+            // The log is the source; a failed cache write keeps the row dirty and is retried.
+            if let Err(e) = self.write_cache(slot) {
+                slot.stale = true;
+                slot.cache_error = Some(e.to_string());
+            }
+        } else {
+            slot.stale = true;
+        }
+        let update = ThreadUpdate {
+            lines: lines.clone(),
+        };
+        slot.subs.retain(|tx| tx.try_send(update.clone()).is_ok());
+        Ok(Appended {
+            lines,
+            card: slot.card.clone(),
+            fold: slot.fold.clone(),
+        })
+    }
+
+    /// Append `bytes` and make them durable (group commit on Apple, see `syncgroup`).
+    pub(super) fn write_log(&self, slot: &mut Slot, bytes: &[u8]) -> Result<()> {
+        let writer = self.writer(slot)?;
+        (&*writer).write_all(bytes)?;
+        slot.len += bytes.len() as u64;
+        if self.opts.fsync {
+            self.sync_file(&writer)?;
+        }
+        slot.synced_len = slot.len;
+        Ok(())
+    }
+
+    /// The slot's append handle: the open one, or a new one checked against what the store wrote
+    /// (length `slot.len`, and the same file as before by [file_id]). A file that does not match
+    /// was replaced or truncated outside the store: CorruptLog, and nothing is appended to it.
+    /// Fails closed: a handle whose identity cannot be read is refused (nothing appended, the
+    /// recorded identity kept), and so is every handle of a read-only store.
+    ///
+    /// The identity is never taken from the append handle itself: it is recorded by the step that
+    /// checked the file (create, the tail check, a restore, the compaction swap). A slot with no
+    /// identity yet (its tail check could not read one) is checked again first; while no identity
+    /// can be read, nothing is written.
+    pub(super) fn writer(&self, slot: &mut Slot) -> Result<Arc<File>> {
+        self.read_only_refusal(&slot.id)?;
+        let key = (slot.log_key, slot.log_gen);
+        if let Some(file) = lock(&self.writers).get(key) {
+            return Ok(file);
+        }
+        if slot.log_file_id.is_none() && matches!(slot.health, Health::Ready) {
+            let mut scratch = StartupReport::empty();
+            self.verify_and_refold(slot, &mut scratch)?;
+        }
+        let Some(expected) = slot.log_file_id else {
+            return Err(self.identity_refusal(&slot.id, &slot.dir));
+        };
+        let path = slot.log_path();
+        let file = log::open_append(&path)?;
+        let meta = file.metadata()?;
+        let Some(id) = self.file_identity(&file, &meta, &path) else {
+            return Err(StoreError::CorruptLog {
+                thread: slot.id.to_string(),
+                detail: format!(
+                    "{LOG_IDENTITY_UNAVAILABLE}: {}",
+                    self.identity_hint(&slot.dir)
+                ),
+            });
+        };
+        if meta.len() != slot.len || id != expected {
+            return Err(StoreError::CorruptLog {
+                thread: slot.id.to_string(),
+                detail: REPLACED_OUTSIDE.into(),
+            });
+        }
+        let file = Arc::new(file);
+        lock(&self.writers).insert(key, file.clone());
+        Ok(file)
+    }
+
+    /// Never use the slot's append handle again (and close it now).
+    pub(super) fn drop_writer(&self, slot: &mut Slot) {
+        slot.log_gen += 1;
+        lock(&self.writers).forget(slot.log_key);
+    }
+
+    /// Write batched in-run card.json / index rows. The host calls this on a timer.
+    pub fn flush(&self) -> Result<()> {
+        let slots: Vec<_> = self
+            .slots
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        let mut first_error = None;
+        for slot in slots {
+            let mut slot = lock(&slot);
+            let result = match &slot.health {
+                Health::Ready if slot.stale => self.persist(&mut slot),
+                // A thread whose last write failed has an uncertain outcome: keep reporting it until
+                // the store is reopened and the tail is checked.
+                Health::Poisoned(detail) => Err(StoreError::Poisoned {
+                    thread: slot.id.to_string(),
+                    detail: detail.clone(),
+                }),
+                _ => Ok(()),
+            };
+            if let Err(e) = result
+                && first_error.is_none()
+            {
+                first_error = Some(e);
+            }
+        }
+        // A read-only store's index is never maintained (it is read as it is, or lives in memory).
+        if self.read_only.is_none() {
+            lock(&self.shared).index.maybe_maintain();
+        }
+        match first_error {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// Flush and release the store.
+    pub fn close(self) -> Result<()> {
+        let flushed = self.flush();
+        if self.read_only.is_none() {
+            let _ = lock(&self.shared).index.maintain();
+        }
+        flushed
+    }
+}
