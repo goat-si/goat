@@ -31,3 +31,13 @@ Base `fb6fe139a9`.
   behaviour (before, non-Unix `resolve_program` handed std the bare name).
 - NOT RUN: Windows-target build and tests (no Windows target on the Linux lane machine); left to the lidge
   Windows cross-check.
+## Terra review
+
+- r1 (ae25b9f9bd): REQUEST_CHANGES. P1: a bare name followed a `.cmd` in an earlier PATH folder over an `.exe` std
+  would have started later (a writable earlier folder could take over the launch). P1: Grok login, now able to start
+  `node.exe`, skipped the `NODE_OPTIONS` inspector scrub. P2: registry package-manager runs still handed `npm.cmd`
+  to std's batch launcher.
+- Fixed in af4c664304: a bare name is changed only when std would find no `<name>.exe` in any PATH folder or its own
+  folders (program folder, system folders, host PATH); regression test `an_exe_std_would_start_is_left_to_std` (red
+  with the guard removed); grok login scrubs inspector options; `registry/install.rs` `run_command` uses
+  `resolve_launch`. Tests and clippy re-run green.
