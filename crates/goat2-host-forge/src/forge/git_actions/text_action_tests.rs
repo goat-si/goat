@@ -148,6 +148,75 @@ impl GitTextGenerator for FakeText {
 struct FakePr {
     created: Mutex<Vec<CreatePrInput>>,
 }
+
+#[tokio::test]
+async fn create_pr_rejects_missing_remote_base_before_mutation() {
+    let (_dir, cwd) = repo();
+    git(&cwd, &["checkout", "-b", "feature"]);
+    git(&cwd, &["push", "-u", "origin", "feature"]);
+    let driver = FakePr::default();
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CreatePr;
+    action.pr_base_branch = Some("missing".to_owned());
+    action.pr_title = Some("Title".to_owned());
+    let result = run_stacked_action_with_text_options(
+        &Git::default(),
+        &driver,
+        None,
+        action,
+        &GitTextOptions::default(),
+    )
+    .await;
+    assert!(result.is_err());
+    assert!(driver.created.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn create_pr_accepts_existing_remote_base() {
+    let (_dir, cwd) = repo();
+    git(&cwd, &["checkout", "-b", "feature"]);
+    git(&cwd, &["push", "-u", "origin", "feature"]);
+    let driver = FakePr::default();
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CreatePr;
+    action.pr_base_branch = Some("main".to_owned());
+    action.pr_title = Some("Title".to_owned());
+    run_stacked_action_with_text_options(
+        &Git::default(),
+        &driver,
+        None,
+        action,
+        &GitTextOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(driver.created.lock().unwrap()[0].base_branch, "main");
+}
+
+#[tokio::test]
+async fn create_pr_validates_against_primary_remote_not_branch_upstream() {
+    let (dir, cwd) = repo();
+    git(&cwd, &["checkout", "-b", "feature"]);
+    git(&cwd, &["push", "-u", "origin", "feature"]);
+    git(dir.path(), &["init", "--bare", "other.git"]);
+    git(&cwd, &["remote", "add", "other", "../other.git"]);
+    git(&cwd, &["push", "-u", "other", "feature"]);
+    let driver = FakePr::default();
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CreatePr;
+    action.pr_base_branch = Some("main".to_owned());
+    action.pr_title = Some("Title".to_owned());
+    run_stacked_action_with_text_options(
+        &Git::default(),
+        &driver,
+        None,
+        action,
+        &GitTextOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(driver.created.lock().unwrap()[0].base_branch, "main");
+}
 #[async_trait]
 impl ForgePrDriver for FakePr {
     async fn check_ready(&self, _: &Path) -> Result<(), GitActionError> {

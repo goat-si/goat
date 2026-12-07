@@ -1042,6 +1042,37 @@ pub async fn run_stacked_action_with_text_options(
                     .to_owned(),
             )));
         }
+        if input.pr_base_branch.is_some() {
+            let remote = resolve_primary_remote(git, &repo_root)
+                .await
+                .map_err(GitActionFailure::pre_mutation)?
+                .ok_or_else(|| {
+                    GitActionFailure::pre_mutation(GitActionError::Precondition(
+                        "Cannot verify the base branch without a git remote.".to_owned(),
+                    ))
+                })?;
+            let remote_ref = format!("refs/remotes/{remote}/{base_branch}");
+            let result = git
+                .run(
+                    "git_actions.validate_pr_base_ref",
+                    &repo_root,
+                    &["show-ref", "--verify", "--quiet", &remote_ref],
+                    GitOptions {
+                        allow_non_zero_exit: true,
+                        env: non_interactive_env(),
+                        timeout: Some(QUICK_TIMEOUT),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(map_git_error)
+                .map_err(GitActionFailure::pre_mutation)?;
+            if !result.success() {
+                return Err(GitActionFailure::pre_mutation(GitActionError::Precondition(
+                    "The selected base branch does not exist on the remote. Fetch the remote and try again.".to_owned(),
+                )));
+            }
+        }
         pr_driver
             .check_ready(&repo_root)
             .await
