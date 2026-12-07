@@ -186,6 +186,19 @@ fn take_write(frame: ClientFrame) -> Result<PrWriteRequest, ClientFrame> {
             "pull_request_set_reaction",
             serde_json::to_value(input).expect("serializable input"),
         ),
+        ClientFrame::PullRequestSetFileViewed {
+            cwd,
+            thread_id,
+            pull_request,
+            input,
+            ..
+        } => (
+            cwd,
+            thread_id,
+            pull_request,
+            "pull_request_set_file_viewed",
+            serde_json::to_value(input).expect("serializable input"),
+        ),
         ClientFrame::PullRequestRequestReviewers {
             cwd,
             thread_id,
@@ -295,6 +308,11 @@ pub async fn execute(
         "pull_request_set_reaction" => {
             forge
                 .pull_request_set_reaction(cwd, pull_request, input)
+                .await
+        }
+        "pull_request_set_file_viewed" => {
+            forge
+                .pull_request_set_file_viewed(cwd, pull_request, input)
                 .await
         }
         "pull_request_request_reviewers" => {

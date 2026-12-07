@@ -42,6 +42,10 @@ struct Cursor {
     merge_queue_removal: Option<String>,
     #[serde(default)]
     merge_queue_baselined: bool,
+    #[serde(default)]
+    rebase_required: Option<bool>,
+    #[serde(default)]
+    rebase_notified: bool,
     head: Option<String>,
     checks: Option<Vec<String>>,
     remarks_through: String,
@@ -341,6 +345,16 @@ fn cursor(
             .map(|event| event.id.clone())
             .or_else(|| old.and_then(|cursor| cursor.merge_queue_removal.clone())),
         merge_queue_baselined: true,
+        rebase_required: detail
+            .summary
+            .rebase_required
+            .or_else(|| old.and_then(|c| c.rebase_required)),
+        rebase_notified: old.is_some_and(|c| {
+            let moved = !checks_incomplete && c.head.is_some() && detail.head_sha != c.head;
+            let transition = detail.summary.rebase_required == Some(true)
+                && (c.rebase_required == Some(false) || (moved && c.rebase_required.is_some()));
+            transition || (!moved && c.rebase_notified)
+        }),
         head: if checks_incomplete {
             old.and_then(|c| c.head.clone())
         } else {
@@ -869,9 +883,20 @@ fn changes(
             )
         }));
     }
-    if next.conflicting && !w.cursor.conflicting {
+    let head_moved = w.cursor.head.is_some() && next.head != w.cursor.head;
+    if next.conflicting && (!w.cursor.conflicting || head_moved) {
         lines.push(format!(
             "- The branch now conflicts with {}.",
+            detail.summary.base_branch
+        ));
+    } else if !next.conflicting
+        && next.rebase_required == Some(true)
+        && (!w.cursor.rebase_notified || head_moved)
+        && (w.cursor.rebase_required == Some(false)
+            || (head_moved && w.cursor.rebase_required.is_some()))
+    {
+        lines.push(format!(
+            "- The branch requires a rebase onto {}.",
             detail.summary.base_branch
         ));
     }
@@ -945,6 +970,21 @@ async fn apply(
         } else {
             changes(&watches[index], &detail, activity.as_ref(), &next)?
         };
+        // GOAT 1 defaults to dropping conflict and rebase news on threads idle for three days.
+        if host
+            .store()
+            .card(&watches[index].thread_id)
+            .as_ref()
+            .and_then(|card| time(&card.updated_at).ok())
+            .is_some_and(|updated| {
+                chrono::Utc::now()
+                    .signed_duration_since(updated)
+                    .num_seconds()
+                    > 3 * 24 * 60 * 60
+            })
+        {
+            lines.retain(|line| !line.starts_with("- The branch "));
+        }
         // GOAT 1 pullRequestWatch.ts:251-273,521-523 reports a head with no checks once.
         if !terminal
             && let Some(checks) = detail.checks.as_ref()
@@ -1281,6 +1321,8 @@ mod tests {
             cursor: Cursor {
                 merge_queue_removal: None,
                 merge_queue_baselined: false,
+                rebase_required: None,
+                rebase_notified: false,
                 head: Some("abc".into()),
                 checks: None,
                 remarks_through: "2026-01-01T00:00:00Z".into(),
@@ -1343,6 +1385,57 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn rebase_transition_is_baselined_deduplicated_and_rearmed() {
+        let mut w = watch();
+        let mut d = detail("success");
+        d.summary.rebase_required = Some(true);
+        w.cursor = cursor(&d, Some(&activity()), None).unwrap();
+        let next = cursor(&d, Some(&activity()), Some(&w.cursor)).unwrap();
+        assert!(changes(&w, &d, None, &next).unwrap().is_empty());
+        d.summary.rebase_required = Some(false);
+        w.cursor = cursor(&d, None, Some(&w.cursor)).unwrap();
+        d.summary.rebase_required = Some(true);
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert!(
+            changes(&w, &d, None, &next)
+                .unwrap()
+                .iter()
+                .any(|line| line.contains("rebase"))
+        );
+        w.cursor = next;
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert!(changes(&w, &d, None, &next).unwrap().is_empty());
+        d.summary.rebase_required = Some(false);
+        w.cursor = cursor(&d, None, Some(&w.cursor)).unwrap();
+        d.summary.rebase_required = Some(true);
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert!(changes(&w, &d, None, &next).unwrap().is_empty());
+        d.head_sha = Some("def".into());
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert_eq!(
+            changes(&w, &d, None, &next)
+                .unwrap()
+                .iter()
+                .filter(|line| line.contains("rebase"))
+                .count(),
+            1
+        );
+        d.summary.mergeability = Some(PullRequestMergeability::Conflicting);
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert_eq!(
+            changes(&w, &d, None, &next)
+                .unwrap()
+                .iter()
+                .filter(|line| line.contains("branch"))
+                .count(),
+            1
+        );
+        let mut persisted = serde_json::to_value(&w.cursor).unwrap();
+        persisted.as_object_mut().unwrap().remove("rebase_required");
+        let _: Cursor = serde_json::from_value(persisted).unwrap();
     }
 
     #[tokio::test]
@@ -1559,6 +1652,7 @@ mod tests {
         fn proto_detail() -> ProtoDetail {
             ProtoDetail {
                 merge_queue_removal: None,
+                closing_issues: None,
                 summary: detail("pending").summary,
                 body: Some(String::new()),
                 head_sha: Some("abc".into()),
@@ -1571,6 +1665,8 @@ mod tests {
                     required: Some(true),
                     placeholder: None,
                 }]),
+                merge_state_status: None,
+                behind_by: None,
                 merge_capabilities: None,
             }
         }
@@ -1641,7 +1737,9 @@ mod tests {
             text_generator: None,
             credential_source: None,
             cli_credentials: None,
+            azure_credentials: None,
             gitea_credentials: None,
+            github_app: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
                 checks_pending_interval: Duration::from_secs(600),

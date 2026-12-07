@@ -636,6 +636,7 @@ impl ScopedForgeBackend for HelperBackend {
                 | "pr.reply_thread"
                 | "pr.set_thread_resolution"
                 | "pr.set_reaction"
+                | "pr.set_file_viewed"
                 | "pr.reviewer_candidates"
                 | "pr.request_reviewers"
                 | "pr.label_candidates"
@@ -765,6 +766,8 @@ impl ScopedForgeBackend for HelperBackend {
             ForgeOperation::PullRequestList
             | ForgeOperation::PullRequestCheckoutInfo
             | ForgeOperation::PullRequestTimeline
+            | ForgeOperation::PullRequestWorkflowRuns
+            | ForgeOperation::PullRequestViewedFiles
             | ForgeOperation::PullRequestCheckLog
             | ForgeOperation::PullRequestDiff
             | ForgeOperation::PullRequestDiffFileContents => {
@@ -805,6 +808,8 @@ impl ScopedForgeBackend for HelperBackend {
                     ForgeOperation::PullRequestList
                     | ForgeOperation::PullRequestCheckoutInfo
                     | ForgeOperation::PullRequestTimeline
+                    | ForgeOperation::PullRequestWorkflowRuns
+                    | ForgeOperation::PullRequestViewedFiles
                     | ForgeOperation::PullRequestCheckLog
                     | ForgeOperation::PullRequestDiff
                     | ForgeOperation::PullRequestDiffFileContents => Err(ForgeError::Transport),

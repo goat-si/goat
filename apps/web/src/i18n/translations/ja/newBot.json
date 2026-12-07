@@ -1,0 +1,10 @@
+{
+  "newBot.create": "ボットを作成",
+  "newBot.createFailed": "ホストがボットを作成できませんでした。",
+  "newBot.creating": "作成中…",
+  "newBot.moreOptions": "その他のオプション",
+  "newBot.namePlaceholder": "リサーチ、受信トレイアシスタント…",
+  "newBot.purpose": "役割",
+  "newBot.purposePlaceholder": "任意：役割を1行で入力",
+  "newBot.upload": "アップロード"
+}

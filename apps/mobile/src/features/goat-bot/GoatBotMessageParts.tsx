@@ -104,7 +104,12 @@ export function GoatBotCard(props: {
   return (
     <View
       testID={props.wide ? "goat-bot-card-wide" : undefined}
-      className={props.wide ? "self-stretch bg-goat-bot-message" : "self-start bg-goat-bot-message"}
+      // A 1px edge so the bot's bubble reads as a shape on the dark canvas, as in Grok (owner 2026-12-07, #4266).
+      className={
+        props.wide
+          ? "self-stretch border border-goat-bot-message-border bg-goat-bot-message"
+          : "self-start border border-goat-bot-message-border bg-goat-bot-message"
+      }
       style={[
         {
           borderRadius: 18,
@@ -363,7 +368,7 @@ export function GoatBotQuestionCard(props: {
   const picked = row.answerIndex === undefined ? undefined : choices[row.answerIndex];
   return (
     <View
-      className="self-start bg-goat-bot-message"
+      className="self-start border border-goat-bot-message-border bg-goat-bot-message"
       style={{ borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9, maxWidth: "88%" }}
     >
       <View style={open ? undefined : { opacity: 0.6 }}>{props.children}</View>

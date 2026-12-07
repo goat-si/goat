@@ -1,0 +1,18 @@
+{
+  "planned.activity": "What every bot did, as a feed",
+  "planned.aria": "Planned: {what}",
+  "planned.files-archive": "List what is inside zip archives and SQLite files",
+  "planned.files-office": "Preview Word, Excel and PowerPoint files",
+  "planned.machines": "Pick and wake the machines your bots run on",
+  "planned.machines-add": "Add a machine over SSH or a pairing link",
+  "planned.machines-connect": "Let phones and computers pair with this machine",
+  "planned.machines-pairing": "Pair and revoke devices",
+  "planned.machines-phone-notifications": "Send bot activity to your phone",
+  "planned.machines-run-agents": "Choose whether this machine runs agents",
+  "planned.panel-pull-requests": "The thread's pull requests",
+  "planned.pull-requests": "Pull requests your bots opened or reviewed",
+  "planned.routines": "Schedules and triggers that start bots",
+  "planned.settings-section": "This part of Settings",
+  "planned.tooltip": "{what} · not built yet",
+  "planned.undecided": "Undecided"
+}

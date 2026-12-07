@@ -131,6 +131,7 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
             roundtrip::<PullRequestThreadResolutionInput>(value)
         }
         "pull_request_reaction_input" => roundtrip::<PullRequestReactionInput>(value),
+        "pull_request_file_viewed_input" => roundtrip::<PullRequestFileViewedInput>(value),
         "pull_request_reviewer_candidates_input" => {
             roundtrip::<PullRequestReviewerCandidatesInput>(value)
         }
@@ -152,6 +153,8 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "pull_request_ref" => roundtrip::<PullRequestRef>(value),
         "pull_request_detail" => roundtrip::<PullRequestDetail>(value),
         "pull_request_merge_queue_removal" => roundtrip::<PullRequestMergeQueueRemoval>(value),
+        "pull_request_closing_issue" => roundtrip::<PullRequestClosingIssue>(value),
+        "pull_request_closing_issues" => roundtrip::<PullRequestClosingIssues>(value),
         "pull_request_check" => roundtrip::<PullRequestCheck>(value),
         "pull_request_reaction_content" => roundtrip::<PullRequestReactionContent>(value),
         "pull_request_comment_kind" => roundtrip::<PullRequestCommentKind>(value),
@@ -417,6 +420,7 @@ fn schema(root: &str) -> Value {
         "pull_request_thread_reply_input" => s!(PullRequestThreadReplyInput),
         "pull_request_thread_resolution_input" => s!(PullRequestThreadResolutionInput),
         "pull_request_reaction_input" => s!(PullRequestReactionInput),
+        "pull_request_file_viewed_input" => s!(PullRequestFileViewedInput),
         "pull_request_reviewer_candidates_input" => s!(PullRequestReviewerCandidatesInput),
         "pull_request_reviewer_request_input" => s!(PullRequestReviewerRequestInput),
         "pull_request_label_change_input" => s!(PullRequestLabelChangeInput),
@@ -432,6 +436,8 @@ fn schema(root: &str) -> Value {
         "pull_request_ref" => s!(PullRequestRef),
         "pull_request_detail" => s!(PullRequestDetail),
         "pull_request_merge_queue_removal" => s!(PullRequestMergeQueueRemoval),
+        "pull_request_closing_issue" => s!(PullRequestClosingIssue),
+        "pull_request_closing_issues" => s!(PullRequestClosingIssues),
         "pull_request_check" => s!(PullRequestCheck),
         "pull_request_reaction_content" => s!(PullRequestReactionContent),
         "pull_request_comment_kind" => s!(PullRequestCommentKind),

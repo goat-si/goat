@@ -186,29 +186,20 @@ async fn agent_reaches_goat_mcp_over_acp() {
         options: None,
     };
     let mut handle = factory
-        .start(SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: "t".into(),
-            engine: EngineConfig {
+        .start(SessionSpec::new(
+            "t".into(),
+            EngineConfig {
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("mock"),
                 model_selection: selection.clone(),
                 runtime_mode: RuntimeMode::FullAccess,
                 cwd: dir.path().to_string_lossy().into_owned(),
             },
-            resume: None,
-            mcp: McpEndpoint {
+            McpEndpoint {
                 url,
                 bearer_token: "secret".into(),
             },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
-        })
+        ))
         .await
         .expect("start");
     handle
@@ -224,12 +215,7 @@ async fn agent_reaches_goat_mcp_over_acp() {
                 text: "go".into(),
                 attachments: vec![],
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: selection,
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(selection, RuntimeMode::FullAccess),
         )
         .await;
     let mut text = String::new();
@@ -283,29 +269,20 @@ async fn interrupt_stops_mcp_calls_in_flight() {
         options: None,
     };
     let mut handle = factory
-        .start(SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: "t".into(),
-            engine: EngineConfig {
+        .start(SessionSpec::new(
+            "t".into(),
+            EngineConfig {
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("mock"),
                 model_selection: selection.clone(),
                 runtime_mode: RuntimeMode::FullAccess,
                 cwd: dir.path().to_string_lossy().into_owned(),
             },
-            resume: None,
-            mcp: McpEndpoint {
+            McpEndpoint {
                 url,
                 bearer_token: "secret".into(),
             },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
-        })
+        ))
         .await
         .expect("start");
     let turn_id = match handle
@@ -321,12 +298,7 @@ async fn interrupt_stops_mcp_calls_in_flight() {
                 text: "go".into(),
                 attachments: vec![],
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: selection,
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(selection, RuntimeMode::FullAccess),
         )
         .await
     {
@@ -370,29 +342,20 @@ async fn run_turn(url: String, env: &[(&str, &str)]) -> (String, TurnOutcome) {
         options: None,
     };
     let mut handle = factory
-        .start(SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: "t".into(),
-            engine: EngineConfig {
+        .start(SessionSpec::new(
+            "t".into(),
+            EngineConfig {
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("mock"),
                 model_selection: selection.clone(),
                 runtime_mode: RuntimeMode::FullAccess,
                 cwd: dir.path().to_string_lossy().into_owned(),
             },
-            resume: None,
-            mcp: McpEndpoint {
+            McpEndpoint {
                 url,
                 bearer_token: "secret".into(),
             },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
-        })
+        ))
         .await
         .expect("start");
     handle
@@ -408,12 +371,7 @@ async fn run_turn(url: String, env: &[(&str, &str)]) -> (String, TurnOutcome) {
                 text: "go".into(),
                 attachments: vec![],
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: selection,
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(selection, RuntimeMode::FullAccess),
         )
         .await;
     let mut text = String::new();

@@ -108,3 +108,18 @@ test("projects cursor write tool calls with unified new-file patch and line coun
   assert.ok(written.patch?.includes("diff --git a/docs/950_notes.md b/docs/950_notes.md"), written.patch);
   assert.ok(written.patch?.includes("+# Heading\n+Line 2"), written.patch);
 });
+
+test("normalizes CRLF endings in synthesized cursor write patches (split-n-leaves-cr / lf-pure-transform-mixes-eol)", () => {
+  const { update, items } = setup();
+  update("tool-call-completed", "write-crlf", {
+    type: "write",
+    args: { path: "src/win.ts", fileText: "const a = 1;\r\nconst b = 2;\r\n" },
+    result: { status: "success", value: { path: "src/win.ts", linesCreated: 2, fileSize: 28 } },
+  });
+  const [written] = items();
+  assert.ok(written && written.type === "file_change");
+  assert.equal(written.additions, 2);
+  assert.ok(written.patch !== undefined);
+  assert.equal(written.patch.includes("\r"), false, `patch leaked CR: ${JSON.stringify(written.patch)}`);
+  assert.ok(written.patch.includes("+const a = 1;\n+const b = 2;"), written.patch);
+});

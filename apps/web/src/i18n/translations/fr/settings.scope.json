@@ -1,0 +1,14 @@
+{
+  "settings.scope.allEnvironments": "Tous les environnements",
+  "settings.scope.applyingAcross": "Application des paramètres sur {machine}",
+  "settings.scope.applyingOn": "Application des paramètres sur {machine}",
+  "settings.scope.loadingEnvironment": "Chargement de l’environnement",
+  "settings.scope.menuAria": "Portée de la machine",
+  "settings.scope.noLongerAvailable": "Cet environnement n’est plus disponible.",
+  "settings.scope.offline": "Hors ligne",
+  "settings.scope.olderHost": "Cet hôte exécute une ancienne version de GOAT 2 ; mettez-le à jour pour gérer les paramètres d’une autre machine.",
+  "settings.scope.selectedEnvironment": "Environnement sélectionné",
+  "settings.scope.thisMachine": "Cette machine",
+  "settings.scope.triggerAria": "Portée de la machine : {machine}",
+  "settings.scope.unavailableSelection": "Sélection indisponible"
+}

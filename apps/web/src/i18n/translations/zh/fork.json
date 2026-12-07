@@ -1,0 +1,13 @@
+{
+  "fork.checkList": "请在线程列表中查看分叉。在结果未知期间，此分叉仍被阻止。",
+  "fork.created": "已创建分叉",
+  "fork.failed": "无法分叉线程",
+  "fork.forking": "正在分叉线程…",
+  "fork.newWorktree": "在新工作树中分叉线程",
+  "fork.noResult": "主机未返回分叉。",
+  "fork.open": "打开分叉",
+  "fork.outcomeUnknown": "分叉结果未知",
+  "fork.sameWorktree": "在同一工作树中分叉线程",
+  "fork.stillForking": "还在分叉……",
+  "fork.thread": "分叉线程"
+}

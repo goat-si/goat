@@ -1,0 +1,13 @@
+{
+  "fork.checkList": "Consulte la lista de hilos para el tenedor. Esta bifurcación permanece bloqueada mientras se desconoce su resultado.",
+  "fork.created": "Tenedor creado",
+  "fork.failed": "No se pudo bifurcar el hilo",
+  "fork.forking": "Hilo bifurcado…",
+  "fork.newWorktree": "Hilo de horquilla en nuevo árbol de trabajo",
+  "fork.noResult": "El anfitrión no devolvió ni un tenedor.",
+  "fork.open": "tenedor abierto",
+  "fork.outcomeUnknown": "Se desconoce el resultado de la bifurcación",
+  "fork.sameWorktree": "Hilo de horquilla en el mismo árbol de trabajo.",
+  "fork.stillForking": "Todavía bifurcando…",
+  "fork.thread": "hilo de horquilla"
+}

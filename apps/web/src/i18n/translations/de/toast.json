@@ -1,0 +1,20 @@
+{
+  "toast.checkpointCancelled": "Checkpoint-Anfrage abgebrochen",
+  "toast.checkpointConnectionUnavailable": "Checkpoint-Verbindung ist nicht verfügbar",
+  "toast.checkpointHistoryFailed": "Checkpoint-Verlauf konnte nicht geladen werden.",
+  "toast.checkpointSafetyUnavailable": "Checkpoint-Sicherheitsinformationen sind nicht verfügbar",
+  "toast.copiedThreadId": "Thread-ID kopiert",
+  "toast.copyThreadId": "Thread-ID kopieren",
+  "toast.copyThreadIdFailed": "Thread-ID konnte nicht kopiert werden",
+  "toast.openFileFailed": "Datei konnte nicht geöffnet werden",
+  "toast.openInFailed": "Konnte in {editor} nicht geöffnet werden",
+  "toast.revealFileFailed": "Datei kann nicht angezeigt werden",
+  "toast.rollbackFailed": "Checkpoint konnte nicht zurückgesetzt werden.",
+  "toast.rollbackInProgress": "Ein Rollback läuft bereits.",
+  "toast.rollbackTurnUnknown": "Der Ziel-Turn für diesen Checkpoint konnte nicht ermittelt werden.",
+  "toast.saveFailed": "Das Speichern ist fehlgeschlagen.",
+  "toast.settingDeviceFailed": "Die Einstellungen konnten auf diesem Gerät nicht gespeichert werden. Versuchen Sie es erneut.",
+  "toast.settingMacFailed": "Auf diesem {machineNoun} konnte nicht gespeichert werden: {error}",
+  "toast.themeAppearanceHint": "Wechseln Sie unter „Einstellungen“ > „Darstellung“ zwischen „System“, „Hell“ und „Dunkel“.",
+  "toast.themeUnavailable": "Der Theme-Editor ist noch nicht verfügbar"
+}

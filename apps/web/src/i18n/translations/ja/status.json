@@ -1,0 +1,20 @@
+{
+  "status.action.retry": "再試行",
+  "status.action.switchModel": "モデルを切り替え",
+  "status.fenced.detail": "このスレッドは書き込みを停止しました。続けるには GOAT を再起動してください。",
+  "status.fenced.label": "スレッドが停止しました",
+  "status.hostDisconnected.detail": "GOAT ホストとの接続が失われました。自動で再接続しています。未送信のメッセージはここで安全に保持されます。",
+  "status.hostDisconnected.label": "ホストとの接続が切断されました",
+  "status.offline.detail": "GOAT ホストに接続されていません。送信したメッセージは、接続されるまでここで待機します。",
+  "status.offline.label": "オフライン",
+  "status.pressureHold.label": "{machine}で実行待ち",
+  "status.pressureHold.thisMachine": "このマシン",
+  "status.rateLimit.fallbackDetail": "モデルプロバイダーがレート制限または使用量の上限を報告しました。",
+  "status.rateLimit.label": "レート制限",
+  "status.reconnecting.detail": "GOAT ホストへの接続を復元中…",
+  "status.reconnecting.label": "再接続中",
+  "status.usageLimit.defaultProvider": "プロバイダーの使用量",
+  "status.usageLimit.detail": "{label} を使い切りました。モデルを切り替えるか、リセットをお待ちください。",
+  "status.usageLimit.detailWithReset": "{label} を使い切りました。{resetTime} にリセットされます。モデルを切り替えるか、リセットをお待ちください。",
+  "status.usageLimit.label": "使用量の上限に達しました"
+}

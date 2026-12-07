@@ -1,0 +1,9 @@
+{
+  "outbox.copyToComposer": "Ins Eingabefeld kopieren",
+  "outbox.delete": "Löschen",
+  "outbox.failedPrefix": "Nicht gesendet",
+  "outbox.retry": "Erneut versuchen",
+  "outbox.sending": "Wird gesendet",
+  "outbox.unconfirmed": "Nicht bestätigt",
+  "outbox.waitingForHost": "Warten auf den Host"
+}

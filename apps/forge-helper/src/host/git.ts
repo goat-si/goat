@@ -131,7 +131,7 @@ export function makeGit(processPort: ReturnType<typeof makeProcess>): Git {
       for (const [otherName, remote] of current) if (remote.url && remoteKey(remote.url) === key) return otherName;
       return yield* Effect.fail(added.failure);
     })),
-    listLocalBranchNames: (cwd) => checked(cwd, ["branch", "--list", "--no-column", "--format=%(refname:lstrip=2)"]).pipe(Effect.map((r) => r.stdout.split("\n").map((s) => s.trim()).filter(Boolean))),
+    listLocalBranchNames: (cwd) => checked(cwd, ["branch", "--list", "--no-column", "--format=%(refname:lstrip=2)"]).pipe(Effect.map((r) => r.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))),
     fetchRemoteTrackingBranch: (input) => checked(input.cwd, ["fetch", "--quiet", "--no-tags", "--no-auto-gc", "--", input.remoteName, `+refs/heads/${input.remoteBranch}:refs/remotes/${input.remoteName}/${input.remoteBranch}`], { timeoutMs: 300_000 }).pipe(Effect.asVoid),
     fetchRemoteBranch: (input) => Effect.gen(function* () {
       yield* checked(input.cwd, ["fetch", "--quiet", "--no-tags", "--", input.remoteName, `+refs/heads/${input.remoteBranch}:refs/remotes/${input.remoteName}/${input.remoteBranch}`], { timeoutMs: 300_000 });
@@ -144,7 +144,7 @@ export function makeGit(processPort: ReturnType<typeof makeProcess>): Git {
       const args = ["branch", "--set-upstream-to", `refs/remotes/${input.remoteName}/${input.remoteBranch}`, "--", input.branch];
       const result = yield* raw(input.cwd, args);
       if (result.exitCode === 0) return;
-      if (/^fatal: cannot set up tracking information; starting point '.+' is not a branch$/m.test(result.stderr)) yield* write(input.cwd, ["config", "--add", `remote.${input.remoteName}.fetch`, `+refs/heads/${input.remoteBranch}*:refs/remotes/${input.remoteName}/${input.remoteBranch}*`]);
+      if (/^fatal: cannot set up tracking information; starting point '.+' is not a branch\r?$/m.test(result.stderr)) yield* write(input.cwd, ["config", "--add", `remote.${input.remoteName}.fetch`, `+refs/heads/${input.remoteBranch}*:refs/remotes/${input.remoteName}/${input.remoteBranch}*`]);
       yield* write(input.cwd, args);
     })),
     createBranch,
@@ -159,10 +159,10 @@ export function makeGit(processPort: ReturnType<typeof makeProcess>): Git {
       let checkoutArgs: string[] | undefined;
       if (local.exitCode !== 0 && remote.exitCode === 0) {
         const branches = yield* checked(input.cwd, ["for-each-ref", "--format=%(refname:lstrip=2)\t%(upstream)", "refs/heads"]);
-        const tracked = branches.stdout.split("\n").map((line) => line.split("\t")).find((parts) => parts[1] === `refs/remotes/${input.refName}`)?.[0];
+        const tracked = branches.stdout.split(/\r?\n/).map((line) => line.split("\t")).find((parts) => parts[1] === `refs/remotes/${input.refName}`)?.[0];
         if (tracked) target = tracked;
         else {
-          const names = (yield* checked(input.cwd, ["remote"])).stdout.split("\n").filter(Boolean).sort((a, b) => b.length - a.length);
+          const names = (yield* checked(input.cwd, ["remote"])).stdout.split(/\r?\n/).filter(Boolean).sort((a, b) => b.length - a.length);
           const remoteName = names.find((name) => input.refName.startsWith(`${name}/`));
           const branch = remoteName ? input.refName.slice(remoteName.length + 1) : input.refName.slice(input.refName.indexOf("/") + 1);
           const exists = yield* checked(input.cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { allowNonZeroExit: true });

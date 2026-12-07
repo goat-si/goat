@@ -322,6 +322,38 @@ test("Git environment clears inherited selectors and supplies hardened config wi
   assert.equal(inherited.GIT_DIR, "/wrong"); assert.equal(inherited.GIT_CONFIG_COUNT, "1");
 });
 
+test("Git environment never prompts for credentials (GOAT 1 statusRefreshEnvironment parity)", () => {
+  const inherited = { GIT_TERMINAL_PROMPT: "1", GCM_INTERACTIVE: "always", GIT_ASKPASS: "/usr/bin/askpass", SSH_ASKPASS: "/usr/bin/ssh-askpass", SSH_ASKPASS_REQUIRE: "force", PATH: "/usr/bin" };
+  const env = processEnvironment({ command: "git", operation: "test", cwd: "/", args: ["fetch"] }, inherited);
+  assert.equal(env.GIT_TERMINAL_PROMPT, "0");
+  assert.equal(env.GCM_INTERACTIVE, "never");
+  assert.equal(env.GIT_ASKPASS, "");
+  assert.equal(env.SSH_ASKPASS, "");
+  assert.equal(env.SSH_ASKPASS_REQUIRE, "never");
+  assert.equal(env.PATH, "/usr/bin");
+  assert.equal(inherited.GIT_TERMINAL_PROMPT, "1");
+  // Other CLIs keep their inherited environment.
+  const other = processEnvironment({ command: "gh", operation: "test", cwd: "/", args: [] }, inherited);
+  assert.equal(other.GIT_TERMINAL_PROMPT, "1"); assert.equal(other.GIT_ASKPASS, "/usr/bin/askpass");
+});
+
+test("on Windows a caller's env override replaces every case variant of that key", () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  try {
+    const env = processEnvironment({ command: "git", operation: "test", cwd: "/", args: [], env: { git_askpass: "C:\\helper.exe" } }, { Git_Terminal_Prompt: "1", Path: "C:\\bin" });
+    const keys = (name: string) => Object.keys(env).filter((k) => k.toUpperCase() === name);
+    assert.deepEqual(keys("GIT_ASKPASS"), ["git_askpass"]);
+    assert.equal(env.git_askpass, "C:\\helper.exe");
+    assert.deepEqual(keys("GIT_TERMINAL_PROMPT"), ["GIT_TERMINAL_PROMPT"]);
+    assert.equal(env.GIT_TERMINAL_PROMPT, "0");
+    assert.equal(env.Path, "C:\\bin");
+    // Spellings the caller set itself all stay (gitlabRedirectProbe passes NO_PROXY and no_proxy).
+    const both = processEnvironment({ command: "git", operation: "test", cwd: "/", args: [], env: { NO_PROXY: "a", no_proxy: "a" } }, { No_Proxy: "old" });
+    assert.deepEqual(Object.keys(both).filter((k) => k.toUpperCase() === "NO_PROXY").sort(), ["NO_PROXY", "no_proxy"]);
+  } finally { Object.defineProperty(process, "platform", platform); }
+});
+
 test("idle keyed semaphores are evicted once active callers finish", async () => {
   const localPort = makeProcess();
   const root = path.join(process.env.HOME!, ".cache/goat2/scratch/forge/host-process-keyed-evict-test", String(process.pid));

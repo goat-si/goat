@@ -1,0 +1,18 @@
+{
+  "settings.lead.about": "Versión de la app, actualizaciones, notas de la versión y licencias de código abierto.",
+  "settings.lead.appearance": "Tema, contraste, ancho de lectura, tipografía y movimiento en este dispositivo.",
+  "settings.lead.botsChannels": "Administra bots y canales de mensajería como Slack, Telegram y Discord.",
+  "settings.lead.developer": "Estado de la conexión en vivo, metadatos de compilación, recuentos del almacén, estado de los proveedores e instantáneas de diagnóstico sin datos sensibles.",
+  "settings.lead.devices": "Administra simuladores, emuladores y dispositivos físicos de este equipo y el acceso de los agentes.",
+  "settings.lead.general": "Valores predeterminados de visualización, lectura, diff, barra lateral, enlaces, editor de mensajes, posposición, árboles de trabajo y confirmaciones.",
+  "settings.lead.goatBot": "GOAT Bot responde a tus mensajes e inicia trabajo por ti.",
+  "settings.lead.goatBotTitle": "GOAT Bot",
+  "settings.lead.integrations": "Habilidades globales, servidores MCP externos y herramientas de agentes.",
+  "settings.lead.keybindings": "Atajos de teclado de esta app.",
+  "settings.lead.memoryStorage": "Archivos de memoria, uso de disco, retención de worktrees e hilos archivados.",
+  "settings.lead.notifications": "Alertas de hilos y bots, sonidos y preferencias de insignia.",
+  "settings.lead.projectsGit": "Proyectos seguidos, forjas de Git y valores predeterminados de worktree.",
+  "settings.lead.providers": "Los agentes de programación que ejecuta GOAT, con sus cuentas y modelos.",
+  "settings.lead.securitySystem": "Bóveda de secretos, permisos del sistema, diagnóstico y actualizaciones.",
+  "settings.lead.storage": "Dónde se guardan los árboles de trabajo, cuándo se limpian, y los artefactos y registros."
+}

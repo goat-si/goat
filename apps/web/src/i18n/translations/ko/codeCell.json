@@ -1,0 +1,16 @@
+{
+  "codeCell.approvalDetails": "코드 모드 승인 세부 정보",
+  "codeCell.approvalScope": "이 호출 하나에만 승인이 적용돼요.",
+  "codeCell.completedOne": "이전 단계 {count}개를 완료했어요",
+  "codeCell.completedOther": "이전 단계 {count}개를 완료했어요",
+  "codeCell.effectiveArguments": "적용되는 인수",
+  "codeCell.fullScript": "전체 코드 모드 스크립트",
+  "codeCell.hideScript": "전체 스크립트 숨기기",
+  "codeCell.line": "{number}번째 줄",
+  "codeCell.loadError": "스크립트 미리보기를 불러오지 못했어요 (HTTP {status}).",
+  "codeCell.loadingScript": "스크립트 미리보기를 불러오는 중…",
+  "codeCell.scriptUnavailable": "스크립트 미리보기가 이미 지워져 더 이상 사용할 수 없어요.",
+  "codeCell.showScript": "전체 스크립트 보기",
+  "codeCell.step": "단계 #{number}",
+  "codeCell.truncated": "잘림"
+}

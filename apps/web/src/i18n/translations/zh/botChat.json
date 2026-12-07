@@ -1,0 +1,7 @@
+{
+  "botChat.askedPrefix": "已询问：{summary}",
+  "botChat.cancelEditing": "取消编辑",
+  "botChat.stopTurnFailed": "无法停止 Codex 轮次。",
+  "botChat.turnLostThread": "该 Codex 轮次不再持有此线程。",
+  "botChat.waitingState": "等待中"
+}

@@ -3,7 +3,7 @@ import { webT } from "../../../../i18n/index.ts";
 import type { HostClient } from "../../../../host/client.ts";
 import type { CommandBody, CommandError } from "../../../../host/wire.ts";
 
-export type PrActionMethod = "pull_request_capabilities" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment" | "pull_request_update_comment" | "pull_request_reply_thread" | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_submit_review" | "pull_request_reviewer_candidates" | "pull_request_request_reviewers" | "pull_request_label_candidates" | "pull_request_set_labels" | "git_prepare_pull_request_thread" | "link_thread_pull_request";
+export type PrActionMethod = "pull_request_capabilities" | "pull_request_viewed_files" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment" | "pull_request_update_comment" | "pull_request_reply_thread" | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_set_file_viewed" | "pull_request_submit_review" | "pull_request_reviewer_candidates" | "pull_request_request_reviewers" | "pull_request_label_candidates" | "pull_request_set_labels" | "git_prepare_pull_request_thread" | "link_thread_pull_request";
 export type PrActionScope = { cwd: string; pullRequest: PullRequestRef; threadId?: ThreadId; machine?: MachineRef };
 export interface PrActionsPort {
   supportsPrMethod?(method: PrActionMethod): boolean;
@@ -14,6 +14,7 @@ export interface PrActionsPort {
   updatePrComment?(input: Omit<CommandBody<"pull_request_update_comment">, "type">, clientRequestId: string): Promise<void>;
   replyPrThread?(input: Omit<CommandBody<"pull_request_reply_thread">, "type">, clientRequestId: string): Promise<void>;
   setPrThreadResolution?(input: Omit<CommandBody<"pull_request_set_thread_resolution">, "type">, clientRequestId: string): Promise<void>;
+  setPrFileViewed?(input: Omit<CommandBody<"pull_request_set_file_viewed">, "type">, clientRequestId: string): Promise<void>;
   setPrReaction?(input: Omit<CommandBody<"pull_request_set_reaction">, "type">, clientRequestId: string): Promise<void>;
   submitPrReview?(input: Omit<CommandBody<"pull_request_submit_review">, "type">, clientRequestId: string): Promise<void>;
   getPrReviewerCandidates?(input: Omit<CommandBody<"pull_request_reviewer_candidates">, "type">): Promise<PullRequestReviewerCandidateList>;
@@ -157,6 +158,7 @@ export function createPrActionsPort(client: HostClient, hooks: {
     replyPrThread: (input, id) => mutation(input, "pull_request_reply_thread", (accountId) => client.pullRequestReplyThread(bindAccount(input, accountId), id)),
     setPrThreadResolution: (input, id) => mutation(input, "pull_request_set_thread_resolution", (accountId) => client.pullRequestSetThreadResolution(bindAccount(input, accountId), id)),
     setPrReaction: (input, id) => mutation(input, "pull_request_set_reaction", (accountId) => client.pullRequestSetReaction(bindAccount(input, accountId), id)),
+    setPrFileViewed: (input, id) => mutation(input, "pull_request_set_file_viewed", (accountId) => client.pullRequestSetFileViewed(bindAccount(input, accountId), id)),
     submitPrReview: (input, id) => mutation(input, "pull_request_submit_review", (accountId) => client.pullRequestSubmitReview(bindAccount(input, accountId), id)),
     async getPrReviewerCandidates(input) { const value = await candidateRead(input, "pull_request_reviewer_candidates", () => client.pullRequestReviewerCandidates(input)); if (!value?.pullRequestReviewerCandidates) throw new Error(webT("pullRequestPanel.reviewerCandidatesInvalidResponse")); return value.pullRequestReviewerCandidates; },
     requestPrReviewers: (input, id) => mutation(input, "pull_request_request_reviewers", (accountId) => client.pullRequestRequestReviewers(bindAccount(input, accountId), id)),

@@ -1,0 +1,17 @@
+{
+  "chart.area": "area chart",
+  "chart.bar": "bar chart",
+  "chart.copiedJson": "Copied chart JSON",
+  "chart.copyJson": "Copy chart JSON",
+  "chart.donut": "donut chart",
+  "chart.groupedBar": "grouped-bar chart",
+  "chart.inspect": "Hover or click data points to inspect values",
+  "chart.legend": "Chart legend",
+  "chart.line": "line chart",
+  "chart.pie": "pie chart",
+  "chart.renderingDefault": "Rendering chart…",
+  "chart.renderingNamed": "Rendering {title}…",
+  "chart.scatter": "scatter chart",
+  "chart.stackedBar": "stacked-bar chart",
+  "chart.streaming": "Streaming…"
+}

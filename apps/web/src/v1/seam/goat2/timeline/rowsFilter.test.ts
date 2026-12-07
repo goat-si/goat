@@ -108,6 +108,10 @@ function withoutAdaptation(source: string): string {
             <TimelineRowContent row={item} />
           </AudioPreviewUnmountContext>`);
   s = cut(s, '{row.kind === "message" && row.message.role === "user" ? <><UserMessageRow row={row} />{row.showMemoryWork ? <UserMessageTurnMemory row={row} /> : null}</> : null}', '{row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}');
+  // GOAT 2 Bot chat (lane BC 2026-12-07): a short conversation starts from the bottom (LegendList alignItemsAtEnd).
+  s = cut(s, "  hideEmptyPlaceholder?: boolean;\n  /** GOAT 2 Bot chat: a short conversation starts from the bottom, right above the composer (LegendList alignItemsAtEnd). */\n  alignItemsAtEnd?: boolean;\n", "  hideEmptyPlaceholder?: boolean;\n");
+  s = cut(s, "  hideEmptyPlaceholder = false,\n  alignItemsAtEnd = false,\n", "  hideEmptyPlaceholder = false,\n");
+  s = cut(s, "              estimatedItemSize={90}\n              alignItemsAtEnd={alignItemsAtEnd}\n", "              estimatedItemSize={90}\n");
   s = cut(s, '      {row.expanded && row.memoryUserRow ? <UserMessageTurnMemory row={row.memoryUserRow} /> : null}\n', "");
   // GOAT 2 adaptation: bind useTimelineEndPin to TimelineViewport, guard initialScrollAtEnd with liveFollowEnabled,
   // and expose data-timeline-ready once LegendList readiness settles.

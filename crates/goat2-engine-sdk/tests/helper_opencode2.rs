@@ -14,23 +14,6 @@ mod support;
 
 fn spec(model: &ModelSelection, launch: Option<LaunchSpec>) -> SessionSpec {
     SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::from("opencode2-test"),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: ProviderInstanceId::from("opencode"),
-            model_selection: model.clone(),
-            runtime_mode: RuntimeMode::FullAccess,
-            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: "http://127.0.0.1:1/mcp".into(),
-            bearer_token: "synthetic-token".into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
         instance: launch.map(|launch| ProviderTarget {
             instance_id: model.instance_id.clone(),
             launch: Some(launch),
@@ -39,9 +22,20 @@ fn spec(model: &ModelSelection, launch: Option<LaunchSpec>) -> SessionSpec {
             server_url: None,
             server_password: None,
         }),
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            ThreadId::from("opencode2-test"),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: ProviderInstanceId::from("opencode"),
+                model_selection: model.clone(),
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: "http://127.0.0.1:1/mcp".into(),
+                bearer_token: "synthetic-token".into(),
+            },
+        )
     }
 }
 
@@ -102,12 +96,7 @@ async fn v2_probe_capabilities_and_turn_cross_the_helper() {
                 text: "hello".into(),
                 attachments: vec![],
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: model.clone(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(model.clone(), RuntimeMode::FullAccess),
         )
         .await;
     assert!(matches!(result, TurnStartResult::Accepted { .. }));
@@ -161,12 +150,7 @@ async fn v2_probe_capabilities_and_turn_cross_the_helper() {
         .expect("1.x session after v2 probe");
     assert!(matches!(
         v1.session
-            .set_config(&TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: model,
-                runtime_mode: RuntimeMode::ApprovalRequired
-            })
+            .set_config(&TurnSettings::new(model, RuntimeMode::ApprovalRequired))
             .await,
         Err(EngineError::Unsupported(_))
     ));
