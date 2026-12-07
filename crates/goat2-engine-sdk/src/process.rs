@@ -132,7 +132,7 @@ pub fn resolve_program(
     // execvp: an entry that exists but cannot be executed is skipped and remembered, so the
     // search ends in EACCES rather than ENOENT (final review 9 finding 1).
     let mut denied = false;
-    for entry in std::env::split_paths(search) {
+    for entry in goat2_engine_api::path_env::split_paths(search) {
         // An empty entry is the current directory, as in execvp.
         let dir = if entry.as_os_str().is_empty() {
             child_cwd()?

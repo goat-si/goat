@@ -139,7 +139,7 @@ pub(super) fn system_browser() -> Option<PathBuf> {
         ]
     };
     if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
+        for dir in goat2_engine_api::path_env::split_paths(&paths) {
             if !dir.is_absolute() {
                 continue;
             }

@@ -2379,7 +2379,7 @@ fn command_exists_in_path(name: &str) -> bool {
     let Some(path_var) = std::env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&path_var).any(|dir| {
+    goat2_engine_api::path_env::split_paths(&path_var).any(|dir| {
         let candidate = dir.join(name);
         std::fs::metadata(&candidate).is_ok_and(|m| m.is_file())
     })

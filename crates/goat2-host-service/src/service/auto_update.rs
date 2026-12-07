@@ -1156,7 +1156,7 @@ fn wait_for_unit_end(unit: &str) -> bool {
 
 fn which(program: &str) -> Option<std::path::PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
+    goat2_engine_api::path_env::split_paths(&path)
         .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
 }

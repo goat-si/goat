@@ -83,7 +83,7 @@ fn find_android_sdk_with(
         }
     }
     let path = get("PATH").or_else(|| get("Path"))?;
-    for dir in std::env::split_paths(&path) {
+    for dir in goat2_engine_api::path_env::split_paths(&path) {
         let adb = dir.join(if windows { "adb.exe" } else { "adb" });
         if adb.is_file() {
             let resolved = std::fs::canonicalize(&adb).unwrap_or(adb);
@@ -173,7 +173,7 @@ pub fn device_host_env_overrides_os() -> Vec<(OsString, OsString)> {
         if sdk.emulator.is_some() {
             dirs.push(sdk.root.join("emulator"));
         }
-        for dir in std::env::split_paths(&path) {
+        for dir in goat2_engine_api::path_env::split_paths(&path) {
             if !dirs.contains(&dir) {
                 dirs.push(dir);
             }

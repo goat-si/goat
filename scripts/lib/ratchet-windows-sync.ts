@@ -35,3 +35,20 @@ export function windowsReadonlySyncFindings(file: string, text: string): Ratchet
   }
   return findings;
 }
+
+// std's split_paths reads a quote as opening a span that an unmatched quote never closes, hiding every
+// later PATH entry on Windows (fuck-powershell path-unmatched-quote-swallows, WA-7): production Rust
+// splits PATH through goat2_engine_api::path_env::split_paths, which owns the one std call.
+const STD_SPLIT_PATHS = /\bstd\s*::\s*env\s*::\s*split_paths\b/gu;
+
+/** Production Rust calling std::env::split_paths outside goat2_engine_api::path_env (Unix-only code aside). */
+export function windowsSplitPathsFindings(file: string, text: string): RatchetFinding[] {
+  if (!isProductionRust(file) || file === "crates/goat2-engine-api/src/path_env.rs") return [];
+  const code = maskUnixRustItems(text, rustProductionMask(text));
+  return [...code.matchAll(STD_SPLIT_PATHS)].map((m) => ({
+    ratchet: "windows-split-paths" as const,
+    file,
+    line: code.slice(0, m.index).split("\n").length,
+    detail: "std::env::split_paths instead of goat2_engine_api::path_env::split_paths",
+  }));
+}
