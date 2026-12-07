@@ -20,6 +20,15 @@ use super::git::Git;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PreflightError {
+    /// The project folder is not on this machine (a remote host without the checkout).
+    #[error(
+        "{}",
+        super::git::missing_folder_message(std::path::Path::new(workspace_root))
+    )]
+    MissingFolder {
+        project_title: String,
+        workspace_root: String,
+    },
     #[error("{}", not_repository_message(project_title, workspace_root, check_failed.as_deref()))]
     NotRepository {
         project_title: String,
@@ -128,6 +137,13 @@ pub async fn check_worktree_base(
     let cwd = launch.workspace_root;
     let root_str = cwd.to_string_lossy().into_owned();
     let title = launch.project_title.to_string();
+    // Spawning git in a missing folder fails with ENOENT, which reads as "git is missing".
+    if !cwd.is_dir() {
+        return Err(PreflightError::MissingFolder {
+            project_title: title,
+            workspace_root: root_str,
+        });
+    }
     match git
         .run(
             "worktree.preflight",

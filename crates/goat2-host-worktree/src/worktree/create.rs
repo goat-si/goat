@@ -71,6 +71,11 @@ pub struct CreateWorktreeInput {
     pub submodules: Option<SubmoduleMode>,
     /// Sets `GOAT_WORKTREE_SETUP=0` for the repository's own hooks while GOAT runs setup itself.
     pub skip_setup_hook: bool,
+    /// Refuse an executable `post-checkout` hook that has no approved digest yet (one that
+    /// changed since its approval is always refused). Set by a thread's preparation, whose
+    /// refusal card lets the person approve it; surfaces without that card pass
+    /// [`super::setup_script::worktree_hook_digest_enforcement_env_opted_in`].
+    pub refuse_unapproved_hooks: bool,
     /// v1 `reuseExistingBranch`: continue a branch an earlier attempt left, when that loses
     /// nothing (no commits the base lacks, no uncommitted changes, checked out only here).
     pub reuse_existing_branch: bool,
@@ -1562,26 +1567,31 @@ pub fn verify_worktree_hook_digest(
     super::setup_script::verify_hook_file_digest(hook_path, expected_sha256)
 }
 
-/// Resolves the repository's effective `post-checkout` hook path (respecting `core.hooksPath`
-/// when configured, otherwise `<git-common-dir>/hooks/post-checkout`) and fails closed via
-/// [`verify_worktree_hook_digest`] when an executable hook is present and unapproved or modified.
-async fn verify_post_checkout_hook_before_add(
-    git: &Git,
-    input: &CreateWorktreeInput,
-) -> Result<(), GitCommandError> {
-    use super::setup_script::{ApprovedScriptDigests, compute_file_sha256};
+/// The `post-checkout` hook name GOAT verifies before `git worktree add` runs it.
+pub const POST_CHECKOUT_HOOK: &str = "post-checkout";
 
-    const HOOK_NAME: &str = "post-checkout";
-    let cwd = input.cwd.as_path();
+/// The `post-checkout` hook `git worktree add` would run in a repository, and the repository
+/// root its approval is keyed by (`hook:post-checkout` under that root).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostCheckoutHook {
+    pub path: PathBuf,
+    pub repo_root: PathBuf,
+}
+
+/// Resolves the repository's effective `post-checkout` hook (respecting `core.hooksPath` when
+/// configured, otherwise `<git-common-dir>/hooks/post-checkout`). `None` when no executable hook
+/// file is there (git would not run one).
+pub async fn resolve_post_checkout_hook(
+    git: &Git,
+    cwd: &Path,
+    home: Option<&Path>,
+) -> Result<Option<PostCheckoutHook>, GitCommandError> {
     let repo = repository_paths(git, cwd).await?;
     let hooks_dir = match config_value(git, cwd, "core.hooksPath").await? {
         Some(raw) if !raw.trim().is_empty() => {
             let trimmed = raw.trim();
             let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
-                input
-                    .home
-                    .as_deref()
-                    .map(|h| h.join(rest))
+                home.map(|h| h.join(rest))
                     .unwrap_or_else(|| PathBuf::from(trimmed))
             } else {
                 PathBuf::from(trimmed)
@@ -1594,7 +1604,7 @@ async fn verify_post_checkout_hook_before_add(
         }
         _ => repo.git_common_dir.join("hooks"),
     };
-    let hook_path = hooks_dir.join(HOOK_NAME);
+    let hook_path = hooks_dir.join(POST_CHECKOUT_HOOK);
     let refused = |detail: String| {
         GitCommandError::new(
             OP,
@@ -1603,7 +1613,6 @@ async fn verify_post_checkout_hook_before_add(
             format!("Worktree post-checkout hook refused by SHA-256 verification gate: {detail}"),
         )
     };
-
     match std::fs::symlink_metadata(&hook_path) {
         Ok(_) => {}
         Err(err)
@@ -1612,7 +1621,7 @@ async fn verify_post_checkout_hook_before_add(
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
             ) =>
         {
-            return Ok(());
+            return Ok(None);
         }
         Err(err) => {
             return Err(refused(format!(
@@ -1624,41 +1633,85 @@ async fn verify_post_checkout_hook_before_add(
     let meta = std::fs::metadata(&hook_path)
         .map_err(|err| refused(format!("could not read {}: {err}", hook_path.display())))?;
     if !meta.is_file() {
-        return Ok(());
+        return Ok(None);
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o111 == 0 {
-            return Ok(());
+            return Ok(None);
         }
     }
+    Ok(Some(PostCheckoutHook {
+        path: hook_path,
+        repo_root: repo.worktree_root,
+    }))
+}
 
+/// Fails closed via [`verify_worktree_hook_digest`] when an executable `post-checkout` hook is
+/// present and changed since its approval, or unapproved while
+/// [`CreateWorktreeInput::refuse_unapproved_hooks`] is set. Both refusals carry
+/// [`GitFailureReason::HookApproval`] so a thread's preparation can offer the person the hook.
+///
+/// What this guarantees: a hook whose bytes differ from the approved digest when GOAT checks it
+/// (e.g. after a `git pull` or a branch switch) does not run. It does not pin the bytes git
+/// later executes against a concurrent local writer, nor hash scripts the hook itself calls.
+async fn verify_post_checkout_hook_before_add(
+    git: &Git,
+    input: &CreateWorktreeInput,
+) -> Result<(), GitCommandError> {
+    use super::setup_script::{ApprovedScriptDigests, ScriptDigestError, compute_file_sha256};
+
+    let cwd = input.cwd.as_path();
+    let refused = |reason: GitFailureReason, detail: String| {
+        GitCommandError::new(
+            OP,
+            cwd,
+            reason,
+            format!("Worktree post-checkout hook refused by SHA-256 verification gate: {detail}"),
+        )
+    };
+    let Some(hook) = resolve_post_checkout_hook(git, cwd, input.home.as_deref()).await? else {
+        return Ok(());
+    };
     let data_dir = input.default_dir.parent().unwrap_or(&input.default_dir);
     let loaded = ApprovedScriptDigests::load_from_data_dir_optional(data_dir)
-        .map_err(|err| refused(err.to_string()))?;
+        .map_err(|err| refused(GitFailureReason::InvalidInput, err.to_string()))?;
     let expected = loaded
         .as_ref()
-        .and_then(|store| store.expected_project_hook_digest(&repo.worktree_root, HOOK_NAME));
+        .and_then(|store| store.expected_project_hook_digest(&hook.repo_root, POST_CHECKOUT_HOOK));
     let Some(expected) = expected else {
-        if !super::setup_script::worktree_hook_digest_enforcement_env_enabled() {
+        if !input.refuse_unapproved_hooks {
             tracing::debug!(
-                hook = %hook_path.display(),
-                "skipping unapproved worktree post-checkout hook digest gate (no approved hook digest and GOAT2_ENFORCE_WORKTREE_HOOK_DIGEST is not enabled)"
+                hook = %hook.path.display(),
+                "skipping unapproved worktree post-checkout hook digest gate (no approved hook digest and unapproved hooks are not refused here)"
             );
             return Ok(());
         }
-        let actual = compute_file_sha256(&hook_path)
-            .map_err(|err| refused(format!("could not hash {}: {err}", hook_path.display())))?;
-        return Err(refused(format!(
-            "hook \"{}\" (sha256:{actual}) is not approved for execution (approve this hook digest or unset {})",
-            hook_path.display(),
-            super::setup_script::ENFORCE_WORKTREE_HOOK_DIGEST_ENV,
-        )));
+        let actual = compute_file_sha256(&hook.path).map_err(|err| {
+            refused(
+                GitFailureReason::InvalidInput,
+                format!("could not hash {}: {err}", hook.path.display()),
+            )
+        })?;
+        return Err(refused(
+            GitFailureReason::HookApproval,
+            format!(
+                "hook \"{}\" (sha256:{actual}) is not approved for execution (review it and choose Approve & Run, or set {}=0)",
+                hook.path.display(),
+                super::setup_script::ENFORCE_WORKTREE_HOOK_DIGEST_ENV,
+            ),
+        ));
     };
-    verify_worktree_hook_digest(&hook_path, expected)
+    verify_worktree_hook_digest(&hook.path, expected)
         .map(|_| ())
-        .map_err(|err| refused(err.to_string()))
+        .map_err(|err| {
+            let reason = match err {
+                ScriptDigestError::DigestMismatch { .. } => GitFailureReason::HookApproval,
+                _ => GitFailureReason::InvalidInput,
+            };
+            refused(reason, err.to_string())
+        })
 }
 
 #[cfg(test)]

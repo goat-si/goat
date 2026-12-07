@@ -223,6 +223,39 @@ fn fail(
     }
 }
 
+/// A `post-checkout` hook refusal (`create.rs` digest gate) with what a person needs to approve
+/// it: the hook's path and the SHA-256 of the whole file as it is now. The hook's content is not
+/// copied into the thread (like setup commands, shell text may hold credentials); the person
+/// reviews the file itself, and approving re-hashes it so only the content they saw is approved.
+async fn hook_refusal(
+    git: &Git,
+    req: &PrepareRequest,
+    log: &Log,
+    detail: &str,
+) -> PreparationFailure {
+    let mut failure = fail(
+        log,
+        PreparationFailureReason::WorktreeHook,
+        true,
+        super::redact::redact_preview(detail),
+    );
+    let hook =
+        super::create::resolve_post_checkout_hook(git, &req.project_root, req.home.as_deref())
+            .await
+            .ok()
+            .flatten();
+    if let Some(hook) = hook
+        && let Ok(digest) = super::setup_script::compute_file_sha256(&hook.path)
+    {
+        failure.setup_script_approval = Some(Box::new(goat2_contracts::SetupScriptApproval {
+            name: super::create::POST_CHECKOUT_HOOK.to_string(),
+            command: super::redact::redact_preview(&hook.path.to_string_lossy()),
+            digest,
+        }));
+    }
+    failure
+}
+
 fn clip(text: &str, units: usize) -> String {
     let mut out = String::new();
     let mut used = 0;
@@ -666,6 +699,9 @@ async fn prepare_with_approval_inner(
             .await
             {
                 let (reason, can_retry) = match &e {
+                    PreflightError::MissingFolder { .. } => {
+                        (PreparationFailureReason::InvalidInput, false)
+                    }
                     PreflightError::NotRepository {
                         check_failed: None, ..
                     } => (PreparationFailureReason::InvalidInput, false),
@@ -755,6 +791,13 @@ async fn prepare_with_approval_inner(
                 submodules: submodule_mode(*submodules),
                 // GOAT runs the setup step itself (v1 skipSetupHook for thread launches).
                 skip_setup_hook: true,
+                // A thread's refusal card lets the person approve the hook; a deferred-setup
+                // checkout (agent worktree handoff) has no card, so it refuses only when opted in.
+                refuse_unapproved_hooks: if defer_setup {
+                    super::setup_script::worktree_hook_digest_enforcement_env_opted_in()
+                } else {
+                    super::setup_script::worktree_hook_digest_enforcement_env_enabled()
+                },
                 // A Retry continues what an earlier attempt left when that loses nothing.
                 reuse_existing_branch: true,
                 // ...but never a checkout of it: only one recorded as made is continued (above).
@@ -778,12 +821,17 @@ async fn prepare_with_approval_inner(
             if stop_requested(&cancel) {
                 return Err(stopped(&log, PreparationFailureReason::Add));
             }
-            let created = create_worktree_cancellable(git, &input, &sink, cancel.clone())
-                .await
-                .map_err(|e| {
-                    let (reason, can_retry) = git_reason(e.reason);
-                    fail(&log, reason, can_retry, e.detail)
-                })?;
+            let created =
+                match create_worktree_cancellable(git, &input, &sink, cancel.clone()).await {
+                    Ok(created) => created,
+                    Err(e) if e.reason == super::git::GitFailureReason::HookApproval => {
+                        return Err(hook_refusal(git, req, &log, &e.detail).await);
+                    }
+                    Err(e) => {
+                        let (reason, can_retry) = git_reason(e.reason);
+                        return Err(fail(&log, reason, can_retry, e.detail));
+                    }
+                };
             let checkout = CreatedCheckout {
                 path: created.path.to_string_lossy().into_owned(),
                 branch: branch.clone(),

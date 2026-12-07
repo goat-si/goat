@@ -89,6 +89,9 @@ export const REMOTE_THREAD_OPS = {
   edit_queued: cmd("Editing queued messages of"), cancel_queued: cmd("Deleting queued messages of"),
   reorder_queued: cmd("Reordering queued messages of"), promote_to_steer: cmd("Steering a queued message of"),
   resume_queue: cmd("Resuming the queue of"), retry_thread: cmd("Retrying"), stop_agents: cmd("Stopping agents of"),
+  // The person reviews the script or hook file on the machine that runs it: approving one is done at that computer
+  // (the frame has no machine; goat2-host-core actor.rs approve_worktree_script).
+  approve_worktree_script: no("Approving a setup script or Git hook of"),
   stop_held_turn: { remote: "owner", since: "remoteMoreThreadCommands", what: "Stopping a held Codex turn of" },
   goal_control: { remote: "owner", since: "remoteMoreThreadCommands", what: "Controlling the goal of" },
   // timeline

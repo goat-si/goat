@@ -1334,7 +1334,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::OpencodexSync { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. }
-        | ClientFrame::LocateThread { .. } => PhoneFramePolicy::LocalUiOnly,
+        | ClientFrame::LocateThread { .. }
+        // Approving a setup script or Git hook runs repository code on this computer: the person
+        // reviews the file here, so a paired phone never approves (R1-L1b).
+        | ClientFrame::ApproveWorktreeScript { .. } => PhoneFramePolicy::LocalUiOnly,
 
         ClientFrame::SlackChannel { request, .. } => slack_channel_policy(request),
     }
@@ -1607,6 +1610,18 @@ mod tests {
             assert_eq!(phone_frame_policy(denied), PhoneFramePolicy::LocalUiOnly);
             assert!(!phone_frame_allowed_for_scopes(denied, &every_scope));
         }
+    }
+
+    #[test]
+    fn a_paired_phone_never_approves_a_worktree_script() {
+        let approve: ClientFrame = serde_json::from_value(json!({
+            "type": "approve_worktree_script", "reqId": "r", "clientRequestId": "c",
+            "threadId": "t", "expectedRunId": "prep-1", "expectedDigest": "a".repeat(64),
+        }))
+        .unwrap();
+        let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
+        assert_eq!(phone_frame_policy(&approve), PhoneFramePolicy::LocalUiOnly);
+        assert!(!phone_frame_allowed_for_scopes(&approve, &every_scope));
     }
 
     #[test]

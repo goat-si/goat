@@ -1150,6 +1150,8 @@ pub enum Msg {
     InspectPreparation(Box<dyn FnOnce(&mut Actor) + Send>),
     /// `retry_thread`: prepare a failed workspace again, without a new message.
     RetryPreparation(bool, Option<RunId>, Reply<()>),
+    /// `approve_worktree_script`: approve the shown setup script or hook (run, digest), then retry.
+    ApproveWorktreeScript(RunId, String, Reply<()>),
     IdleCheck(u64),
     /// The run's wait on its model is due a look ([super::provider_wait]).
     ProviderWaitCheck,
@@ -1221,6 +1223,7 @@ impl std::fmt::Debug for Msg {
             #[cfg(test)]
             Msg::InspectPreparation(_) => "inspect_preparation",
             Msg::RetryPreparation(_, _, _) => "retry_preparation",
+            Msg::ApproveWorktreeScript(..) => "approve_worktree_script",
             Msg::IdleCheck(_) => "idle_check",
             Msg::ProviderWaitCheck => "provider_wait_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
@@ -2119,6 +2122,7 @@ fn msg_part(msg: &Msg) -> u8 {
         | Msg::Prepared(..)
         | Msg::PreparationCreated(..)
         | Msg::RetryPreparation(..)
+        | Msg::ApproveWorktreeScript(..)
         | Msg::ProviderWaitCheck
         | Msg::IdleCheck(..) => 4,
         #[cfg(test)]
@@ -4056,6 +4060,12 @@ impl Actor {
                         Some(run_id) => self.retry_stalled_run(run_id).await,
                         None => self.retry_preparation(skip_setup, expected_run_id),
                     };
+                    let _ = reply.send(result);
+                }
+                Msg::ApproveWorktreeScript(expected_run_id, expected_digest, reply) => {
+                    let result = self
+                        .approve_worktree_script(expected_run_id, expected_digest)
+                        .await;
                     let _ = reply.send(result);
                 }
                 Msg::ProviderWaitCheck => self.on_wait_check().await,
@@ -6030,6 +6040,178 @@ impl Actor {
         Ok(())
     }
 
+    /// The refusal a person saw: the latest `workspace_preparation` item, when it is
+    /// `expected_run_id`'s and the workspace has not changed since (exactly one workspace change
+    /// after it, the one that marked it failed, equal to `workspace`). Returns its reason and
+    /// approval details; `None` when the latest refusal is another run's or the workspace moved on.
+    #[allow(clippy::type_complexity)]
+    fn observed_preparation_refusal(
+        &self,
+        workspace: &goat2_contracts::ThreadWorkspace,
+        expected_run_id: &RunId,
+    ) -> Result<
+        Option<(
+            Option<goat2_contracts::PreparationFailureReason>,
+            Option<goat2_contracts::SetupScriptApproval>,
+        )>,
+        Refusal,
+    > {
+        let before = self
+            .host
+            .inner
+            .store
+            .last_seq(&self.id)
+            .unwrap_or(0)
+            .saturating_add(1);
+        let (lines, _) = self
+            .host
+            .inner
+            .store
+            .read_page(&self.id, before, 64)
+            .map_err(|_| {
+                Refusal::new(
+                    Reason::NotAllowed,
+                    "Could not verify the setup refusal for this retry.",
+                )
+            })?;
+        let latest = lines
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, line)| match &line.event {
+                LogEvent::ItemCompleted(done) => match &done.item.body {
+                    TurnItemBody::WorkspacePreparation {
+                        reason,
+                        setup_script_approval,
+                        ..
+                    } => Some((index, reason, setup_script_approval, &done.run_id)),
+                    _ => None,
+                },
+                _ => None,
+            });
+        let Some((index, reason, approval, run_id)) = latest else {
+            return Ok(None);
+        };
+        let mut changes = lines[index + 1..]
+            .iter()
+            .filter_map(|line| match &line.event {
+                LogEvent::ThreadChanged(change) => change.workspace.as_ref(),
+                _ => None,
+            });
+        let unchanged =
+            changes.next() == Some(&Some(workspace.clone())) && changes.next().is_none();
+        if run_id != expected_run_id || !unchanged {
+            return Ok(None);
+        }
+        Ok(Some((reason.clone(), approval.clone())))
+    }
+
+    /// `approve_worktree_script` (person-only WS frame): record the approval of the setup script
+    /// or `post-checkout` hook the refusal `expected_run_id` showed, if it still hashes to
+    /// `expected_digest`, then retry the preparation (Approve & Run). Nothing is approved when the
+    /// refusal is not the latest, the digest differs from the one shown, or the file changed since.
+    async fn approve_worktree_script(
+        &mut self,
+        expected_run_id: RunId,
+        expected_digest: String,
+    ) -> Result<(), Refusal> {
+        use crate::worktree::setup_script::ShownApprovalError;
+        use goat2_contracts::PreparationFailureReason;
+        let not_offered = || {
+            Refusal::new(
+                Reason::NotAllowed,
+                "Approve is only available for the setup script or hook the latest failed preparation showed.",
+            )
+        };
+        let workspace = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+            .filter(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed))
+            .ok_or_else(not_offered)?;
+        let Some((Some(reason), Some(shown))) =
+            self.observed_preparation_refusal(&workspace, &expected_run_id)?
+        else {
+            return Err(not_offered());
+        };
+        if shown.digest != expected_digest {
+            return Err(not_offered());
+        }
+        let data_dir = self.host.inner.opts.data_dir.clone();
+        let project_root = std::path::PathBuf::from(&workspace.root);
+        let approved = match reason {
+            PreparationFailureReason::SetupScript => {
+                let (Some(worktree), true) = (workspace.worktree_path.clone(), workspace.managed)
+                else {
+                    return Err(not_offered());
+                };
+                let digest = expected_digest.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::worktree::setup_script::approve_shown_setup_script(
+                        &data_dir,
+                        &project_root,
+                        std::path::Path::new(&worktree),
+                        &digest,
+                    )
+                })
+                .await
+                .map_err(|e| Refusal::new(Reason::Internal, e.to_string()))?
+            }
+            PreparationFailureReason::WorktreeHook => {
+                let git = crate::worktree::git::Git::default();
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                match crate::worktree::create::resolve_post_checkout_hook(
+                    &git,
+                    &project_root,
+                    home.as_deref(),
+                )
+                .await
+                {
+                    Ok(Some(hook)) => {
+                        let digest = expected_digest.clone();
+                        tokio::task::spawn_blocking(move || {
+                            crate::worktree::setup_script::approve_shown_worktree_hook(
+                                &data_dir,
+                                &hook.repo_root,
+                                crate::worktree::create::POST_CHECKOUT_HOOK,
+                                &hook.path,
+                                &digest,
+                            )
+                        })
+                        .await
+                        .map_err(|e| Refusal::new(Reason::Internal, e.to_string()))?
+                    }
+                    Ok(None) => Err(ShownApprovalError::NothingToApprove),
+                    Err(e) => Err(ShownApprovalError::Store(
+                        crate::worktree::setup_script::ScriptDigestError::StoreUnreadable {
+                            detail: e.detail,
+                        },
+                    )),
+                }
+            }
+            _ => return Err(not_offered()),
+        };
+        match approved {
+            Ok(_) => {}
+            Err(
+                e @ (ShownApprovalError::Changed { .. } | ShownApprovalError::NothingToApprove),
+            ) => {
+                return Err(Refusal::new(Reason::NotAllowed, e.to_string()));
+            }
+            Err(ShownApprovalError::InvalidDigest) => return Err(not_offered()),
+            Err(ShownApprovalError::Store(e)) => {
+                tracing::warn!(thread = %self.id, error = ?e, "could not record a worktree script approval");
+                return Err(Refusal::new(
+                    Reason::Internal,
+                    "Could not record the approval.",
+                ));
+            }
+        }
+        self.retry_preparation(false, Some(expected_run_id))
+    }
+
     fn retry_preparation(
         &mut self,
         skip_setup: bool,
@@ -6049,61 +6231,20 @@ impl Actor {
                 )
             })?;
         if skip_setup {
-            let before = self
-                .host
-                .inner
-                .store
-                .last_seq(&self.id)
-                .unwrap_or(0)
-                .saturating_add(1);
-            let (lines, _) = self
-                .host
-                .inner
-                .store
-                .read_page(&self.id, before, 64)
-                .map_err(|_| {
-                    Refusal::new(
-                        Reason::NotAllowed,
-                        "Could not verify the setup refusal for this retry.",
-                    )
-                })?;
-            let latest =
-                lines
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find_map(|(index, line)| match &line.event {
-                        LogEvent::ItemCompleted(done) => match &done.item.body {
-                            TurnItemBody::WorkspacePreparation {
-                                reason,
-                                setup_script_approval,
-                                ..
-                            } => Some((index, reason, setup_script_approval, &done.run_id)),
-                            _ => None,
-                        },
-                        _ => None,
-                    });
+            let observed = expected_run_id
+                .as_ref()
+                .map(|run| self.observed_preparation_refusal(&workspace, run))
+                .transpose()?
+                .flatten();
             if !matches!(
-                latest,
+                observed,
                 Some((
-                    _,
                     Some(goat2_contracts::PreparationFailureReason::SetupScript),
-                    Some(_),
-                    run_id
-                )) if Some(run_id) == expected_run_id.as_ref()
+                    Some(_)
+                ))
             ) || workspace.worktree_path.is_none()
                 || workspace.branch.is_none()
                 || !workspace.managed
-                || !latest.is_some_and(|(index, _, _, _)| {
-                    let mut changes =
-                        lines[index + 1..]
-                            .iter()
-                            .filter_map(|line| match &line.event {
-                                LogEvent::ThreadChanged(change) => change.workspace.as_ref(),
-                                _ => None,
-                            });
-                    changes.next() == Some(&Some(workspace.clone())) && changes.next().is_none()
-                })
             {
                 return Err(Refusal::new(
                     Reason::NotAllowed,

@@ -389,14 +389,20 @@ pub fn setup_script_env_with_options(
 /// File storing SHA-256 approved setup script digests under `<data_dir>`.
 pub const APPROVED_SETUP_SCRIPTS_FILE: &str = "approved-setup-scripts.json";
 /// Environment variable controlling fail-closed SHA-256 enforcement for worktree setup scripts.
-/// Defaults to disabled; set to `"1"` or `"true"` to enable enforcement.
+///
+/// A new worktree thread's preparation enforces by default: an unapproved or changed setup
+/// script is refused with an approval card (Approve & Run / Skip / Cancel). Set to `"0"` or
+/// `"false"` to opt out. Surfaces without that card (restore) enforce only when set to `"1"`
+/// or `"true"`.
 pub const ENFORCE_SETUP_SCRIPT_DIGEST_ENV: &str = "GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST";
 /// Environment variable enabling strict fail-closed SHA-256 enforcement for unapproved repository
 /// git hooks (e.g. `post-checkout`) during `git worktree add`.
 ///
-/// Even when unset (`false`), any hook that ALREADY has an approved digest recorded in
-/// `approved-setup-scripts.json` is always verified fail-closed on tamper. Setting this to `"1"`
-/// or `"true"` also refuses unapproved hooks.
+/// Any hook that ALREADY has an approved digest recorded in `approved-setup-scripts.json` is
+/// always verified fail-closed on change. A new worktree thread's preparation also refuses
+/// unapproved hooks by default (with an approval card); `"0"`/`"false"` opts out. Surfaces
+/// without that card (restore, PR checkout, agent worktree handoff) refuse unapproved hooks only
+/// when set to `"1"` or `"true"`.
 pub const ENFORCE_WORKTREE_HOOK_DIGEST_ENV: &str = "GOAT2_ENFORCE_WORKTREE_HOOK_DIGEST";
 const APPROVED_SETUP_SCRIPTS_VERSION: u32 = 1;
 
@@ -404,27 +410,46 @@ const APPROVED_SETUP_SCRIPTS_VERSION: u32 = 1;
 /// concurrent approvals/revocations never clobber one another.
 static APPROVAL_STORE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Returns `true` only when `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is explicitly set to `"1"` or
-/// `"true"`. When disabled, setup scripts run without a digest check, even if previously approved.
-pub fn setup_script_digest_enforcement_env_enabled() -> bool {
-    std::env::var(ENFORCE_SETUP_SCRIPT_DIGEST_ENV)
-        .ok()
-        .is_some_and(|v| {
-            let trimmed = v.trim();
-            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
-        })
+/// `Some(true)` for `"1"`/`"true"`, `Some(false)` for `"0"`/`"false"`, `None` when unset or
+/// anything else (the surface's default applies).
+fn enforcement_env(name: &str) -> Option<bool> {
+    let value = std::env::var(name).ok()?;
+    let trimmed = value.trim();
+    if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
-/// Returns `true` when `GOAT2_ENFORCE_WORKTREE_HOOK_DIGEST` is explicitly set to `"1"` or
-/// `"true"`. Defaults to `false` so repos using standard `post-checkout` hooks (e.g. `git-lfs`,
-/// `husky`) keep working until hooks are explicitly approved or strict hook mode is enabled.
+/// Whether a new worktree thread's preparation verifies its setup script digest: on by default
+/// (the refusal offers the person an approval card), off only with
+/// `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST=0` (or `false`).
+pub fn setup_script_digest_enforcement_env_enabled() -> bool {
+    enforcement_env(ENFORCE_SETUP_SCRIPT_DIGEST_ENV).unwrap_or(true)
+}
+
+/// Whether a surface without an approval card (restore) verifies its setup script digest: only
+/// when `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is explicitly `"1"` or `"true"`.
+pub fn setup_script_digest_enforcement_env_opted_in() -> bool {
+    enforcement_env(ENFORCE_SETUP_SCRIPT_DIGEST_ENV) == Some(true)
+}
+
+/// Whether a new worktree thread's preparation refuses an unapproved `post-checkout` hook: on by
+/// default (the refusal offers the person an approval card), off only with
+/// `GOAT2_ENFORCE_WORKTREE_HOOK_DIGEST=0` (or `false`). An approved hook that changed is refused
+/// regardless.
 pub fn worktree_hook_digest_enforcement_env_enabled() -> bool {
-    std::env::var(ENFORCE_WORKTREE_HOOK_DIGEST_ENV)
-        .ok()
-        .is_some_and(|v| {
-            let trimmed = v.trim();
-            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
-        })
+    enforcement_env(ENFORCE_WORKTREE_HOOK_DIGEST_ENV).unwrap_or(true)
+}
+
+/// Whether a surface without an approval card (restore, PR checkout, agent worktree handoff)
+/// refuses an unapproved hook: only when `GOAT2_ENFORCE_WORKTREE_HOOK_DIGEST` is `"1"`/`"true"`,
+/// so repositories with standard `post-checkout` hooks (Git LFS, Husky) keep working there.
+pub fn worktree_hook_digest_enforcement_env_opted_in() -> bool {
+    enforcement_env(ENFORCE_WORKTREE_HOOK_DIGEST_ENV) == Some(true)
 }
 
 fn format_sha256_hex(bytes: &[u8]) -> String {
@@ -862,7 +887,7 @@ impl std::fmt::Display for ScriptDigestError {
                 digest,
             } => write!(
                 f,
-                "setup script \"{script_name}\" (sha256:{digest}) is not approved for execution (save the project's scripts in Project Settings to approve this digest)"
+                "setup script \"{script_name}\" (sha256:{digest}) is not approved for execution (review it and choose Approve & Run, or save the project's scripts in Project Settings to approve this digest)"
             ),
             Self::DigestMismatch {
                 script_name,
@@ -870,7 +895,7 @@ impl std::fmt::Display for ScriptDigestError {
                 actual,
             } => write!(
                 f,
-                "setup script \"{script_name}\" SHA-256 mismatch (expected {expected}, got {actual}; re-save the project's scripts in Project Settings to approve the updated digest)"
+                "setup script \"{script_name}\" SHA-256 mismatch (expected {expected}, got {actual}; review the change and choose Approve & Run, or re-save the project's scripts in Project Settings to approve the updated digest)"
             ),
             Self::StoreUnreadable { .. } => write!(
                 f,
@@ -1369,6 +1394,125 @@ pub fn approve_project_worktree_hook(
             ),
         })?;
     Ok(digest)
+}
+
+/// Why a person's approval from a refusal card was not recorded.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ShownApprovalError {
+    /// The digest the client sent is not a SHA-256 hex digest.
+    #[error("The approval does not name a SHA-256 digest.")]
+    InvalidDigest,
+    /// The project no longer selects a script or hook to approve.
+    #[error("There is nothing to approve for this project any more.")]
+    NothingToApprove,
+    /// The script or hook changed after the card showed it; nothing was approved.
+    #[error(
+        "The script changed after it was shown (now sha256:{actual}); review it again before approving."
+    )]
+    Changed { actual: String },
+    #[error("{0}")]
+    Store(ScriptDigestError),
+}
+
+fn persist_project_digest(
+    data_dir: &Path,
+    project_root: &Path,
+    key: String,
+    digest: &str,
+) -> Result<(), ShownApprovalError> {
+    let mut approved =
+        ApprovedScriptDigests::load_from_data_dir(data_dir).map_err(ShownApprovalError::Store)?;
+    approved.approve_project_digest(project_root, key, digest.to_owned());
+    approved.save_to_data_dir(data_dir).map_err(|err| {
+        ShownApprovalError::Store(ScriptDigestError::StoreUnreadable {
+            detail: format!(
+                "could not persist {}: {err}",
+                data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).display()
+            ),
+        })
+    })
+}
+
+fn shown_digest(expected: &str) -> Result<String, ShownApprovalError> {
+    let expected = expected.trim().to_ascii_lowercase();
+    if is_valid_sha256_hex(&expected) {
+        Ok(expected)
+    } else {
+        Err(ShownApprovalError::InvalidDigest)
+    }
+}
+
+/// Records a person's approval of the setup script a refusal card showed (`expected_digest`).
+///
+/// The script `worktree` selects now is hashed again (command plus referenced local files) under
+/// the repository-action policy lock; only when that digest still equals what the person saw is
+/// it stored, so a script changed after the card was drawn is never approved by that click.
+///
+/// Must ONLY be called from the person-authenticated `approve_worktree_script` WS frame (never
+/// from agent/bot MCP paths or a forwarded peer command).
+pub fn approve_shown_setup_script(
+    data_dir: &Path,
+    project_root: &Path,
+    worktree: &Path,
+    expected_digest: &str,
+) -> Result<String, ShownApprovalError> {
+    let expected = shown_digest(expected_digest)?;
+    let _policy = REPOSITORY_ACTION_POLICY_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (script, _) = match select_project_setup(data_dir, project_root, worktree) {
+        Ok(Some(selected)) => selected,
+        Ok(None) => return Err(ShownApprovalError::NothingToApprove),
+        Err(e) if repository_action_is_disabled(&e) => {
+            return Err(ShownApprovalError::NothingToApprove);
+        }
+        Err(e) => {
+            return Err(ShownApprovalError::Store(
+                ScriptDigestError::StoreUnreadable {
+                    detail: e.to_string(),
+                },
+            ));
+        }
+    };
+    let actual =
+        compute_script_sha256_in_worktree(&script, worktree).map_err(ShownApprovalError::Store)?;
+    if actual != expected {
+        return Err(ShownApprovalError::Changed { actual });
+    }
+    let _guard = APPROVAL_STORE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    persist_project_digest(data_dir, project_root, script.name.clone(), &actual)?;
+    Ok(actual)
+}
+
+/// Records a person's approval of the repository hook a refusal card showed (`expected_digest`),
+/// under the same key and project identity [`ApprovedScriptDigests::expected_project_hook_digest`]
+/// reads (`hook:<name>` for `repo_root`). The hook file is hashed again first; a hook changed
+/// after the card was drawn is not approved.
+///
+/// Must ONLY be called from the person-authenticated `approve_worktree_script` WS frame.
+pub fn approve_shown_worktree_hook(
+    data_dir: &Path,
+    repo_root: &Path,
+    hook_name: &str,
+    hook_path: &Path,
+    expected_digest: &str,
+) -> Result<String, ShownApprovalError> {
+    let expected = shown_digest(expected_digest)?;
+    let _guard = APPROVAL_STORE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let actual = compute_file_sha256(hook_path).map_err(|err| {
+        ShownApprovalError::Store(ScriptDigestError::StoreUnreadable {
+            detail: format!("could not read hook {}: {err}", hook_path.display()),
+        })
+    })?;
+    if actual != expected {
+        return Err(ShownApprovalError::Changed { actual });
+    }
+    persist_project_digest(data_dir, repo_root, hook_approval_key(hook_name), &actual)?;
+    Ok(actual)
 }
 
 fn has_project_setup_script_approval_in_memory(

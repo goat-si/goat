@@ -4695,6 +4695,29 @@ pub enum ClientFrame {
         #[schemars(with = "RunId")]
         expected_run_id: Option<RunId>,
     },
+    /// A person approves the setup script or `post-checkout` hook a refused workspace preparation
+    /// showed (its `workspace_preparation` item's `setupScriptApproval`, reason `setup_script` or
+    /// `worktree_hook`), then the preparation is retried (Approve & Run). The host records the
+    /// approval only when `expectedRunId` is that refusal's run, `expectedDigest` is the digest
+    /// it showed, and the script or hook still hashes to it; anything else is refused and nothing
+    /// is approved. Local threads only (no `machine`): never forwarded to a peer, offered to a
+    /// phone, or reachable from an agent's MCP tools.
+    #[serde(deserialize_with = "closed_approve_worktree_script")]
+    #[schemars(extend("additionalProperties" = false))]
+    ApproveWorktreeScript {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        /// Run ID of the refusal item the person saw.
+        expected_run_id: RunId,
+        /// Lowercase SHA-256 hex the refusal showed.
+        #[schemars(length(min = 64, max = 64), regex(pattern = r"^[0-9a-f]{64}$"))]
+        expected_digest: String,
+    },
     /// Thread actions are answered by command_result; their effects arrive as thread.changed.
     #[serde(deserialize_with = "closed_settle_thread")]
     #[schemars(extend("additionalProperties" = false))]
@@ -7140,6 +7163,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::RetryThread {
+                client_request_id, ..
+            }
+            | Self::ApproveWorktreeScript {
                 client_request_id, ..
             }
             | Self::StopThread {
@@ -11224,6 +11250,22 @@ closed_frame!(closed_retry_thread, (String, String, ThreadId, Option<crate::Mach
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] skip_setup: Option<bool>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] expected_run_id: Option<RunId>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.skip_setup, r.expected_run_id));
+fn lowercase_sha256<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let digest =
+        String::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok(digest)
+}
+closed_frame!(closed_approve_worktree_script, (String, String, ThreadId, RunId, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    expected_run_id: RunId, #[serde(deserialize_with = "lowercase_sha256")] expected_digest: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.expected_run_id, r.expected_digest));
 closed_frame!(closed_forget_machine, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::machine::read_id")] node_id: String

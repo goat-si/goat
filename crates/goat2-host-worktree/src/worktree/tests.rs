@@ -64,6 +64,7 @@ fn input(cwd: &Path, data: &Path, branch: &str) -> CreateWorktreeInput {
         home: None,
         submodules: None,
         skip_setup_hook: false,
+        refuse_unapproved_hooks: false,
         reuse_existing_branch: false,
         adopt_existing_checkout: true,
         carry_snapshot: None,
@@ -1095,6 +1096,47 @@ async fn setup_script_runs_in_the_worktree_with_v1_env() {
     let mut got = lines.lock().unwrap().clone();
     got.sort();
     assert_eq!(got, ["done", "oops"]);
+}
+
+/// A project folder missing on this machine is named as missing; spawning git there fails with
+/// ENOENT, which used to read "Failed to spawn Git process: No such file or directory".
+#[tokio::test]
+async fn preflight_names_a_missing_project_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("goat");
+    let e = check_worktree_base(
+        &Git::default(),
+        &WorktreeLaunch {
+            project_title: "goat",
+            workspace_root: &missing,
+            base_ref: "main",
+            branch: None,
+            start_from_origin: false,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(e, PreflightError::MissingFolder { .. }), "{e}");
+    let text = e.to_string();
+    assert!(text.contains("does not exist on this machine"), "{text}");
+    assert!(text.contains(&missing.display().to_string()), "{text}");
+    assert!(!text.contains("Failed to spawn"), "{text}");
+    // Any other git call in that folder says the same instead of blaming git.
+    let err = Git::default()
+        .run(
+            "test",
+            &missing,
+            &["status"],
+            crate::worktree::git::GitOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.detail.contains("does not exist on this machine"),
+        "{}",
+        err.detail
+    );
+    assert!(!err.detail.contains("Failed to spawn"), "{}", err.detail);
 }
 
 #[tokio::test]
@@ -6130,6 +6172,7 @@ mod symlink_directories_and_build_outputs {
                 home: None,
                 submodules: None,
                 skip_setup_hook: true,
+                refuse_unapproved_hooks: false,
                 reuse_existing_branch: false,
                 adopt_existing_checkout: false,
                 carry_snapshot: None,
@@ -6267,6 +6310,7 @@ mod symlink_directories_and_build_outputs {
                 home: None,
                 submodules: None,
                 skip_setup_hook: true,
+                refuse_unapproved_hooks: false,
                 reuse_existing_branch: false,
                 adopt_existing_checkout: false,
                 carry_snapshot: None,
@@ -6327,6 +6371,7 @@ mod symlink_directories_and_build_outputs {
                 home: None,
                 submodules: None,
                 skip_setup_hook: true,
+                refuse_unapproved_hooks: false,
                 reuse_existing_branch: false,
                 adopt_existing_checkout: false,
                 carry_snapshot: None,

@@ -4954,6 +4954,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::MarkRead { .. }
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
+        | Command::ApproveWorktreeScript { .. }
         | Command::UpdateProject { .. } => 8,
         Command::ClientSettingsUpdate { .. }
         | Command::RemoveMcpServer { .. }
@@ -8467,6 +8468,21 @@ async fn execute_8(
         } => {
             ask(host, &thread_id, |reply| {
                 Msg::RetryPreparation(skip_setup.unwrap_or(false), expected_run_id, reply)
+            })
+            .await?;
+            Ok(thread_value(&thread_id))
+        }
+        // Person-only: reachable from an authenticated UI/WS connection alone. No MCP op builds
+        // this frame, peers never forward it (no `machine`; goat2-host-peer rpc allowlist), and a
+        // paired phone's scope policy does not admit it.
+        Command::ApproveWorktreeScript {
+            thread_id,
+            expected_run_id,
+            expected_digest,
+            ..
+        } => {
+            ask(host, &thread_id, |reply| {
+                Msg::ApproveWorktreeScript(expected_run_id, expected_digest, reply)
             })
             .await?;
             Ok(thread_value(&thread_id))
