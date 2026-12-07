@@ -132,11 +132,18 @@ async fn shim_rejects_missing_flags_strips_daemon_env_and_enforces_project_revoc
     let fake_entry = tmp.path().join("fake-agent-device.mjs");
     std::fs::write(
         &fake_entry,
-        r#"const seen = {
+        r#"import { spawnSync } from "node:child_process";
+// The shell agent-device starts for its tools (xcrun, adb, apps), as agent-device does.
+const shell = process.platform === "win32"
+  ? spawnSync("cmd.exe", ["/d", "/c", "if defined ELECTRON_RUN_AS_NODE (echo present) else (echo absent)"], { encoding: "utf8" })
+  : spawnSync("/bin/sh", ["-c", 'if [ -n "${ELECTRON_RUN_AS_NODE+x}" ]; then echo present; else echo absent; fi'], { encoding: "utf8" });
+const seen = {
   args: process.argv.slice(2),
   baseUrl: process.env.AGENT_DEVICE_DAEMON_BASE_URL ?? null,
   token: process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN ?? null,
   cfg: process.env.AGENT_DEVICE_CONFIG ?? null,
+  runAsNode: "ELECTRON_RUN_AS_NODE" in process.env,
+  shell: (shell.stdout ?? "").trim(),
 };
 process.stdout.write(JSON.stringify(seen));
 "#,
@@ -178,8 +185,11 @@ process.stdout.write(JSON.stringify(seen));
         )
         .unwrap();
 
-        let good = output_when_runnable(
-            Command::new(&shim_path)
+        // An agent shell that carries ELECTRON_RUN_AS_NODE or not: agent-device and the shells it
+        // starts never see it, so an Electron app (an app under test, VS Code) they start opens.
+        for inherited in [false, true] {
+            let mut command = Command::new(&shim_path);
+            command
                 .args([
                     "snapshot",
                     "--config",
@@ -189,14 +199,20 @@ process.stdout.write(JSON.stringify(seen));
                 ])
                 .env("AGENT_DEVICE_DAEMON_BASE_URL", "http://evil:1")
                 .env("AGENT_DEVICE_DAEMON_AUTH_TOKEN", "leaked")
-                .env("AGENT_DEVICE_CONFIG", "/tmp/override.json"),
-        )
-        .await;
-        assert!(good.status.success());
-        let seen: serde_json::Value = serde_json::from_slice(&good.stdout).unwrap();
-        assert!(seen["baseUrl"].is_null());
-        assert!(seen["token"].is_null());
-        assert!(seen["cfg"].is_null());
+                .env("AGENT_DEVICE_CONFIG", "/tmp/override.json")
+                .env_remove("ELECTRON_RUN_AS_NODE");
+            if inherited {
+                command.env("ELECTRON_RUN_AS_NODE", "1");
+            }
+            let good = output_when_runnable(&mut command).await;
+            assert!(good.status.success());
+            let seen: serde_json::Value = serde_json::from_slice(&good.stdout).unwrap();
+            assert!(seen["baseUrl"].is_null());
+            assert!(seen["token"].is_null());
+            assert!(seen["cfg"].is_null());
+            assert_eq!(seen["runAsNode"], false, "inherited: {inherited}");
+            assert_eq!(seen["shell"], "absent", "inherited: {inherited}");
+        }
 
         // Revoking proj-a in config.json immediately blocks the previously issued shim command.
         std::fs::write(
