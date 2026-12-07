@@ -1,53 +1,102 @@
 // Adapted from GOAT 1 AgentScreenCardsToggle.tsx @916b5ccc1b2; GOAT 2 session adapter.
 import { ListIcon, SquareIcon } from "../../../components/solar/index.tsx";
+import { toastManager } from "../../../components/ui/toast";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
-import { useDeviceState } from "../../state/device.ts";
+import {
+  devicePause,
+  devicePhysicalPause,
+  readDevicePhysicalMeta,
+  useDeviceState,
+} from "../../state/device.ts";
+import { useExplicitTakeoverTabs } from "../browser/personHold.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import {
+  commandFailureMessage,
+  isBrowserCardTakenOver,
+  stopBrowserCard,
+  stopDesktopComputerUse,
+  stopDeviceTarget,
+} from "./surfaceStopControls.ts";
 
 export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string }) {
   const t = useWebT();
   const { cards, desktopActive, stopped, client } = useComputerUseSessions();
   const { state: devices } = useDeviceState(GOAT2_ENVIRONMENT_ID);
+  const explicitTakeovers = useExplicitTakeoverTabs();
   const shown = usePreviewSessionStack((s) => isPreviewStackShown(s, threadId));
   const hidden = usePreviewSessionStack((s) => s.hidden[threadId] ?? EMPTY);
   const setShown = usePreviewSessionStack((s) => s.setShown);
   const own = cards.filter((card) => card.threadId === threadId);
-  const deviceSessions = devices.hostStatus === "disabled" ? [] : devices.sessions.filter((session) => session.threadId === threadId);
+  const allDeviceSessions = devices.hostStatus === "disabled" ? [] : devices.sessions;
+  const deviceSessions = allDeviceSessions.filter((session) => session.threadId === threadId);
   const hasDevice = deviceSessions.length > 0;
   const hasDesktopActive =
     !stopped &&
     ((desktopActive ?? cards.some((card) => card.kind === "desktop" && card.status !== "stopped")) ||
       cards.some((card) => card.kind === "desktop" && card.keepLive === true && !!card.runId));
-  const activeBrowserThreadIds = [
-    ...new Set(
-      cards
-        .filter(
-          (card): card is typeof card & { readonly threadId: string } =>
-            card.kind === "browser" &&
-            (card.status !== "stopped" || (card.keepLive === true && !!card.runId)) &&
-            typeof card.threadId === "string" &&
-            card.threadId.length > 0,
-        )
-        .map((card) => card.threadId),
-    ),
-  ];
-  const hasActiveBrowser = activeBrowserThreadIds.length > 0;
-  const canStop = hasDesktopActive || hasActiveBrowser;
-  const stopLabel = hasActiveBrowser
+  const activeBrowserCards = cards.filter((card) => {
+    if (card.kind !== "browser") return false;
+    if (card.status === "stopped" && !(card.keepLive === true && !!card.runId)) return false;
+    return !isBrowserCardTakenOver(card, explicitTakeovers);
+  });
+  const activeDeviceTargets = new Map<
+    string,
+    { readonly hostId: string; readonly deviceId: string; readonly platform: "ios" | "android"; readonly physical?: boolean }
+  >();
+  for (const session of allDeviceSessions) {
+    const key = `${session.hostId}:${session.deviceId}`;
+    if (activeDeviceTargets.has(key)) continue;
+    const device = devices.devices.find((item) => item.hostId === session.hostId && item.id === session.deviceId);
+    if (device && readDevicePhysicalMeta(device).paused === true) continue;
+    activeDeviceTargets.set(key, {
+      hostId: session.hostId,
+      deviceId: session.deviceId,
+      platform: session.platform,
+      ...(device?.physical ? { physical: true } : {}),
+    });
+  }
+  const hasActiveBrowser = activeBrowserCards.length > 0;
+  const hasActiveDevice = activeDeviceTargets.size > 0;
+  const canStop = hasDesktopActive || hasActiveBrowser || hasActiveDevice;
+  const hasNonDesktop = hasActiveBrowser || hasActiveDevice;
+  const stopLabel = hasNonDesktop
     ? t("previewSessions.stopAllSessions")
     : t("previewSessions.stopAll");
-  const stopHint = hasActiveBrowser
+  const stopHint = hasNonDesktop
     ? t("previewSessions.stopAllSessionsHint")
     : t("previewSessions.stopAllHint");
+  const reportStopError = (error: unknown) => {
+    const detail = error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : String(error);
+    toastManager.add({
+      type: "error",
+      title: t("previewSessions.stop"),
+      description: detail,
+    });
+  };
   const handleStopAll = () => {
-    if (hasDesktopActive && client) {
-      void Promise.resolve(client.stopComputerUse("Stopped by user")).catch(() => {});
+    if (hasDesktopActive) {
+      stopDesktopComputerUse(client, "Stopped by user", reportStopError);
     }
-    if (hasActiveBrowser && client && typeof client.command === "function") {
-      for (const activeThreadId of activeBrowserThreadIds) {
-        void Promise.resolve(client.command({ type: "stop_thread", threadId: activeThreadId })).catch(() => {});
+    for (const browserCard of activeBrowserCards) {
+      stopBrowserCard(browserCard, client, reportStopError);
+    }
+    for (const target of activeDeviceTargets.values()) {
+      try {
+        const pending = stopDeviceTarget(target, {
+          pausePhysicalIos: devicePhysicalPause,
+          pauseDevice: devicePause,
+        });
+        if (pending) {
+          void Promise.resolve(pending).then((res) => {
+            if (res && typeof res === "object" && "ok" in res && res.ok === false) {
+              reportStopError(commandFailureMessage(res, "Failed to pause device."));
+            }
+          }, reportStopError);
+        }
+      } catch (error) {
+        reportStopError(error);
       }
     }
   };

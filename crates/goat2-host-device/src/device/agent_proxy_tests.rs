@@ -427,6 +427,41 @@ async fn proxy_enforces_routes_token_consistency_rewrites_rpc_and_preflight_and_
         .unwrap();
     assert_eq!(still_ok.status(), StatusCode::OK);
 
+    // Pausing proj-b's device immediately rejects RPCs with device_paused while preserving its grant;
+    // unpausing restores RPC forwarding cleanly.
+    proxy.set_device_paused(LOCAL_DEVICE_HOST_ID, SIM, true);
+    assert!(proxy.is_device_paused(LOCAL_DEVICE_HOST_ID, SIM));
+    let paused_rpc = http
+        .post(format!("{proxy_base}/rpc"))
+        .header("authorization", format!("Bearer {tok_b}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "agent_device.command",
+            "params": { "token": tok_b, "session": "s-b", "command": "snapshot" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paused_rpc.status(), StatusCode::FORBIDDEN);
+    assert!(paused_rpc.text().await.unwrap().contains("device_paused"));
+
+    proxy.set_device_paused(LOCAL_DEVICE_HOST_ID, SIM, false);
+    assert!(!proxy.is_device_paused(LOCAL_DEVICE_HOST_ID, SIM));
+    let resumed_rpc = http
+        .post(format!("{proxy_base}/rpc"))
+        .header("authorization", format!("Bearer {tok_b}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "agent_device.command",
+            "params": { "token": tok_b, "session": "s-b", "command": "snapshot" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resumed_rpc.status(), StatusCode::OK);
+
     // clear_all stops /health and rejects remaining tokens.
     proxy.clear_all();
     let health_down = http
