@@ -3,6 +3,7 @@
   "subId": "s",
   "run": {
     "runId": "run-1",
+    "number": 1,
     "state": "finished",
     "trigger": "automatic",
     "startedAt": "2026-12-07T00:00:00.000Z",

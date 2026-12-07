@@ -95,12 +95,14 @@ pub enum Begin {
     /// A new run with this id; the caller must drive it and end it with [StorageCleanup::finish].
     Started {
         id: String,
+        number: u64,
         done: watch::Receiver<Option<RunOutcome>>,
         done_tx: watch::Sender<Option<RunOutcome>>,
     },
     /// The active run, joined.
     Joined {
         id: String,
+        number: u64,
         done: watch::Receiver<Option<RunOutcome>>,
     },
     /// A run is active and the caller asked to skip then.
@@ -118,6 +120,7 @@ pub enum WhenActive {
 
 struct Flight {
     id: String,
+    number: u64,
     follow_up: Option<FollowUp>,
     done: watch::Receiver<Option<RunOutcome>>,
 }
@@ -171,19 +174,13 @@ impl StorageCleanup {
         self.preview_generation.clone()
     }
 
-    /// A fresh run id (unique within this host process).
-    pub fn next_run_id(&self, started_ms: i64) -> String {
-        let n = self.next_run.fetch_add(1, Ordering::Relaxed);
-        format!("run-{started_ms}-{n}")
-    }
-
     /// Starts a run, joins the active one, or skips. A started run's first state (`first`, made
-    /// with the new id) is published before the flight lock is released, so a request that joins
-    /// it right after always finds that run in [Self::latest_run].
+    /// with the new id and run number) is published before the flight lock is released, so a
+    /// request that joins it right after always finds that run in [Self::latest_run].
     pub fn begin(
         &self,
         when_active: WhenActive,
-        first: impl FnOnce(&str) -> StorageCleanupRun,
+        first: impl FnOnce(&str, u64) -> StorageCleanupRun,
     ) -> Begin {
         let mut slot = self.flight.lock().expect("cleanup flight");
         if let Some(flight) = slot.as_mut() {
@@ -195,20 +192,29 @@ impl StorageCleanup {
                     }
                     Begin::Joined {
                         id: flight.id.clone(),
+                        number: flight.number,
                         done: flight.done.clone(),
                     }
                 }
             };
         }
-        let id = self.next_run_id(super::snapshot::now_ms());
+        // Numbers only grow and runs never overlap (taken under the flight lock).
+        let number = self.next_run.fetch_add(1, Ordering::Relaxed);
+        let id = format!("run-{}-{number}", super::snapshot::now_ms());
         let (done_tx, done) = watch::channel(None);
-        self.publish_run(first(&id));
+        self.publish_run(first(&id, number));
         *slot = Some(Flight {
             id: id.clone(),
+            number,
             follow_up: None,
             done: done.clone(),
         });
-        Begin::Started { id, done, done_tx }
+        Begin::Started {
+            id,
+            number,
+            done,
+            done_tx,
+        }
     }
 
     /// After a pass of run `id` that gated with preview generation `pass_generation`: the follow-up
@@ -325,11 +331,15 @@ mod tests {
 
     fn running(id: &str) -> StorageCleanupRun {
         serde_json::from_value(serde_json::json!({
-            "runId": id, "state": "running", "trigger": "manual",
+            "runId": id, "number": 1, "state": "running", "trigger": "manual",
             "startedAt": "2026-12-07T00:00:00.000Z", "checked": 0, "total": 0,
             "counts": {"removed": 0, "kept": 0, "failed": 0}
         }))
         .unwrap()
+    }
+
+    fn first(id: &str, _number: u64) -> StorageCleanupRun {
+        running(id)
     }
 
     fn started(b: Begin) -> String {
@@ -344,10 +354,10 @@ mod tests {
     #[test]
     fn one_flight_joined_or_skipped_while_active() {
         let c = StorageCleanup::default();
-        let id = started(c.begin(WhenActive::Skip, running));
+        let id = started(c.begin(WhenActive::Skip, first));
         assert_eq!(c.latest_run().unwrap().run_id.0, id);
-        assert!(matches!(c.begin(WhenActive::Skip, running), Begin::Skipped));
-        match c.begin(WhenActive::Join(None), running) {
+        assert!(matches!(c.begin(WhenActive::Skip, first), Begin::Skipped));
+        match c.begin(WhenActive::Join(None), first) {
             Begin::Joined { id: joined, .. } => assert_eq!(joined, id),
             _ => panic!("expected a join"),
         }
@@ -405,13 +415,13 @@ mod tests {
     #[test]
     fn follow_ups_are_generation_scoped_and_finish_clears_only_its_own_run() {
         let c = StorageCleanup::default();
-        let id = started(c.begin(WhenActive::Skip, running));
+        let id = started(c.begin(WhenActive::Skip, first));
         let seen = FollowUp {
             generation: 3,
             manual: true,
             force: false,
         };
-        let _ = c.begin(WhenActive::Join(Some(seen)), running);
+        let _ = c.begin(WhenActive::Join(Some(seen)), first);
         // The pass gated with generation 3: it already saw that confirm.
         let mut finished = 0;
         assert_eq!(c.next_pass_or_finish("other", 3, |_| finished += 1), None);
@@ -422,13 +432,13 @@ mod tests {
         assert!(c.active_run().is_none());
 
         // A newer generation (or a forced sweep request) gets one more pass, merged.
-        let id = started(c.begin(WhenActive::Skip, running));
+        let id = started(c.begin(WhenActive::Skip, first));
         let _ = c.begin(
             WhenActive::Join(Some(FollowUp {
                 generation: 4,
                 ..FollowUp::default()
             })),
-            running,
+            first,
         );
         let _ = c.begin(
             WhenActive::Join(Some(FollowUp {
@@ -436,7 +446,7 @@ mod tests {
                 manual: true,
                 force: true,
             })),
-            running,
+            first,
         );
         let next = c.next_pass_or_finish(&id, 3, |_| panic!("not finished"));
         assert_eq!(
@@ -451,7 +461,7 @@ mod tests {
         assert_eq!(c.next_pass_or_finish(&id, 4, |_| {}), None);
 
         // A stopped run's guard clears only its own slot.
-        let id = started(c.begin(WhenActive::Skip, running));
+        let id = started(c.begin(WhenActive::Skip, first));
         c.abandon("run-old", |_| panic!("not this run"));
         assert_eq!(c.active_run().as_deref(), Some(id.as_str()));
         c.abandon(&id, |_| {});

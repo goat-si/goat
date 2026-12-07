@@ -20676,6 +20676,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "runId": {
+          "$ref": "#/$defs/CleanupRunId",
+          "description": "The run that made this report (lane WC); absent from older hosts."
+        },
         "startedAt": {
           "$ref": "#/$defs/IsoDateTime"
         },
@@ -20805,6 +20809,13 @@
         "finishedAt": {
           "$ref": "#/$defs/IsoDateTime"
         },
+        "number": {
+          "description": "This run's number on this host since it started (1, 2, ...). Runs never overlap, so a run\nwith a higher number started after this one ended.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "runId": {
           "$ref": "#/$defs/CleanupRunId"
         },
@@ -20827,6 +20838,7 @@
       },
       "required": [
         "runId",
+        "number",
         "state",
         "trigger",
         "startedAt",

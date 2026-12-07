@@ -84,7 +84,7 @@ describe("C5-37 storage cleanup feed", () => {
       const runId = feeds.at(-1)?.run?.runId;
       fake.finishCleanupRun();
       await vi.advanceTimersByTimeAsync(0);
-      expect(await confirmed).toMatchObject({ ok: true, value: { storageCleanupRun: { runId, state: "finished" }, storageCleanupReport: { counts: { removed: 3 } } } });
+      expect(await confirmed).toMatchObject({ ok: true, value: { storageCleanupRun: { runId, state: "finished" }, storageCleanupReport: { runId, counts: { removed: 3 } } } });
       expect(await again).toMatchObject({ ok: true, value: { storageCleanupRun: { runId, state: "finished" } } });
       expect(feeds.at(-1)?.report?.worktreePreview).toBeUndefined();
       expect(feeds.at(-1)?.run).toMatchObject({ runId, state: "finished", checked: 3 });
@@ -118,8 +118,8 @@ describe("C5-37 storage cleanup feed", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect((await first).ok).toBe(true);
       // The client keeps the ended run: a later wait for it settles at once, even with no run going.
-      const ended = await (client as unknown as { waitForStorageCleanupRun(id: string): Promise<{ state: string } | null> })
-        .waitForStorageCleanupRun("run-demo-1");
+      const ended = await (client as unknown as { waitForStorageCleanupRun(run: { runId: string; number: number }): Promise<{ state: string } | null> })
+        .waitForStorageCleanupRun({ runId: "run-demo-1", number: 1 });
       expect(ended).toMatchObject({ state: "finished" });
     } finally { stop(); client.close(); vi.useRealTimers(); }
   });
@@ -137,6 +137,38 @@ describe("C5-37 storage cleanup feed", () => {
       expect(fake.received).toContainEqual(expect.objectContaining({ type: "subscribe_storage_cleanup" }));
       fake.drop();
       await vi.advanceTimersByTimeAsync(0);
+      expect(await confirmed).toMatchObject({ ok: false, error: { code: "unknown_outcome" } });
+    } finally { client.close(); vi.useRealTimers(); }
+  });
+
+  it("answers unknown_outcome when a later run shows up without this run's end", async () => {
+    vi.useFakeTimers();
+    const { fake, client, feeds, stop } = setup(cleanupWorld());
+    fake.serveCleanupRuns({ hold: true });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const confirmed = client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "confirm" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(feeds.at(-1)?.run).toMatchObject({ runId: "run-demo-1", number: 1, state: "running" });
+      fake.endCleanupRunUnseen();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(feeds.at(-1)?.run).toMatchObject({ number: 2, state: "running" });
+      expect(await confirmed).toMatchObject({ ok: false, error: { code: "unknown_outcome" } });
+    } finally { stop(); client.close(); vi.useRealTimers(); }
+  });
+
+  it("settles when the host refuses the cleanup feed before its first report", async () => {
+    vi.useFakeTimers();
+    const fake = new FakeHost(cleanupWorld(), { now: () => "2026-11-30T12:00:00.000Z" });
+    fake.serveCleanupRuns({ hold: true });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const confirmed = client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "confirm" });
+      for (let i = 0; i < 20 && !fake.received.some((f) => f.type === "respond_worktree_cleanup_preview"); i++) await Promise.resolve();
+      fake.refuseCleanupFeed();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.received).toContainEqual(expect.objectContaining({ type: "subscribe_storage_cleanup" }));
       expect(await confirmed).toMatchObject({ ok: false, error: { code: "unknown_outcome" } });
     } finally { client.close(); vi.useRealTimers(); }
   });

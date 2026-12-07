@@ -144,9 +144,15 @@ impl Progress {
     }
 }
 
-fn first_run(id: &str, trigger: StorageCleanupTrigger, started: i64) -> StorageCleanupRun {
+fn first_run(
+    id: &str,
+    number: u64,
+    trigger: StorageCleanupTrigger,
+    started: i64,
+) -> StorageCleanupRun {
     StorageCleanupRun {
         run_id: CleanupRunId(id.to_string()),
+        number,
         state: StorageCleanupRunState::Running,
         trigger,
         started_at: iso(started),
@@ -1110,14 +1116,14 @@ pub(crate) fn accept(
 )> {
     let started = now_ms();
     let mut first = None;
-    let begun = host.inner.storage_cleanup.begin(when_active, |id| {
-        let run = first_run(id, trigger.clone(), started);
+    let begun = host.inner.storage_cleanup.begin(when_active, |id, number| {
+        let run = first_run(id, number, trigger.clone(), started);
         first = Some(run.clone());
         run
     });
     match begun {
         Begin::Skipped => None,
-        Begin::Joined { id, done } => {
+        Begin::Joined { id, number, done } => {
             let run = host
                 .inner
                 .storage_cleanup
@@ -1125,11 +1131,16 @@ pub(crate) fn accept(
                 .filter(|r| r.run_id.0 == id)
                 .or_else(|| host.inner.storage_cleanup.ended_run(&id))
                 .map(|r| (*r).clone())
-                .unwrap_or_else(|| first_run(&id, trigger, started));
+                .unwrap_or_else(|| first_run(&id, number, trigger, started));
             Some((run, done))
         }
-        Begin::Started { id, done, done_tx } => {
-            let run = first.unwrap_or_else(|| first_run(&id, trigger.clone(), started));
+        Begin::Started {
+            id,
+            number,
+            done,
+            done_tx,
+        } => {
+            let run = first.unwrap_or_else(|| first_run(&id, number, trigger.clone(), started));
             let progress = Arc::new(Progress::new(host.clone(), run.clone()));
             // The guard exists before the task: an abort before its first poll (host shutdown right
             // after this) drops it with the unpolled future and still ends the run.
@@ -1254,7 +1265,7 @@ async fn drive(
             .inner
             .storage_cleanup
             .next_pass_or_finish(&id, generation, |storage| {
-                let report = merged.as_ref().map(|m| m.report(started));
+                let report = merged.as_ref().map(|m| m.report(started, &id));
                 if let Some(report) = &report {
                     storage.publish(report.clone());
                 }
@@ -1317,7 +1328,7 @@ impl Pass {
     }
 
     /// The run's report: counts from every entry, then the entries ordered and cut.
-    fn report(&self, started: i64) -> StorageCleanupReport {
+    fn report(&self, started: i64, run_id: &str) -> StorageCleanupReport {
         let mut counts = StorageCleanupCounts {
             removed: 0,
             kept: 0,
@@ -1343,6 +1354,7 @@ impl Pass {
             omitted_count: omitted,
             bytes_freed: 0,
             worktree_preview: self.preview.clone(),
+            run_id: Some(CleanupRunId(run_id.to_string())),
         }
     }
 }

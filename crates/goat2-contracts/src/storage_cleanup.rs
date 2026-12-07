@@ -753,6 +753,15 @@ pub struct StorageCleanupReport {
     #[ts(optional)]
     #[schemars(with = "WorktreeCleanupPreview")]
     pub worktree_preview: Option<WorktreeCleanupPreview>,
+    /// The run that made this report (lane WC); absent from older hosts.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_present"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "CleanupRunId")]
+    pub run_id: Option<CleanupRunId>,
 }
 
 /// One cleanup run on this host (lane WC, PRD worktree-cleanup-async R1-R3). `run_storage_cleanup`
@@ -766,6 +775,12 @@ pub struct StorageCleanupReport {
 #[serde(rename_all = "camelCase")]
 pub struct StorageCleanupRun {
     pub run_id: CleanupRunId,
+    /// This run's number on this host since it started (1, 2, ...). Runs never overlap, so a run
+    /// with a higher number started after this one ended.
+    #[serde(with = "count")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub number: u64,
     #[serde(deserialize_with = "read_open")]
     pub state: StorageCleanupRunState,
     #[serde(with = "trigger_value")]

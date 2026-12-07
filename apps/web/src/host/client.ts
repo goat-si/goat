@@ -630,6 +630,8 @@ export class HostClient {
   private cleanupFeed: StorageCleanupFeed = NO_STORAGE_CLEANUP;
   /** Cleanup runs that ended, by id (the last 32): a waiter finds its run's end even after the next run started. */
   private cleanupRunEnds = new Map<string, StorageCleanupRun>();
+  /** The highest cleanup run number this connection saw: runs never overlap, so a higher one means every lower run ended. */
+  private cleanupRunHighest = 0;
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
   private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
   private settingsSubId: string | null = null;
@@ -1062,6 +1064,7 @@ export class HostClient {
       for (const watch of this.previewFrameWatches) this.subscribePreviewFrameWatch(watch);
     } else if (s === "closed") {
       this.cleanupSubId = null;
+      this.resetCleanupRuns();
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
       this.inboxSubId = null;
       this.clearInboxPartial();
@@ -1277,6 +1280,7 @@ export class HostClient {
     }
     if (frame.type === "storage_cleanup_run") {
       if (frame.subId !== this.cleanupSubId) return;
+      this.cleanupRunHighest = Math.max(this.cleanupRunHighest, frame.run.number);
       if (frame.run.state !== "running") {
         this.cleanupRunEnds.delete(frame.run.runId);
         this.cleanupRunEnds.set(frame.run.runId, frame.run);
@@ -1291,6 +1295,7 @@ export class HostClient {
     if (frame.type === "error" && frame.subId && frame.subId === this.cleanupSubId) {
       // The host refused the subscription (not_available until P5-W's slices): it is gone, so nothing to unsubscribe.
       this.cleanupSubId = null;
+      this.resetCleanupRuns();
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
       return;
     }
@@ -3134,12 +3139,18 @@ export class HostClient {
         if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.cleanupSubId });
         this.cleanupSubId = null;
         this.cleanupFeed = NO_STORAGE_CLEANUP;
+        this.resetCleanupRuns();
       }
     };
   }
   private subscribeStorageCleanup() {
     this.cleanupSubId = "storage-cleanup-" + (++this.subCounter);
     this.send({ type: "subscribe_storage_cleanup", subId: this.cleanupSubId });
+  }
+  /** A closed or refused feed (or a host that restarted) numbers its runs afresh: forget what this one saw. */
+  private resetCleanupRuns() {
+    this.cleanupRunEnds.clear();
+    this.cleanupRunHighest = 0;
   }
   private setCleanupFeed(feed: StorageCleanupFeed) {
     this.cleanupFeed = feed;
@@ -3175,18 +3186,23 @@ export class HostClient {
     const run = result.ok ? result.value?.storageCleanupRun : undefined;
     if (!result.ok || !run) return result;
     // A joined run may already have ended (its end is in the answer): that end is the outcome.
-    const ended = run.state !== "running" ? run : await this.waitForStorageCleanupRun(run.runId);
+    const ended = run.state !== "running" ? run : await this.waitForStorageCleanupRun(run);
     if (ended === null) {
       return { type: "command_result", reqId: result.reqId, ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "Lost the connection while cleanup ran; it may still finish. Check before trying again.", retryable: false } };
     }
     if (ended.error) {
       return { type: "command_result", reqId: result.reqId, ok: false, error: { code: "internal", reason: "cleanup_failed", message: ended.error, retryable: true } };
     }
-    return { ...result, value: { ...result.value, storageCleanupRun: ended, ...(this.cleanupFeed.report ? { storageCleanupReport: this.cleanupFeed.report } : {}) } };
+    // Only the report that run made (it names the run) is its report; an older or newer one is not.
+    const { storageCleanupReport: _accepted, ...value } = result.value ?? {};
+    const report = this.cleanupFeed.report?.runId === ended.runId ? this.cleanupFeed.report : null;
+    return { ...result, value: { ...value, storageCleanupRun: ended, ...(report ? { storageCleanupReport: report } : {}) } };
   }
-  /** Resolves with run `runId` once the cleanup feed shows it ended (also after the next run started: the host resends
-   * ends a subscriber missed), or null when the feed is refused or closes first. */
-  private waitForStorageCleanupRun(runId: string): Promise<StorageCleanupRun | null> {
+  /** Resolves with `run` once the cleanup feed shows it ended (also after the next run started: the host resends the
+   * ends a subscriber missed, as far back as it keeps them), or null when its end can no longer arrive: a later run
+   * shows up without it, or the feed is refused or closes first. */
+  private waitForStorageCleanupRun(run: StorageCleanupRun): Promise<StorageCleanupRun | null> {
+    const runId = run.runId;
     if (this.snapshot.connection !== "open") return Promise.resolve(null);
     const known = this.cleanupRunEnds.get(runId);
     if (known) return Promise.resolve(known);
@@ -3204,6 +3220,8 @@ export class HostClient {
         const ended = this.cleanupRunEnds.get(runId);
         if (ended) return settle(ended);
         if (feed.run?.runId === runId && feed.run.state !== "running") return settle(feed.run);
+        // A later run without this one's end: the host no longer keeps it (or it was never sent).
+        if (this.cleanupRunHighest > run.number) return settle(null);
         // Not ready with no subscription: refused, or the connection closed (both reset the feed).
         if (!feed.ready && this.cleanupSubId === null) settle(null);
       };

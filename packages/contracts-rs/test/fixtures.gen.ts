@@ -7753,6 +7753,7 @@ export const host_frame__wc_storage_cleanup_run = {
       "removed": 10
     },
     "finishedAt": "2026-12-07T00:00:05.000Z",
+    "number": 1,
     "runId": "run-1",
     "startedAt": "2026-12-07T00:00:00.000Z",
     "state": "finished",
@@ -14576,6 +14577,7 @@ export const storage_cleanup_run__example = {
     "kept": 2,
     "removed": 1
   },
+  "number": 1,
   "runId": "run-1",
   "startedAt": "2026-12-07T00:00:00.000Z",
   "state": "running",

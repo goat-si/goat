@@ -15,7 +15,12 @@ import type { StorageCleanupTrigger } from "./StorageCleanupTrigger.ts";
  * current pass. `counts` of a finished run equal its last report's counts. `error` is set when the
  * run ended without a report (its last pass failed).
  */
-export type StorageCleanupRun = { runId: CleanupRunId, state: StorageCleanupRunState, trigger: StorageCleanupTrigger, startedAt: IsoDateTime, finishedAt?: IsoDateTime,
+export type StorageCleanupRun = { runId: CleanupRunId,
+/**
+ * This run's number on this host since it started (1, 2, ...). Runs never overlap, so a run
+ * with a higher number started after this one ended.
+ */
+number: number, state: StorageCleanupRunState, trigger: StorageCleanupTrigger, startedAt: IsoDateTime, finishedAt?: IsoDateTime,
 /**
  * Worktrees of the current pass with a final outcome so far.
  */

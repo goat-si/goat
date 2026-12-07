@@ -1151,10 +1151,22 @@ export class FakeHost implements Transport {
     if (this.cleanupReport) {
       const { worktreePreview: _preview, ...report } = this.cleanupReport;
       const now = this.opts.now();
-      this.cleanupReport = { ...report, trigger: "manual", startedAt: run.startedAt, finishedAt: now, counts: { removed, kept: 0, failed: 0 } };
+      this.cleanupReport = { ...report, trigger: "manual", startedAt: run.startedAt, finishedAt: now, counts: { removed, kept: 0, failed: 0 }, runId: run.runId };
     }
     this.cleanupRun = { ...run, state: "finished", finishedAt: this.opts.now(), checked: run.total, counts: { removed, kept: 0, failed: 0 } };
     for (const subId of this.cleanupSubs) this.emitCleanup(subId);
+  }
+  /** Tests: the running cleanup run ends without its end reaching any subscriber (a host that no longer keeps it), and
+   * the next run starts and is sent. */
+  endCleanupRunUnseen() {
+    const run = this.cleanupRun;
+    if (!run || run.state !== "running") return;
+    this.cleanupRun = { ...run, runId: `run-demo-${++this.cleanupRunSeq}`, number: this.cleanupRunSeq, startedAt: this.opts.now(), checked: 0 };
+    for (const subId of this.cleanupSubs) this.emitCleanup(subId);
+  }
+  /** Tests: the host refuses the storage cleanup feed from now on, as one without it does. */
+  refuseCleanupFeed() {
+    this.cleanupServed = false;
   }
   private clearCleanupPreview() {
     if (!this.cleanupReport?.worktreePreview) return;
@@ -2135,11 +2147,12 @@ export class FakeHost implements Transport {
         } else if (this.cleanupRunsServed && frame.background) {
           // One run at a time: a confirm during a run joins it.
           if (this.cleanupRun?.state !== "running") {
-            this.cleanupRun = { runId: `run-demo-${++this.cleanupRunSeq}`, state: "running", trigger: "manual", startedAt: this.opts.now(), checked: 0, total: preview.plannedCount, counts: { removed: 0, kept: 0, failed: 0 } };
+            const number = ++this.cleanupRunSeq;
+            this.cleanupRun = { runId: `run-demo-${number}`, number, state: "running", trigger: "manual", startedAt: this.opts.now(), checked: 0, total: preview.plannedCount, counts: { removed: 0, kept: 0, failed: 0 } };
             for (const subId of this.cleanupSubs) this.emitCleanup(subId);
             if (!this.cleanupRunHeld) this.schedule(() => this.finishCleanupRun());
           }
-          return this.ok({ storageCleanupReport: report, storageCleanupRun: this.cleanupRun });
+          return this.ok({ storageCleanupReport: report, ...(this.cleanupRun ? { storageCleanupRun: this.cleanupRun } : {}) });
         } else {
           this.clearCleanupPreview();
         }
