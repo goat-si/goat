@@ -330,10 +330,15 @@ export function createServer(options: ServerOptions) {
         };
         return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((page) => {
           const result: unknown = structuredClone(page);
-          if (!isObject(result) || !hasOnlyKeys(result, ["scopeId", "host", "repository", "items", "truncated", "continues", "nextCursor"]) ||
+          if (!isObject(result) || !hasOnlyKeys(result, ["scopeId", "host", "repository", "items", "truncated", "continues", "nextCursor", "serverFilteredFields"]) ||
               result.scopeId !== key.scopeId || result.host !== key.host || result.repository !== key.repository ||
               !Array.isArray(result.items) || !result.items.every((item) => isSummary(item) && item.host === key.host && item.repository === key.repository) ||
               typeof result.truncated !== "boolean" || typeof result.continues !== "boolean" || containsCredential(result, context.credential)) throw new ForgeError("transport");
+          if (Object.hasOwn(result, "serverFilteredFields")) {
+            const fields = result.serverFilteredFields;
+            if (context.credential?.provider !== "github" || !Array.isArray(fields) || fields.length < 1 || fields.length > 3 || new Set(fields).size !== fields.length ||
+                !fields.every((field: unknown) => (field === "review" || field === "checks" || field === "labels") && key[field] !== undefined)) throw new ForgeError("transport");
+          }
           if (Object.hasOwn(result, "nextCursor")) {
             try { parsePullRequestListRequest({ ...key, cursor: result.nextCursor }); }
             catch { throw new ForgeError("transport"); }

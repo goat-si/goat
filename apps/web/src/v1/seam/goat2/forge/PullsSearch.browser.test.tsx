@@ -157,11 +157,16 @@ describe("Pull requests list, All of GitHub scope (Chromium browser)", () => {
       const headings = [...mount.querySelectorAll("[data-pulls-group] h2")].map((node) => node.textContent ?? "");
       expect(headings.join("|")).toContain("acme/web");
       expect(headings.join("|")).toContain("tools/cli");
+      await page.getByRole("button", { name: "Filter pull requests" }).click();
+      await page.getByRole("textbox", { name: "Labels" }).fill("bug");
+      await expect.poll(() => mount.querySelector('[data-pulls-label-unavailable]')?.textContent ?? "").toContain("Label filtering is unavailable");
+      expect(mount.querySelector('[data-pulls-empty]')).toBeNull();
     } finally {
       root.unmount();
       client.close();
       fakeHost.close();
       mount.remove();
+      window.localStorage.removeItem("goat2.pullRequests.preferences");
     }
   });
 });

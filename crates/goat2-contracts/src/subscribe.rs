@@ -3596,6 +3596,21 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         draft: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            regex(pattern = "^(approved|changes-requested|review-required|none)$")
+        )]
+        review: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", regex(pattern = "^(passing|failing|pending)$"))]
+        checks: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Vec<String>", length(min = 1, max = 10), extend("items" = {"type":"string", "minLength":1, "maxLength":100, "pattern":r#"^[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029]+$"#}))]
+        labels: Option<Vec<String>>,
         state: crate::PullRequestListState,
         involvement: crate::PullRequestInvolvement,
         #[schemars(range(min = 1, max = 50))]
@@ -12854,6 +12869,9 @@ type PullRequestListFields = (
     Option<String>,
     Option<String>,
     Option<bool>,
+    Option<String>,
+    Option<String>,
+    Option<Vec<String>>,
     crate::PullRequestListState,
     crate::PullRequestInvolvement,
     u8,
@@ -12883,6 +12901,12 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         author: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         draft: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        review: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        checks: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        labels: Option<Vec<String>>,
         state: crate::PullRequestListState,
         involvement: crate::PullRequestInvolvement,
         limit: u8,
@@ -12915,6 +12939,28 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
                 || a.contains("--")
                 || !a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
+        || r.review.as_deref().is_some_and(|v| {
+            !["approved", "changes-requested", "review-required", "none"].contains(&v)
+        })
+        || r.checks
+            .as_deref()
+            .is_some_and(|v| !["passing", "failing", "pending"].contains(&v))
+        || r.labels.as_ref().is_some_and(|labels| {
+            labels.is_empty()
+                || labels.len() > 10
+                || labels.iter().any(|v| {
+                    v.is_empty()
+                        || v.encode_utf16().count() > 100
+                        || v.trim() != v
+                        || v.chars().any(|c| {
+                            c.is_control()
+                                || c == '"'
+                                || c == '\\'
+                                || c == '\u{2028}'
+                                || c == '\u{2029}'
+                        })
+                })
+        })
         || r.query
             .as_ref()
             .is_some_and(|q| q.trim().encode_utf16().count() > 200)
@@ -12946,6 +12992,9 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         r.query.map(|q| q.trim().to_owned()),
         r.author,
         r.draft,
+        r.review,
+        r.checks,
+        r.labels,
         r.state,
         r.involvement,
         r.limit,

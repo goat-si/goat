@@ -2,4 +2,8 @@
 import type { PullRequestListCursor } from "./PullRequestListCursor.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 
-export type PullRequestListResult = { scopeId: string, host: string, repository: string, items: Array<PullRequestSummary>, truncated: boolean, continues: boolean, nextCursor?: PullRequestListCursor, };
+export type PullRequestListResult = { scopeId: string, host: string, repository: string, items: Array<PullRequestSummary>, truncated: boolean, continues: boolean,
+/**
+ * Advanced filters applied by the provider, so clients do not re-filter truncated summaries.
+ */
+serverFilteredFields?: Array<string>, nextCursor?: PullRequestListCursor, };

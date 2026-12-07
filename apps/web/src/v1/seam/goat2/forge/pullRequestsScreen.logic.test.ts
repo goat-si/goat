@@ -9,14 +9,43 @@ import {
   filterPullRequests,
   groupPullRequests,
   isNoRepositoryError,
+  labelFilterValues,
   mergeListedPullRequests,
   partitionPullRequestsByInvolvement,
   PULL_REQUEST_FILTERS_STORAGE_KEY,
   readPullRequestScreenFilters,
+  serverAdvancedListFilterArgs,
+  serverFilterSnapshot,
   sortPullRequests,
   writePullRequestScreenFilters,
   type WorkspacePullRequestProject,
 } from "./pullRequestsScreen.logic.ts";
+
+it("validates multiple labels and sends them only to a capable host", () => {
+  const filters = { review: "approved", checks: "pending", label: "bug\nneeds review" } as const;
+  expect(labelFilterValues(filters.label)).toEqual(["bug", "needs review"]);
+  expect(serverAdvancedListFilterArgs(filters, true)).toEqual({ review: "approved", checks: "pending", labels: ["bug", "needs review"] });
+  expect(serverAdvancedListFilterArgs(filters, false)).toEqual({});
+  expect(serverFilterSnapshot({ ...DEFAULT_PULL_REQUEST_FILTERS, ...filters }, ["labels"])).toEqual({ labels: ["bug", "needs review"] });
+  expect(labelFilterValues('bug" is:open')).toBeNull();
+  expect(labelFilterValues(Array(11).fill("bug").join("\n"))).toBeNull();
+});
+
+it("requires every selected label when filtering locally", () => {
+  const entries = buildListedPullRequests(PROJ_A, [
+    makePr({ number: 8, labels: [{ name: "bug", color: null }, { name: "Needs Review", color: null }] }),
+    makePr({ number: 9, labels: [{ name: "bug", color: null }] }),
+  ]);
+  expect(filterPullRequests(entries, { ...DEFAULT_PULL_REQUEST_FILTERS, label: "bug\nneeds review" }).map((entry) => entry.summary.number)).toEqual([8]);
+});
+
+it("keeps a server-matched row when the selected label is outside the summary's first 20 labels", () => {
+  const entries = buildListedPullRequests(PROJ_A, [makePr({ number: 10, labels: [{ name: "other", color: null }] })], { labels: ["needs review"] });
+  expect(filterPullRequests(entries, { ...DEFAULT_PULL_REQUEST_FILTERS, label: "needs review" }).map((entry) => entry.summary.number)).toEqual([10]);
+  expect(filterPullRequests(entries, { ...DEFAULT_PULL_REQUEST_FILTERS, label: "another label" })).toEqual([]);
+  const unknown = buildListedPullRequests(PROJ_A, [makePr({ number: 11, labels: [] })], { review: "approved", checks: "passing" });
+  expect(filterPullRequests(unknown, { ...DEFAULT_PULL_REQUEST_FILTERS, review: "approved", checks: "passing" })).toHaveLength(1);
+});
 
 const makeProject = (
   id: string,

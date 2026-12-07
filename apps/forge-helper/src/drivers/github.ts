@@ -590,9 +590,13 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       const page = await read(pr.listChangeRequests({ cwd: key.cwd, host: key.host, repository: key.repository,
         state: key.state, involvement: key.involvement, viewer, limit: key.limit,
         ...(key.query === undefined ? {} : { query: key.query }),
-        ...((key.author === undefined && key.draft === undefined) ? {} : { filters: {
+        ...((key.author === undefined && key.draft === undefined && key.review === undefined && key.checks === undefined && key.labels === undefined) ? {} : { filters: {
           ...(key.author === undefined ? {} : { author: key.author }),
           ...(key.draft === undefined ? {} : { draft: key.draft ? "only" as const : "hide" as const }),
+          ...(key.review === undefined ? {} : { review: key.review }),
+          // The vendored provider interface predates pending as a list filter.
+          ...(key.checks === undefined ? {} : { checks: key.checks as "passing" | "failing" }),
+          ...(key.labels === undefined ? {} : { labels: key.labels.map((label) => [label]) }),
         } }),
         ...(key.cursor === undefined ? {} : { cursor: key.cursor }) }), key, credential, signal, fail);
       const syncedAt = new Date().toISOString();
@@ -602,8 +606,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         return toSummary(identity, row, syncedAt);
       });
       const items = excludeSeenAtBoundary(key.cursor, fetched);
+      const serverFilteredFields = (["review", "checks", "labels"] as const).filter((field) => key[field] !== undefined);
       return { scopeId: key.scopeId, host: key.host, repository: key.repository, items,
         truncated: page.truncated, continues: page.continues,
+        ...(serverFilteredFields.length ? { serverFilteredFields } : {}),
         ...(page.continues && page.truncated && fetched.length ? { nextCursor: listCursorAt(key, fetched, page.cursorAdvance ?? items.length, page.resumeAfter) } : {}) };
     },
     searchPullRequests(key, credential, signal) {
