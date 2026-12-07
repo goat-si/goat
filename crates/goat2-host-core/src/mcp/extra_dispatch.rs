@@ -6276,15 +6276,6 @@ mod tests {
         end_turn(&host, &codex, &tid).await;
         expire();
         crate::core::pr_watch::sweep(&host).await.unwrap();
-        eprintln!("DEBUG watches {}", std::fs::read_to_string(&path).unwrap());
-        eprintln!(
-            "DEBUG card {:?}",
-            host.store().card(&tid).map(|c| (
-                c.active_run_id.clone(),
-                c.settled_at.clone(),
-                c.status.clone()
-            ))
-        );
         assert_eq!(wakes().len(), 2);
         assert!(wakes()[1].contains("No checks have reported on def"));
         host.shutdown().await;

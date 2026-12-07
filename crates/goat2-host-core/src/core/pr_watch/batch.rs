@@ -15,6 +15,8 @@ use std::collections::HashSet;
 
 /// The actor's refusal of a watch update while the thread's turn runs: the update waits.
 pub(crate) const HELD: &str = "pull request watch updates wait until the turn ends";
+/// The actor's refusal while another task holds the watch lock (it never waits for it).
+pub(crate) const BUSY: &str = "pull request watch is busy";
 
 /// Sends the thread's pending updates soon, from outside its actor (the actor calls this when it
 /// is idle again after it held one).
@@ -30,11 +32,12 @@ pub(crate) fn flush_soon(host: &Host, thread: &ThreadId) {
 }
 
 /// At most one flush per thread at a time: a second one would send the same updates again under
-/// a new id while the first is on its way. The one in flight reaches the actor, which holds it
-/// again (and calls [flush_soon] later) or takes it.
+/// a new id while the first is on its way. A flush asked for meanwhile is not lost: the running one
+/// goes again when it is done (the update it would send may be newer than that one's read).
 struct Flushing<'a> {
     host: &'a Host,
     thread: ThreadId,
+    released: bool,
 }
 
 impl<'a> Flushing<'a> {
@@ -44,21 +47,52 @@ impl<'a> Flushing<'a> {
             .pr_watch_flushing
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        flushing.insert(thread.clone()).then(|| Self {
-            host,
-            thread: thread.clone(),
-        })
+        match flushing.get_mut(thread) {
+            Some(again) => {
+                *again = true;
+                None
+            }
+            None => {
+                flushing.insert(thread.clone(), false);
+                Some(Self {
+                    host,
+                    thread: thread.clone(),
+                    released: false,
+                })
+            }
+        }
+    }
+
+    /// Whether another flush was asked for meanwhile (this one then goes again); otherwise it
+    /// releases the thread in the same step, so a later ask claims it itself.
+    fn again(&mut self) -> bool {
+        let mut flushing = self
+            .host
+            .inner
+            .pr_watch_flushing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(again) = flushing.get_mut(&self.thread)
+            && std::mem::take(again)
+        {
+            return true;
+        }
+        flushing.remove(&self.thread);
+        self.released = true;
+        false
     }
 }
 
 impl Drop for Flushing<'_> {
     fn drop(&mut self) {
-        self.host
-            .inner
-            .pr_watch_flushing
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&self.thread);
+        if !self.released {
+            self.host
+                .inner
+                .pr_watch_flushing
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&self.thread);
+        }
     }
 }
 
@@ -180,9 +214,18 @@ async fn deliver(host: &Host, thread: &ThreadId, id: &str, text: String) -> Resu
 
 /// Sends the thread's pending updates as one input. A thread whose turn runs holds them (Ok).
 pub(super) async fn flush(host: &Host, thread: &ThreadId) -> Result<(), String> {
-    let Some(_flushing) = Flushing::claim(host, thread) else {
+    let Some(mut flushing) = Flushing::claim(host, thread) else {
         return Ok(());
     };
+    loop {
+        flush_once(host, thread).await?;
+        if !flushing.again() {
+            return Ok(());
+        }
+    }
+}
+
+async fn flush_once(host: &Host, thread: &ThreadId) -> Result<(), String> {
     let (id, text) = {
         let _lock = host.inner.pr_watch_lock.lock().await;
         let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
@@ -215,8 +258,10 @@ pub(super) async fn flush(host: &Host, thread: &ThreadId) -> Result<(), String> 
             )),
         };
         let text = compose(&waiting.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
+        let of = waiting.len();
         for pending in &mut waiting {
             pending.batch = next.clone();
+            pending.batch_of = Some(of);
         }
         if recorded || next.is_some() {
             save_and_sync(host, &watches).map_err(|e| e.to_string())?;
@@ -230,26 +275,39 @@ pub(super) async fn flush(host: &Host, thread: &ThreadId) -> Result<(), String> 
             None => return Ok(()),
         }
     };
-    let sent = deliver(host, thread, &id, text).await;
+    // The lock is briefly busy when a sweep and a flush meet: send the same input again (the
+    // actor takes one id at most once).
+    let mut sent = deliver(host, thread, &id, text.clone()).await;
+    for _ in 0..40 {
+        if !matches!(&sent, Err(message) if message == BUSY) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        sent = deliver(host, thread, &id, text.clone()).await;
+    }
     let _lock = host.inner.pr_watch_lock.lock().await;
     let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
     let (changed, ended) = match &sent {
         Ok(()) => record(&mut watches, thread, |p| {
             p.batch.as_deref() == Some(id.as_str())
         }),
-        Err(_) => {
-            // Not taken: the updates wait again, and a newer read may replace them.
+        // Refused because the turn runs: not taken, so the updates wait again and a newer read
+        // may replace them. Any other failure keeps the id: the thread may have taken the input
+        // with its answer lost, and the next flush finds it in the log before sending anything.
+        Err(message) if message == HELD => {
             let mut changed = false;
             for w in watches.iter_mut().filter(|w| &w.thread_id == thread) {
                 if let Some(p) = w.pending.as_mut()
                     && p.batch.as_deref() == Some(id.as_str())
                 {
                     p.batch = None;
+                    p.batch_of = None;
                     changed = true;
                 }
             }
             (changed, false)
         }
+        Err(_) => (false, false),
     };
     if changed {
         save_and_sync(host, &watches).map_err(|e| e.to_string())?;

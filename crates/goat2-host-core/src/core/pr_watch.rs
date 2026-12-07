@@ -13,7 +13,7 @@ use super::{
 use crate::api::Reason;
 use crate::core::commands::Refused;
 use crate::forge::protocol::{PullRequestActivity, PullRequestRemark};
-pub(crate) use batch::{HELD, flush_soon};
+pub(crate) use batch::{BUSY, HELD, flush_soon};
 use goat2_contracts::{
     AgentSurfaceErrorCode, CommandError, PullRequestCheck, PullRequestCheckStatus,
     PullRequestChecksState, PullRequestDetail, PullRequestMergeability, PullRequestRef,
@@ -70,6 +70,10 @@ struct Pending {
     /// block's id), written before it is sent: replay after a crash finds it in the log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     batch: Option<String>,
+    /// How many updates that input carries: the thread takes it only while all of them still
+    /// wait (an unwatched PR's update never reaches it with the rest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch_of: Option<usize>,
     /// The watch's counters before this update, so a newer read rebuilds it from the last
     /// delivered state. Absent on a final update and on updates older builds wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,9 +285,17 @@ fn cancel_ids<'a>(removed: impl IntoIterator<Item = &'a Watch>, kept: &[Watch]) 
 
 // Caller holds pr_watch_lock across admission, so unwatch cannot race the check.
 pub(crate) fn pending_wake(host: &Host, thread: &ThreadId, id: &str) -> std::io::Result<bool> {
-    Ok(read(&path(host))?
+    let watches = read(&path(host))?;
+    let carried: Vec<&Pending> = watches
         .iter()
-        .any(|w| &w.thread_id == thread && w.pending.as_ref().is_some_and(|p| p.delivery() == id)))
+        .filter(|w| &w.thread_id == thread)
+        .filter_map(|w| w.pending.as_ref())
+        .filter(|p| p.delivery() == id)
+        .collect();
+    Ok(!carried.is_empty()
+        && carried
+            .iter()
+            .all(|p| p.batch_of.is_none_or(|of| of == carried.len())))
 }
 
 pub(crate) async fn end_thread(host: &Host, thread: &ThreadId) -> std::io::Result<Vec<String>> {
@@ -1007,14 +1019,19 @@ async fn apply(
             None => return Ok(()),
         },
     };
-    if let Some((base, ..)) = replacing.as_ref() {
-        base.restore(&mut watches[index]);
-    }
-    let base = Base::of(&watches[index]);
     let terminal = matches!(
         detail.summary.state,
         PullRequestState::Merged | PullRequestState::Closed
     );
+    // Without the activity read a rebuilt update would miss the comments it carries: it waits
+    // for the next complete read (a merge or close still replaces it).
+    if replacing.is_some() && !complete_read && !terminal {
+        return Ok(());
+    }
+    if let Some((base, ..)) = replacing.as_ref() {
+        base.restore(&mut watches[index]);
+    }
+    let base = Base::of(&watches[index]);
     let next = if terminal {
         let mut next = watches[index].cursor.clone();
         next.state = detail.summary.state.clone();
@@ -1149,6 +1166,7 @@ async fn apply(
         cursor: next,
         ended,
         batch: None,
+        batch_of: None,
         base: (!ended).then_some(base),
         since_ms,
     });
@@ -1288,6 +1306,7 @@ pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
                                 cursor: w.cursor.clone(),
                                 ended: true,
                                 batch: None,
+                                batch_of: None,
                                 base: None,
                                 since_ms,
                             });
