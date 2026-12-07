@@ -69,6 +69,7 @@ import {
   TurnMemoryHiddenContext,
 } from "./threadContext.ts";
 import { createDecodeCache, projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { useSteerOrderedEntries } from "./steerOrder.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
@@ -193,7 +194,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     starting = false, stopped = false, onRetryWorkspacePreparation,
     onSkipSetup, onCancelSetup, setupWorkspace, onRunShellCommand, onOpenTurnDiff: onOpenTurnDiffProp,
     onShowTurnDiff, onForkFromRun: onForkFromRunProp, enableTurnFork, enableCheckpointRollback,
-    isGitRepo: isGitRepoProp, onSetComposerDraft, rowsFilter, botResultSeed,
+    isGitRepo: isGitRepoProp, onSetComposerDraft, rowsFilter, botResultSeed, firstSeen,
     enableFind = false, skills,
     botName,
     locale,
@@ -801,10 +802,9 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     () => (pending && pending.length > 0 ? buildOptimisticUserMessages(pending) : NO_OPTIMISTIC_MESSAGES),
     [pending],
   );
-  const entries = useIncrementalTimelineEntries(threadKey, {
-    visibleTurnItems: projected.visibleTurnItems,
-    optimisticMessages,
-  });
+  const derivedEntries = useIncrementalTimelineEntries(threadKey, { visibleTurnItems: projected.visibleTurnItems, optimisticMessages });
+  // A steer sits below what showed before it and above what showed after it (steerOrder.ts).
+  const entries = useSteerOrderedEntries(derivedEntries, { lines, owners: projectedLines.itemOwners, activeRunId: projected.activeRunId, running, firstSeen });
   const latestRun = latestRunOf(projected.runs);
   const historyControls: MessagesTimelineHistoryControls | undefined = history
     ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: () => { if (!isPostSendGuarded()) history.onLoadOlder(); } }
