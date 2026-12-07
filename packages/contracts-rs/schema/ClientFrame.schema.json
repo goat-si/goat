@@ -8854,6 +8854,12 @@
     {
       "additionalProperties": false,
       "properties": {
+        "author": {
+          "maxLength": 39,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$",
+          "type": "string"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8866,6 +8872,9 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
         },
         "host": {
           "maxLength": 512,
