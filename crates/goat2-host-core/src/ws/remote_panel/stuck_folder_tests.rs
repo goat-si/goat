@@ -146,7 +146,7 @@ fn a_stuck_thread_folder_does_not_stop_unrelated_requests() {
         let host = host.clone();
         let done_tx = done_tx.clone();
         rt.spawn(async move {
-            let reply = super::execute_peer_panel_frame(&host, request, None).await;
+            let reply = super::execute_peer_panel_frame(&host, request, None, "node-test").await;
             let _ = done_tx.send(reply);
         });
     }
@@ -173,7 +173,8 @@ fn a_stuck_thread_folder_does_not_stop_unrelated_requests() {
             "directoryPath": "",
             "threadId": "thr-ok",
         }));
-        let _ = ok_tx.send(super::execute_peer_panel_frame(&ok_host, request, None).await);
+        let _ =
+            ok_tx.send(super::execute_peer_panel_frame(&ok_host, request, None, "node-test").await);
     });
     let ping = ping_rx.recv_timeout(Duration::from_secs(3));
     let listing = ok_rx.recv_timeout(Duration::from_secs(3));
@@ -236,6 +237,7 @@ fn a_stuck_thread_folder_does_not_stop_unrelated_requests() {
             "threadId": "thr-stuck",
         })),
         None,
+        "node-test",
     ));
     assert_eq!(reply.unwrap_err().reason, "workspace_not_responding");
     assert!(
