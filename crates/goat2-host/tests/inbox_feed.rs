@@ -1327,6 +1327,7 @@ fn log_of(dir: &std::path::Path, id: &ThreadId) -> std::path::PathBuf {
 }
 
 /// Makes a file unreadable (mode 000) and back.
+#[cfg(unix)]
 fn readable(path: &std::path::Path, yes: bool) {
     use std::os::unix::fs::PermissionsExt;
     let mode = if yes { 0o644 } else { 0o000 };
@@ -1334,6 +1335,7 @@ fn readable(path: &std::path::Path, yes: bool) {
 }
 
 /// Until the feed has read and failed more than `count` times.
+#[cfg(unix)]
 async fn failed_past(t: &T, count: u64) -> u64 {
     let start = Instant::now();
     loop {
@@ -1352,6 +1354,7 @@ async fn failed_past(t: &T, count: u64) -> u64 {
 /// C5-30 / v1 DecisionFeed.ts:120-136: a first inbox read that fails (a log the host cannot
 /// read at start) is published as the failure, never as an empty inbox; the feed reads again on
 /// its own (no change needed) and publishes the list once the log is readable.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_first_read_is_a_failure_not_an_empty_inbox_and_heals() {
     let t = setup().await;
@@ -1406,6 +1409,7 @@ async fn a_failed_first_read_is_a_failure_not_an_empty_inbox_and_heals() {
 
 /// A later read that fails replaces the list with the failure once; the feed retries (0.5 s,
 /// 1 s, ...) without publishing it again, and the next list it reads goes out.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_later_read_publishes_the_failure_once_then_the_next_list() {
     let t = setup().await;
