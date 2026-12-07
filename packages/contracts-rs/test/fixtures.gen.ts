@@ -2252,6 +2252,19 @@ export const client_frame__pull_request_viewed_files = {
   "type": "pull_request_viewed_files"
 } satisfies ClientFrame;
 
+export const client_frame__pull_request_workflow_runs = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "runId": 1,
+  "type": "pull_request_workflow_runs"
+} satisfies ClientFrame;
+
 export const client_frame__purge_delete_receipt = {
   "clientRequestId": "example",
   "receiptId": "example",

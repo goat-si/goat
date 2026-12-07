@@ -190,6 +190,14 @@ pub struct PullRequestCapabilities {
     #[schemars(with = "bool")]
     #[ts(optional)]
     pub withheld_file_diff: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub workflow_runs: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

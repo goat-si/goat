@@ -322,6 +322,18 @@ impl ScopedForgeBackend for AllowedWrites {
         ForgeBackendError,
     > {
         let count = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        if matches!(params, crate::forge::PrReadParams::WorkflowRuns { .. }) {
+            return Ok(async move {
+                Ok(crate::forge::ForgeRead::WorkflowRuns(
+                    goat2_contracts::PullRequestWorkflowRuns {
+                        runs: vec![],
+                        jobs: vec![],
+                        truncated: false,
+                    },
+                ))
+            }
+            .boxed());
+        }
         if let crate::forge::PrReadParams::CheckLog { check_url } = params {
             let log = check_url.clone();
             return Ok(async move {
@@ -1180,5 +1192,46 @@ async fn check_log_travels_through_scoped_service() {
         .await
         .unwrap();
     assert_eq!(result.log.as_deref(), Some(url));
+    assert_eq!(backend.reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn workflow_runs_travel_through_scoped_service() {
+    let dir = scratch();
+    let backend = Arc::new(AllowedWrites {
+        writes: AtomicUsize::new(0),
+        reads: AtomicUsize::new(0),
+        fail: false,
+        barrier: None,
+    });
+    let snapshot = CredentialSnapshot::external(
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: "https://example.test".into(),
+            account: Some("fixture".into()),
+            secret_kind: None,
+        },
+        SecretValue::new("fixture-secret"),
+    )
+    .unwrap();
+    let host = super::super::ForgeHost::open(
+        dir.path().into(),
+        Some(super::super::ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend.clone())),
+            credential_source: Some(Arc::new(Source(snapshot))),
+            ..Default::default()
+        }),
+        None,
+    );
+    let pr = goat2_contracts::PullRequestRef {
+        host: "example.test".into(),
+        repository: "org/repo".into(),
+        number: 1.try_into().unwrap(),
+    };
+    let result = host
+        .pull_request_workflow_runs(abs("repo"), pr, Some(1))
+        .await
+        .unwrap();
+    assert!(result.runs.is_empty() && result.jobs.is_empty());
     assert_eq!(backend.reads.load(Ordering::SeqCst), 1);
 }

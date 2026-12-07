@@ -766,6 +766,7 @@ impl ScopedForgeBackend for HelperBackend {
             ForgeOperation::PullRequestList
             | ForgeOperation::PullRequestCheckoutInfo
             | ForgeOperation::PullRequestTimeline
+            | ForgeOperation::PullRequestWorkflowRuns
             | ForgeOperation::PullRequestViewedFiles
             | ForgeOperation::PullRequestCheckLog
             | ForgeOperation::PullRequestDiff
@@ -807,6 +808,7 @@ impl ScopedForgeBackend for HelperBackend {
                     ForgeOperation::PullRequestList
                     | ForgeOperation::PullRequestCheckoutInfo
                     | ForgeOperation::PullRequestTimeline
+                    | ForgeOperation::PullRequestWorkflowRuns
                     | ForgeOperation::PullRequestViewedFiles
                     | ForgeOperation::PullRequestCheckLog
                     | ForgeOperation::PullRequestDiff

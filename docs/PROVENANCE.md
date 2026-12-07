@@ -4637,6 +4637,7 @@ Forge lanes port working code from T3 Code (https://github.com/pingdotgg/t3code,
 | GOAT 2 path | Source repo path:lines @ pinned SHA | Treatment |
 | --- | --- | --- |
 | `LICENSES/Orca-MIT.txt` | Orca `LICENSE` @ `1ff2ea4ccf43` | Verbatim. |
+| `apps/forge-helper/src/drivers/github-workflow-runs.ts` | Orca `src/main/github/client/check/get-pr-check-details.ts:86-161` @ `1ff2ea4ccf43` | Reimplemented the on-demand workflow jobs read with bounded results and PR repository/head admission through GOAT's pinned REST transport; no source text copied. |
 | `crates/goat2-host-forge/src/forge/cli_credentials.rs` | GOAT 1 `packages/source-control-github/src/server/GitHubCredentials.ts:154-175,204-234` @ `98ff572b9c2`; T3 `packages/source-control-github/src/server/gitHubAuthStatus.ts:36-82` @ `1516df5c74da` | Adapted per-host `gh auth token --user` and status JSON fields; GOAT 2 rejects an unavailable choice instead of falling back to the active account and supports older gh text output. |
 | `crates/goat2-host-forge/src/forge/cli_credentials.rs` | Orca `src/main/github/accounts/gh-account-token.ts:94-117` @ `1ff2ea4ccf43` | Adapted the host-bound unavailable-account failure to GOAT 2's credential resolution. |
 | `crates/goat2-host-core/src/core/pr_watch.rs` | T3 Code `apps/server/src/orchestration-v2/pullRequestWatch.ts:269-284,453-458` @ `1516df5c74da` | Adapt removal event cursor, baseline, merged suppression and wake wording to Rust. |
