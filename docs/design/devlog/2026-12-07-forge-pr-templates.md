@@ -24,7 +24,9 @@ The focused `forgePort.test.ts` capability and transport case passed. `cargo che
 --tests` passed before the final test-only additions. A temporary Playwright spec passed and
 captured `gh32-pr-template.png` on the Vite demo with an in-memory forge fixture.
 `cargo test -p goat2-host --test forge_wiring git_status_reads_pr_templates_only_on_request`
-passed one real WebSocket and Git repository test.
+passed one real WebSocket and Git repository test. After the command module moved, the test was
+extended to create a PR with the selected path; it failed with an empty body when the path was
+deliberately dropped from the command mapping and passed again after the mapping was restored.
 
 After rebasing the stack, `cargo test -p goat2-host-forge` first timed out in an unrelated
 watcher test (397 passed, one failed); that test passed alone, and the full rerun passed all 398.

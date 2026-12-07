@@ -801,10 +801,13 @@ async fn git_status_reads_pr_templates_only_on_request() {
     run_git(&work, &["add", ".github"]);
     run_git(&work, &["commit", "-m", "add template"]);
     run_git(&work, &["push"]);
+    run_git(&work, &["checkout", "-b", "feature/templates"]);
+    run_git(&work, &["push", "-u", "origin", "feature/templates"]);
     let data = tempfile::tempdir().unwrap();
     let backend =
         MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let driver = MockPrDriver::new();
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
     let thread = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy();
     send_json(
@@ -833,6 +836,16 @@ async fn git_status_reads_pr_templates_only_on_request() {
         templates["value"]["gitStatus"]["prTemplates"],
         json!([[".github/PULL_REQUEST_TEMPLATE/bug.md", "## Bug"]]),
         "{templates}"
+    );
+    send_json(&mut ws, json!({"type":"git_run_action", "reqId":"create-template", "clientRequestId":"create-template", "cwd":cwd, "threadId":thread, "action":"create_pr", "prTitle":"Template PR", "prBaseBranch":"main", "prTemplatePath":".github/PULL_REQUEST_TEMPLATE/bug.md"})).await;
+    let created = recv_until(&mut ws, |v| {
+        v["reqId"] == "create-template" && v["type"] == "command_result"
+    })
+    .await;
+    assert_eq!(created["ok"], true, "{created}");
+    assert_eq!(
+        driver.last_create.lock().unwrap().as_ref().unwrap().body,
+        "## Bug"
     );
     server.abort();
 }
