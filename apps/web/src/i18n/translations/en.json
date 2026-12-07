@@ -7336,7 +7336,7 @@
   "ux.runtime.summary.unwatch-pr.few": "Stopped watching {count} pull requests",
   "ux.runtime.summary.unwatch-pr.many": "Stopped watching {count} pull requests",
   "ux.runtime.summary.unwatch-pr.other": "Stopped watching {count} pull requests",
-  "ux.runtime.summary.list-prs.one": "Checked linked pull requests",
+  "ux.runtime.summary.list-prs.one": "Checked linked pull requests {count} time",
   "ux.runtime.summary.list-prs.few": "Checked linked pull requests {count} times",
   "ux.runtime.summary.list-prs.many": "Checked linked pull requests {count} times",
   "ux.runtime.summary.list-prs.other": "Checked linked pull requests {count} times",

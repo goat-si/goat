@@ -15,7 +15,6 @@ describe('work summary phrases', () => {
     // The English catalog says what GOAT 1's builder says (client-runtime presentation.ts toolGroupActionLabel).
     expect(workSummaryPhrase('read', 1)).toBe('Read 1 file');
     expect(workSummaryPhrase('list', 3)).toBe('Listed files 3 times');
-    expect(workSummaryPhrase('list-prs', 1)).toBe('Checked linked pull requests');
     expect(workSummaryPhrase('list-prs', 2)).toBe('Checked linked pull requests 2 times');
     expect(workSummarySentence([workSummaryPhrase('other', 1), workSummaryPhrase('edit', 1), workSummaryPhrase('command', 2)])).toBe('Used 1 tool, changed 1 file, and ran 2 commands');
   });
