@@ -65,7 +65,22 @@ Unknown rows are decided by PC1 runs; each decided row is updated here in the PR
 - WA-4: the staging test checks the file inside for foreign writers, not readers; a data folder outside the user profile may not grant `WRITE_OWNER` on a new folder, which `make_exact` needs.
 - WA-5: a POSIX folder name holding a backslash now labels by its last backslash-separated segment; the file breadcrumb "Back to" label (`apps/web/src/v1/components/files/FileBreadcrumbs.tsx:47`) still splits on `/` only.
 - WA-6: `plain_path` keeps a path verbatim when it is over 258 UTF-16 units or names something Win32 would rewrite, so git still fails in such a folder.
-- The 37 unknown rows: each names the PC1 run that decides it; none was run in this lane.
+- The 37 unknown rows: each names the PC1 run that decides it; none was run in this lane (nor in WA2, below).
+
+### Lane WA2 (stopped by the owner after its first cycle, 2026-12-07)
+
+WA2 was to decide every unknown row on PC1, close the fix-forward list and run the untested paths. The owner stopped it after its first cycle, so only the Windows test-build fix landed: `goat2-parity`'s `hc` sentinel sets Unix permissions only on Unix (its one test that runs the `/bin/sh` stand-in is `cfg(unix)`), and `goat2-host-screen`'s `seed_tab_for_child_test` is `cfg(test)` instead of `cfg(all(test, unix))`, so `cargo check --workspace --all-targets` builds on Windows (proof in the PR that adds this section).
+
+Still unknown (37), grouped by the PC1 batch that was planned for them and not started:
+
+- PowerShell installer and remote probe (Windows PowerShell 5.1 and 7, an argv-dumping receiver for the installer's exact native calls, scratch `-Prefix`/`-DataDir` with the user PATH restored): backslash-quote-ends-span, oss-native-arg-quoting, prose-as-unknown-flags, test-path-trailing-whitespace, write-host-not-success-stream, ps51-vs-7-split, strictmode-missing-property, config-string-eats-windows-path, pwsh-leaks-lastexitcode, get-command-where-disagree, redirected-ps-output-mojibake, msys-rewrites-slash-args.
+- Rust files and folders (cargo probes in a scratch clone): atomic-rename-loses-to-scanner, unlink-while-open-ebusy, reserved-dos-device-names, path-case-sensitive-map, max-path-260, wsl-unc-rejects-nt-acl, cwd-locked-cannot-unlink, async-child-holds-dir-after-stop.
+- Rust processes and environment: tcp-tcb-survives-listener, createprocess-cmdline-32767, session-path-stale, windowsapps-alias-eperm, pathext-exe-beats-cmd, caller-picks-interpreter-not-shebang, dot-sh-association-exits-zero.
+- Desktop, web and helpers (Node/Electron): windowstyle-hidden-vs-windowshide, cmd-unc-cwd-not-supported, dynamic-import-needs-file-url, env-path-vs-PATH-casing, file-url-encodes-backslash, file-url-pathname-drive-slash, lf-pure-transform-mixes-eol, split-n-leaves-cr, altgr-reports-as-ctrl-alt, process-exit-fastfail-0xc0000409.
+
+Leads from WA2's planning, not verdicts: for backslash-quote-ends-span the reachable trigger is a `-DataDir` that ends in `\` and holds a space (Windows PowerShell 5.1 passes `"C:\a b\"`, so the native receiver reads a trailing quote); a Windows path cannot hold `"`, so embedded quotes are not a trigger. For windowstyle-hidden-vs-windowshide the updater's detached spawn already passes `windowsHide: true` (`apps/desktop/src/updates/applyVerifiedUpdate.ts:602`); a PC1 probe that reads `GetConsoleWindow`/`IsWindowVisible` from the child would decide it.
+
+Planned and not started: checking the fuck-powershell cases added since the pin (corpus at `71dd7c6` holds 125 cases against 112 here) and adding rows for those that apply; the fix-forward items above (including the `FileBreadcrumbs` "Back to" label); a Windows test that reaches worktree removal's post-move check; a clean-machine run of the installer's `-ExecutionPolicy Bypass -File` line.
 
 ## Enforcement
 

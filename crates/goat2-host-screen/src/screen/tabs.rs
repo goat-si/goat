@@ -2546,7 +2546,7 @@ fn mint_tab_binding<'a>(
     Ok((out, tab_ref, pending_site_note))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) fn seed_tab_for_child_test(
     tabs: &Mutex<super::child::Bindings>,
     thread: &str,
