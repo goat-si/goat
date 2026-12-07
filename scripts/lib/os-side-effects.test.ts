@@ -44,3 +44,8 @@ test("Swift block comments nest; permission requests count (review r1)", () => {
   assert.deepEqual(rules("apps/desktop/src/a.ts", "/* a /* b */ shell.openExternal(u);\n"), ["1 OS-LAUNCH"]);
   assert.deepEqual(rules("apps/web/src/a.ts", "await Notification.requestPermission();\n"), ["1 OS-NOTIFY"]);
 });
+
+test("Go raw strings keep backslashes literal, so a comment after one stays masked (review r2)", () => {
+  const go = 'var s = `a\\`\n// net.Listen("tcp", x)\nnet.Listen("tcp", y)\n';
+  assert.deepEqual(rules("pen/internal/x/x.go", go), ["3 OS-LISTEN"]);
+});

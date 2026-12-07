@@ -53,7 +53,7 @@ export function isOsSideEffectSource(filePath: string): boolean {
  * Blank // and block comments of a C-like language (TS/JS, Swift, Go) without moving offsets or lines; strings,
  * template and raw literals are kept, since an opener's name (`"xdg-open"`) is the signal.
  */
-export function maskCLikeComments(text: string, nested = false): string {
+export function maskCLikeComments(text: string, nested = false, rawBackquote = false): string {
   const out = text.split("");
   const blank = (a: number, b: number) => { for (let k = a; k < b; k++) if (text[k] !== "\n") out[k] = " "; };
   for (let i = 0; i < text.length;) {
@@ -69,7 +69,9 @@ export function maskCLikeComments(text: string, nested = false): string {
     }
     if (c === '"' || c === "'" || c === "`") {
       const quote = c; i++;
-      while (i < text.length && text[i] !== quote) { if (text[i] === "\\") i++; else if (quote !== "`" && text[i] === "\n") break; i++; }
+      // Go raw strings (backquotes) have no escapes; everywhere else a backslash escapes the next character.
+      const escapes = !(rawBackquote && quote === "`");
+      while (i < text.length && text[i] !== quote) { if (escapes && text[i] === "\\") i++; else if (quote !== "`" && text[i] === "\n") break; i++; }
       i++; continue;
     }
     i++;
@@ -81,7 +83,7 @@ export function maskCLikeComments(text: string, nested = false): string {
 export function analyzeOsSideEffects(filePath: string, text: string): RatchetFinding[] {
   const file = normalizeRepoPath(filePath);
   if (!isOsSideEffectSource(file)) return [];
-  const code = file.endsWith(".rs") ? rustProductionMask(text, true) : maskCLikeComments(text, file.endsWith(".swift"));
+  const code = file.endsWith(".rs") ? rustProductionMask(text, true) : maskCLikeComments(text, file.endsWith(".swift"), file.endsWith(".go"));
   const sites: RatchetFinding[] = [];
   for (const { rule, pattern, skip } of OS_SIDE_EFFECT_PATTERNS) {
     if (skip?.test(file)) continue;
