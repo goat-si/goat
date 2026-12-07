@@ -91,6 +91,7 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.search` | `{cwd, host, scopeId, relation, state, repositories?, organizations?, query?, limit, cursor?, credential?, pauses?}` | `{scopeId, host, query, items, truncated, unresolved?, nextCursor?}`; GitHub only, cross-repository search bounded to one page (docs/design/forge-cross-repo-search.md) |
 | `pr.milestone_candidates` | PR identity, credential, optional `query` (1–100 UTF-16 units) | `{candidates: [{number, title, description, dueOn, isCurrent}], truncated}` |
 | `pr.set_milestone` | PR identity and credential, required `{milestone: number | null}` | `{}` |
+| `pr.watch_fingerprints` | GitHub PR identity and credential, `{items: [{repository, number}]}` (1–10, same host) | `{fingerprints: (string | null)[]}`; ordered SHA-256 watch fingerprints; `null` means full-read fallback |
 | `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null}`; GitHub Actions job on the PR head only, log bounded to 4 MiB and 200 lines. Missing logs may contain bounded plain-text check output and up to 50 annotations. |
 | `pr.workflow_runs` | `{cwd, host, repository, number, credential?, pauses?, runId?}` | `{runs, jobs, truncated}`; GitHub Actions runs for the current PR head (at most 30), or jobs for an admitted run (at most 50); `truncated` says more results exist |
 | `pr.timeline` | `{cwd, host, repository, number, credential?, pauses?}` | v1 `PullRequestActivity` |

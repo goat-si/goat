@@ -5,6 +5,7 @@
 //! ([HELD]), the update stays pending here (a newer state of the same PR replaces it), and the
 //! thread gets all its pending updates as one input when it is idle again ([batch]).
 mod batch;
+mod watch_fingerprints;
 use super::{
     Host,
     actor::{Msg, NewInput},
@@ -147,6 +148,10 @@ struct Watch {
     checks_pending: Option<bool>,
     #[serde(default)]
     retained_context: Vec<RetainedEvent>,
+    #[serde(default)]
+    watch_fingerprint: Option<String>,
+    #[serde(default)]
+    fingerprint_skips: u8,
 }
 
 fn build_card_states(watches: &[Watch]) -> HashMap<ThreadId, Vec<WatchCardState>> {
@@ -666,6 +671,8 @@ pub(crate) async fn register(
         started_at: Some(crate::util::now_rfc3339()),
         checks_pending,
         retained_context: Vec::new(),
+        watch_fingerprint: None,
+        fingerprint_skips: 0,
     });
     save_and_sync(host, &watches).map_err(|e| e.to_string())?;
     host.forge()
@@ -772,6 +779,8 @@ pub(crate) async fn register_ui(
                 started_at: Some(crate::util::now_rfc3339()),
                 checks_pending,
                 retained_context: Vec::new(),
+                watch_fingerprint: None,
+                fingerprint_skips: 0,
             });
             save_and_sync(host, &watches)
                 .map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
@@ -1410,6 +1419,7 @@ async fn apply(
     detail: Option<PullRequestDetail>,
     activity: Option<PullRequestActivity>,
     approvals: Option<u32>,
+    fingerprint: Option<String>,
 ) -> Result<(), String> {
     let Some(detail) = detail else {
         return Ok(());
@@ -1440,6 +1450,10 @@ async fn apply(
     // for the next complete read (a merge or close still replaces it).
     if replacing.is_some() && !complete_read && !terminal {
         return Ok(());
+    }
+    if complete_read {
+        watches[index].watch_fingerprint = fingerprint;
+        watches[index].fingerprint_skips = 0;
     }
     if let Some((base, ..)) = replacing.as_ref() {
         base.restore(&mut watches[index]);
@@ -1671,7 +1685,7 @@ impl From<crate::forge::host::ForgeHostError> for PollError {
     }
 }
 
-async fn poll_one(host: &Host, w: Watch) -> Result<(), PollError> {
+async fn poll_one(host: &Host, w: Watch, fingerprint: Option<String>) -> Result<(), PollError> {
     // A final update, or one on its way to the thread, is only sent ([batch::flush]); a waiting
     // progress update is read again so the newest state replaces it.
     if w.pending
@@ -1697,7 +1711,7 @@ async fn poll_one(host: &Host, w: Watch) -> Result<(), PollError> {
         detail.summary.state,
         PullRequestState::Merged | PullRequestState::Closed
     ) {
-        return apply(host, &w, Some(detail), None, None)
+        return apply(host, &w, Some(detail), None, None, None)
             .await
             .map_err(PollError::Delivery);
     }
@@ -1712,11 +1726,18 @@ async fn poll_one(host: &Host, w: Watch) -> Result<(), PollError> {
             Ok(activity)
         });
     match activity {
-        Ok(activity) => apply(host, &w, Some(detail), Some(activity), approvals)
-            .await
-            .map_err(PollError::Delivery),
+        Ok(activity) => apply(
+            host,
+            &w,
+            Some(detail),
+            Some(activity),
+            approvals,
+            fingerprint,
+        )
+        .await
+        .map_err(PollError::Delivery),
         Err(error) => {
-            apply(host, &w, Some(detail), None, approvals)
+            apply(host, &w, Some(detail), None, approvals, None)
                 .await
                 .map_err(PollError::Delivery)?;
             Err(error)
@@ -1728,6 +1749,33 @@ pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
         let _lock = host.inner.pr_watch_lock.lock().await;
         read(&path(host)).map_err(|e| e.to_string())?
     };
+    // Pending updates are always rebuilt with full reads. Never let a fingerprint delay a
+    // no-check deadline or a retry after a failed read.
+    let now = chrono::Utc::now().timestamp_millis();
+    let targets: Vec<_> = watches
+        .iter()
+        .filter(|watch| {
+            eligible(host.inner.store.card(&watch.thread_id).as_ref())
+                && watch.retry_at_ms <= now
+                && watch.pending.is_none()
+        })
+        .map(|watch| {
+            (
+                watch.generation.clone(),
+                (watch.cwd.clone(), watch.pr.clone()),
+            )
+        })
+        .collect();
+    let requests: Vec<_> = targets.iter().map(|(_, target)| target.clone()).collect();
+    let values = host
+        .forge()
+        .pull_request_watch_fingerprints(&requests)
+        .await;
+    let fingerprints: HashMap<_, _> = targets
+        .into_iter()
+        .zip(values)
+        .filter_map(|((id, _), value)| value.map(|value| (id, value)))
+        .collect();
     let mut failed = false;
     for watch in watches {
         if !eligible(host.inner.store.card(&watch.thread_id).as_ref()) {
@@ -1739,7 +1787,41 @@ pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
         if watch.retry_at_ms > chrono::Utc::now().timestamp_millis() {
             continue;
         }
-        if let Err(error) = poll_one(host, watch.clone()).await {
+        let fingerprint = fingerprints.get(&watch.generation).cloned();
+        let observed_now = chrono::Utc::now().timestamp_millis();
+        let deadline_due = !watch.no_checks_reported
+            && watch
+                .checks_waiting_since_ms
+                .is_some_and(|since| observed_now.saturating_sub(since) >= 15 * 60_000);
+        let force = watch.pending.is_some()
+            || watch.failures > 0
+            || watch.checks_pending.is_none()
+            || deadline_due;
+        if !watch_fingerprints::needs_full_read(
+            watch.watch_fingerprint.as_deref(),
+            fingerprint.as_deref(),
+            watch.fingerprint_skips,
+            force,
+        ) {
+            let _lock = host.inner.pr_watch_lock.lock().await;
+            let mut current = read(&path(host)).map_err(|e| e.to_string())?;
+            if let Some(entry) = current
+                .iter_mut()
+                .find(|entry| entry.generation == watch.generation)
+                && entry.pending.is_none()
+                && entry.failures == 0
+                && entry.watch_fingerprint == watch.watch_fingerprint
+                && entry.fingerprint_skips == watch.fingerprint_skips
+                && entry.checks_pending == watch.checks_pending
+                && entry.checks_waiting_since_ms == watch.checks_waiting_since_ms
+                && entry.no_checks_reported == watch.no_checks_reported
+            {
+                entry.fingerprint_skips = entry.fingerprint_skips.saturating_add(1);
+                save_and_sync(host, &current).map_err(|e| e.to_string())?;
+                continue;
+            }
+        }
+        if let Err(error) = poll_one(host, watch.clone(), fingerprint).await {
             failed = true;
             tracing::warn!(thread = %watch.thread_id, error = ?error, "pull request watch poll failed");
             let _lock = host.inner.pr_watch_lock.lock().await;
@@ -1897,6 +1979,8 @@ mod tests {
             started_at: None,
             checks_pending: None,
             retained_context: Vec::new(),
+            watch_fingerprint: None,
+            fingerprint_skips: 0,
         }
     }
 
