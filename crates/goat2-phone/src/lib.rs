@@ -1,13 +1,19 @@
-//! Layer-2 GOAT 2 phone automation adapter over `lidge-jun/agent-iphone`.
+//! Layer-2 GOAT 2 phone automation sidecar client, SHA-256 provisioner, and hermetic
+//! in-process guard/mock runtime for the standalone `agent-iphone` sidecar binary.
 //!
-//! Provides a thread-safe [`Goat2PhoneAdapter`] (aliased as [`Goat2PhoneRuntime`])
-//! coordinating [`phone_daemon::CommandEngine`], [`phone_daemon::PrivacyCurtainGate`],
-//! [`phone_ios::PhysicalIosDriver`], [`phone_sim::SimDriver`],
-//! [`phone_android::AndroidDriver`], and [`phone_vision::VisionPipeline`].
-//!
-//! Zero `idevice::*` wire types are exposed through this crate.
+//! Zero private Rust dependencies and zero `unsafe` code.
+
+#![forbid(unsafe_code)]
 
 mod adapter;
+mod engine;
+mod guards;
+pub mod pin;
+mod protocol;
+pub mod provision;
+pub mod sidecar;
+#[cfg(test)]
+mod sidecar_tests;
 mod swipe;
 #[cfg(test)]
 mod tests;
@@ -16,26 +22,35 @@ pub use adapter::{
     DeviceDiscoveryReport, Goat2PhoneAdapter, Goat2PhoneConfig, Goat2PhoneRuntime,
     PlatformDiscoveryError, SwipeRequest,
 };
-
-pub use phone_android::{AndroidDriver, AndroidDriverConfig};
-pub use phone_daemon::engine::{CommandEngine, CommandTarget};
-pub use phone_daemon::{
+pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
+pub use guards::{
     ControlLockDenied, ControlLockLease, ControlLockState, ControlLockTable,
-    EmergencyStopDeviceError, EmergencyStopReport, InMemorySecretProvider, MockPhoneDriver,
-    PrivacyCurtainGate, PrivacyCurtainHold, default_ocr_provider,
+    EmergencyStopDeviceError, EmergencyStopReport, InMemorySecretProvider, InMemoryVault,
+    NeutralPolicyGuard, PixelGuard, PixelGuardConfig, PrivacyCurtainGate, PrivacyCurtainHold,
+    ResumeToken, SecretScopePolicy, TaintState, TaintTracker, WaitAuthChallenge,
+    WaitAuthController, WaitAuthIssue, WaitAuthRejection, WaitAuthResumed,
 };
-pub use phone_guards::{
-    InMemoryVault, NeutralPolicyGuard, PixelGuard, SecretScopePolicy, WaitAuthChallenge,
-    WaitAuthIssue,
+pub use pin::{
+    ANDROID_DEX, ArchiveDescriptor, DARWIN_ARM64, LINUX_ARM64, LINUX_X86_64,
+    RELEASE_DOWNLOAD_BASE_URL, RELEASE_TAG, RELEASES_REPO, SIDECAR_VERSION, WINDOWS_ARM64,
+    WINDOWS_X86_64, archive_download_url, archive_for,
 };
-pub use phone_ios::{IosDriverConfig, PhysicalIosDriver};
-pub use phone_protocol::{
+pub use protocol::{
     ActionEffect, ActionReceipt, BatchActionReceipt, BatchActionRequest, BoundingBox,
-    CommandReceipt, CommandVerdict, DeviceCapabilities, DeviceDescriptor, DigitizerEdge,
-    DriverCommand, ElementRef, ExecutionJournal, FillSecretMode, LiveInputEvent, LockStateReport,
-    Observation, ObservationMedia, ObservedElement, Orientation, PhoneCommand, PhoneDriver,
-    PhoneError, Platform, PolicyContext, PolicyDecision, PolicyGuard, SecretAccessScope,
-    SecretAliasMeta, SecretHandle, SecretProvider, SecretValue, SnapshotId, SwipeMotion,
+    CommandReceipt, CommandTarget, CommandVerdict, DeviceCapabilities, DeviceDescriptor,
+    DigitizerEdge, DriverCommand, ElementRef, ExecutionJournal, FillSecretMode, LiveInputEvent,
+    LockStateReport, Observation, ObservationMedia, ObserveCapture, ObservedElement, Orientation,
+    PhoneCommand, PhoneDriver, PhoneError, Platform, PolicyContext, PolicyDecision, PolicyGuard,
+    SecretAccessScope, SecretAliasMeta, SecretHandle, SecretProvider, SecretValue, SnapshotId,
+    SwipeMotion,
 };
-pub use phone_sim::{SimDriver, SimDriverConfig};
-pub use phone_vision::{OcrProvider, VisionPipeline};
+pub use provision::{
+    ANDROID_DEX_ENV, AUTO_INSTALL_ENV, DEV_BIN_ENV, LEGACY_DEV_BIN_ENV, ProvisionError,
+    ProvisionOps, ProvisionRequest, ProvisionSource, ProvisionedSidecar, SystemProvisionOps,
+    TargetPlatform, auto_install_enabled_from_env, cache_dir_for, is_packaged_host,
+    provision_sidecar, provision_sidecar_with_ops,
+};
+pub use sidecar::{
+    MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle, SidecarConfig, SidecarTransport, UdsError,
+    UdsRequest, UdsResponse,
+};

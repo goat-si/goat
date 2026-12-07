@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use phone_protocol::{
+use crate::protocol::{
     BoundingBox, CommandReceipt, LiveInputEvent, PhoneError, SnapshotId, SwipeMotion,
 };
 use serde_json::Value;
