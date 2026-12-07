@@ -373,3 +373,45 @@ describe("retries (v1 discoverWithRetries)", () => {
     assert.equal(target.PATH, "/late/bin:/usr/bin" + WELL_KNOWN);
   });
 });
+
+const SSH_SESSION = {
+  SSH_CLIENT: "203.0.113.7 50000 22",
+  SSH_CONNECTION: "203.0.113.7 50000 192.0.2.1 22",
+  SSH_TTY: "/dev/ttys009",
+} as const;
+const sshNames = (env: NodeJS.ProcessEnv) => Object.keys(env).filter((name) => name in SSH_SESSION).sort();
+
+describe("an app opened over SSH on macOS (corpus macos-open-over-ssh-inherits-ssh-environment, #3710)", () => {
+  it("the login shell probe, the host env and the cached launch carry no SSH session variables", async () => {
+    const inherited = { PATH: "/usr/bin", SHELL: "/bin/zsh", HOME, SSH_AUTH_SOCK: "/agent.sock", ...SSH_SESSION };
+    const probeEnvs: NodeJS.ProcessEnv[] = [];
+    const run: CommandRunner = async (command, args, opts) => {
+      probeEnvs.push(opts.env);
+      return answering({ PATH: "/shell/bin" })(command, args, opts);
+    };
+    const opts = options(run);
+    const environment = new DesktopShellEnvironment(inherited, opts);
+    const target: NodeJS.ProcessEnv = { ...inherited, GOAT2_DATA_DIR: "/data" };
+    environment.installCached(target);
+    assert.deepEqual(sshNames(target), [], "the host env kept the SSH session");
+    assert.equal(await environment.refresh(target), true);
+    assert.deepEqual(sshNames(target), []);
+    assert.ok(probeEnvs.length > 0);
+    for (const env of probeEnvs) assert.deepEqual(sshNames(env), [], "the login shell ran as an SSH session");
+    assert.equal(target.SSH_AUTH_SOCK, "/agent.sock", "the agent socket is kept");
+    assert.equal(target.GOAT2_DATA_DIR, "/data");
+
+    const next: NodeJS.ProcessEnv = { ...inherited };
+    assert.equal(new DesktopShellEnvironment(inherited, opts).installCached(next), true);
+    assert.deepEqual(sshNames(next), []);
+  });
+
+  it("on Linux the SSH variables stay: an app started over SSH there may really be shown remotely", async () => {
+    const inherited = { PATH: "/usr/bin", SHELL: "/bin/bash", HOME, ...SSH_SESSION };
+    const target: NodeJS.ProcessEnv = { ...inherited };
+    const environment = new DesktopShellEnvironment(inherited, { ...options(answering({ PATH: "/shell/bin" })), platform: "linux" });
+    environment.installCached(target);
+    await environment.refresh(target);
+    assert.deepEqual(sshNames(target), ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"]);
+  });
+});
