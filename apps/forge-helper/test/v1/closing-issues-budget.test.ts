@@ -13,8 +13,17 @@ test("the optional closing-issues read shares the detail deadline", () => {
 
 test("closing issues with a malformed or credentialed URL are dropped", () => {
   const issue = { number: 1, title: "t", state: "open" as const, url: "https://github.com/o/r/issues/1", repository: "o/r" };
-  assert.ok(boundedClosingIssues({ totalCount: 1, issues: [issue] }));
+  assert.ok(boundedClosingIssues({ totalCount: 1, issues: [issue] }, "github.com"));
   for (const url of ["not a url", "javascript:alert(1)", "https://user:pw@github.com/o/r/issues/1"]) {
-    assert.equal(boundedClosingIssues({ totalCount: 1, issues: [{ ...issue, url }] }), undefined, url);
+    assert.equal(boundedClosingIssues({ totalCount: 1, issues: [{ ...issue, url }] }, "github.com"), undefined, url);
   }
+});
+
+test("closing issue links must use HTTPS on the pull request host", () => {
+  const issue = { number: 1, title: "t", state: "open" as const, url: "https://github.com/o/r/issues/1", repository: "o/r" };
+  assert.ok(boundedClosingIssues({ totalCount: 1, issues: [issue] }, "github.com"));
+  for (const url of ["http://github.com/o/r/issues/1", "https://evil.example/o/r/issues/1", "https://github.com.evil.example/o/r/issues/1", "https://github.com:8443/o/r/issues/1"]) {
+    assert.equal(boundedClosingIssues({ totalCount: 1, issues: [{ ...issue, url }] }, "github.com"), undefined, url);
+  }
+  assert.ok(boundedClosingIssues({ totalCount: 1, issues: [{ ...issue, url: "https://git.example:8443/o/r/issues/1" }] }, "git.example:8443"));
 });

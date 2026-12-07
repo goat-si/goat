@@ -56,15 +56,15 @@ export function closingIssuesBudgetMs(elapsedMs: number): number {
   return left < 250 ? 0 : Math.min(CLOSING_ISSUES_TIMEOUT_MS, left);
 }
 
-function isIssueUrl(value: string): boolean {
-  try { const url = new URL(value); return (url.protocol === "https:" || url.protocol === "http:") && url.username === "" && url.password === ""; }
+function isIssueUrl(value: string, host: string): boolean {
+  try { const url = new URL(value), expected = new URL(`https://${host}`); return url.protocol === "https:" && url.host.toLowerCase() === expected.host.toLowerCase() && !url.username && !url.password && !expected.username && !expected.password && expected.pathname === "/" && !expected.search && !expected.hash; }
   catch { return false; }
 }
 const MAX_ISSUE_TITLE_CHARS = 256;
 type ClosingIssues = NonNullable<PullRequestDetail["closingIssues"]>;
 
 /** Reject malformed optional data before it reaches the closed detail protocol. */
-export function boundedClosingIssues(value: ClosingIssues | undefined): ClosingIssues | undefined {
+export function boundedClosingIssues(value: ClosingIssues | undefined, host: string): ClosingIssues | undefined {
   if (!value || !Number.isInteger(value.totalCount) || value.totalCount < 0 || value.totalCount > 0xffff_ffff ||
       value.issues.length > 10 || value.totalCount < value.issues.length) return undefined;
   const issues: ClosingIssues["issues"][number][] = [];
@@ -72,7 +72,7 @@ export function boundedClosingIssues(value: ClosingIssues | undefined): ClosingI
     const parts = issue.repository.split("/");
     if (!Number.isInteger(issue.number) || issue.number < 1 || issue.number > 0xffff_ffff ||
         (issue.state !== "open" && issue.state !== "closed") ||
-        !issue.url || issue.url !== issue.url.trim() || issue.url.length > 4096 || !isIssueUrl(issue.url) ||
+        !issue.url || issue.url !== issue.url.trim() || issue.url.length > 4096 || !isIssueUrl(issue.url, host) ||
         parts.length !== 2 || parts.some((part) => !part || part.length > 100 || part === "." || part === ".." || !/^[A-Za-z0-9_.-]+$/u.test(part))) return undefined;
     const title = Array.from(issue.title);
     issues.push({ ...issue, title: title.length > MAX_ISSUE_TITLE_CHARS ? title.slice(0, MAX_ISSUE_TITLE_CHARS - 1).join("") + "…" : issue.title });
@@ -634,7 +634,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         if (budget === 0) return { ...detail, ...queueDetail };
         try {
           const optionalSignal = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
-          const closingIssues = boundedClosingIssues(await read(instance.raw.getPullRequestClosingIssues(key), key, credential, optionalSignal, fixedFailure, true));
+          const closingIssues = boundedClosingIssues(await read(instance.raw.getPullRequestClosingIssues(key), key, credential, optionalSignal, fixedFailure, true), key.host);
           return closingIssues === undefined ? { ...detail, ...queueDetail } : { ...detail, ...queueDetail, closingIssues };
         } catch {
           if (signal.aborted) throw new ForgeError("cancelled");
