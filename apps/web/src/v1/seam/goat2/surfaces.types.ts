@@ -1579,6 +1579,8 @@ export interface AboutUpdateStatusProps {
   readonly omittedReleaseCount?: number;
   /** After a failed install or download: the version's release page, to install it by hand (GOAT 1 #3993). */
   readonly manualDownload?: { readonly version: string; readonly url: string };
+  /** Why the last update did not install (the Windows installer's message and folder, #4262). */
+  readonly failureNotice?: string;
 }
 /** One release's notes as the desktop updater normalizes them (v1 DesktopUpdateReleaseNote, ipc.ts). */
 export interface AboutUpdateReleaseNote {
