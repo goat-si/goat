@@ -11696,6 +11696,20 @@ export const memory_file_entry__example = {
   "virtualMerged": false
 } satisfies MemoryFileEntry;
 
+export const memory_file_entry__labeled = {
+  "bytes": 512,
+  "hasConflict": false,
+  "kind": "thread",
+  "path": "threads/thr_0123456789abcdef.md",
+  "revision": "sha256:abc",
+  "subtitle": "Thread",
+  "summary": "Korean fact keys keep their letters.",
+  "synced": false,
+  "title": "메모리 v2.5 이름 정리",
+  "updatedAt": "2026-12-07T09:00:00Z",
+  "virtualMerged": false
+} satisfies MemoryFileEntry;
+
 export const memory_forget_result__example = {
   "noop": false,
   "purgedOps": 2,
