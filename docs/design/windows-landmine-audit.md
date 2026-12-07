@@ -66,6 +66,7 @@ Unknown rows are decided by PC1 runs; each decided row is updated here in the PR
 - WA-5: a POSIX folder name holding a backslash now labels by its last backslash-separated segment; the file breadcrumb "Back to" label (`apps/web/src/v1/components/files/FileBreadcrumbs.tsx:47`) still splits on `/` only.
 - WA-6: `plain_path` keeps a path verbatim when it is over 258 UTF-16 units or names something Win32 would rewrite, so git still fails in such a folder.
 - The 37 unknown rows: each names the PC1 run that decides it; none was run in this lane (nor in WA2, below).
+- WA2 (review P2): on Windows `goat2-parity`'s `install_core_sentinel` writes the `/bin/sh` stand-in without making it runnable, so a host that tries to start `hc` fails without leaving the `core-contacted` mark `drive::run` reads; a Windows parity run should refuse as unsupported or get a Windows sentinel before it is trusted.
 
 ### Lane WA2 (stopped by the owner after its first cycle, 2026-12-07)
 
@@ -78,7 +79,7 @@ Still unknown (37), grouped by the PC1 batch that was planned for them and not s
 - Rust processes and environment: tcp-tcb-survives-listener, createprocess-cmdline-32767, session-path-stale, windowsapps-alias-eperm, pathext-exe-beats-cmd, caller-picks-interpreter-not-shebang, dot-sh-association-exits-zero.
 - Desktop, web and helpers (Node/Electron): windowstyle-hidden-vs-windowshide, cmd-unc-cwd-not-supported, dynamic-import-needs-file-url, env-path-vs-PATH-casing, file-url-encodes-backslash, file-url-pathname-drive-slash, lf-pure-transform-mixes-eol, split-n-leaves-cr, altgr-reports-as-ctrl-alt, process-exit-fastfail-0xc0000409.
 
-Leads from WA2's planning, not verdicts: for backslash-quote-ends-span the reachable trigger is a `-DataDir` that ends in `\` and holds a space (Windows PowerShell 5.1 passes `"C:\a b\"`, so the native receiver reads a trailing quote); a Windows path cannot hold `"`, so embedded quotes are not a trigger. For windowstyle-hidden-vs-windowshide the updater's detached spawn already passes `windowsHide: true` (`apps/desktop/src/updates/applyVerifiedUpdate.ts:602`); a PC1 probe that reads `GetConsoleWindow`/`IsWindowVisible` from the child would decide it.
+Leads from WA2's planning, not verdicts: for backslash-quote-ends-span the reachable trigger is a `-DataDir` that ends in `\` and holds a space (Windows PowerShell 5.1 passes `"C:\a b\"`, so the native receiver reads a trailing quote); a Windows path cannot hold `"`, so embedded quotes are not a trigger. For windowstyle-hidden-vs-windowshide, Windows routes the updater's detached spawn to `startIndependentWindowsHelper` (`apps/desktop/src/updates/applyVerifiedUpdate.ts:600`): its PowerShell launcher is spawned with `windowsHide: true` (`:638`) and starts the long-lived helper with `CreateNoWindow` (`:628`), so two processes need checking; a PC1 probe that reads `GetConsoleWindow`/`IsWindowVisible` from each would decide it.
 
 Planned and not started: checking the fuck-powershell cases added since the pin (corpus at `71dd7c6` holds 125 cases against 112 here) and adding rows for those that apply; the fix-forward items above (including the `FileBreadcrumbs` "Back to" label); a Windows test that reaches worktree removal's post-move check; a clean-machine run of the installer's `-ExecutionPolicy Bypass -File` line.
 
