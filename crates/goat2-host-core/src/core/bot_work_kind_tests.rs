@@ -352,6 +352,7 @@ fn launch(title: &str, cwd: &std::path::Path, kind: Option<BotWorkKindKnown>) ->
         client_request_id: None,
         bot_work_kind: kind,
         interaction_mode: None,
+        attachments: None,
     }
 }
 
@@ -428,6 +429,7 @@ async fn thread_start_and_task_create_record_a_bots_kind_and_refuse_a_persons() 
                 machine: None,
                 bot_work_kind: Some(BotWorkKindKnown::General),
                 interaction_mode: None,
+                attachments: None,
             },
         )
         .await;
@@ -518,6 +520,7 @@ async fn a_bots_workers_inherit_its_exact_model_selection() {
                 machine: None,
                 bot_work_kind: None,
                 interaction_mode: None,
+                attachments: None,
             },
         )
         .await;

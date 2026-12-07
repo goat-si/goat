@@ -81,7 +81,9 @@ pub enum AdmitError {
     Secret,
     NotAFile,
     Empty,
-    TooLarge { limit: u64 },
+    TooLarge {
+        limit: u64,
+    },
     /// The file could not be read, or changed while it was read.
     Unreadable,
 }
@@ -111,16 +113,21 @@ impl AdmitError {
                 "'{name}' is outside this thread's workspace, its thread folder and its scratch folder; copy it there first"
             ),
             Self::Symlink => {
-                format!("'{name}' is reached through a link, which is not followed; copy the file instead")
+                format!(
+                    "'{name}' is reached through a link, which is not followed; copy the file instead"
+                )
             }
-            Self::Secret => format!("'{name}' looks like a secret or credential file and is never sent"),
+            Self::Secret => {
+                format!("'{name}' looks like a secret or credential file and is never sent")
+            }
             Self::NotAFile => format!("'{name}' is not a regular file (archive a folder first)"),
             Self::Empty => format!("'{name}' is empty"),
-            Self::TooLarge { limit } => format!(
-                "'{name}' is larger than {} MB",
-                limit.div_ceil(1024 * 1024)
-            ),
-            Self::Unreadable => format!("'{name}' could not be read (or changed while it was read)"),
+            Self::TooLarge { limit } => {
+                format!("'{name}' is larger than {} MB", limit.div_ceil(1024 * 1024))
+            }
+            Self::Unreadable => {
+                format!("'{name}' could not be read (or changed while it was read)")
+            }
         }
     }
 }
@@ -402,7 +409,10 @@ fn mime_for(name: &str, head: &[u8]) -> (ChatAttachmentTypeKnown, String) {
         "bundle" => "application/x-git-bundle",
         _ => super::content_type_for_path(Path::new(name)),
     };
-    let image_ext = matches!(by_ext, "image/png" | "image/jpeg" | "image/gif" | "image/webp");
+    let image_ext = matches!(
+        by_ext,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    );
     match super::sniff_media_mime(head) {
         Some(sniffed) if image_ext && sniffed == by_ext => {
             (ChatAttachmentTypeKnown::Image, sniffed.to_owned())
@@ -516,16 +526,16 @@ fn read_up_to(file: &mut File, buf: &mut [u8]) -> Result<usize, AdmitError> {
 fn open_below(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
     use crate::files::anchored::{self, EntryKind};
     use std::os::fd::OwnedFd;
-    let refusal = |dir: &OwnedFd, segment: &OsStr, error: std::io::Error| {
-        match anchored::kind_at(dir, segment) {
-            Ok(EntryKind::Symlink) => AdmitError::Symlink,
-            Ok(EntryKind::File | EntryKind::Other) if error.raw_os_error() == Some(libc::ENOTDIR) => {
-                AdmitError::NotFound
-            }
-            Ok(_) => AdmitError::Unreadable,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => AdmitError::NotFound,
-            Err(_) => AdmitError::Unreadable,
+    let refusal = |dir: &OwnedFd, segment: &OsStr, error: std::io::Error| match anchored::kind_at(
+        dir, segment,
+    ) {
+        Ok(EntryKind::Symlink) => AdmitError::Symlink,
+        Ok(EntryKind::File | EntryKind::Other) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+            AdmitError::NotFound
         }
+        Ok(_) => AdmitError::Unreadable,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => AdmitError::NotFound,
+        Err(_) => AdmitError::Unreadable,
     };
     let (last, dirs) = rest.split_last().ok_or(AdmitError::NotAFile)?;
     let mut owned: Option<OwnedFd> = None;

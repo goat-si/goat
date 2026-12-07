@@ -38,6 +38,7 @@ pub(super) fn remote_task(task: &str, key: &str) -> TaskCreateArgs {
         client_request_id: Some(key.into()),
         machine: None,
         bot_work_kind: None,
+        attachments: None,
     }
 }
 
@@ -182,6 +183,7 @@ async fn local_launch_restart_case(strip_completion_seq: bool) {
                 report_delivery: None,
                 client_request_id: Some("launch-before-restart".into()),
                 bot_work_kind: None,
+                attachments: None,
             },
         )
         .await,
@@ -352,6 +354,7 @@ async fn a_replayed_remote_run_end_carries_that_runs_own_report() {
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await,

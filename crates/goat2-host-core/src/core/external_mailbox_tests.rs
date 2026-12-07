@@ -701,6 +701,7 @@ async fn host_end_to_end_reply_to_provenance_grant_auto_mirror_and_replies_inbox
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: Some(peer_id.clone()),
+                    attachments: None,
                 },
             ),
         )

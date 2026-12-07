@@ -108,6 +108,7 @@ async fn remote_failed_start(
                     report_delivery: None,
                     client_request_id: Some(key.into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -537,6 +538,7 @@ async fn a_local_coordinator_resends_and_archives_the_thread_it_launched() {
         report_delivery: None,
         client_request_id: Some(key.into()),
         bot_work_kind: None,
+        attachments: None,
     };
     a.fake.set_script(failing());
     let first = unwrap_ok(a.host.thread_launch(&coord, launch("rs-local-1")).await);

@@ -32,10 +32,20 @@ Baseline `origin/goat2` 356f01d5f9 (2026-12-07). Inferred from reading code at t
   lander rebases.
 
 ## Branches & Commits
-- `goat2_agent_attachments` from 356f01d5f9.
+- `goat2_agent_attachments` from 356f01d5f9, rebased on 68f5a78de6 before code.
+- PR 1 (wp1): admission module `crates/goat2-host-assets/src/assets/agent_files.rs`; host side
+  `crates/goat2-host-core/src/mcp/agent_attachments.rs`; `commands.rs` `send_with_agent_attachments`;
+  wiring in `mcp_ops.rs` (`thread_send`, `thread_start`) and `remote_dispatch.rs` (`thread_launch`,
+  `task_create`); `ThreadStartMcpInput.attachments` (contracts + regenerated TS/schema); args and catalog.
 
-## Verification
-NOT RUN: everything (design phase).
+## Verification (PR 1, observed 2026-12-07 on the branch)
+- `cargo test -p goat2-host-assets --lib agent_files`: 9 passed (boundary, link at/below the root,
+  root swapped for a link before it is held, secrets, empty, cap, image sniffing, verbatim prefixes).
+- `cargo test -p goat2-host --test core_behaviour agent_attachments`: 3 passed (A1 image sha256 match and
+  keyed retry, thread.start and attachment-only launch, A5 refusals). Failing first: with the uploads
+  withheld from the send, A1 failed (`left: 0, right: 1`).
+- `cargo test -p goat2-contracts -p goat2-host-api -p goat2-host-mcp-catalog -p goat2-host-mcp
+  -p goat2-host-assets`: green after adding `attachments` to the registry/struct parity test.
 
 ## Audit
 - Terra plan review r1 FAIL (5 P1, 3 P2) and r2 FAIL (1 P1, 2 P2), all folded into the design: held-root validation and component-wise no-follow open, owner grants bound to peer/caller/op/key with a file manifest, pinned read sessions for pull, bounded put sessions for push, guard-then-dedupe retry order. The PR 1 code review re-checks the r2 P1 in code.

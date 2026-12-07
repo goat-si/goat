@@ -169,7 +169,10 @@ fn admits_a_png_as_an_image_with_its_digest() {
     let n = admit(&s(&ws.join("notes.png")), &roots, None).unwrap();
     assert_eq!(n.kind, ChatAttachmentTypeKnown::File);
     let l = admit(&s(&ws.join("build.log")), &roots, None).unwrap();
-    assert_eq!((l.kind, l.mime_type.as_str()), (ChatAttachmentTypeKnown::File, "text/plain"));
+    assert_eq!(
+        (l.kind, l.mime_type.as_str()),
+        (ChatAttachmentTypeKnown::File, "text/plain")
+    );
 }
 
 #[test]
@@ -196,7 +199,10 @@ fn refusals() {
     assert_eq!(refused(ws.join("empty.txt")), AdmitError::Empty);
     assert_eq!(refused(ws.join("missing.txt")), AdmitError::NotFound);
     assert_eq!(refused(ws.join("dir/../.env")), AdmitError::Invalid);
-    assert_eq!(admit("relative/a.txt", &roots, None).unwrap_err(), AdmitError::Invalid);
+    assert_eq!(
+        admit("relative/a.txt", &roots, None).unwrap_err(),
+        AdmitError::Invalid
+    );
     assert_eq!(
         admit(&s(&ws.join("big.bin")), &roots, Some(1024)).unwrap_err(),
         AdmitError::TooLarge { limit: 1024 }

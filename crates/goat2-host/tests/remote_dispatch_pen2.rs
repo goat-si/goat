@@ -602,6 +602,7 @@ async fn local_thread_launch_creates_starts_and_wakes_launcher() {
                     report_delivery: None,
                     client_request_id: Some("local-launch-1".into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -703,6 +704,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
         report_delivery: None,
         client_request_id: Some("remote-launch-key-1".into()),
         bot_work_kind: None,
+        attachments: None,
     };
     let launched = unwrap_ok(
         peer_a
@@ -754,6 +756,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
                 report_delivery: None,
                 client_request_id: None,
                 bot_work_kind: None,
+                attachments: None,
             },
         )
         .await;
@@ -802,6 +805,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
                     client_request_id: Some("remote-task-1".into()),
                     machine: None,
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -841,6 +845,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
                 report_delivery: None,
                 client_request_id: None,
                 bot_work_kind: None,
+                attachments: None,
             },
         )
         .await;
@@ -921,6 +926,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     report_delivery: None,
                     client_request_id: Some("scoped-launch".into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -958,6 +964,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -981,6 +988,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -1052,6 +1060,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -1147,6 +1156,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -1367,6 +1377,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
         wait_for_reply: None,
         wait_timeout_ms: None,
         reply_to: None,
+        attachments: None,
     };
     let denied = a
         .host
@@ -1509,6 +1520,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
                     report_delivery: None,
                     client_request_id: None,
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -1606,6 +1618,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                     report_delivery: None,
                     client_request_id: Some("launch-for-report".into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -1867,6 +1880,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                     report_delivery: None,
                     client_request_id: None,
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -1897,6 +1911,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                     client_request_id: None,
                     machine: None,
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -1913,6 +1928,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -1983,6 +1999,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                 report_delivery: None,
                 client_request_id: None,
                 bot_work_kind: None,
+                attachments: None,
             },
         )
         .await;
@@ -2117,6 +2134,7 @@ async fn remote_completion_wake_survives_origin_outage_longer_than_old_retry_win
                     report_delivery: None,
                     client_request_id: Some("launch-outage".into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -2202,6 +2220,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
                     report_delivery: None,
                     client_request_id: Some("lineage-local-launch-1".into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -2250,6 +2269,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
                     client_request_id: Some("lineage-local-task-1".into()),
                     machine: None,
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -2291,6 +2311,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
                     report_delivery: None,
                     client_request_id: Some("lineage-remote-launch-1".into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -2342,6 +2363,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
                     client_request_id: Some("lineage-remote-task-1".into()),
                     machine: None,
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -2818,6 +2840,7 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
                     report_delivery: None,
                     client_request_id: Some("timeline-local-1".into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -2842,6 +2865,7 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
         report_delivery: None,
         client_request_id: Some("timeline-remote-1".into()),
         bot_work_kind: None,
+        attachments: None,
     };
     let remote_res = unwrap_ok(
         peer_a
@@ -2877,6 +2901,7 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
                     client_request_id: Some("timeline-local-task".into()),
                     machine: None,
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -2916,6 +2941,7 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
                     client_request_id: Some("timeline-remote-task".into()),
                     machine: None,
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -3150,6 +3176,7 @@ async fn the_owner_answers_child_machines_from_its_ledger_and_viewers_skip_unkno
                     report_delivery: None,
                     client_request_id: Some("snapshot-launch".into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -3254,6 +3281,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                         report_delivery: None,
                         client_request_id: Some(key),
                         bot_work_kind: None,
+                        attachments: None,
                     },
                 )
                 .await,
@@ -3476,6 +3504,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                     client_request_id: Some("parity-local-wt".into()),
                     machine: None,
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -3541,6 +3570,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                     client_request_id: Some("parity-remote-wt".into()),
                     machine: None,
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -3644,6 +3674,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                 client_request_id: None,
                 machine: Some(remote_machine.clone()),
                 bot_work_kind: None,
+                attachments: None,
             },
         )
         .await;
@@ -3679,6 +3710,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                     client_request_id: Some("parity-review-r1".into()),
                     machine: None,
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -3714,6 +3746,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                 client_request_id: None,
                 machine: None,
                 bot_work_kind: None,
+                attachments: None,
             },
         )
         .await;
@@ -3771,6 +3804,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                 client_request_id: None,
                 machine: None,
                 bot_work_kind: None,
+                attachments: None,
             },
         )
         .await;
@@ -3803,6 +3837,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             client_request_id: None,
             machine: None,
             bot_work_kind: None,
+            attachments: None,
         },
         TaskCreateArgs {
             capabilities: None,
@@ -3822,6 +3857,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             client_request_id: None,
             machine: None,
             bot_work_kind: None,
+            attachments: None,
         },
         TaskCreateArgs {
             capabilities: None,
@@ -3841,6 +3877,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             client_request_id: None,
             machine: None,
             bot_work_kind: None,
+            attachments: None,
         },
         TaskCreateArgs {
             capabilities: None,
@@ -3860,6 +3897,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             client_request_id: None,
             machine: None,
             bot_work_kind: None,
+            attachments: None,
         },
         TaskCreateArgs {
             capabilities: None,
@@ -3879,6 +3917,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             client_request_id: None,
             machine: None,
             bot_work_kind: None,
+            attachments: None,
         },
         TaskCreateArgs {
             capabilities: None,
@@ -3898,6 +3937,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             client_request_id: None,
             machine: None,
             bot_work_kind: None,
+            attachments: None,
         },
         TaskCreateArgs {
             capabilities: None,
@@ -3917,6 +3957,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             client_request_id: None,
             machine: None,
             bot_work_kind: None,
+            attachments: None,
         },
     ];
     for case in conflict_cases {
@@ -3949,6 +3990,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
         client_request_id: Some("parity-review-r2".into()),
         machine: None,
         bot_work_kind: None,
+        attachments: None,
     };
     let cont_res = unwrap_ok(
         peer_a
@@ -4372,6 +4414,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
                     report_delivery: None,
                     client_request_id: Some("legacy-compat-1".into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -4458,6 +4501,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -4549,6 +4593,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
                     client_request_id: Some("legacy-compat-bot".into()),
                     bot_work_kind: Some(BotWorkKindKnown::Coding),
                     interaction_mode: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -4709,6 +4754,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
                     report_delivery: None,
                     client_request_id: Some("restricted-remote".into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -4756,6 +4802,7 @@ async fn a_bots_remote_launch_and_task_record_its_work_kind_on_the_peer() {
                     client_request_id: Some("bot-remote-launch".into()),
                     bot_work_kind: Some(BotWorkKindKnown::Coding),
                     interaction_mode: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -4789,6 +4836,7 @@ async fn a_bots_remote_launch_and_task_record_its_work_kind_on_the_peer() {
                     machine: None,
                     bot_work_kind: None,
                     interaction_mode: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -4841,6 +4889,7 @@ async fn thread_wait_on_launched_thread_suppresses_duplicate_completion_wake() {
                     report_delivery: Some(ReportDeliveryMode::Wake),
                     client_request_id: Some("nowake-launch-1".into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -5267,6 +5316,7 @@ async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository(
             report_delivery: None,
             client_request_id: None,
             bot_work_kind: None,
+            attachments: None,
         }
     };
     // No cwd, no projectId, a worktree asked for, and peer-b's default folder (/tmp) is no repository.
@@ -5408,6 +5458,7 @@ async fn remote_launch_running(
                     report_delivery: None,
                     client_request_id: Some(key.into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -6080,6 +6131,7 @@ async fn a_thread_messages_reads_and_checks_a_thread_it_did_not_launch_on_anothe
         wait_for_reply: None,
         wait_timeout_ms: None,
         reply_to: None,
+        attachments: None,
     };
     let read = || ThreadReadArgs {
         thread_id: target.clone(),
@@ -6223,6 +6275,7 @@ async fn send_while_the_caller_changes(
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await
@@ -6534,6 +6587,7 @@ async fn a_remote_launch_racing_a_tools_narrowing_leaves_nothing_running() {
                 report_delivery: None,
                 client_request_id: Some("tools-in-flight".into()),
                 bot_work_kind: None,
+                attachments: None,
             },
         )
         .await
@@ -6759,6 +6813,7 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
                     notify_on_completion: Some(false),
                     report_delivery: None,
                     client_request_id: Some("remote-skills-launch".into()),
+                    attachments: None,
                 },
             )
             .await,
@@ -6782,6 +6837,7 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -7827,6 +7883,7 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
                         wait_for_reply: None,
                         wait_timeout_ms: None,
                         reply_to: None,
+                        attachments: None,
                     },
                 )
                 .await,
@@ -7867,6 +7924,7 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -7892,6 +7950,7 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await,
@@ -7997,6 +8056,7 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
                         wait_for_reply: None,
                         wait_timeout_ms: None,
                         reply_to: None,
+                        attachments: None,
                     },
                 )
                 .await,

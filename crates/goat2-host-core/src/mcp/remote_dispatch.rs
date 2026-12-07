@@ -2671,6 +2671,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
 
     if let Some(peer_host) = remote_host {
+        if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
+            return crate::mcp::agent_attachments::remote_refusal(&peer_host);
+        }
         // A peer cannot be trusted to keep Plan (older peers ignore it), so a Plan caller launches
         // nothing remote; the caller's runtime mode travels as the peer's ceiling.
         if caller_is_plan {
@@ -2721,6 +2724,18 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             crate::core::check_child_plan_support(host, selection, &child_interaction_mode).await;
     }
     let prewarmed = prewarm.is_some();
+
+    // Every attachment is admitted before anything is created (lane AT).
+    let admitted = match crate::mcp::agent_attachments::admit_for_caller(
+        host,
+        caller,
+        args.attachments.as_deref(),
+    )
+    .await
+    {
+        Ok(admitted) => admitted,
+        Err(refusal) => return refusal,
+    };
 
     // Local thread.launch: hold fence only for local creation/start (never across network I/O).
     let _fenced = match fence_caller(host, caller).await {
@@ -2949,7 +2964,25 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
 
     let mut run_id: Option<RunId> = None;
     let mut launch_status: Option<&'static str> = None;
-    if let Some(message) = args.message.filter(|m| !m.trim().is_empty()) {
+    // A message or attachments start the first run (GOAT 1 ThreadLaunchMcpService.ts:459).
+    let message = args.message.filter(|m| !m.trim().is_empty());
+    if message.is_some() || !admitted.is_empty() {
+        let message = message.unwrap_or_default();
+        let attachments = if admitted.is_empty() {
+            Vec::new()
+        } else {
+            match crate::mcp::agent_attachments::upload_into(
+                host,
+                &card.id,
+                admitted,
+                &format!("agent:{}:launch:{}", caller.thread_id, card.id),
+            )
+            .await
+            {
+                Ok(attachments) => attachments,
+                Err(refusal) => return refusal,
+            }
+        };
         let input = NewInput {
             context_records: Vec::new(),
             caller_run: None,
@@ -2975,7 +3008,15 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 .unwrap_or_else(|| format!("mcp:{}:launch", card.id)),
             model_override: None,
         };
-        match ask(host, &card.id, |tx| Msg::Input(input, tx)).await {
+        match crate::mcp::agent_attachments::deliver(
+            host,
+            &card.id,
+            input,
+            attachments,
+            crate::mcp::agent_attachments::Delivery::Input,
+        )
+        .await
+        {
             Ok(InputAck { run_id: rid, .. }) => {
                 run_id = rid;
                 launch_status = Some(if run_id.is_some() {
@@ -2984,7 +3025,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                     "queued"
                 });
             }
-            Err(r) => {
+            Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => return refusal,
+            Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
                 return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, false);
             }
         }
@@ -3052,6 +3094,9 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
     };
 
     if let Some(peer_host) = remote_host {
+        if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
+            return crate::mcp::agent_attachments::remote_refusal(&peer_host);
+        }
         if args.continue_from.is_some() {
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,
@@ -3292,6 +3337,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         client_request_id: args.client_request_id,
         machine: args.machine,
         bot_work_kind: args.bot_work_kind,
+        attachments: args.attachments,
     };
     let result = crate::api::McpHost::thread_start(host, caller, input).await;
     let mut result = local_task_result(result, role);

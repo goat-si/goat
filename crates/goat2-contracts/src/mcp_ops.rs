@@ -112,6 +112,18 @@ pub struct ThreadStartMcpInput {
     #[ts(optional)]
     #[schemars(with = "crate::BotWorkKindKnown")]
     pub bot_work_kind: Option<crate::BotWorkKindKnown>,
+    /// Absolute paths of files on this machine (images or any file) to attach to the task's first
+    /// message, at most 8. The host sends only files inside the calling thread's workspace, its
+    /// thread folder and its scratch folder, never through a link, never secret-like files
+    /// (docs/design/agent-attachments.md). Null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(length(min = 1, max = 8))]
+    pub attachments: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -367,6 +379,12 @@ struct ThreadStartRaw {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     bot_work_kind: Option<crate::BotWorkKindKnown>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    attachments: Option<Vec<String>>,
 }
 impl ThreadStartRaw {
     fn valid(&self) -> bool {
@@ -376,6 +394,10 @@ impl ThreadStartRaw {
                 .timeout_ms
                 .is_none_or(|n| n <= crate::limits::MAX_SAFE_WIRE_INTEGER)
             && !(self.model.is_some() && self.target.as_ref().is_some_and(|t| t.model.is_some()))
+            && self.attachments.as_ref().is_none_or(|a| {
+                (1..=8).contains(&a.len())
+                    && a.iter().all(|p| !p.trim().is_empty() && p.len() <= 4096)
+            })
     }
 }
 impl<'de> Deserialize<'de> for ThreadStartMcpInput {
@@ -402,6 +424,7 @@ impl<'de> Deserialize<'de> for ThreadStartMcpInput {
             client_request_id: r.client_request_id,
             machine: r.machine,
             bot_work_kind: r.bot_work_kind,
+            attachments: r.attachments,
         })
     }
 }
@@ -430,6 +453,7 @@ impl Serialize for ThreadStartMcpInput {
             client_request_id: self.client_request_id.clone(),
             machine: self.machine.clone(),
             bot_work_kind: self.bot_work_kind,
+            attachments: self.attachments.clone(),
         };
         if !r.valid() {
             return Err(serde::ser::Error::custom("invalid thread start input"));

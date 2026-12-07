@@ -4438,6 +4438,55 @@ async fn send_with_attachments(
     reply
 }
 
+/// Why an agent's send with attachments (lane AT, docs/design/agent-attachments.md) did not go out.
+pub(crate) enum AgentSendError {
+    /// The attachments did not resolve to this host's uploads of the thread: nothing was marked.
+    Resolve(CommandError),
+    /// The thread refused the input.
+    Refused(Refusal),
+}
+
+/// An agent's input with attachments it uploaded into `thread_id`: resolved and marked for the
+/// input `key` (its clientRequestId) exactly as [send_with_attachments] does for a person, then
+/// `send` with the host's records of them. A passing refusal unmarks them; drafts the input bound
+/// are settled with its outcome, through the log when it was refused.
+pub(crate) async fn send_with_agent_attachments<F, Fut>(
+    host: &Host,
+    thread_id: &ThreadId,
+    attachments: Vec<ChatAttachment>,
+    key: &str,
+    send: F,
+) -> Result<InputAck, AgentSendError>
+where
+    F: FnOnce(Vec<ChatAttachment>) -> Fut,
+    Fut: std::future::Future<Output = Result<InputAck, Refusal>>,
+{
+    let mut attachments = attachments;
+    let mut bound = (Vec::new(), 0);
+    let mut marked = (Vec::new(), 0);
+    if let Some(refused) = resolve_attachments_in_place(
+        host,
+        thread_id,
+        &mut attachments,
+        &mut bound,
+        &mut marked,
+        key,
+    ) {
+        return Err(AgentSendError::Resolve(refused.error));
+    }
+    let reply = send(attachments).await;
+    settle_binding(host, thread_id, &bound, key, reply.is_ok());
+    if let Err(refusal) = &reply
+        && refusal.passing
+        && !marked.0.is_empty()
+    {
+        host.inner
+            .uploads
+            .undo_sent(thread_id, &marked.0, key, marked.1);
+    }
+    reply.map_err(AgentSendError::Refused)
+}
+
 /// A send_input frame from an agent run to its own thread ([send_with_attachments]). Its own frame,
 /// boxed by the caller, as the execute parts are.
 #[inline(never)]

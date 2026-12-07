@@ -48,6 +48,7 @@ fn launch(
         report_delivery: None,
         client_request_id: None,
         bot_work_kind: None,
+        attachments: None,
     }
 }
 

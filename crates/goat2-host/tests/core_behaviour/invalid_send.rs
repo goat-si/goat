@@ -26,6 +26,7 @@ fn mcp_send(target: &ThreadId, text: &str, mode: InputMode) -> ThreadSendArgs {
         wait_for_reply: None,
         wait_timeout_ms: None,
         reply_to: None,
+        attachments: None,
     }
 }
 

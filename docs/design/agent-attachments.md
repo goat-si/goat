@@ -170,7 +170,7 @@ thread's conversation; a later `thread.send` can name the path.
 A thread's roots are:
 
 1. Its resolved cwd (workspace or worktree), unless that is a filesystem or drive root, the user's
-   home folder itself or a raw temp directory (`is_raw_tmp_path`): those are too broad to count.
+   home folder itself or a temp root (`/tmp`, the system temp folder): those are too broad to count (a project folder inside one counts).
 2. `<data>/threads/<thread>/blobs` and `<data>/threads/<thread>/artifacts`.
 3. Its `GOAT_SCRATCH` folder (`resolve_thread_scratch_dir`), when the thread has a worktree.
 

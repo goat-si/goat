@@ -13,6 +13,7 @@ use goat2_host_ports::mcp::failure_classes;
 pub use goat2_host_ports::mcp::{cell_recover, code_mode};
 pub(crate) use goat2_host_ports::mcp::{code_run, key_domains, outbound, workspace_path};
 
+pub(crate) mod agent_attachments;
 pub mod control_extended;
 pub mod device_dispatch;
 pub(crate) mod docs;
