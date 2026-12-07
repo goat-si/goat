@@ -641,7 +641,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         label: t("rightPanel.duplicate"),
         disabled: !props.browserAvailable || !menuPreviewTabId || !props.onDuplicateBrowser,
       });
-      if (menuOverlay && (menuOverlay.audible || menuOverlay.audioMuted)) items.push({
+      items.push({
         id: "toggle-mute",
         ...tabMuteMenuItem({
           overlay: menuOverlay,
@@ -740,10 +740,11 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
     const surface = props.surfaces[index];
     if (surface === undefined) return;
     if (event.key.toLowerCase() === "m") {
+      if (event.repeat) return;
       const previewTabId = previewTabIdOf(surface, props.previewSessions);
       const overlay = previewTabId ? props.desktopByTabId[previewTabId] : null;
       const runtimeTabId = previewTabId && overlay ? props.previewRuntimeTabId?.(previewTabId) : null;
-      if (runtimeTabId && overlay && (overlay.audible || overlay.audioMuted)) {
+      if (runtimeTabId && overlay) {
         event.preventDefault();
         void previewBridge?.setAudioMuted(runtimeTabId, !overlay.audioMuted).catch(() => undefined);
       }
@@ -886,6 +887,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                       audio={tabAudioState(
                         previewTabId ? (props.desktopByTabId[previewTabId] ?? null) : null,
                       )}
+                      canToggleAudio={Boolean(previewTabId && props.desktopByTabId[previewTabId] && props.previewRuntimeTabId)}
                       audioRuntimeTabId={
                         previewTabId ? (props.previewRuntimeTabId?.(previewTabId) ?? null) : null
                       }

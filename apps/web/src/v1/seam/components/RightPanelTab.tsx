@@ -366,6 +366,7 @@ export function RightPanelTab(
     pending: boolean;
     title: string;
     audio: TabAudioState;
+    canToggleAudio: boolean;
     audioRuntimeTabId: string | null;
     previewUrl: string | null;
     previewCapturedUrl: string | null;
@@ -509,7 +510,7 @@ export function RightPanelTab(
         aria-controls={props.active ? props.panelId : undefined}
         tabIndex={props.active ? 0 : -1}
         data-active-tab={props.active}
-        aria-keyshortcuts={audio !== "none" && audioRuntimeTabId ? "Delete Backspace M" : "Delete Backspace"}
+        aria-keyshortcuts={props.canToggleAudio && audioRuntimeTabId ? "Delete Backspace M" : "Delete Backspace"}
         className={cn(
           "flex h-8 min-w-0 flex-1 items-center rounded-(--control-radius) outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           narrow ? "gap-1" : "gap-1.5",

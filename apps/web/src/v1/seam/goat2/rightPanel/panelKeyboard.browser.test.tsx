@@ -309,7 +309,7 @@ it("a focused playing browser tab can be muted and unmuted with M", async () => 
 });
 
 
-it("audio context menu toggles a playing tab and is absent when silent", async () => {
+it("a silent browser tab can be pre-muted by keyboard and its context menu", async () => {
   openGoat2BrowserTab(ref, "menu-audio", "https://example.com/");
   const overlay = {
     hasWebContents: true, navStatus: { _tag: "Success" as const, url: "https://example.com/", title: "Audio" },
@@ -317,21 +317,45 @@ it("audio context menu toggles a playing tab and is absent when silent", async (
     colorScheme: "system" as const, audioMuted: false, audible: false, controller: "none" as const, favicon: null,
   };
   applyPreviewDesktopState(ref, "menu-audio", overlay);
-  onMute = (muted) => applyPreviewDesktopState(ref, "menu-audio", { ...overlay, audible: true, audioMuted: muted });
+  onMute = (muted) => applyPreviewDesktopState(ref, "menu-audio", { ...overlay, audioMuted: muted });
   useRightPanelStore.getState().openBrowser(ref, "menu-audio");
   await mount(THREAD);
   await expect.poll(() => tabs().length).toBe(1);
   const tab = tabs()[0]!;
   menu.action = null;
   await userEvent.click(tab, { button: "right" });
-  expect(menu.items.some((item) => item.id === "toggle-mute")).toBe(false);
-  applyPreviewDesktopState(ref, "menu-audio", { ...overlay, audible: true });
-  await expect.poll(() => tab.getAttribute("aria-description")).toContain("Playing audio");
+  expect(menu.items.find((item) => item.id === "toggle-mute")?.label).toBe("Mute tab");
+  expect(tab.getAttribute("aria-keyshortcuts")).toContain("M");
+  tab.focus();
+  await userEvent.keyboard("m");
+  await expect.poll(() => tab.getAttribute("aria-description")).toContain("Muted");
   menu.action = "toggle-mute";
+  await userEvent.click(tab, { button: "right" });
+  expect(menu.items.find((item) => item.id === "toggle-mute")?.label).toBe("Unmute tab");
+  await expect.poll(() => tab.getAttribute("aria-description")).toBeNull();
   await userEvent.click(tab, { button: "right" });
   expect(menu.items.find((item) => item.id === "toggle-mute")?.label).toBe("Mute tab");
   await expect.poll(() => tab.getAttribute("aria-description")).toContain("Muted");
-  await userEvent.click(tab, { button: "right" });
-  expect(menu.items.find((item) => item.id === "toggle-mute")?.label).toBe("Unmute tab");
-  await expect.poll(() => tab.getAttribute("aria-description")).toContain("Playing audio");
+});
+
+it("repeated M keydown does not toggle the tab a second time", async () => {
+  openGoat2BrowserTab(ref, "repeat-audio", "https://example.com/");
+  const overlay = {
+    hasWebContents: true, navStatus: { _tag: "Success" as const, url: "https://example.com/", title: "Audio" },
+    canGoBack: false, canGoForward: false, loading: false, zoomFactor: 1, pictureInPicture: false,
+    colorScheme: "system" as const, audioMuted: false, audible: true, controller: "none" as const, favicon: null,
+  };
+  applyPreviewDesktopState(ref, "repeat-audio", overlay);
+  let calls = 0;
+  onMute = (muted) => { calls++; applyPreviewDesktopState(ref, "repeat-audio", { ...overlay, audioMuted: muted }); };
+  useRightPanelStore.getState().openBrowser(ref, "repeat-audio");
+  await mount(THREAD);
+  await expect.poll(() => tabs().length).toBe(1);
+  const tab = tabs()[0]!;
+  tab.focus();
+  await userEvent.keyboard("m");
+  await expect.poll(() => tab.getAttribute("aria-description")).toContain("Muted");
+  tab.dispatchEvent(new KeyboardEvent("keydown", { key: "m", repeat: true, bubbles: true, cancelable: true }));
+  expect(calls).toBe(1);
+  expect(tab.getAttribute("aria-description")).toContain("Muted");
 });
