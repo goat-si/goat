@@ -1,7 +1,7 @@
 // The GOAT 2 side of the provider seam: answers the v1 methods the lifted provider screens call (seam/state/server.ts)
 // with the approved provider frames (docs/part2/provider-wire.md) on a HostClient, real host or fake host alike.
 // v1 methods GOAT 2 does not serve in Part 2 are refused with a plain sentence instead of pretending to work.
-import type { HostClient, ProviderFeedState } from "../host/client.ts";
+import { newId, type HostClient, type ProviderFeedState } from "../host/client.ts";
 import type { ClientFrame, MachineRef } from "@goat2/contracts-rs";
 import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "../v1/seam/goat2/surfaces.types.ts";
 import type { ProviderAuthState, ProviderCommandBody, ProviderCommandValue, ProviderInstallState, ServerProviderEntry } from "./wire.ts";
@@ -179,6 +179,10 @@ const REMOTE_ALLOWED_PROVIDER_METHODS = new Set<HostProviderMethod>([
   "server.refreshProviders",
   "goat2.setProviderInstance",
   "goat2.deleteProviderInstance",
+  // Run on the target over Pen 2 (ui_remote_settings.provider_setup/1); progress rides its providers feed.
+  "providerInstall.start",
+  "providerInstall.cancel",
+  "providerAuth.logout",
 ]);
 
 function remoteProviderMethodUnsupportedMessage(machine: MachineRef): string {
@@ -236,7 +240,15 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
     const scopedBody = targetMachine
       ? ({ ...body, machine: targetMachine } as HostProviderCommandBody)
       : body;
-    client.providerCommand(scopedBody).then(
+    // One key per call: when the link to another machine drops after the command left, the host answers
+    // unknown_outcome and the same key asked once more returns what the target already did (its request dedupe),
+    // so an install is never started twice by the retry.
+    const clientRequestId = newId();
+    const attempt = () => client.providerCommand(scopedBody, clientRequestId);
+    const settled = targetMachine
+      ? attempt().then((r) => (!r.ok && r.error?.reason === "unknown_outcome" ? attempt() : r))
+      : attempt();
+    settled.then(
       (r) => { if (!inFlight.delete(abort)) return; resolve(r); },
       (e: unknown) => { if (!inFlight.delete(abort)) return; reject(e instanceof Error ? e : new Error(String(e))); },
     );

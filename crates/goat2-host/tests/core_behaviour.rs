@@ -3240,6 +3240,7 @@ async fn part2_fields_carry_what_the_host_knows() {
             req_id: "r".into(),
             client_request_id: "p2-install".into(),
             instance_id: "codex".into(),
+            machine: None,
         })
         .await
         .unwrap_err();
@@ -4275,6 +4276,7 @@ async fn a_provider_install_is_shown_and_settles() {
             req_id: "r".into(),
             client_request_id: "inst-1".into(),
             instance_id: "codex".into(),
+            machine: None,
         })
         .await
         .unwrap();
@@ -7219,6 +7221,7 @@ async fn a_finished_sign_in_or_install_never_shows_running_again() {
             req_id: "r".into(),
             client_request_id: "term-3".into(),
             instance_id: "codex".into(),
+            machine: None,
         })
         .await
         .unwrap();

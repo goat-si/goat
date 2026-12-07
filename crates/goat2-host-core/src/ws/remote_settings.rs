@@ -72,6 +72,17 @@ impl<'a> PeerSecretFilter<'a> {
         }
     }
 
+    /// Every string in a command reply, including short secrets that the host-wide reply
+    /// redaction leaves alone (provider install and sign-in messages, operation ids).
+    fn redact_value_strings(&self, value: &mut Value) {
+        match value {
+            Value::String(s) => *s = self.redact_str(s),
+            Value::Array(items) => items.iter_mut().for_each(|v| self.redact_value_strings(v)),
+            Value::Object(map) => map.values_mut().for_each(|v| self.redact_value_strings(v)),
+            _ => {}
+        }
+    }
+
     fn is_identifier_safe(&self, value: &str) -> bool {
         !self.is_short_exact(value) && self.redact_str(value) == value
     }
@@ -490,6 +501,19 @@ pub(crate) async fn execute_peer_settings_frame(
                 let mut value_json = serde_json::to_value(value)
                     .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
                 crate::control::redact_host_value(host, &mut value_json);
+                Ok(value_json)
+            }
+            // Provider setup runs on this machine as the person's own command (same request-id
+            // dedupe as a local one); its progress reaches them through the providers feed
+            // (`install`, `authFlow`), which is sanitized like every provider snapshot.
+            ClientFrame::ProviderInstallStart { .. }
+            | ClientFrame::ProviderInstallCancel { .. }
+            | ClientFrame::ProviderAuthLogout { .. } => {
+                let value = Box::pin(WsHost::command(host, *frame)).await?;
+                let mut value_json = serde_json::to_value(value)
+                    .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+                crate::control::redact_host_value(host, &mut value_json);
+                filter.redact_value_strings(&mut value_json);
                 Ok(value_json)
             }
             _ => Err(command_error(

@@ -1630,6 +1630,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_settings: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT] (lane RP).
     supports_ui_remote_add_project: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP].
+    supports_ui_remote_provider_setup: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
@@ -1968,6 +1970,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT),
+        supports_ui_remote_provider_setup: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP),
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
@@ -9362,6 +9369,7 @@ pub(crate) async fn ui_remote_settings(
     mut frame: goat2_contracts::ClientFrame,
 ) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
     let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
+    let provider_setup = goat2_host_peer::remote_settings::is_provider_setup_frame(&frame);
     if !crate::ws::remote_settings::clear_settings_machine(&mut frame) {
         return Err(crate::api::command_error(
             crate::api::Reason::InvalidRequest,
@@ -9375,6 +9383,7 @@ pub(crate) async fn ui_remote_settings(
             frame: Box::new(frame),
         },
         mutating,
+        provider_setup,
     )
     .await
 }
@@ -9522,6 +9531,7 @@ pub(crate) async fn ui_remote_patch_provider_instance(
             code_mode,
         },
         true,
+        false,
     )
     .await
 }
@@ -9531,6 +9541,7 @@ async fn ui_remote_settings_rpc(
     machine: &MachineRef,
     body: PeerRpcBody,
     mutating: bool,
+    provider_setup: bool,
 ) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
     let label = if machine.name.trim().is_empty() {
         machine.node_id.as_str()
@@ -9571,7 +9582,9 @@ async fn ui_remote_settings_rpc(
             "The remote machine identity changed",
         ));
     }
-    if !client.supports_ui_remote_settings {
+    if !client.supports_ui_remote_settings
+        || (provider_setup && !client.supports_ui_remote_provider_setup)
+    {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return Err(goat2_contracts::CommandError {
             code: ErrorCode::FailedPrecondition,
