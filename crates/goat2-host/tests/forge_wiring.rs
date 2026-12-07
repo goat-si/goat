@@ -572,6 +572,7 @@ impl ForgePrDriver for MockPrDriver {
 
 fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> ProtoDetail {
     ProtoDetail {
+        merge_queue_removal: None,
         summary: PullRequestSummary {
             host: "github.com".into(),
             repository: "owner/repo".into(),
@@ -729,6 +730,7 @@ async fn start_ws_host(
             helper: None,
             pr_driver: Some(pr_driver),
             credential_source: None,
+            gitea_credentials: None,
             cli_credentials: None,
             text_generator: None,
             poll: ForgePollCadence {
@@ -3470,6 +3472,7 @@ async fn repository_list_uses_origin_without_project_identity() {
             helper: None,
             pr_driver: Some(MockPrDriver::new()),
             credential_source: None,
+            gitea_credentials: None,
             cli_credentials: None,
             text_generator: None,
             poll: ForgePollCadence::default(),
@@ -3524,6 +3527,7 @@ async fn repository_list_reports_git_spawn_failure_as_transport() {
             helper: None,
             pr_driver: Some(MockPrDriver::new()),
             credential_source: None,
+            gitea_credentials: None,
             cli_credentials: None,
             text_generator: None,
             poll: ForgePollCadence::default(),
@@ -3669,6 +3673,7 @@ async fn p1_4_scoped_forge_service_end_to_end_without_panic() {
             helper: None,
             pr_driver: Some(pr_driver.clone()),
             credential_source: None,
+            gitea_credentials: None,
             cli_credentials: None,
             text_generator: None,
             poll: ForgePollCadence {
@@ -4117,6 +4122,7 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
             helper: None,
             pr_driver: Some(pr_driver),
             credential_source: None,
+            gitea_credentials: None,
             cli_credentials: None,
             text_generator: None,
             poll: ForgePollCadence::default(),
