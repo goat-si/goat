@@ -109,12 +109,12 @@ export function SidebarResizeHandle({
       }}
       onKeyDown={handleKeyDown}
       style={{
-        bottom: 0,
+        bottom: "var(--sidebar-resize-bottom, 22px)",
         boxSizing: "border-box",
         cursor: "col-resize",
         position: "absolute",
         right: -5,
-        top: 0,
+        top: "var(--sidebar-resize-top, 14px)",
         touchAction: "none",
         width: 10,
         zIndex: 25,
