@@ -24,7 +24,7 @@ import { requestCredential } from "./runtime.ts";
 import { failClosedPermissions, pullRequestHoldReason } from "../pr-writes.ts";
 import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
-import { rerunFailedChecks } from "./github-rerun.ts";
+import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
 import type { PullRequestThreadCommentsResult } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
@@ -209,14 +209,19 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         return { reason: await pullRequestHoldReason(detail) };
       }
       const invoke = <A>(effect: Effect.Effect<A, unknown>) => read(effect, key, credential, signal, fixedFailure, true);
-      // Re-run failed jobs on the head the caller saw; a moved head refuses instead of re-running other jobs.
+      // Re-run the failed jobs behind this pull request's failed checks, on the head the caller saw (required;
+      // pr-writes.ts). A moved head or nothing left to re-run refuses instead of claiming success.
       const rerunChecks = async (input: { headSha?: unknown }) => {
         const detail = await read(pr.getChangeRequest(key), key, credential, signal);
         verifyUrl(key, detail.url);
-        if (!detail.headSha || (input.headSha !== undefined && input.headSha !== detail.headSha)) throw new ForgeError("write_precondition");
-        const outcome = await invoke(rerunFailedChecks(instance.rest.rest, { host: key.host, repository: key.repository, headSha: detail.headSha }));
-        // Some runs restarted and some did not: report it rather than claim either.
-        if (outcome.failed > 0 && outcome.rerun > 0) throw new ForgeError("result_unknown");
+        if (typeof input.headSha !== "string" || detail.headSha !== input.headSha) throw new ForgeError("write_precondition");
+        const candidates = failedCheckRunIds(detail.checks, key.host, key.repository);
+        if (candidates.ids.length === 0) throw new ForgeError("write_precondition");
+        const outcome = await invoke(rerunFailedChecks(instance.rest.rest, { host: key.host, repository: key.repository,
+          headSha: input.headSha, runIds: candidates.ids }));
+        if (outcome.rerun === 0 && outcome.failed === 0) throw new ForgeError("write_precondition");
+        // Some runs restarted and some did not (or were left out): report it rather than claim either.
+        if (outcome.rerun > 0 && (outcome.failed > 0 || candidates.truncated)) throw new ForgeError("result_unknown");
         if (outcome.failed > 0) throw new ForgeError(outcome.refused ? "forbidden" : "transport");
         return {};
       };

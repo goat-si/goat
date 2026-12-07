@@ -131,9 +131,14 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
     case "pr.set_labels": valid = Array.isArray(input.labels) && input.labels.length >= 1 && input.labels.length <= 25 && input.labels.every((v) => nonempty(v)) && bool(input.applied); break;
   }
   if (!valid) throw new ForgeError("bad_request");
+  // Re-running checks names the head the viewer saw; without it the helper could re-run a newer head.
+  if (method === "pr.run_action" && input.action === "rerun-failed-checks" &&
+      (!nonempty(input.headSha) || Object.hasOwn(input, "stackNumber") || Object.hasOwn(input, "mergeMethod") || Object.hasOwn(input, "updateMethod"))) {
+    throw new ForgeError("bad_request");
+  }
   // v1 PullRequestService.ts:1667-1681 refuses head guards on other actions or stacks.
   if (method === "pr.run_action" && Object.hasOwn(input, "headSha") &&
-      (!oneOf(input.action, ["merge", "enable-auto-merge"]) || Object.hasOwn(input, "stackNumber"))) {
+      (!oneOf(input.action, ["merge", "enable-auto-merge", "rerun-failed-checks"]) || Object.hasOwn(input, "stackNumber"))) {
     throw new ForgeError("write_precondition");
   }
   // v1 PullRequestService.ts:2019 refuses revision-specific reviews outside GitHub.

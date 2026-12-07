@@ -547,7 +547,7 @@ export function V1PullRequestDetailSurface({
                 <PullRequestChecksList checks={activeDetail.checks ?? []} />
                 <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
                 <PrApproveWorkflows key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} />
-                <PrRerunFailedChecks key={`rerun:${confirmScopeKey}`} detail={activeDetail} state={prActions} port={port} />
+                <PrRerunFailedChecks key={`rerun:${confirmScopeKey}:${activeDetail.headSha ?? ""}`} detail={activeDetail} state={prActions} port={port} />
               </section>
             </>
           ) : effectiveTab === "timeline" && port.supportsPullRequestTimeline?.() && port.getPullRequestTimeline && cwd ? (
