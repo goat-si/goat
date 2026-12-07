@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -22,26 +21,39 @@ writeFileSync(path.join(scratch, "package.json"), '{"type":"module","private":tr
 
 type Package = { name: string; version: string; dependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; peerDependencies?: Record<string, string>; peerDependenciesMeta?: Record<string, { optional?: boolean }> };
 const declared = JSON.parse(readFileSync(path.join(helper, "package.json"), "utf8")) as { dependencies: Record<string, string> };
-assert.deepEqual(Object.keys(declared.dependencies).sort(), ["@effect/platform-node", "diff", "effect"]);
-const queue = Object.keys(declared.dependencies).map((name) => ({ name, from: path.join(helper, "package.json"), optional: false }));
+assert.deepEqual(Object.keys(declared.dependencies).sort(), ["@effect/platform-node", "diff", "effect", "remark-gfm", "remark-parse", "unified", "yaml"]);
+// Package export maps often hide package.json. Follow Node's ancestor lookup without
+// importing the package itself, so ESM-only dependencies are staged as well.
+function packageManifest(name: string, from: string): string | undefined {
+  let dir = path.dirname(from);
+  for (;;) {
+    const candidate = path.join(dir, "node_modules", ...name.split("/"), "package.json");
+    if (existsSync(candidate)) return realpathSync(candidate);
+    const parent = path.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+const queue = Object.keys(declared.dependencies).map((name) => ({ name, from: path.join(helper, "package.json"), optional: false, parentTarget: scratch }));
 const copied = new Map<string, string>();
 while (queue.length) {
-  const { name, from, optional } = queue.shift()!;
-  let packageJson: string;
-  try { packageJson = realpathSync(createRequire(from).resolve(`${name}/package.json`)); }
-  catch (error) { if (optional && (error as NodeJS.ErrnoException).code === "MODULE_NOT_FOUND") continue; throw error; }
+  const { name, from, optional, parentTarget } = queue.shift()!;
+  const packageJson = packageManifest(name, from);
+  if (!packageJson) { if (optional) continue; throw new Error(`Missing dependency: ${name}`); }
   const info = JSON.parse(readFileSync(packageJson, "utf8")) as Package;
   assert.equal(info.name, name);
-  const previous = copied.get(name);
-  if (previous !== undefined) { assert.equal(previous, packageJson, `Conflicting installed versions of ${name}`); continue; }
-  copied.set(name, packageJson);
   const source = path.dirname(packageJson);
-  const target = path.join(modules, ...name.split("/"));
+  const rootTarget = path.join(modules, ...name.split("/"));
+  const rootVersion = copied.get(rootTarget);
+  const target = rootVersion === undefined || rootVersion === packageJson ? rootTarget : path.join(parentTarget, "node_modules", ...name.split("/"));
+  const previous = copied.get(target);
+  if (previous !== undefined) { assert.equal(previous, packageJson, `Conflicting installed versions of ${name}`); continue; }
+  copied.set(target, packageJson);
   mkdirSync(path.dirname(target), { recursive: true });
   cpSync(source, target, { recursive: true, dereference: true, filter: (entry) => path.basename(entry) !== "node_modules" });
-  for (const dependency of Object.keys(info.dependencies ?? {})) queue.push({ name: dependency, from: packageJson, optional: false });
-  for (const dependency of Object.keys(info.optionalDependencies ?? {})) queue.push({ name: dependency, from: packageJson, optional: true });
-  for (const dependency of Object.keys(info.peerDependencies ?? {})) queue.push({ name: dependency, from: packageJson, optional: info.peerDependenciesMeta?.[dependency]?.optional === true });
+  for (const dependency of Object.keys(info.dependencies ?? {})) queue.push({ name: dependency, from: packageJson, optional: false, parentTarget: target });
+  for (const dependency of Object.keys(info.optionalDependencies ?? {})) queue.push({ name: dependency, from: packageJson, optional: true, parentTarget: target });
+  for (const dependency of Object.keys(info.peerDependencies ?? {})) queue.push({ name: dependency, from: packageJson, optional: info.peerDependenciesMeta?.[dependency]?.optional === true, parentTarget: target });
 }
 function noLinks(directory: string): void {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
