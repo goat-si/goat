@@ -273,6 +273,8 @@ Every agent and reviewer editing `apps/web`, `apps/desktop`, `apps/mobile`, `pac
 
 ## CI policy (compressed / batched CI — maintainer decision)
 
+- Windows-sensitive same-repo PRs run the lidge cross-check; `ci:windows` opts in and `lane=windows` checks the workspace. Fork PRs skip it for self-hosted runner safety.
+
 - Repo Hygiene and lane landing gates enforce `scripts/check-discipline.ts` on added lines of each change.
 
 - **Owner & contributor PRs = fast-only default -> batched squash:** both owner and contributor PRs (and `goat2`/`main` pushes) run only the fast Linux subset in `.github/workflows/ci.yml`: `Repo Hygiene`, `Detect changed areas`, `PR Fast Gate`, path-filtered `Fast TypeScript checks` (`pnpm -r typecheck`, `pnpm check:ratchets`), and changed-crate-scoped `Fast Rust check` (`cargo fmt --check`, `cargo check --locked --all-targets` on affected crates + reverse dependents via `scripts/ci-select-rust-crates.py`; fail-open `--workspace` on root manifests/lockfile/toolchain/CI changes). Docs/governance-only diffs skip code checks; Rust-free UI/mobile/v1 diffs skip Rust. PRs squash into `goat2` in batches; `.github/workflows/v1-packages.yml` runs only on `packages/v1/**`, `@goat2/contracts-rs`, `@goat2/usage-model`, and root manifests.

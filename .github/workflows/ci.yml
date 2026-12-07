@@ -8,6 +8,7 @@
 # * Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only Repo Hygiene + Detect changed areas)
 #   until marked Ready for review (`ready_for_review`) or explicitly opted in via maintainer PR labels (`ci:run`,
 #   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:render`, `ci:mobile`, `ci:pen`, `ci:login`, `ci:mesh`, `ci:full`).
+# * Windows-sensitive same-repo PRs run Windows check on lidge; forks are skipped for runner safety.
 # * Contributor fork PRs NEVER run on self-hosted `lidge` runners (`ubuntu-latest` only); `warm-hosted-rust-cache`
 #   refreshes the hosted `shared-key: fast-check` cache on goat2 pushes touching Rust manifests/lockfile so fork PRs
 #   restore warm dependencies instead of compiling 48 crates cold.
@@ -32,10 +33,10 @@ on:
   workflow_dispatch:
     inputs:
       lane:
-        description: "full (every job; what a release needs), rust, web, render, mobile, pen, login, mesh, fast, rust-crates, or warm-hosted-cache"
+        description: "full (every job; what a release needs), rust, web, render, mobile, pen, login, mesh, windows, fast, rust-crates, or warm-hosted-cache"
         type: choice
         default: full
-        options: [full, rust, web, render, mobile, pen, login, mesh, fast, rust-crates, warm-hosted-cache]
+        options: [full, rust, web, render, mobile, pen, login, mesh, windows, fast, rust-crates, warm-hosted-cache]
       crates:
         description: "Optional comma-separated Rust crates for lane=rust-crates (or lane=fast), e.g. goat2-host-ws,goat2-contracts (ignored for lane=full)"
         type: string
@@ -654,6 +655,8 @@ jobs:
       web_auth_changed: ${{ steps.detect.outputs.web_auth_changed }}
       pr_login: ${{ steps.detect.outputs.pr_login }}
       pr_mesh: ${{ steps.detect.outputs.pr_mesh }}
+      windows_changed: ${{ steps.detect.outputs.windows_changed }}
+      pr_windows: ${{ steps.detect.outputs.pr_windows }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -676,14 +679,21 @@ jobs:
           HAS_CI_PEN: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:pen') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_LOGIN: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:login') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_MESH: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:mesh') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+          SAME_REPO: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          HAS_CI_WINDOWS: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:windows') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_FULL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           set -euo pipefail
+          windows_changed="false"
           pen_changed="false"
           login_changed="false"
           web_auth_changed="false"
           emit_outputs() {
-            local pr_pen="$HAS_CI_PEN" pr_login="$HAS_CI_LOGIN"
+            local pr_pen="$HAS_CI_PEN" pr_login="$HAS_CI_LOGIN" pr_windows="false"
+            if [ "$EVENT_NAME" = pull_request ] && [ "$SAME_REPO" = true ] && { [ "$HAS_CI_WINDOWS" = true ] || { [ "$IS_DRAFT" != true ] && [ "$windows_changed" = true ]; }; }; then pr_windows=true; fi
+            if [ "$EVENT_NAME" = pull_request ] && [ "$SAME_REPO" != true ] && { [ "$windows_changed" = true ] || [ "$HAS_CI_WINDOWS" = true ]; }; then
+              echo "Windows check skipped: fork code cannot run on self-hosted lidge." >> "$GITHUB_STEP_SUMMARY"
+            fi
             if [ "$IS_DRAFT" != "true" ] && [ "$login_changed" = "true" ]; then pr_login="true"; fi
             if [ "$IS_DRAFT" != "true" ] && [ "$pen_changed" = "true" ]; then pr_pen="true"; fi
             {
@@ -703,12 +713,15 @@ jobs:
               echo "web_auth_changed=$web_auth_changed"
               echo "pr_login=$pr_login"
               echo "pr_mesh=$HAS_CI_MESH"
+              echo "windows_changed=$windows_changed"
+              echo "pr_windows=$pr_windows"
             } >> "$GITHUB_OUTPUT"
             echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL web=$HAS_CI_WEB mobile=$HAS_CI_MOBILE pen=$HAS_CI_PEN)"
           }
 
           fail_open() {
             echo "changes: $1 -> running both fast checks (fail-open)"
+            windows_changed="true"
             pen_changed="true"
             login_changed="true"
             web_auth_changed="true"
@@ -738,6 +751,8 @@ jobs:
             fail_open "unhandled event '$EVENT_NAME'"
           fi
 
+          if [ "$EVENT_NAME" = pull_request ]; then diff_base=HEAD^1; else diff_base="$BEFORE_SHA"; fi
+
           if [ -z "$diff_files" ]; then
             fail_open "empty diff file list"
           fi
@@ -756,6 +771,14 @@ jobs:
           while IFS= read -r path; do
             [ -n "$path" ] || continue
             [[ "$path" = pen/* ]] && pen_changed="true"
+            # Include edits inside existing Windows cfg blocks, and removed cfgs in the base.
+            if [[ "$path" = *.rs ]]; then
+              case "$path" in
+                crates/goat2-host-service/*|crates/goat2-host-cua/*|crates/goat2-host-screen/*|crates/goat2-host-core/*|crates/goat2-host-projects/*|crates/goat2-host-kit/*) windows_changed=true ;;
+                *)
+                  if { git show "HEAD:$path" 2>/dev/null || true; git show "$diff_base:$path" 2>/dev/null || true; } | grep -E 'cfg[^[:cntrl:]]*(windows|target_os[[:space:]]*=[[:space:]]*"windows")' > /dev/null; then windows_changed=true; fi ;;
+              esac
+            fi
             case "$path" in
               crates/goat2-host-secrets/*|crates/goat2-secret-redaction/*|crates/goat2-host-ws/src/account_*|apps/web/src/auth/*|apps/mobile/src/features/cloud/*|packages/secret-redaction/*) login_changed="true" ;;
             esac
@@ -1408,11 +1431,68 @@ jobs:
           done
           exit "$rc"
 
+  # Never execute fork PR code on the self-hosted runner.
+  pr-windows:
+    name: Windows check
+    needs: [changes]
+    if: ${{ always() && !cancelled() && ((github.event_name == 'pull_request' && needs.changes.result == 'success' && github.event.pull_request.head.repo.full_name == github.repository && needs.changes.outputs.pr_windows == 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'windows')) }}
+    runs-on: [self-hosted, linux, x64, lidge]
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: '8'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - name: Prepare the lidge slot
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95'
+          targets: x86_64-pc-windows-msvc
+      - name: Put LLVM tools on PATH
+        run: |
+          set -euo pipefail
+          llvm_bin=""
+          for d in /usr/lib/llvm-*/bin; do [ -x "$d/llvm-ar" ] && llvm_bin="$d"; done
+          [ -n "$llvm_bin" ] || { echo 'LLVM tools not found' >&2; exit 1; }
+          echo "$llvm_bin" >> "$GITHUB_PATH"
+      - name: Install pinned cargo-xwin
+        run: |
+          cargo install --locked --version 0.24.2 --root "$RUNNER_TEMP/tools" cargo-xwin
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          echo "XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-cache" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-check-lidge
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
+      - name: Select affected crates and check Windows targets
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          args=(--workspace)
+          if [ "$EVENT_NAME" = pull_request ]; then
+            out="$(python3 scripts/ci-select-rust-crates.py --git-diff --event pull_request --format github-output)"
+            printf '%s\n' "$out"
+            check_args="$(printf '%s\n' "$out" | sed -n 's/^check_args=//p')"
+            if [ -n "$check_args" ]; then read -r -a args <<< "$check_args"; fi
+          fi
+          cargo xwin check --locked --target x86_64-pc-windows-msvc --all-targets "${args[@]}"
+
   # Deadlock-free aggregate PR status check (runs only on pull_request; skipped on push and lane=full).
   # Activated jobs must succeed; inactive jobs may be skipped.
   ci-pr-gate:
     name: PR Fast Gate
-    needs: [hygiene, changes, fast-typescript, fast-rust, pr-rust-test, pr-rust-clippy, pr-web, web-browser, pr-mobile, pr-pen, pr-login, pr-mesh]
+    needs: [hygiene, changes, fast-typescript, fast-rust, pr-rust-test, pr-rust-clippy, pr-web, web-browser, pr-mobile, pr-pen, pr-login, pr-mesh, pr-windows]
     # Avoid a false failure from a superseded run (47709198948).
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
@@ -1435,6 +1515,7 @@ jobs:
           A_PR_PEN: ${{ needs.changes.outputs.pr_pen }}
           A_PR_LOGIN: ${{ needs.changes.outputs.pr_login }}
           A_PR_MESH: ${{ needs.changes.outputs.pr_mesh }}
+          A_PR_WINDOWS: ${{ needs.changes.outputs.pr_windows }}
           R_HYGIENE: ${{ needs.hygiene.result }}
           R_CHANGES: ${{ needs.changes.result }}
           R_FAST_TS: ${{ needs.fast-typescript.result }}
@@ -1447,4 +1528,5 @@ jobs:
           R_PR_PEN: ${{ needs.pr-pen.result }}
           R_PR_LOGIN: ${{ needs.pr-login.result }}
           R_PR_MESH: ${{ needs.pr-mesh.result }}
+          R_PR_WINDOWS: ${{ needs.pr-windows.result }}
         run: bash scripts/ci-pr-gate.sh
