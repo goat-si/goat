@@ -14,13 +14,14 @@
 //   created, and writes only if fstat shows a regular file with exactly one link; a link made after
 //   startup therefore never receives a line (review logcap6-1);
 // - Node on Windows has no O_NOFOLLOW (nor O_NONBLOCK): OR-ing the undefined flag adds nothing, so
-//   the open would follow a symlink (corpus node-windows-no-nofollow-flag). Without the flag the
-//   name is lstat'ed before the open: a link or non-file is never opened; a missing name is created
-//   only with O_EXCL (which fails on any existing name, a dangling link included) and an existing
-//   file is opened without O_CREAT, so a link swapped in between cannot make a file elsewhere. After
-//   the open the name must still be a non-link with the open fd's device and file id, so a line never
-//   goes to a file reached through a link swapped in between. On a file system without stable file
-//   ids this last check proves less: best effort, not an atomic no-follow open;
+//   the open would follow a symlink (corpus node-windows-no-nofollow-flag). Best effort without the
+//   flag, not an atomic no-follow open: the name is lstat'ed before the open, and a link or
+//   non-file found there is not opened. A missing name is created only with O_EXCL (fails on any
+//   existing name, a dangling link included) and an existing file is opened without O_CREAT, so a
+//   link swapped in between cannot create a file elsewhere. Such a link can still be opened for
+//   writing (the open's own side effects, e.g. access time, reach its target), but nothing is
+//   written: after the open the name must be a non-link with the fd's device and file id. On a file
+//   system without stable file ids that last check proves less;
 // - a write larger than maxBytes keeps only its newest bytes.
 // Nothing here throws into the app: a failed write, rotation or prune is skipped.
 import {

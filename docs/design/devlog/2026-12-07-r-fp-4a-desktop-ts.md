@@ -1,7 +1,7 @@
 # R-FP-4a: desktop TS cross-OS traps (fuck-powershell batch 4a)
 
 ## Goal
-Four corpus traps (fuck-powershell `328df8a`) no longer hurt the desktop app: a log line never follows a symlink when Node has no `O_NOFOLLOW` (Windows), the supervisor never signals a Windows host pid after the host's exit was seen, a desktop opened over SSH on macOS does not present itself as an SSH session to the host and its login shell, and the shell environment never leaves both `Path` and `PATH` in a Windows environment.
+Four corpus traps (fuck-powershell `328df8a`) no longer hurt the desktop app: when Node has no `O_NOFOLLOW` (Windows) a log line is not written through a symlink at the live name and no file is created through one (best effort: a link swapped in between the checks can be opened but receives nothing), the supervisor never signals a Windows host pid after the host's exit was seen, a desktop opened over SSH on macOS does not present itself as an SSH session to the host and its login shell, and the shell environment never leaves both `Path` and `PATH` in a Windows environment.
 
 ## Baseline & Audit Evidence
 Base `origin/goat2` `2d7cd84b0a`. Read from source (inferred unless marked):
@@ -44,4 +44,6 @@ NOT RUN: the Windows-specific tests on a real Windows machine (they inject Windo
 - Windows: agents of a host that already exited cannot be reached by pid tree; a Job Object for the host (as WA-3 did for Rust children) is the follow-up.
 - Windows: `taskkill /T` walks parent pids, so a process whose recorded parent pid equals the live host's pid (reused from an earlier process) would be included.
 - Log fallback on a file system without stable file ids proves less (documented in the header).
+- The O_EXCL / no-O_CREAT race protection (`16bd351541`) has no targeted fail-before test: the existing tests place the link before the first lstat, so they pass without it; a test needs a hook between the lstat and the open (Terra review r1 P2, fix forward).
+- Terra review r1 (exact head `97be3aa638`): APPROVE, no P0/P1; reran every red/green commit in a scratch archive with the same counts.
 - `SSH_AUTH_SOCK` from a forwarded agent is kept and goes stale when that SSH session ends.
