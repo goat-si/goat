@@ -1,3 +1,6 @@
+// Every test here runs a `/bin/sh` runner (or POSIX paths such as `/tmp`), so the file is Unix-only.
+#![cfg(unix)]
+
 use goat2_parity::{
     scenario::LoadedScenario,
     target::{ProcessTarget, Target},
