@@ -132,6 +132,7 @@ func TestDeviceLoginPollAnsweredAfterTheDeadlineStillSignsIn(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		f.ServeHTTP(rec, r) // the service decides (and redeems) now
+		// discipline-allow: test-fixed-sleep the delayed answer is the behaviour under test; nothing is read back after it
 		time.Sleep(time.Duration(tokenDelay.Load()))
 		for k, v := range rec.Header() {
 			w.Header()[k] = v
