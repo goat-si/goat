@@ -22,6 +22,16 @@ fn user_initiated_qos() {
 }
 
 fn main() {
+    // `goat2-host --memory-embed-worker`: the out-of-process Bekko embedder the memory service
+    // starts on demand (goat2_host_memory::embed_helper). It touches no host state.
+    {
+        use goat2_host_memory::embed_worker;
+        let mut argv = std::env::args_os().skip(1);
+        if argv.next().as_deref() == Some(std::ffi::OsStr::new(embed_worker::WORKER_FLAG)) {
+            std::process::exit(embed_worker::run_from_args(argv));
+        }
+    }
+
     // Capture the Desktop passkey bridge socket & per-session bearer token into process-local
     // memory and immediately scrub them from the process environment before any exec, thread, or
     // Tokio runtime spawn so child engines/terminals can never inherit them.
@@ -204,6 +214,9 @@ fn main() {
         .init();
     }
     let exit_on_stdin_close = cfg.exit_on_stdin_close;
+    // Memory runs Bekko embeddings in `goat2-host --memory-embed-worker`, started on demand and
+    // stopped when idle, so ONNX Runtime memory never stays in this process.
+    goat2_host_memory::embed_helper::install_self_exec_worker();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .on_thread_start(user_initiated_qos)

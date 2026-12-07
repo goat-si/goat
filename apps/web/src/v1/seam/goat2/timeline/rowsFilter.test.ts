@@ -199,6 +199,17 @@ function withoutAdaptation(source: string): string {
 `, "");
   s = cut(s, "  const handleListLoad = () => {\n", "  const [findListReady, setFindListReady] = useState(false);\n  const handleListLoad = () => {\n");
   s = cut(s, "      // A list that mounts again opens again: hold older entries until it loads (openingFirstEntryId).\n      setFindListReady(false);\n      setOpeningFirstEntryId(null);\n", "");
+  // Opening end target (LegendList 3.3.5 re-resolves it for 2 s after onLoad): initialScrollAtEnd turns off once loaded.
+  s = cut(s, `  // LegendList 3.3.5 keeps its opening end target for up to 2 s after onLoad and re-resolves it when rows change.
+  // Revealing the held older entries in that window can resolve it against the first page's stale end (2343 of
+  // 92180 px in the owner-load thread) and release follow on a slow CPU. Once this list has loaded the thread it
+  // opened, initialScrollAtEnd turns off, which drops that target on the next data change; from then on
+  // maintainVisibleContentPosition and the end pin keep the place, as they do for later pages.
+  const [loadedListIdentity, setLoadedListIdentity] = useState<string | null>(null);
+`, "");
+  s = cut(s, "    setFindListReady(true);\n    setLoadedListIdentity(listIdentityKey);\n", "    setFindListReady(true);\n");
+  s = cut(s, "      setLoadedListIdentity(null);\n", "");
+  s = cut(s, " &&\n                loadedListIdentity !== listIdentityKey\n", "\n");
   return s;
 }
 

@@ -58,6 +58,9 @@ pub struct FileParserState {
 }
 
 /// Incremental scan state and cached normalized events for a single JSONL log file.
+///
+/// In SQLite mode ([`super::ledger_db`]) `events` stays empty except while the scanner is changing this
+/// file; `slot` then records the database row and how many events it stores.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileCursor {
@@ -83,9 +86,36 @@ pub struct FileCursor {
     pub parser: FileParserState,
     #[serde(default)]
     pub events: Vec<UsageEvent>,
+    /// Database bookkeeping (SQLite mode only); never serialized.
+    #[serde(skip)]
+    pub slot: CursorSlot,
+}
+
+/// Where a cursor's events live when the ledger is backed by SQLite.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CursorSlot {
+    /// Row id in the `cursors` table, `None` until the cursor is first written.
+    pub(crate) id: Option<i64>,
+    /// True while `events` holds this cursor's stored events (loaded for a change).
+    pub(crate) loaded: bool,
+    /// Number of events stored in the database for this cursor.
+    pub(crate) stored_events: u64,
+    /// Hash of the stored placement and state, to skip rewriting unchanged rows.
+    pub(crate) row_hash: u64,
+    /// True when the stored row is an archived cursor.
+    pub(crate) stored_archived: bool,
 }
 
 impl FileCursor {
+    /// True when this cursor has recorded events, whether they are loaded or only stored.
+    pub fn has_events(&self) -> bool {
+        if self.slot.id.is_some() && !self.slot.loaded {
+            self.slot.stored_events > 0
+        } else {
+            !self.events.is_empty()
+        }
+    }
+
     /// Insert a new event or merge it in-place into an existing event sharing the same
     /// `dedup_key` (keeping component-wise token maximums), using an optional per-scan
     /// index map for O(1) lookups.
@@ -185,7 +215,7 @@ impl CursorStore {
             }
         };
 
-        let store: Self = match serde_json::from_slice(&bytes) {
+        let store: Self = match serde_json::from_slice(strip_utf8_bom(&bytes)) {
             Ok(store) => store,
             Err(err) => {
                 tracing::warn!(
@@ -210,59 +240,73 @@ impl CursorStore {
 
     /// Atomically persist the cursor store to `path` with `0o600` permissions on Unix.
     pub fn save_atomic(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-
         let body = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("usage-ledger-cursor.json");
-        let tmp_name = format!("{file_name}.tmp.{}", Uuid::new_v4());
-        let tmp_path = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
-            _ => PathBuf::from(tmp_name),
-        };
+        write_file_atomic(path, |file| file.write_all(&body))
+    }
+}
 
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
+/// Write `path` atomically: `write` fills a fresh `0o600` temp file beside it, which is fsynced and
+/// renamed over `path`, then the directory is fsynced. The temp file is removed on any failure.
+pub(crate) fn write_file_atomic(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("usage-ledger-cursor.json");
+    let tmp_name = format!("{file_name}.tmp.{}", Uuid::new_v4());
+    let tmp_path = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    };
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = options.open(&tmp_path)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
-
-        let write_result = (|| -> std::io::Result<()> {
-            let mut file = options.open(&tmp_path)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
-            file.write_all(&body)?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&tmp_path, path)?;
-            Ok(())
-        })();
-
-        if let Err(err) = write_result {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(err);
-        }
-
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-            && let Ok(dir) = File::open(parent)
-        {
-            let _ = dir.sync_all();
-        }
-
+        write(&mut file)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp_path, path)?;
         Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
     }
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Ok(dir) = File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+
+    Ok(())
+}
+
+/// Drops a leading UTF-8 byte order mark, which some editors add when a JSON file is saved by hand.
+pub(crate) fn strip_utf8_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)
 }
 
 /// Seek `file` to byte 0 and return the lowercase hex SHA-256 digest of its first `len` bytes.

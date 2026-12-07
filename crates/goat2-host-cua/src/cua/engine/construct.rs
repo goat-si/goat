@@ -1,0 +1,691 @@
+//! Constructors, driver transport and startup limits, crash-loop and respawn caps, turn end, input timeouts.
+
+use super::*;
+
+impl CuaAppEngine {
+    /// The engine for a host whose data dir is `data_dir`: resolves and re-verifies the helper
+    /// dynamically on every use (shared signed helper adoption -> managed atomic install ->
+    /// bundled fallback).
+    pub async fn for_host(data_dir: &std::path::Path, desk: Arc<dyn ApprovalDesk>) -> Self {
+        let busy = crate::cua::driver::is_helper_busy();
+        let (launch, _) =
+            DriverLaunch::resolve_for_host(data_dir, data_dir.join("cua"), busy).await;
+        let probe = launch.as_ref().map(|l| DriverLaunch {
+            executable: l.executable.clone(),
+            state_dir: data_dir.join(crate::cua::status::PROBE_DIR),
+            helper: l.helper.clone(),
+        });
+        Self::new_with_data_dir(Some(data_dir.to_path_buf()), launch, probe, desk)
+    }
+
+    pub fn new(
+        launch: Option<DriverLaunch>,
+        probe: Option<DriverLaunch>,
+        desk: Arc<dyn ApprovalDesk>,
+    ) -> Self {
+        Self::new_with_data_dir(None, launch, probe, desk)
+    }
+
+    pub(super) fn new_with_data_dir(
+        data_dir: Option<std::path::PathBuf>,
+        launch: Option<DriverLaunch>,
+        probe: Option<DriverLaunch>,
+        desk: Arc<dyn ApprovalDesk>,
+    ) -> Self {
+        // When running through a macOS helper (or resolving dynamically via `data_dir`), Input
+        // Monitoring belongs to the helper process, never the host process. Default fail-safe to
+        // `false` until the helper's grant probe confirms `input_monitoring == Some(true)`.
+        let uses_helper = data_dir.is_some()
+            || launch.as_ref().is_some_and(|l| l.helper.is_some())
+            || probe.as_ref().is_some_and(|l| l.helper.is_some());
+        let initial_escape_tap = if uses_helper {
+            false
+        } else {
+            Self::host_escape_tap_available()
+        };
+        let live_frames_signal = crate::cua::live_frames::LiveStateSignal::new();
+        let live_control_state =
+            crate::cua::live_control::DesktopLiveControlState::new(live_frames_signal.clone());
+        desk.set_live_frames_signal(live_frames_signal.clone());
+        Self {
+            data_dir,
+            launch,
+            probe,
+            desk,
+            inner: Arc::new(tokio::sync::Mutex::new(Inner {
+                driver: None,
+                generation: 0,
+                admitted: BTreeSet::new(),
+                cursor_synced: None,
+                pending_approvals: HashSet::new(),
+                unconfirmed_stop_fence: false,
+                timeout_suspect: false,
+                consecutive_desktop_busy: 0,
+                session_recycle_pending: false,
+                answered_calls_in_generation: 0,
+                zero_rt_consecutive_crashes: 0,
+                crash_loop_cooldown_until: None,
+                respawn_timestamps: VecDeque::new(),
+                last_ended_turn_rank: HashMap::new(),
+                unconfirmed_stops: Vec::new(),
+                approvals: AppApprovals::default(),
+                person_runs: HashMap::new(),
+                leases: AppLeases::default(),
+                monitor: None,
+                resume_cards: Vec::new(),
+                bindings: HashMap::new(),
+                bound: HashMap::new(),
+                foreground_ended: HashSet::new(),
+                last_driver_resolve_ms: None,
+                stale_targets: HashMap::new(),
+                cell_trackers: HashMap::new(),
+                bound_windows_cache: HashMap::new(),
+                last_apps_list: None,
+                preflighted_browser_groups: HashSet::new(),
+                observations: HashMap::new(),
+                epoch: 0,
+            })),
+            ready: Arc::new(std::sync::Mutex::new(None)),
+            active_kill: Arc::new(std::sync::Mutex::new(None)),
+            capture_cancel_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            driver_secure_input_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            secure_input_override: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            shutdown_timeout_override: std::sync::RwLock::new(None),
+            #[cfg(test)]
+            crash_loop_cooldown_override: std::sync::RwLock::new(None),
+            #[cfg(test)]
+            respawn_cap_override: std::sync::RwLock::new(None),
+            #[cfg(test)]
+            turn_ended_timeout_override: std::sync::RwLock::new(None),
+            #[cfg(test)]
+            startup_deadline_trigger: std::sync::RwLock::new(None),
+            transport_override: std::sync::RwLock::new(None),
+            startup_phase: Arc::new(StartupPhaseTracker::new(DriverStartupPhase::Resolve)),
+            cursor_emitter: Arc::new(tokio::sync::Mutex::new(HostCursorEmitter::new())),
+            control_observer: Arc::new(std::sync::RwLock::new(None)),
+            pause: Arc::default(),
+            active_until: Arc::default(),
+            session_expiries: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            lease_expiries: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            activity_expiry_task: Arc::new(std::sync::Mutex::new(None)),
+            in_flight_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            in_flight_threads: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            pending_approval_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            embedded_callbacks: Arc::new(std::sync::Mutex::new(None)),
+            strict_input_guards_default: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            session_locked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            escape_tap_available: Arc::new(std::sync::atomic::AtomicBool::new(initial_escape_tap)),
+            activity_tx: tokio::sync::watch::channel(CuaActivityState {
+                active: false,
+                emergency_stopped: false,
+                session_locked: false,
+                escape_tap_available: initial_escape_tap,
+                audit_error: None,
+            })
+            .0,
+            overlay_hide_ack_timeout: std::sync::RwLock::new(Duration::from_millis(250)),
+            input_rpc_timeout: std::sync::RwLock::new(DEFAULT_PER_INPUT_RPC_TIMEOUT),
+            grants_missing: Default::default(),
+            restart_driver: Default::default(),
+            unconfirmed_stop_fenced: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            prompted: Default::default(),
+            declined: Default::default(),
+            guide: std::sync::OnceLock::new(),
+            screen_recording_guide_gate: crate::cua::permissions::ScreenRecordingGuideGate::new(),
+            settings: std::sync::RwLock::new(None),
+            enabled_default: std::sync::atomic::AtomicBool::new(true),
+            cursor_config: std::sync::RwLock::new(HostCursorConfig::default()),
+            cursor_phases: Arc::new(std::sync::RwLock::new(None)),
+            active_cursor_targets: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            overlay_bridge: Arc::new(std::sync::Mutex::new(NativeOverlayBridge::new())),
+            overlay_hub_wired: std::sync::atomic::AtomicBool::new(false),
+            live_targets: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_target_bounds: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_approved: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_denied: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_person_runs: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_frames_signal,
+            live_control_state,
+        }
+    }
+
+    /// Overrides the driver wire transport (primarily for stdio-specific tests or opt-out).
+    pub fn with_transport_override(self, transport: DriverTransport) -> Self {
+        *self
+            .transport_override
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(transport);
+        self
+    }
+
+    /// Updates or clears the runtime driver transport override.
+    pub fn set_transport_override(&self, transport: Option<DriverTransport>) {
+        *self
+            .transport_override
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = transport;
+    }
+
+    /// Returns the most recent driver startup phase reached (for timeout diagnostics).
+    pub fn last_startup_phase(&self) -> DriverStartupPhase {
+        self.startup_phase.get()
+    }
+
+    pub(super) fn effective_transport(&self, launch: &DriverLaunch) -> DriverTransport {
+        if launch.helper.is_some() {
+            return DriverTransport::McpStdio;
+        }
+        if let Some(explicit) = *self
+            .transport_override
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            return explicit;
+        }
+        if let Ok(raw) = std::env::var(TRANSPORT_ENV) {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "mcp_stdio" | "stdio" => return DriverTransport::McpStdio,
+                "embedded_daemon" | "daemon" => return DriverTransport::EmbeddedDaemon,
+                _ => {}
+            }
+        }
+        launch.default_transport()
+    }
+
+    pub(super) fn crash_loop_cooldown(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(d) = *self
+            .crash_loop_cooldown_override
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            return d;
+        }
+        CRASH_LOOP_COOLDOWN
+    }
+
+    pub(super) fn respawn_cap(&self) -> (usize, Duration) {
+        #[cfg(test)]
+        if let Some(cap) = *self
+            .respawn_cap_override
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            return cap;
+        }
+        (RESPAWN_CAP_MAX, RESPAWN_CAP_WINDOW)
+    }
+
+    pub(super) fn turn_ended_timeout(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(d) = *self
+            .turn_ended_timeout_override
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            return d;
+        }
+        TURN_ENDED_TIMEOUT
+    }
+
+    /// Bounds driver startup by the call deadline. Tests may install a trigger instead
+    /// (`startup_deadline_trigger`) so they fire the deadline only after the fake driver proved
+    /// the phase it reached; outside tests this is exactly `timeout_at(deadline, start)`.
+    pub(super) async fn start_within_deadline<F: std::future::Future>(
+        &self,
+        deadline: tokio::time::Instant,
+        start: F,
+    ) -> Result<F::Output, tokio::time::error::Elapsed> {
+        #[cfg(test)]
+        {
+            let trigger = self
+                .startup_deadline_trigger
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(trigger) = trigger {
+                return tokio::select! {
+                    biased;
+                    out = start => Ok(out),
+                    () = trigger.notified() => {
+                        // The same error type the timer gives, so the caller takes its deadline path.
+                        Err(tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
+                            .await
+                            .expect_err("a zero timeout on a pending future elapses"))
+                    }
+                };
+            }
+        }
+        tokio::time::timeout_at(deadline, start).await
+    }
+
+    pub(super) fn startup_timeout_error(phase: DriverStartupPhase) -> AppError {
+        let message = match phase {
+            DriverStartupPhase::Resolve => {
+                "The computer use driver timed out during startup phase: resolve."
+            }
+            DriverStartupPhase::Spawn => {
+                "The computer use driver timed out during startup phase: spawn."
+            }
+            DriverStartupPhase::EndpointReady => {
+                "The computer use driver timed out during startup phase: endpoint_ready."
+            }
+            DriverStartupPhase::Metadata => {
+                "The computer use driver timed out during startup phase: metadata."
+            }
+            DriverStartupPhase::SessionInit => {
+                "The computer use driver timed out during startup phase: session_init."
+            }
+        };
+        not_sent(
+            "computer_use_unavailable",
+            message,
+            "Quit and reopen GOAT 2, then make a new request.",
+        )
+    }
+
+    pub(super) fn crash_loop_error() -> AppError {
+        not_sent(
+            "computer_use_crash_loop",
+            "The computer use driver exited repeatedly without answering; recovery is cooling down.",
+            "Wait briefly and observe the desktop again.",
+        )
+    }
+
+    /// Records whether a driver call timed out / wedged (`timeout_suspect`) or answered cleanly.
+    /// Read-only calls pass `tool = None` so they never clear `consecutive_desktop_busy`.
+    pub(super) fn record_driver_call_outcome(inner: &mut Inner, envelope: &Value) {
+        Self::record_driver_call_outcome_for_tool(inner, None, envelope);
+    }
+
+    /// Records whether a driver call for `tool` timed out, hit a wedged-driver refusal, or
+    /// answered cleanly.
+    ///
+    /// Safety invariants:
+    /// - Immediate wedge signals (`timedOut`, `ax_perform_timeout`, `ax_timeout`, `step_timeout`,
+    ///   `time_budget`, `step_join_failed`, `tool_call_timeout`, `lock_timeout`,
+    ///   `capture_backend_stalled`) arm `inner.timeout_suspect = true` immediately and NEVER count
+    ///   as healthy settled calls (`answered_calls_in_generation` / `zero_rt_consecutive_crashes`).
+    /// - `desktop_busy` and `input_busy` increment `inner.consecutive_desktop_busy` (never reset by
+    ///   read-only calls, which bypass `desktop-input.lock`) and arm `timeout_suspect` at 2
+    ///   consecutive refusals so a wedged lock self-recovers without thrashing on a single
+    ///   transient clash.
+    pub(super) fn record_driver_call_outcome_for_tool(
+        inner: &mut Inner,
+        tool: Option<&str>,
+        envelope: &Value,
+    ) {
+        const DESKTOP_BUSY_RECYCLE_THRESHOLD: u32 = 2;
+        match driver_envelope_wedge_kind(envelope) {
+            DriverWedgeKind::Immediate => {
+                inner.timeout_suspect = true;
+                inner.consecutive_desktop_busy = 0;
+                return;
+            }
+            DriverWedgeKind::LockContended => {
+                inner.consecutive_desktop_busy = inner.consecutive_desktop_busy.saturating_add(1);
+                if inner.consecutive_desktop_busy >= DESKTOP_BUSY_RECYCLE_THRESHOLD {
+                    inner.timeout_suspect = true;
+                }
+                return;
+            }
+            DriverWedgeKind::None => {}
+        }
+        if envelope.get("status").and_then(Value::as_str) == Some("settled") {
+            inner.answered_calls_in_generation =
+                inner.answered_calls_in_generation.saturating_add(1);
+            inner.zero_rt_consecutive_crashes = 0;
+            let is_error = envelope.get("error").is_some()
+                || envelope.pointer("/result/isError") == Some(&Value::Bool(true));
+            let is_mutating =
+                tool.is_some_and(|t| !crate::cua::lease_messages::is_read_only_call(Some(t), None));
+            if is_mutating && !is_error {
+                inner.consecutive_desktop_busy = 0;
+            }
+        }
+    }
+
+    pub(super) fn record_zero_rt_crash(&self, inner: &mut Inner) {
+        if inner.answered_calls_in_generation == 0 {
+            inner.zero_rt_consecutive_crashes = inner.zero_rt_consecutive_crashes.saturating_add(1);
+            if inner.zero_rt_consecutive_crashes >= CRASH_LOOP_THRESHOLD {
+                inner.crash_loop_cooldown_until =
+                    Some(tokio::time::Instant::now() + self.crash_loop_cooldown());
+            }
+        }
+        inner.answered_calls_in_generation = 0;
+    }
+
+    pub(super) async fn flush_daemon_cursor_forgets(&self, driver: &CuaDriver) {
+        let keys = self
+            .overlay_bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain_pending_cursor_forgets();
+        if keys.is_empty() || driver.transport() != DriverTransport::EmbeddedDaemon {
+            return;
+        }
+        let mut emitter = self.cursor_emitter.lock().await;
+        for key in keys {
+            let _ = forget_host_cursor(driver, &mut emitter, &key).await;
+        }
+    }
+
+    pub(super) fn spawn_daemon_cursor_forgets(&self, keys: Vec<String>) {
+        if keys.is_empty() {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let inner = self.inner.clone();
+        let emitter = self.cursor_emitter.clone();
+        rt.spawn(async move {
+            let guard = inner.lock().await;
+            let Some(driver) = guard.driver.as_ref() else {
+                return;
+            };
+            if driver.transport() != DriverTransport::EmbeddedDaemon {
+                return;
+            }
+            let mut emitter = emitter.lock().await;
+            for key in keys {
+                let _ = forget_host_cursor(driver, &mut emitter, &key).await;
+            }
+        });
+    }
+
+    // discipline-allow: suppression-reason moved unchanged from cua/engine.rs
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn emit_daemon_pointer_cursor(
+        &self,
+        driver: &CuaDriver,
+        ctx: &AppCallCtx,
+        tool: &str,
+        forwarded: &Map<String, Value>,
+        window_point: Option<(f64, f64)>,
+        bound: Option<&BoundWindow>,
+        pressed_override: Option<bool>,
+    ) {
+        if driver.transport() != DriverTransport::EmbeddedDaemon {
+            return;
+        }
+        let config = self.cursor_config();
+        let visible = self.current_overlay_suppression().is_none()
+            && config.show_agent_cursor
+            && config.agent_cursor_enabled;
+        let basis = bound.and_then(|b| {
+            b.window_bounds
+                .or(b.frames_basis)
+                .or_else(|| b.latest_screenshot.as_ref().map(|s| s.basis))
+        });
+        let global_coords = |pt: AgentCursorPoint| -> (f64, f64) {
+            if let Some(rect) =
+                basis.filter(|r| r.x.is_finite() && r.y.is_finite() && r.w > 0.0 && r.h > 0.0)
+            {
+                (rect.x + pt.fx * rect.w, rect.y + pt.fy * rect.h)
+            } else if let Some((wx, wy)) = window_point {
+                (wx, wy)
+            } else {
+                (pt.fx * 1280.0, pt.fy * 800.0)
+            }
+        };
+        let points = cua_action_points(tool, forwarded, window_point, bound, None);
+        let Some((pt, default_acting)) = points.last().copied() else {
+            return;
+        };
+        let (gx, gy) = if let (Some((wx, wy)), Some(rect)) = (
+            window_point,
+            basis.filter(|r| r.x.is_finite() && r.y.is_finite()),
+        ) {
+            (rect.x + wx, rect.y + wy)
+        } else {
+            global_coords(pt)
+        };
+        let pressed = visible && pressed_override.unwrap_or(default_acting);
+        let fallback_target = Self::app_cursor_target(ctx, bound)
+            .map(|t| host_cursor_key(&ctx.thread, &t.id))
+            .unwrap_or_else(|| {
+                let win_id = bound
+                    .map(|b| b.window_id)
+                    .or_else(|| ctx.binding.map(|b| b.window_id))
+                    .unwrap_or(0);
+                host_cursor_key(&ctx.thread, &format!("window:{win_id}"))
+            });
+        let mut emitter = self.cursor_emitter.lock().await;
+        let maybe_frame = {
+            let bridge = self
+                .overlay_bridge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            bridge.build_active_host_cursor_frame(&mut emitter, &config, gx, gy)
+        };
+        if let Some(mut frame) = maybe_frame {
+            if let Some(explicit_pressed) = pressed_override {
+                frame.pressed = frame.visible && explicit_pressed;
+            }
+            let outcome = driver.send_host_cursor_frame(&frame).await;
+            emitter.record_outcome(&frame, outcome);
+        } else {
+            let _ = emit_host_cursor_frame(
+                driver,
+                &mut emitter,
+                &fallback_target,
+                gx,
+                gy,
+                visible,
+                pressed,
+            )
+            .await;
+        }
+    }
+
+    /// Deterministically drains held inputs, leases, and cursors when a turn ends (`stop`,
+    /// `interrupt`, or `subagent_stop`). Stale `turn_rank` values older than or equal to an
+    /// already-ended turn for `session_key` are ignored. If the embedded daemon fails to ack
+    /// cleanup within 1500ms, escalates to immediate process-group / Job Object kill.
+    pub async fn on_turn_ended(&self, session_key: &str, turn_rank: u64, reason: TurnEndReason) {
+        let session_key = session_key.trim();
+        if session_key.is_empty() || turn_rank == 0 {
+            return;
+        }
+        let is_subagent = matches!(reason, TurnEndReason::SubagentStop);
+        let mut inner = self.inner.lock().await;
+        if inner
+            .last_ended_turn_rank
+            .get(session_key)
+            .is_some_and(|prev| turn_rank <= *prev)
+        {
+            return;
+        }
+        if inner.last_ended_turn_rank.len() >= 4096 {
+            inner.last_ended_turn_rank.clear();
+        }
+        inner
+            .last_ended_turn_rank
+            .insert(session_key.to_owned(), turn_rank);
+
+        let thread = ThreadId(session_key.to_owned());
+        inner.leases.release_thread(&thread);
+        self.hide_thread_cursors(&thread, CursorHideReason::Ended);
+        let (overlay_hide, mut pending_forgets) = {
+            let mut bridge = self
+                .overlay_bridge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let hide = bridge.unbind_thread(&thread);
+            let forgets = bridge.drain_pending_cursor_forgets();
+            (hide, forgets)
+        };
+        if let Some(cmd) = overlay_hide {
+            self.send_active_overlay(cmd);
+        }
+        if !is_subagent {
+            inner.drop_thread_targets(&thread, "turn_ended");
+            self.activity_handle().clear_thread(&thread);
+            self.live_control_state.revoke_thread(&thread);
+        }
+
+        let Some(driver) = inner.driver.as_ref() else {
+            return;
+        };
+        if driver.transport() != DriverTransport::EmbeddedDaemon {
+            return;
+        }
+
+        let turn_id = format!("turn-{turn_rank}");
+        let timeout = self.turn_ended_timeout();
+        let outcome = driver
+            .send_turn_ended(session_key, &turn_id, reason.into(), timeout)
+            .await;
+        let drained_cleanly = matches!(
+            &outcome,
+            Ok(Some(summary))
+                if summary.idempotent_replay
+                    || (summary.handles_closed && summary.cursor_parked)
+        );
+        if !drained_cleanly {
+            tracing::warn!(
+                target: "goat2_host::cua::engine",
+                session_key,
+                turn_rank,
+                reason = ?reason,
+                outcome = ?outcome,
+                "embedded daemon turn_ended was unacked or timed out; escalating to forced process kill"
+            );
+            if let Some(mut kill) = self
+                .active_kill
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                kill.kill_now();
+            }
+            self.handle_driver_drop_locked(&mut inner).await;
+            return;
+        }
+
+        let prefix = format!("{session_key}:");
+        let mut emitter = self.cursor_emitter.lock().await;
+        for tracked in emitter.tracked_keys() {
+            if tracked.starts_with(&prefix) && !pending_forgets.contains(&tracked) {
+                pending_forgets.push(tracked);
+            }
+        }
+        for key in pending_forgets {
+            let _ = forget_host_cursor(driver, &mut emitter, &key).await;
+        }
+    }
+
+    pub(super) fn uses_helper(&self) -> bool {
+        self.data_dir.is_some()
+            || self.launch.as_ref().is_some_and(|l| l.helper.is_some())
+            || self.probe.as_ref().is_some_and(|l| l.helper.is_some())
+    }
+
+    /// Whether the host itself has a live global Input Monitoring / physical Esc hook.
+    /// On macOS this queries `CGPreflightListenEventAccess`; on non-macOS hosts it reflects
+    /// actual hook capability (`false` unless a cross-OS Esc hook reports availability) instead
+    /// of blindly returning `true` (`WL-106`/`WL-207`).
+    pub fn host_escape_tap_available() -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            crate::cua::permissions::input_monitoring_granted()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    pub(super) fn has_configured_driver(&self) -> bool {
+        self.data_dir.is_some() || self.launch.is_some() || self.probe.is_some()
+    }
+
+    /// Configures strict input guards (paste block, chat send guard, table-cell edit guard).
+    /// Defaults to `true` (`DF-411`).
+    pub fn set_strict_input_guards(&self, strict: bool) {
+        self.strict_input_guards_default
+            .store(strict, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Current strict-input-guards policy applied onto bound windows before every input (`DF-411`).
+    pub fn strict_input_guards(&self) -> bool {
+        if let Some(rx) = self
+            .settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            return rx.borrow().cua_strict_input_guards;
+        }
+        self.strict_input_guards_default
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Per-input driver RPC deadline cap (default 12s, C1).
+    pub fn input_rpc_timeout(&self) -> Duration {
+        *self
+            .input_rpc_timeout
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_input_rpc_timeout_for_test(&self, timeout: Duration) {
+        *self
+            .input_rpc_timeout
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = timeout;
+    }
+
+    /// Computes the per-input driver RPC deadline, capping `ctx_deadline` at
+    /// `now + input_rpc_timeout` (plus any explicit `duration_ms` key-hold time) (C1).
+    pub(crate) fn capped_input_rpc_deadline(
+        &self,
+        now: tokio::time::Instant,
+        ctx_deadline: tokio::time::Instant,
+        forwarded: &Value,
+    ) -> tokio::time::Instant {
+        let mut cap = self.input_rpc_timeout();
+        if let Some(hold_ms) = forwarded
+            .get("duration_ms")
+            .and_then(Value::as_u64)
+            .filter(|ms| *ms > 0)
+        {
+            cap = cap.saturating_add(Duration::from_millis(hold_ms));
+        }
+        if let Some(steps) = forwarded.get("steps").and_then(Value::as_array) {
+            let total_hold_ms: u64 = steps
+                .iter()
+                .filter_map(|step| {
+                    step.get("args")
+                        .and_then(|a| a.get("duration_ms"))
+                        .and_then(Value::as_u64)
+                })
+                .fold(0u64, u64::saturating_add);
+            if total_hold_ms > 0 {
+                cap = cap.saturating_add(Duration::from_millis(total_hold_ms));
+            }
+        }
+        now.checked_add(cap)
+            .map_or(ctx_deadline, |d| ctx_deadline.min(d))
+    }
+
+    /// Updates whether the active helper/host has Input Monitoring for physical Esc emergency stop.
+    /// Transitioning `false -> true` flags a clean driver restart/rebind so the helper/driver
+    /// picks up the newly granted tap (`DF-705`).
+    pub fn update_escape_tap_available(&self, available: bool) {
+        let prev = self
+            .escape_tap_available
+            .swap(available, std::sync::atomic::Ordering::SeqCst);
+        if !prev && available {
+            self.restart_driver
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.invalidate_readiness();
+        }
+        self.publish_activity();
+    }
+}

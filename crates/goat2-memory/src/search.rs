@@ -1101,7 +1101,9 @@ pub fn run_hybrid_search_v2(
         && vector_index.is_available()
         && vector_index.is_compatible_with(emb)
         && started.elapsed() < time_budget
-        && let Ok(qvec) = emb.embed_one(&terms.raw_trimmed)
+        && let Ok(qvec) = crate::semantic::with_embed_deadline(started + time_budget, || {
+            emb.embed_one(&terms.raw_trimmed)
+        })
     {
         used_semantic = true;
         let vec_hits = vector_index.search(&qvec, limit.saturating_mul(8).max(64));

@@ -1,0 +1,720 @@
+//! Command parts 8, 9 and 14 of `execute_part`, with git text options.
+
+use super::*;
+
+#[allow(unused_variables)]
+pub(super) async fn execute_8(
+    host: &Host,
+    frame: Command,
+    arrived: tokio::time::Instant,
+    restrict_workspace: bool,
+) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
+        // C5-27: with runId, that run's item (request_not_found if it has none, never another
+        // run's); without it, the newest with the id (older clients).
+        Command::GetTurnItem {
+            thread_id,
+            item_id,
+            run_id,
+            ..
+        } => get_turn_item(host, &thread_id, &item_id, run_id.as_ref())
+            .await
+            .map_err(Into::into),
+        // P3-R asset service: a URL for one of the thread's kept files (html-render, McpApp).
+        Command::CreateAssetUrl {
+            thread_id,
+            attachment_id,
+            ..
+        } => {
+            use crate::assets::{AssetError, AssetSource};
+            let assets = host.inner.assets.clone();
+            let thread_known = host.inner.store.card(&thread_id).is_some();
+            if !thread_known {
+                return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
+            }
+            let minted = tokio::task::spawn_blocking(move || {
+                assets.mint(AssetSource::ThreadBlob {
+                    thread_id,
+                    attachment_id,
+                })
+            })
+            .await
+            .map_err(|_| command_error(Reason::Internal, "the asset could not be prepared"))?;
+            match minted {
+                Ok(url) => Ok(CommandValue {
+                    asset_url: Some(url),
+                    ..Default::default()
+                }),
+                Err(AssetError::NotFound | AssetError::InvalidId) => Err(command_error(
+                    Reason::AttachmentNotFound,
+                    "this attachment is no longer available",
+                )
+                .into()),
+                Err(_) => {
+                    Err(command_error(Reason::Internal, "the asset could not be prepared").into())
+                }
+            }
+        }
+        Command::MarkRead { thread_id, seq, .. } => {
+            crate::bot::commands::mark_read(host, &thread_id, seq).map_err(Refused::from)
+        }
+        Command::RetryThread {
+            thread_id,
+            skip_setup,
+            expected_run_id,
+            ..
+        } => {
+            ask(host, &thread_id, |reply| {
+                Msg::RetryPreparation(skip_setup.unwrap_or(false), expected_run_id, reply)
+            })
+            .await?;
+            Ok(thread_value(&thread_id))
+        }
+        // Person-only: reachable from an authenticated UI/WS connection alone. No MCP op builds
+        // this frame, peers never forward it (no `machine`; goat2-host-peer rpc allowlist), and a
+        // paired phone's scope policy does not admit it.
+        Command::ApproveWorktreeScript {
+            thread_id,
+            expected_run_id,
+            expected_digest,
+            ..
+        } => {
+            ask(host, &thread_id, |reply| {
+                Msg::ApproveWorktreeScript(expected_run_id, expected_digest, reply)
+            })
+            .await?;
+            Ok(thread_value(&thread_id))
+        }
+        Command::CloneProject {
+            client_request_id,
+            remote_url,
+            destination_path,
+            title,
+            protocol,
+            ..
+        } => {
+            let started = host
+                .start_project_clone(crate::projects::StartProjectCloneRequest {
+                    client_request_id,
+                    remote_url,
+                    destination_path,
+                    title,
+                    protocol,
+                })
+                .map_err(Refused::from)?;
+            Ok(CommandValue {
+                project_clone_started: Some(Box::new(started)),
+                ..Default::default()
+            })
+        }
+        Command::CancelProjectClone { clone_id, .. } => {
+            let action = host.cancel_project_clone(&clone_id).await;
+            Ok(CommandValue {
+                project_clone_action: Some(action),
+                ..Default::default()
+            })
+        }
+        Command::ChangeThreadWorkspace {
+            thread_id,
+            workspace_strategy,
+            expected_worktree_path,
+            expected_branch,
+            ..
+        } => {
+            change_thread_workspace(
+                host,
+                &thread_id,
+                workspace_strategy,
+                expected_worktree_path,
+                expected_branch,
+                restrict_workspace,
+            )
+            .await
+        }
+        frame @ Command::HandoffWorktree { .. } => {
+            crate::mcp::part5_ops::box_person_worktree_handoff(host, frame)
+                .await
+                .map_err(Refused::passing_error)
+        }
+        // C5-15 project commands for the UI (lane P5-P), over the projects module on a blocking thread.
+        Command::CreateProject { .. }
+        | Command::UpdateProject { .. }
+        | Command::DeleteProject { .. }
+        | Command::OpenProjectFolder { .. } => project_frame(host, &frame).await,
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+pub(super) async fn execute_9(
+    host: &Host,
+    frame: Command,
+    arrived: tokio::time::Instant,
+) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
+        Command::ClientSettingsUpdate { patch, .. } => {
+            let value = WsHost::update_client_preferences(host, patch).map_err(Refused::from)?;
+            Ok(CommandValue {
+                onboarding_started_at: value.onboarding_started_at,
+                onboarding_completed_at: value.onboarding_completed_at,
+                default_model_selection: value.default_model_selection,
+                main_bot_model_chosen_by_person: WsHost::main_bot_model_chosen_by_person(host),
+                ..CommandValue::default()
+            })
+        }
+        // docs/structure/71 I-2: absent fields stay; the change is saved before it is published to
+        // subscribe_settings, which carries the new value (the answer has none).
+        Command::UpdateSettings {
+            goat_bot_alerts,
+            new_worktrees_start_from_origin,
+            text_generation_model_selection,
+            source_control_writing_style,
+            github_account_choices,
+            github_account_choice_patch,
+            source_control_custom_instructions,
+            follow_change_request_templates,
+            thread_title_instructions,
+            disabled_global_skills,
+            agent_tool_listing,
+            enable_agent_theme_writes,
+            disabled_built_in_skills,
+            storage_cleanup,
+            worktree_cleanup,
+            snooze_presets,
+            snooze_limited_threads,
+            auto_resume_limited_threads,
+            sidebar_auto_settle_on_merge,
+            sidebar_auto_settle_keep_pull_requests,
+            keep_awake_while_agents_work,
+            lan_connections,
+            automatic_runtime_updates,
+            automatic_server_updates,
+            computer_use_enabled,
+            cua_strict_input_guards,
+            show_agent_cursor,
+            cursor_name_label,
+            cursor_window_border,
+            memory_enabled,
+            memory_sync_enabled,
+            memory_episodic_retention,
+            memory_dream_enabled,
+            memory_dream_require_l1_approval,
+            memory_semantic_enabled,
+            automatic_git_fetch_interval,
+            provider_order,
+            ..
+        } => {
+            if github_account_choices.is_some() && github_account_choice_patch.is_some() {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "Choose one GitHub account update form.",
+                )
+                .into());
+            }
+            let github_account_choice_patch = if let Some(patch) = github_account_choice_patch {
+                if patch.len() != 1 {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        "Choose exactly one GitHub account host.",
+                    )
+                    .into());
+                }
+                let (host, login) = patch.into_iter().next().expect("one host");
+                let host =
+                    crate::forge::cli_credentials::normalize_host(&host).ok_or_else(|| {
+                        command_error(Reason::InvalidRequest, "Invalid GitHub account host.")
+                    })?;
+                Some((host, login))
+            } else {
+                None
+            };
+            let github_account_choices = if let Some(choices) = github_account_choices {
+                let mut normalized = std::collections::BTreeMap::new();
+                for (host, login) in choices {
+                    let host =
+                        crate::forge::cli_credentials::normalize_host(&host).ok_or_else(|| {
+                            command_error(Reason::InvalidRequest, "Invalid GitHub account host.")
+                        })?;
+                    if normalized.insert(host, login).is_some() {
+                        return Err(command_error(
+                            Reason::InvalidRequest,
+                            "Duplicate GitHub account host.",
+                        )
+                        .into());
+                    }
+                }
+                Some(normalized)
+            } else {
+                None
+            };
+            let mut next_memory_settings = None;
+            let mut prev_auto_settle_on_merge = false;
+            // P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that
+            // carry memory to finish and holds new ones until the change is stored and the
+            // memory policy generation moved, so none gathered before it is written after it.
+            // A write admitted before that does not finish in time refuses the change: going on
+            // unfenced could let it deliver memory after memory was reported off.
+            let memory_fence = if memory_enabled == Some(false) {
+                match host.inner.memory.send_fence_pause().await {
+                    Some(fence) => {
+                        // Every frozen session block built so far is revoked durably before the
+                        // setting is stored (never reused for a resumed session, also after a
+                        // restart); when that cannot be recorded the change is refused.
+                        if let Err(why) = host.inner.memory.revoke_frozen_memory() {
+                            return Err(command_error(
+                                Reason::NotAllowed,
+                                format!("Memory was not turned off: {why}. Try again."),
+                            )
+                            .into());
+                        }
+                        Some(fence)
+                    }
+                    None => {
+                        return Err(command_error(
+                            Reason::NotAllowed,
+                            "Memory was not turned off: a provider write that carries memory is still in progress. Try again.",
+                        )
+                        .into());
+                    }
+                }
+            } else {
+                None
+            };
+            host.inner
+                .settings
+                .update(|s| {
+                    prev_auto_settle_on_merge = s.sidebar_auto_settle_on_merge;
+                    if let Some(mode) = goat_bot_alerts {
+                        s.goat_bot_alerts = mode.into();
+                    }
+                    if let Some(on) = new_worktrees_start_from_origin {
+                        s.new_worktrees_start_from_origin = on;
+                    }
+                    if let Some(selection) = text_generation_model_selection {
+                        s.text_generation_model_selection = selection;
+                    }
+                    if let Some(style) = source_control_writing_style {
+                        s.source_control_writing_style = style;
+                    }
+                    if let Some(choices) = github_account_choices {
+                        s.github_account_choices = choices;
+                    }
+                    if let Some((host, login)) = github_account_choice_patch {
+                        if let Some(login) = login {
+                            s.github_account_choices.insert(host, login);
+                        } else {
+                            s.github_account_choices.remove(&host);
+                        }
+                    }
+                    if let Some(instructions) = source_control_custom_instructions {
+                        s.source_control_custom_instructions = instructions;
+                    }
+                    if let Some(follow) = follow_change_request_templates {
+                        s.follow_change_request_templates = follow;
+                    }
+                    if let Some(text) = thread_title_instructions {
+                        s.thread_title_instructions = text;
+                    }
+                    if let Some(disabled) = disabled_global_skills {
+                        s.disabled_global_skills = disabled;
+                    }
+                    if let Some(listing) = agent_tool_listing {
+                        s.agent_tool_listing = listing;
+                    }
+                    if let Some(on) = enable_agent_theme_writes {
+                        s.enable_agent_theme_writes = on;
+                    }
+                    if let Some(disabled) = disabled_built_in_skills {
+                        s.disabled_built_in_skills = disabled;
+                    }
+                    // goat-si/goat#4257: a person's setting; this UI-socket frame is the only way to
+                    // change it. The frame decoder already refused a malformed list.
+                    if let Some(order) = provider_order {
+                        s.provider_order = order;
+                    }
+                    if let Some(patch) = storage_cleanup {
+                        patch.apply(&mut s.storage_cleanup);
+                    }
+                    if let Some(patch) = worktree_cleanup {
+                        use goat2_contracts::storage_cleanup::{
+                            WorktreeCleanup, WorktreeCleanupPatch, WorktreeCleanupRules,
+                        };
+                        s.worktree_cleanup = match patch {
+                            None => None,
+                            Some(WorktreeCleanupPatch::Off) => Some(WorktreeCleanup::Off),
+                            Some(WorktreeCleanupPatch::Custom { rules }) => {
+                                let mut current = match s.worktree_cleanup.take() {
+                                    Some(WorktreeCleanup::Custom { rules }) => rules,
+                                    _ => WorktreeCleanupRules::from(&s.storage_cleanup),
+                                };
+                                rules.apply(&mut current);
+                                Some(WorktreeCleanup::Custom { rules: current })
+                            }
+                        };
+                    }
+                    // C5-32: snooze presets and usage-limit snooze settings (v1 SnoozeSettingsPatchFields).
+                    if let Some(presets) = snooze_presets {
+                        s.snooze_presets = presets.into_iter().map(Into::into).collect();
+                    }
+                    if let Some(on) = snooze_limited_threads {
+                        s.snooze_limited_threads = on;
+                    }
+                    if let Some(on) = auto_resume_limited_threads {
+                        s.auto_resume_limited_threads = on;
+                    }
+                    if let Some(on) = sidebar_auto_settle_on_merge {
+                        s.sidebar_auto_settle_on_merge = on;
+                    }
+                    if let Some(on) = sidebar_auto_settle_keep_pull_requests {
+                        s.sidebar_auto_settle_keep_pull_requests = on;
+                    }
+                    // C5-35: a person's setting; this UI-socket frame is the only way to change it.
+                    if let Some(on) = keep_awake_while_agents_work {
+                        s.keep_awake_while_agents_work = on;
+                    }
+                    // docs/design/pen-lan-off.md: a person's setting; the Pen service applies it with direct.set.
+                    if let Some(on) = lan_connections {
+                        s.lan_connections = Some(on);
+                    }
+                    // S2/S3: person's settings; this UI-socket frame (and `goat2 settings`) set them.
+                    if let Some(on) = automatic_runtime_updates {
+                        s.automatic_runtime_updates = on;
+                    }
+                    if let Some(on) = automatic_server_updates {
+                        s.automatic_server_updates = on;
+                    }
+                    // Computer Use master toggle (default true; persisted in settings.json).
+                    if let Some(on) = computer_use_enabled {
+                        s.computer_use_enabled = on;
+                    }
+                    // Strict computer-use input guards toggle (`DF-411`, default true).
+                    if let Some(on) = cua_strict_input_guards {
+                        s.cua_strict_input_guards = on;
+                    }
+                    if let Some(on) = show_agent_cursor {
+                        s.show_agent_cursor = on;
+                    }
+                    if let Some(label) = cursor_name_label {
+                        s.cursor_name_label = label;
+                    }
+                    if let Some(on) = cursor_window_border {
+                        s.cursor_window_border = on;
+                    }
+                    if let Some(on) = memory_enabled {
+                        s.memory_enabled = on;
+                    }
+                    if let Some(on) = memory_sync_enabled {
+                        s.memory_sync_enabled = on;
+                    }
+                    if let Some(retention) = memory_episodic_retention {
+                        s.memory_episodic_retention = retention;
+                    }
+                    if let Some(on) = memory_dream_enabled {
+                        s.memory_dream_enabled = on;
+                    }
+                    if let Some(on) = memory_dream_require_l1_approval {
+                        s.memory_dream_require_l1_approval = on;
+                    }
+                    if let Some(on) = memory_semantic_enabled {
+                        s.memory_semantic_enabled = on;
+                    }
+                    if let Some(ms) = automatic_git_fetch_interval {
+                        s.automatic_git_fetch_interval = ms;
+                    }
+                    next_memory_settings = Some((
+                        s.memory_enabled,
+                        s.memory_sync_enabled,
+                        s.memory_episodic_retention,
+                        s.memory_dream_enabled,
+                        s.memory_dream_require_l1_approval,
+                        s.memory_semantic_enabled,
+                    ));
+                })
+                .map_err(|why| command_error(Reason::NotAllowed, why))?;
+            if !prev_auto_settle_on_merge && sidebar_auto_settle_on_merge == Some(true) {
+                let sweep_host = host.clone();
+                let task = tokio::spawn(async move {
+                    let _ = crate::thread_actions::timers::sweep(
+                        &sweep_host,
+                        sweep_host.inner.opts.auto_settle_after,
+                    )
+                    .await;
+                });
+                host.track(&task);
+            }
+            if let Some((mem_on, sync_on, retention, dream_on, l1_approval, sem_on)) =
+                next_memory_settings
+            {
+                host.inner.memory.update_settings_v2(
+                    mem_on,
+                    sync_on,
+                    retention,
+                    dream_on,
+                    l1_approval,
+                    sem_on,
+                );
+            }
+            if let Some(ms) = automatic_git_fetch_interval {
+                host.inner.forge.set_automatic_git_fetch_interval(ms);
+            }
+            // P0-01.8: the policy moved; outside the fence, each live session that carries the
+            // withdrawn memory drops the engine's own copy of it (its actor's task, bounded). The
+            // command answers now and never waits for an engine.
+            drop(memory_fence);
+            if memory_enabled == Some(false) {
+                host.withdraw_live_memory(None);
+            }
+            Ok(CommandValue::default())
+        }
+        Command::UpsertMcpServer { name, server, .. } => {
+            let mcp_servers = match &host.inner.mcp_servers {
+                Ok(store) => store.clone(),
+                Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
+            };
+            let inner = host.inner.clone();
+            let config = tokio::task::spawn_blocking(move || {
+                mcp_servers.upsert(&inner.settings, &name, server)
+            })
+            .await
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+            .map_err(mcp_server_refusal)?;
+            Ok(CommandValue {
+                mcp_server: Some(config),
+                ..Default::default()
+            })
+        }
+        Command::RemoveMcpServer { name, .. } => {
+            let mcp_servers = match &host.inner.mcp_servers {
+                Ok(store) => store.clone(),
+                Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
+            };
+            let inner = host.inner.clone();
+            tokio::task::spawn_blocking(move || mcp_servers.remove(&inner.settings, &name))
+                .await
+                .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+                .map_err(mcp_server_refusal)?;
+            Ok(CommandValue::default())
+        }
+        Command::RescanGlobalSkills {
+            thread_id,
+            cwd,
+            include_built_in,
+            ..
+        } => {
+            let skills = host.inner.skills.clone();
+            let settings = host.inner.settings.get();
+            let home_dir = host.inner.opts.skills_home_dir.clone();
+            let resolved_cwd = thread_id
+                .as_ref()
+                .and_then(|tid| host.inner.store.card(tid))
+                .and_then(|card| {
+                    (!card.resolved_cwd().is_empty())
+                        .then(|| std::path::PathBuf::from(card.resolved_cwd()))
+                })
+                .or_else(|| {
+                    cwd.as_deref()
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                        .map(std::path::PathBuf::from)
+                        .filter(|p| p.is_absolute())
+                });
+            let include_built_in = include_built_in == Some(true);
+            let inventory = tokio::task::spawn_blocking(move || {
+                skills.list_unified(&crate::skills::SkillListOptions {
+                    disabled_global_skills: &settings.disabled_global_skills,
+                    disabled_built_in_skills: &settings.disabled_built_in_skills,
+                    cwd: resolved_cwd.as_deref(),
+                    home_dir: home_dir.as_deref(),
+                    include_built_in,
+                })
+            })
+            .await
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+            Ok(CommandValue {
+                global_skills: Some(inventory),
+                ..Default::default()
+            })
+        }
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+/// The source-control text options of a git action: saved writing style, custom instructions and
+/// template opt-in, whether the selected text writer is Claude (CLAUDE.md is then read), and for a
+/// PR the thread's redacted context (GOAT 1 GitManager.ts:475-525).
+pub(super) async fn git_text_options(
+    host: &Host,
+    thread_id: Option<&ThreadId>,
+    action: goat2_contracts::GitStackedAction,
+) -> crate::forge::git_actions::GitTextOptions {
+    let settings = host.inner.settings.get();
+    let claude_writer = host
+        .inner
+        .providers
+        .factory_for_start(
+            settings
+                .text_generation_model_selection
+                .instance_id
+                .as_str(),
+        )
+        .is_ok_and(|(_, _, driver)| driver == "claudeAgent");
+    let thread_context = match thread_id {
+        Some(id)
+            if matches!(
+                action,
+                goat2_contracts::GitStackedAction::CreatePr
+                    | goat2_contracts::GitStackedAction::CommitPushPr
+            ) =>
+        {
+            crate::git_text::thread_context(host, id).await
+        }
+        _ => None,
+    };
+    crate::forge::git_actions::GitTextOptions {
+        style: settings.source_control_writing_style,
+        custom_instructions: settings.source_control_custom_instructions,
+        follow_templates: settings.follow_change_request_templates,
+        thread_context,
+        claude_writer,
+        ..Default::default()
+    }
+}
+
+/// Isolated partition for [Command::GitRunAction] so its deep git-action future chain does not
+/// share [execute_10]'s debug stack frame on 2 MiB Linux test threads.
+pub(super) async fn execute_14(host: &Host, frame: Command) -> Executed {
+    match frame {
+        Command::GitRunAction {
+            cwd,
+            action,
+            commit_message,
+            feature_branch,
+            branch_name,
+            file_paths,
+            pr_title,
+            pr_body,
+            pr_base_branch,
+            pr_draft,
+            thread_id,
+            cwd_only_intent,
+            ..
+        } => {
+            if thread_id.is_none() && cwd_only_intent.is_none() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "Git writes require a thread or explicit cwd-only intent.",
+                )));
+            }
+            let cwd_path = std::path::PathBuf::from(cwd.as_str());
+            if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                host,
+                cwd_path.clone(),
+                thread_id.as_ref(),
+            )
+            .await
+            {
+                return Err(Refused::passing_error(err));
+            }
+            if !crate::forge::git_actions::progress::admission_allowed() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "peer authorization revoked before command admission",
+                )));
+            }
+            let input = crate::forge::git_actions::StackedActionInput {
+                cwd: cwd_path.clone(),
+                action,
+                commit_message,
+                feature_branch: feature_branch == Some(true),
+                branch_name,
+                file_paths,
+                pr_title,
+                pr_body,
+                pr_base_branch,
+                pr_draft: pr_draft == Some(true),
+            };
+            let record_root = if thread_id.is_some() {
+                Some(
+                    host.inner
+                        .forge
+                        .git_worktree_root(&cwd_path)
+                        .await
+                        .map_err(|e| {
+                            Refused::passing_error(crate::forge::ws::map_forge_error(e))
+                        })?,
+                )
+            } else {
+                None
+            };
+            let record_cwd =
+                matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
+            let repo_lock = host
+                .inner
+                .forge
+                .git_repository_lock(&cwd_path)
+                .await
+                .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
+            let repo_guard = match repo_lock {
+                Some(lock) => Some(lock.lock_owned().await),
+                None => None,
+            };
+            let options = git_text_options(host, thread_id.as_ref(), action).await;
+            match Box::pin(host.inner.forge.git_run_action_guarded(
+                input,
+                thread_id.clone(),
+                &options,
+                repo_guard.as_ref(),
+            ))
+            .await
+            {
+                Ok(result) => {
+                    if result.branch.status == goat2_contracts::GitBranchStepStatus::Created
+                        && let Some(branch) = result.branch.name.as_deref()
+                    {
+                        record_git_branch(host, thread_id.as_ref(), record_cwd.as_ref(), branch)
+                            .await
+                            .map_err(store_error)?;
+                    }
+                    if result.pr.summary.is_some()
+                        && let Some(ref tid) = thread_id
+                    {
+                        host.refresh_pr_card(tid);
+                    }
+                    Ok(CommandValue {
+                        git_action: Some(Box::new(result)),
+                        ..Default::default()
+                    })
+                }
+                Err(err) => {
+                    if let Some(branch) = err
+                        .completed
+                        .as_ref()
+                        .and_then(|details| details.get("completed"))
+                        .and_then(|completed| completed.get("branch"))
+                        .and_then(|branch| {
+                            serde_json::from_value::<goat2_contracts::GitBranchStep>(branch.clone())
+                                .ok()
+                        })
+                        && branch.status == goat2_contracts::GitBranchStepStatus::Created
+                        && let Some(name) = branch.name.as_deref()
+                        && let Err(store_err) =
+                            record_git_branch(host, thread_id.as_ref(), record_cwd.as_ref(), name)
+                                .await
+                    {
+                        tracing::error!(target: "goat2_host_core::core::commands", error = %store_err, "failed to record branch after partial git action");
+                    }
+                    let mutated = err.mutated;
+                    let wire = crate::forge::ws::map_git_action_error(err);
+                    if mutated {
+                        Err(wire.into())
+                    } else {
+                        Err(Refused::passing_error(wire))
+                    }
+                }
+            }
+        }
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}

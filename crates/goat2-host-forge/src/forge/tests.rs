@@ -140,6 +140,7 @@ impl ForgeBackend for FakeBackend {
         request: &PullRequestRef,
     ) -> Result<PullRequestDetail, ForgeBackendError> {
         Ok(PullRequestDetail {
+            merge_queue: None,
             merge_queue_removal: None,
             closing_issues: None,
             maintainer_can_modify: None,
@@ -1445,6 +1446,7 @@ impl ScopedForgeBackend for DetailBackend {
                 closed_at: None,
             };
             Ok(ForgeRead::Detail(PullRequestDetail {
+                merge_queue: None,
                 merge_queue_removal: None,
                 closing_issues: None,
                 maintainer_can_modify: None,
@@ -1959,6 +1961,7 @@ impl ForgeBackend for MultiPrBackend {
     ) -> Result<PullRequestDetail, ForgeBackendError> {
         let summary = self.read_pull_request(request).await?;
         Ok(PullRequestDetail {
+            merge_queue: None,
             merge_queue_removal: None,
             closing_issues: None,
             maintainer_can_modify: None,
@@ -2759,6 +2762,7 @@ async fn thread_pull_request_fetches_linked_prs_with_bounded_concurrency_and_sta
                 .cloned()
                 .ok_or_else(|| Box::new(ForgeError::NotFound) as ForgeBackendError)?;
             Ok(protocol::PullRequestDetail {
+                merge_queue: None,
                 merge_queue_removal: None,
                 closing_issues: None,
                 maintainer_can_modify: None,

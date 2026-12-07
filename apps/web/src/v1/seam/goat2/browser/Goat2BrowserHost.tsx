@@ -10,7 +10,6 @@ import {
   type ScopedThreadRef,
 } from "@goat/contracts";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
 import { useOptionalHostClient } from "../../../../host/HostProvider";
@@ -68,11 +67,10 @@ import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
 import { BrowserDownloadsTracker } from "./BrowserDownloadPill";
 import { BrowserPermissionDock } from "./BrowserPermissionDock";
 import { BrowserPromptDock } from "./BrowserPromptDock";
+import { useShownBrowserTabs } from "./shownBrowserTabs";
 
 export { goat2RuntimeTabId } from "./browserRuntimeTabId";
 
-/** Runtime tab ids shown in this app session (their guest may start); app start = none. */
-const useShownBrowserTabs = create<{ readonly shown: ReadonlySet<string>; readonly requests: ReadonlyMap<string, { version: number; at: number }>; readonly hibernated: ReadonlySet<string> }>()(() => ({ shown: new Set<string>(), requests: new Map(), hibernated: new Set() }));
 const agentOwnedTabs = new Set<string>();
 const NO_CARDS = {};
 const NOOP_SUBSCRIBE = () => () => undefined;

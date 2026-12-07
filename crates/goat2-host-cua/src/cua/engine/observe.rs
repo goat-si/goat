@@ -1,0 +1,626 @@
+//! get_window_state / get_accessibility_tree / screenshot (desktop observe).
+
+use super::*;
+
+impl CuaAppEngine {
+    pub(super) async fn observe(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        args: &Value,
+        capture: bool,
+    ) -> Result<AppReply, AppError> {
+        let (app, target_pid, target_window_id) = {
+            let bound = Self::bound_window(inner, ctx)?;
+            (
+                bound
+                    .bundle_id
+                    .clone()
+                    .unwrap_or_else(|| bound.app_id.clone()),
+                bound.pid,
+                bound.window_id,
+            )
+        };
+        self.approved(inner, ctx, &app).await?;
+        self.activity_handle().touch_session(&ctx.thread);
+        // Promote the admitted target window before driver dispatch (matching `input`) so live
+        // preview cards immediately follow window switches even while the driver call is pending
+        // or if it later returns an error.
+        if target_window_id > 0
+            && let Ok(pid32) = u32::try_from(target_pid)
+        {
+            self.promote_live_target(&ctx.thread, pid32, target_window_id);
+        }
+        self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
+            .await?;
+        let generation = inner.generation;
+        let empty = Map::new();
+        let args_map = args.as_object().unwrap_or(&empty);
+        if capture && args_map.get("cached_zoom") == Some(&Value::Bool(true)) {
+            return self.cached_zoom(inner, ctx, args_map, generation).await;
+        }
+        let known_windows: Option<Vec<WindowEntry>> = inner
+            .cell_trackers
+            .get(&(ctx.thread.clone(), ctx.cell_id.clone()))
+            .and_then(|t| t.hints(target_pid))
+            .map(<[WindowEntry]>::to_vec)
+            .or_else(|| {
+                Self::bound_key(ctx)
+                    .and_then(|k| inner.bound.get(&k))
+                    .and_then(|b| b.bound_windows.clone())
+            })
+            .or_else(|| {
+                inner
+                    .bound_windows_cache
+                    .get(&(ctx.thread.clone(), target_pid))
+                    .map(|(_, w)| w.clone())
+            });
+        let Inner {
+            driver,
+            bound,
+            observations,
+            epoch,
+            ..
+        } = inner;
+        let Some(driver) = driver.as_ref() else {
+            return Err(Self::driver_unavailable_error());
+        };
+        let key = Self::bound_key(ctx).expect("bound above");
+        let bound = bound.get_mut(&key).expect("bound above");
+        let (overlay_pid, overlay_window_id) = (bound.pid, bound.window_id);
+        let bound_bundle_id = bound.bundle_id.clone();
+        if bound.connection_generation != generation {
+            bound.connection_generation = generation;
+        }
+        let mask_policy = DisplayMaskPolicy::default_security(is_private_mode_enabled_from_env())
+            .with_allowed_pids(u32::try_from(overlay_pid).ok());
+        if capture {
+            match evaluate_capture_privacy(
+                &mask_policy,
+                overlay_pid,
+                bound_bundle_id.as_deref(),
+                None,
+                self.is_secure_input_active(),
+            ) {
+                CapturePrivacyVerdict::Allowed => {}
+                CapturePrivacyVerdict::Refused {
+                    code: "appNotApproved",
+                    ..
+                } => {
+                    self.suppress_overlay_for_privacy("app_excluded");
+                    return Err(not_sent(
+                        "app_excluded",
+                        "This window is excluded from screen capture by privacy mask policy.",
+                        "Capture only approved, non-excluded application windows.",
+                    ));
+                }
+                CapturePrivacyVerdict::Refused { .. } => {
+                    self.suppress_overlay_for_privacy("secure_input");
+                    return Err(secure_refusal());
+                }
+            }
+        }
+        let restore_cursor =
+            capture && !driver.helper_owns_overlay() && self.cursor_config().effective_enabled();
+        let mut watch = capture.then(|| self.start_secure_watch());
+        let call = ObserveCall {
+            capture,
+            call_id: ctx.call_id,
+            cell_id: ctx.cell_id.clone(),
+            deadline_ms: deadline_ms(ctx.deadline),
+            tree_bytes: ctx.limits.tree_bytes as usize,
+            return_bytes: ctx.limits.return_bytes as usize,
+            jpeg: true,
+            model_fit: false,
+        };
+        let empty = Map::new();
+        let args = args.as_object().unwrap_or(&empty);
+        let mut deps = ObserveDeps {
+            observations: observations.entry(ctx.thread.clone()).or_default(),
+            known_windows: known_windows.as_deref(),
+            epoch,
+        };
+        // Restored only after the capture settled and its picture passed the privacy check.
+        let mut capture_overlay: Option<CaptureOverlayGuard> = None;
+        let capture_safety_generation = self.pause().safety_generation();
+        let observe_result = if capture {
+            let target_id =
+                self.bind_overlay_target(ctx, overlay_window_id, overlay_pid, &app, Some(&*bound));
+            // Confirm BOTH the native helper fd 3 overlay (v1 ComputerUseCaptureHide.ts:8-31;
+            // ScreenCaptureKit ignores window sharing flags) and the driver cursor are hidden
+            // BEFORE every screenshot. Enqueue the fd 3 capture hide while holding
+            // `overlay_bridge` so no concurrent settings redraw or phase event can overtake it.
+            let (mut capture_guard, hide_wait, hide_cmd) = CaptureOverlayGuard::enter_and_enqueue(
+                self.overlay_bridge.clone(),
+                self.active_kill.clone(),
+                self.capture_cancel_dirty.clone(),
+                driver,
+            );
+            let configured_hide_timeout = *self
+                .overlay_hide_ack_timeout
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            let hide_timeout = configured_hide_timeout.min(
+                ctx.deadline
+                    .saturating_duration_since(tokio::time::Instant::now()),
+            );
+            let mut hide_outcome = hide_wait.wait(hide_timeout).await;
+            if !matches!(
+                hide_outcome,
+                OverlayHideOutcome::NoChannel | OverlayHideOutcome::Confirmed
+            ) {
+                if !matches!(hide_outcome, OverlayHideOutcome::ChannelClosed) {
+                    let retry_timeout = configured_hide_timeout.min(
+                        ctx.deadline
+                            .saturating_duration_since(tokio::time::Instant::now()),
+                    );
+                    if !retry_timeout.is_zero() {
+                        hide_outcome = driver.send_overlay_and_wait(hide_cmd, retry_timeout).await;
+                    }
+                }
+                if !matches!(
+                    hide_outcome,
+                    OverlayHideOutcome::NoChannel | OverlayHideOutcome::Confirmed
+                ) {
+                    capture_guard.abort_hide_unconfirmed();
+                    tracing::warn!(
+                        target: "goat2_host::cua::engine",
+                        outcome = ?hide_outcome,
+                        "refusing screenshot capture: native helper overlay hide was not confirmed"
+                    );
+                    if matches!(hide_outcome, OverlayHideOutcome::ChannelClosed)
+                        || inner
+                            .driver
+                            .as_ref()
+                            .is_some_and(CuaDriver::is_connection_lost)
+                    {
+                        self.handle_driver_drop_locked(inner).await;
+                    }
+                    return Err(crate::cua::cursor_sync::cursor_hide_unconfirmed_error());
+                }
+            }
+            capture_guard.mark_hide_confirmed();
+            // Paused only once the helper confirmed the hide, so a refused capture leaves the
+            // agent cursor where it was.
+            self.pause_cursor_target_by_key(&key, CursorHideReason::Capture);
+            capture_guard.mark_capture_started();
+            let mut evict_bound = false;
+            let session = host_cursor_session_for_generation(generation);
+            let via = ObserveVia::new(self, driver, session.clone());
+            let captured = capture_with_hidden_cursor_for(
+                driver,
+                &session,
+                restore_cursor,
+                ctx.deadline,
+                || async {
+                    run_observe(&via, &mut deps, bound, &call, args)
+                        .await
+                        .map_err(|error| {
+                            if error.evict_target {
+                                deps.observations.evict_target(&key.1);
+                                evict_bound = true;
+                            }
+                            app_error(&error.error)
+                        })
+                },
+            )
+            .await;
+            let (timed_out, settled, session_revived, session_dead_unrevived) = via.snapshot();
+            ObserveVia::apply_stats(inner, timed_out, settled);
+            if session_revived {
+                inner.session_recycle_pending = false;
+                inner.cursor_synced = None;
+            }
+            match captured {
+                Ok(outcome) => {
+                    if !outcome.restore_ok {
+                        inner.cursor_synced = None;
+                    }
+                    if outcome.restore_transport_lost
+                        || inner
+                            .driver
+                            .as_ref()
+                            .is_some_and(CuaDriver::is_connection_lost)
+                    {
+                        capture_guard.disarm_without_restore();
+                        self.handle_driver_drop_locked(inner).await;
+                    } else {
+                        // Restore waits for SecureWatch + evaluate_capture_privacy below.
+                        capture_overlay = Some(capture_guard);
+                    }
+                    Ok(outcome.value)
+                }
+                Err(capture_err) => {
+                    if !capture_err.restore_ok {
+                        inner.cursor_synced = None;
+                    }
+                    let _ = watch
+                        .take()
+                        .map(|w| w.finish(|| self.is_secure_input_active()));
+                    if evict_bound {
+                        if let Some(removed) =
+                            inner.drop_bound_target(&ctx.thread, &key.1, "invalidated")
+                            && let Ok(pid32) = u32::try_from(removed.pid)
+                        {
+                            self.remove_live_target(&ctx.thread, pid32, removed.window_id);
+                        }
+                        let mut bridge = self
+                            .overlay_bridge
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let mut hide_cmd = bridge.unbind_target(&ctx.thread, &target_id);
+                        let win_key = format!("window:{overlay_window_id}");
+                        if win_key != target_id {
+                            let next = bridge.unbind_target(&ctx.thread, &win_key);
+                            hide_cmd = hide_cmd.or(next);
+                        }
+                        if key.1 != target_id && key.1 != win_key {
+                            let next = bridge.unbind_target(&ctx.thread, &key.1);
+                            hide_cmd = hide_cmd.or(next);
+                        }
+                        if let Some(cmd) = hide_cmd {
+                            self.send_active_overlay(cmd);
+                        }
+                    }
+                    if capture_err.transport_lost
+                        || inner
+                            .driver
+                            .as_ref()
+                            .is_some_and(CuaDriver::is_connection_lost)
+                    {
+                        capture_guard.suppress("capture_error");
+                        self.handle_driver_drop_locked(inner).await;
+                        if inner.unconfirmed_stop_fence {
+                            self.capture_cancel_dirty
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    } else if session_dead_unrevived {
+                        capture_guard.suppress("capture_error");
+                        let _ = self
+                            .apply_unrevived_session_dead_locked(inner, Some(&ctx.thread))
+                            .await;
+                    } else if capture_err.session_dead {
+                        capture_guard.suppress("capture_error");
+                        let dead_env = json!({
+                            "result": {
+                                "isError": true,
+                                "structuredContent": {"code": "session_ended"}
+                            }
+                        });
+                        let _ = self
+                            .recover_dead_session_locked(
+                                inner,
+                                &dead_env,
+                                Some(&ctx.thread),
+                                ctx.deadline,
+                            )
+                            .await;
+                    } else {
+                        // Capture errored before evaluate_capture_privacy returned Allowed;
+                        // never resurrect the overlay, and mark the driver dirty when the
+                        // capture outcome may still be unsettled so the next call recycles it.
+                        if !evict_bound {
+                            self.capture_cancel_dirty
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        capture_guard.suppress("capture_error");
+                    }
+                    return Err(capture_err.error);
+                }
+            }
+        } else {
+            let target_id =
+                self.bind_overlay_target(ctx, overlay_window_id, overlay_pid, &app, Some(&*bound));
+            if !self
+                .overlay_hub_wired
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                self.show_overlay_for_with_point(
+                    driver,
+                    Some(&ctx.thread),
+                    Some(ctx.run_id.as_str()),
+                    overlay_window_id,
+                    overlay_pid,
+                    &app,
+                    "thinking",
+                    None,
+                    None,
+                    None,
+                );
+            }
+            let session = host_cursor_session_for_generation(generation);
+            let via = ObserveVia::new(self, driver, session);
+            let res = run_observe(&via, &mut deps, bound, &call, args).await;
+            let (timed_out, settled, session_revived, session_dead_unrevived) = via.snapshot();
+            ObserveVia::apply_stats(inner, timed_out, settled);
+            if session_revived {
+                inner.session_recycle_pending = false;
+                inner.cursor_synced = None;
+            }
+            if session_dead_unrevived {
+                let _ = self
+                    .apply_unrevived_session_dead_locked(inner, Some(&ctx.thread))
+                    .await;
+            }
+            if let Err(error) = &res
+                && error.evict_target
+            {
+                if let Some(removed) = inner.drop_bound_target(&ctx.thread, &key.1, "invalidated")
+                    && let Ok(pid32) = u32::try_from(removed.pid)
+                {
+                    self.remove_live_target(&ctx.thread, pid32, removed.window_id);
+                }
+                self.hide_cursor_target_by_key(&key, CursorHideReason::Ended);
+                let mut bridge = self
+                    .overlay_bridge
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut hide_cmd = bridge.unbind_target(&ctx.thread, &target_id);
+                let win_key = format!("window:{overlay_window_id}");
+                if win_key != target_id {
+                    let next = bridge.unbind_target(&ctx.thread, &win_key);
+                    hide_cmd = hide_cmd.or(next);
+                }
+                if key.1 != target_id && key.1 != win_key {
+                    let next = bridge.unbind_target(&ctx.thread, &key.1);
+                    hide_cmd = hide_cmd.or(next);
+                }
+                if let Some(cmd) = hide_cmd {
+                    self.send_active_overlay(cmd);
+                }
+            }
+            if let Some(live_driver) = inner.driver.as_ref() {
+                self.flush_daemon_cursor_forgets(live_driver).await;
+            }
+            res
+        };
+        match observe_result {
+            Ok(outcome) => {
+                let mut value = outcome.value;
+                let observed_title = outcome.window_title.clone().or_else(|| {
+                    value
+                        .get("window")
+                        .and_then(|w| w.get("title"))
+                        .or_else(|| value.get("title"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                });
+                if let Ok(pid32) = u32::try_from(overlay_pid) {
+                    if let Some(title) = observed_title.as_deref() {
+                        self.update_live_target_title(&ctx.thread, pid32, overlay_window_id, title);
+                    }
+                    if let Some(rect) = inner.bound.get(&key).and_then(|b| {
+                        b.window_bounds
+                            .or(b.frames_basis)
+                            .or_else(|| b.latest_screenshot.as_ref().map(|s| s.basis))
+                    }) {
+                        self.live_target_bounds
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert((ctx.thread.clone(), pid32, overlay_window_id), rect);
+                    }
+                }
+                let shot_basis = inner.bound.get(&key).and_then(|b| {
+                    b.latest_screenshot
+                        .as_ref()
+                        .map(|s| s.basis)
+                        .or(b.window_bounds)
+                        .or(b.frames_basis)
+                });
+                let mut focused_secure = false;
+                let mut basis_unknown_with_secure = false;
+                let mut redact_rects = if let Some(map) = value.as_object_mut() {
+                    if capture {
+                        let (reply_rects, reply_focused, reply_basis_unknown) =
+                            extract_capture_reply_secure_state(map, shot_basis);
+                        focused_secure |= reply_focused;
+                        basis_unknown_with_secure |= reply_basis_unknown;
+                        reply_rects
+                    } else {
+                        let _ = scrub_secure_elements_in_tree(map);
+                        if has_focused_secure_element(map) {
+                            focused_secure = true;
+                        }
+                        let mut rects = extract_secure_redact_rects(map);
+                        for existing in extract_existing_redact_rects(map) {
+                            push_unique_redact_rect(&mut rects, existing);
+                        }
+                        rects
+                    }
+                } else {
+                    Vec::new()
+                };
+                if capture {
+                    let (bound_rects, bound_focused, bound_basis_unknown) =
+                        collect_bound_window_secure_state(inner.bound.get(&key), shot_basis);
+                    focused_secure |= bound_focused;
+                    basis_unknown_with_secure |= bound_basis_unknown;
+                    for rect in bound_rects {
+                        push_unique_redact_rect(&mut redact_rects, rect);
+                    }
+                }
+                if !redact_rects.is_empty()
+                    && let Some(map) = value.as_object_mut()
+                {
+                    map.insert("redactRects".into(), json!(redact_rects));
+                }
+                if !capture {
+                    return Ok(AppReply {
+                        value,
+                        effect: Effect::NotSent,
+                        image: None,
+                    });
+                }
+                // No picture while secure input is on, sampled every 5 ms for the whole capture,
+                // or when a secure/password field is focused or the window is private/excluded.
+                let saw_secure = focused_secure
+                    || watch
+                        .take()
+                        .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
+                match evaluate_capture_privacy(
+                    &mask_policy,
+                    overlay_pid,
+                    bound_bundle_id.as_deref(),
+                    observed_title.as_deref(),
+                    saw_secure,
+                ) {
+                    CapturePrivacyVerdict::Allowed => {}
+                    CapturePrivacyVerdict::Refused {
+                        code: "appNotApproved",
+                        ..
+                    } => {
+                        if let Some(guard) = capture_overlay.take() {
+                            guard.suppress("app_excluded");
+                        }
+                        return Err(not_sent(
+                            "app_excluded",
+                            "This window is excluded from screen capture by privacy mask policy.",
+                            "Capture only approved, non-excluded application windows.",
+                        ));
+                    }
+                    CapturePrivacyVerdict::Refused { .. } => {
+                        if let Some(guard) = capture_overlay.take() {
+                            guard.suppress("secure_input");
+                        }
+                        return Err(secure_refusal());
+                    }
+                }
+                let image = if let Some((picture, metadata)) = outcome.image.as_ref() {
+                    let mime_type = crate::screen::app_port::APP_IMAGE_MIME_TYPES
+                        .into_iter()
+                        .find(|m| *m == picture.mime_type);
+                    let decoded = mime_type.and_then(|mime| {
+                        use base64::Engine as _;
+                        base64::engine::general_purpose::STANDARD
+                            .decode(&picture.data_base64)
+                            .ok()
+                            .map(|bytes| (mime, bytes))
+                    });
+                    if redact_rects.is_empty() && !basis_unknown_with_secure {
+                        decoded.and_then(|(mime_type, bytes)| {
+                            let image_ref = value.get("imageRef")?.as_str()?.to_owned();
+                            Some(AppImage {
+                                image_ref,
+                                mime_type,
+                                bytes,
+                            })
+                        })
+                    } else {
+                        // Server-side pixel blackout for every secure/password region; fail closed
+                        // (drop image with structured refusal) on any decode/bounds/encode failure.
+                        if basis_unknown_with_secure {
+                            if let Some(guard) = capture_overlay.take() {
+                                guard.suppress("redaction_failed");
+                            }
+                            return Err(redaction_failed_refusal("window_basis_unknown"));
+                        }
+                        let Some((mime_type, raw_bytes)) = decoded else {
+                            if let Some(guard) = capture_overlay.take() {
+                                guard.suppress("redaction_failed");
+                            }
+                            return Err(redaction_failed_refusal("invalid_image_payload"));
+                        };
+                        let Some(coord_space) = screenshot_redact_coord_space(metadata, shot_basis)
+                        else {
+                            if let Some(guard) = capture_overlay.take() {
+                                guard.suppress("redaction_failed");
+                            }
+                            return Err(redaction_failed_refusal("missing_window_bounds"));
+                        };
+                        if picture.width == 0 || picture.height == 0 {
+                            if let Some(guard) = capture_overlay.take() {
+                                guard.suppress("redaction_failed");
+                            }
+                            return Err(redaction_failed_refusal("invalid_image_dimensions"));
+                        }
+                        let redacted_bytes = match redact_image_bytes(
+                            &raw_bytes,
+                            mime_type,
+                            &redact_rects,
+                            coord_space,
+                            Some((picture.width, picture.height)),
+                            DEFAULT_REDACT_MARGIN_PX,
+                        ) {
+                            Ok(bytes) => bytes,
+                            Err(err) => {
+                                tracing::warn!(
+                                    target: "goat2_host::cua::engine",
+                                    reason = err.reason_code(),
+                                    "dropping screenshot: server-side pixel redaction failed"
+                                );
+                                if let Some(guard) = capture_overlay.take() {
+                                    guard.suppress("redaction_failed");
+                                }
+                                return Err(redaction_failed_refusal(err.reason_code()));
+                            }
+                        };
+                        let Some(image_ref) = value
+                            .get("imageRef")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                        else {
+                            if let Some(guard) = capture_overlay.take() {
+                                guard.suppress("redaction_failed");
+                            }
+                            return Err(redaction_failed_refusal("missing_image_ref"));
+                        };
+                        Some(AppImage {
+                            image_ref,
+                            mime_type,
+                            bytes: redacted_bytes,
+                        })
+                    }
+                } else {
+                    None
+                };
+                if let Some(guard) = capture_overlay.take() {
+                    if let Some(reason) = self.capture_restore_blocker(capture_safety_generation) {
+                        guard.suppress(reason);
+                    } else if let Some(live_driver) = inner.driver.as_ref() {
+                        let restored = guard.finish_and_send(|| self.cursor_config(), live_driver);
+                        if !restored
+                            && !self
+                                .overlay_hub_wired
+                                .load(std::sync::atomic::Ordering::Acquire)
+                        {
+                            self.show_overlay_for_with_point(
+                                live_driver,
+                                Some(&ctx.thread),
+                                Some(ctx.run_id.as_str()),
+                                overlay_window_id,
+                                overlay_pid,
+                                &app,
+                                "thinking",
+                                None,
+                                None,
+                                None,
+                            );
+                        }
+                    } else {
+                        guard.disarm_without_restore();
+                    }
+                }
+                if image.is_none()
+                    && let Some(map) = value.as_object_mut()
+                {
+                    map.remove("imageRef");
+                }
+                Ok(AppReply {
+                    value,
+                    effect: Effect::NotSent,
+                    image,
+                })
+            }
+            Err(error) => {
+                if inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+                {
+                    self.handle_driver_drop_locked(inner).await;
+                }
+                Err(app_error(&error.error))
+            }
+        }
+    }
+}

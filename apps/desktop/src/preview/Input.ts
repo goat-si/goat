@@ -205,6 +205,8 @@ export const createGuestInput = (deps: {
   readonly onRecordingInput?: (tabId: string, wc: Electron.WebContents, input: unknown) => void;
   /** Optional managed popup resolver bound by Manager.ts. */
   readonly resolvePopup?: (tabId: string) => { readonly webContents: Electron.WebContents } | undefined;
+  /** Wakes a hidden guest (unthrottled, no longer frozen) before agent input reaches it; bound by Manager.ts. */
+  readonly wakeForAgentInput?: (tabId: string, wc: Electron.WebContents) => Promise<void>;
 }) => {
   const { port, store } = deps;
   const hostPlatform = port.platform;
@@ -334,6 +336,8 @@ export const createGuestInput = (deps: {
     }
     let succeeded = false;
     try {
+      // A frozen page would hold the injected events until something resumed it.
+      if (wc && !wc.isDestroyed()) await deps.wakeForAgentInput?.(tabId, wc);
       const result = await run();
       succeeded = true;
       return result;

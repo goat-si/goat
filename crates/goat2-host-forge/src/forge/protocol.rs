@@ -13,6 +13,8 @@ use super::{ForgeError, PullRequestRef, helper::validate_summary};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_queue: Option<Box<goat2_contracts::PullRequestMergeQueue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub maintainer_can_modify: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can_edit_maintainer_edits: Option<bool>,
@@ -24,7 +26,7 @@ pub struct PullRequestDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub behind_by: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub merge_queue_removal: Option<goat2_contracts::PullRequestMergeQueueRemoval>,
+    pub merge_queue_removal: Option<Box<goat2_contracts::PullRequestMergeQueueRemoval>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -347,6 +349,7 @@ pub(super) fn validate_detail(
             "mergeStateStatus",
             "behindBy",
             "mergeQueueRemoval",
+            "mergeQueue",
         ],
     ) || !optional(&value, "closingIssues", |v| {
         object(v, &["totalCount", "issues"])
@@ -375,6 +378,12 @@ pub(super) fn validate_detail(
                                 && issue.get("repository").is_some_and(trimmed)
                         })
                 })
+    }) || !optional(&value, "mergeQueue", |v| {
+        object(v, &["enabled", "autoMergeAllowed", "entryState"])
+            && v.get("enabled").is_some_and(Value::is_boolean)
+            && v.get("autoMergeAllowed").is_some_and(Value::is_boolean)
+            && v.get("entryState")
+                .is_some_and(|state| state.is_null() || trimmed(state))
     }) || !optional(&value, "maintainerCanModify", Value::is_boolean)
         || !optional(&value, "canEditMaintainerEdits", Value::is_boolean)
         || !optional(&value, "body", Value::is_string)
@@ -523,6 +532,7 @@ impl From<MergeCapabilities> for goat2_contracts::MergeCapabilities {
 impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
     fn from(value: PullRequestDetail) -> Self {
         Self {
+            merge_queue: value.merge_queue,
             summary: value.summary,
             maintainer_can_modify: value.maintainer_can_modify,
             can_edit_maintainer_edits: value.can_edit_maintainer_edits,
@@ -530,7 +540,7 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
                 .merge_state_status
                 .map(|status| status.as_str().to_owned()),
             behind_by: value.behind_by,
-            merge_queue_removal: value.merge_queue_removal,
+            merge_queue_removal: value.merge_queue_removal.map(|removal| *removal),
             closing_issues: value.closing_issues,
             body: value.body,
             head_sha: value.head_sha,

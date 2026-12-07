@@ -1722,6 +1722,7 @@ mod tests {
 
         fn proto_detail() -> ProtoDetail {
             ProtoDetail {
+                merge_queue: None,
                 merge_queue_removal: None,
                 closing_issues: None,
                 maintainer_can_modify: None,

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{Local, SecondsFormat, Utc};
+use chrono::{SecondsFormat, Utc};
 use goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER;
 use goat2_contracts::{
     UsageLedgerAggregate as WireAggregate, UsageLedgerBucket as WireBucket,
@@ -161,6 +161,9 @@ impl Inner {
         let Some(ledger) = guard.as_ref() else {
             return false;
         };
+        if ledger.is_read_only() {
+            return false;
+        }
         if self.cursor_unsaved.load(Ordering::Acquire) {
             if let Err(err) = ledger.save_cursor() {
                 tracing::debug!(error = %err, "usage ledger kept in memory: cursor save failed");
@@ -946,12 +949,7 @@ pub fn to_wire_snapshot(snapshot: &UsageLedgerSnapshot) -> WireSnapshot {
 
 /// Helper to build a local-timezone snapshot from an existing [`UsageLedger`].
 pub fn snapshot_in_local_tz(ledger: &UsageLedger) -> UsageLedgerSnapshot {
-    super::aggregate::build_snapshot_from_iter_with_tz_and_catalog(
-        ledger.raw_events(),
-        Utc::now(),
-        &Local,
-        Some(ledger.pricing_catalog()),
-    )
+    ledger.snapshot_local()
 }
 
 #[cfg(test)]

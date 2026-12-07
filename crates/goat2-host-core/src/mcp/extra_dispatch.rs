@@ -6125,6 +6125,7 @@ mod tests {
         ControlledWatchBackend {
             inner: WatchBackend {
                 detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
+                    merge_queue: None,
                     merge_queue_removal: None,
                     closing_issues: None,
                     maintainer_can_modify: None,
@@ -6535,6 +6536,7 @@ mod tests {
         let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
         let backend = WatchBackend {
             detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
+                merge_queue: None,
                 merge_queue_removal: None,
                 closing_issues: None,
                 maintainer_can_modify: None,
@@ -6679,6 +6681,7 @@ mod tests {
         let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
         let backend = WatchBackend {
             detail: Arc::new(Mutex::new(PullRequestDetail {
+                merge_queue: None,
                 merge_queue_removal: None,
                 closing_issues: None,
                 maintainer_can_modify: None,

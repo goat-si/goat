@@ -2218,8 +2218,9 @@ export class FakeHost implements Transport {
         const editable = scene.baseBranches?.[frame.pullRequest.number] !== undefined;
         const timeline = !!scene.timelines?.[frame.pullRequest.number];
         const viewed = !!scene.viewedFiles?.[frame.pullRequest.number];
+        const queueActions: ("enqueue-merge-queue" | "dequeue-merge-queue")[] = scene.details?.[frame.pullRequest.number]?.mergeQueue ? ["enqueue-merge-queue", "dequeue-merge-queue"] : [];
         const assignees = !!scene.assignees;
-        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: ["cancel-workflow-run", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", ...(editable ? ["approve-workflows" as const] : [])], edit: { changeRequest: editable, comment: false, maintainerEdits: editable }, mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, ...(assignees ? { labels: false, assignees: true } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", ...(editable ? ["approve-workflows" as const] : [])], editChangeRequest: editable, maintainerEdits: editable, comment: timeline, resolve: false, verdicts: [], requestReviewers: false, ...(assignees ? { assignees: true } : {}) } } } as unknown as CommandValue);
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: ["cancel-workflow-run", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], edit: { changeRequest: editable, comment: false, maintainerEdits: editable }, mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, ...(assignees ? { labels: false, assignees: true } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], editChangeRequest: editable, maintainerEdits: editable, comment: timeline, resolve: false, verdicts: [], requestReviewers: false, ...(assignees ? { assignees: true } : {}) } } } as unknown as CommandValue);
       }
       case "pull_request_update_comment": {
         const timelines = this.world.forgePullRequests?.timelines;
@@ -2254,6 +2255,19 @@ export class FakeHost implements Transport {
           return this.ok({});
         }
         if ((frame.input.action === "rerun-all-checks" || frame.input.action === "rerun-failed-checks") && frame.input.headSha && this.world.forgePullRequests?.details?.[frame.pullRequest.number]?.headSha === frame.input.headSha) return this.ok({});
+        if ((frame.input.action === "enqueue-merge-queue" || frame.input.action === "dequeue-merge-queue") && frame.input.headSha) {
+          const details = this.world.forgePullRequests?.details;
+          const detail = details?.[frame.pullRequest.number];
+          if (details && detail?.mergeQueue?.enabled && detail.headSha === frame.input.headSha) {
+            const queue = detail.mergeQueue;
+            const enqueue = frame.input.action === "enqueue-merge-queue";
+            if ((enqueue && !queue.autoMergeAllowed && queue.entryState === null) || (!enqueue && queue.entryState !== null)) {
+              details[frame.pullRequest.number] = { ...detail, mergeQueue: { ...queue, entryState: enqueue ? "QUEUED" : null } };
+              return this.ok({});
+            }
+          }
+        }
+
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       }
       case "pull_request_viewed_files": {

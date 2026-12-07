@@ -3583,6 +3583,7 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
     }
 
     let detail = ProtoDetail {
+        merge_queue: None,
         merge_queue_removal: None,
         closing_issues: None,
         maintainer_can_modify: None,
@@ -3778,6 +3779,7 @@ impl goat2_host::forge::ForgeBackend for PrWorktreeBackend {
         Ok(goat2_host::forge::protocol::PullRequestDetail {
             maintainer_can_modify: None,
             can_edit_maintainer_edits: None,
+            merge_queue: None,
             merge_queue_removal: None,
             closing_issues: None,
             merge_state_status: None,

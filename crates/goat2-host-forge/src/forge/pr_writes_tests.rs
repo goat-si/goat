@@ -958,6 +958,7 @@ async fn cancelling_a_dispatched_write_invalidates_its_pr() {
 
 struct HeldMerge {
     writes: AtomicUsize,
+    reason: Option<&'static str>,
 }
 impl ScopedForgeBackend for HeldMerge {
     fn dispatch(
@@ -993,6 +994,7 @@ impl ScopedForgeBackend for HeldMerge {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
+                    merge_queue: None,
                     merge_queue_removal: None,
                     closing_issues: None,
                     maintainer_can_modify: None,
@@ -1025,8 +1027,8 @@ impl ScopedForgeBackend for HeldMerge {
         _: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         match method {
-            "pr.capabilities" => Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"actions":["merge"],"mergeMethods":["squash"],"expectedHeadMergeMethods":["squash"],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}},"viewerPermissions":{"actions":["merge"],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false}})) }.boxed()),
-            "pr.merge_hold" => Ok(async { Ok(json!({"reason":"description"})) }.boxed()),
+            "pr.capabilities" => Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"actions":["merge","enqueue-merge-queue"],"mergeMethods":["squash"],"expectedHeadMergeMethods":["squash"],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}},"viewerPermissions":{"actions":["merge","enqueue-merge-queue"],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false}})) }.boxed()),
+            "pr.merge_hold" => { let reason = self.reason; Ok(async move { if reason == Some("error") { return Err(std::io::Error::other("synthetic hold read failure").into()); } Ok(json!({"reason":reason})) }.boxed()) },
             _ => { self.writes.fetch_add(1, Ordering::SeqCst); Ok(async { Ok(json!({})) }.boxed()) }
         }
     }
@@ -1037,6 +1039,7 @@ async fn merge_on_hold_is_refused_before_mutation() {
     let dir = scratch();
     let backend = Arc::new(HeldMerge {
         writes: AtomicUsize::new(0),
+        reason: Some("description"),
     });
     let snapshot = CredentialSnapshot::external(
         CredentialMetadata {
@@ -1074,6 +1077,61 @@ async fn merge_on_hold_is_refused_before_mutation() {
     assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
 }
 
+#[tokio::test]
+async fn enqueue_respects_fresh_merge_hold() {
+    for reason in [Some("label"), Some("description"), Some("error"), None] {
+        let dir = scratch();
+        let backend = Arc::new(HeldMerge {
+            writes: AtomicUsize::new(0),
+            reason,
+        });
+        let snapshot = CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://example.test".into(),
+                account: Some("fixture".into()),
+                secret_kind: None,
+            },
+            SecretValue::new("fixture-secret"),
+        )
+        .unwrap();
+        let host = super::super::ForgeHost::open(
+            dir.path().into(),
+            Some(super::super::ForgeHostConfig {
+                service: Some(ForgeService::with_credentials(backend.clone())),
+                credential_source: Some(Arc::new(Source(snapshot))),
+                ..Default::default()
+            }),
+            None,
+        );
+        let pr = goat2_contracts::PullRequestRef {
+            host: "example.test".into(),
+            repository: "org/repo".into(),
+            number: 1.try_into().unwrap(),
+        };
+        let result = host
+            .pull_request_run_action(
+                abs("repo"),
+                pr,
+                json!({"action":"enqueue-merge-queue","headSha":"abcdef123"}),
+            )
+            .await;
+        if reason == Some("error") {
+            assert!(result.is_err(), "{result:?}");
+            assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
+        } else if reason.is_some() {
+            assert!(
+                matches!(result, Err(ForgeHostError::Precondition(_))),
+                "{reason:?}: {result:?}"
+            );
+            assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
+        } else {
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
+        }
+    }
+}
+
 struct AllWrites(std::sync::Mutex<Vec<String>>);
 impl ScopedForgeBackend for AllWrites {
     fn dispatch(
@@ -1109,6 +1167,7 @@ impl ScopedForgeBackend for AllWrites {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
+                    merge_queue: None,
                     merge_queue_removal: None,
                     closing_issues: None,
                     maintainer_can_modify: None,

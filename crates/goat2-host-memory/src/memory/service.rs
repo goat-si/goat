@@ -43,6 +43,7 @@ use super::dream::{
 use super::extract::{EpisodicExtractor, ExtractionOutcome, TurnDigest};
 use super::model_manager::BekkoModelManager;
 use super::receipts::TurnMemoryReceiptStore;
+use super::search_embed::{PrecomputedQueryEmbedder, precompute_query_vectors};
 use super::watcher::{
     ExternalMemoryChange, MemoryWatcherConfig, MemoryWatcherHandle, spawn_memory_watcher,
 };
@@ -132,6 +133,19 @@ pub enum FamilyWriteOutcome {
     AlreadyWritten,
 }
 
+/// Takes the time spent waiting for the embedder out of a request's budget (at least 1 ms).
+fn shrink_budget(
+    mut req: HybridSearchV2Request,
+    budget: Duration,
+    waited: Duration,
+) -> HybridSearchV2Request {
+    if !waited.is_zero() {
+        let left = budget.saturating_sub(waited).as_millis().max(1);
+        req.time_budget_ms = Some(u64::try_from(left).unwrap_or(u64::MAX));
+    }
+    req
+}
+
 fn current_sha(s: &MemoryStore, path: &str) -> Result<String, MemoryError> {
     let current = match s.read_file(path, false) {
         Ok(doc) => doc.content,
@@ -214,6 +228,9 @@ pub struct MemoryService {
     bot_notes: Arc<UnifiedBotNotesStore>,
     dream: Arc<MemoryDreamEngine>,
     model_manager: Arc<BekkoModelManager>,
+    /// The store's default search time budget, read once so a search can bound its embedder wait
+    /// before it takes the store lock.
+    search_time_budget_ms: u64,
     extractor: Mutex<Option<EpisodicExtractor>>,
     watcher: Mutex<Option<Arc<MemoryWatcherHandle>>>,
     dream_scheduler: Mutex<Option<DreamSchedulerHandle>>,
@@ -443,10 +460,8 @@ impl MemoryService {
         memory_enabled: bool,
         memory_sync_enabled: bool,
     ) -> Result<Arc<Self>, MemoryError> {
-        let model_manager = BekkoModelManager::new(data_dir.clone(), true);
-        if let Some(backend) = goat2_memory::semantic::default_onnx_backend() {
-            model_manager.set_inference_backend(backend);
-        }
+        // The out-of-process embedding helper when goat2-host registered one, else in-process ONNX.
+        let model_manager = super::embed_helper::host_model_manager(data_dir.clone());
         Self::open_internal(
             data_dir,
             device_id,
@@ -484,6 +499,7 @@ impl MemoryService {
     ) -> Result<Arc<Self>, MemoryError> {
         let root = data_dir.join("memory");
         let store = MemoryStore::open(&root, device_id)?;
+        let search_time_budget_ms = store.config().search_time_budget_ms;
         let sanitized_device = store.device_id().to_owned();
         let bot_notes =
             UnifiedBotNotesStore::open(data_dir.clone()).map_err(map_bot_notes_init_error)?;
@@ -531,6 +547,7 @@ impl MemoryService {
             bot_notes: Arc::new(bot_notes),
             dream,
             model_manager,
+            search_time_budget_ms,
             extractor: Mutex::new(None),
             watcher: Mutex::new(None),
             dream_scheduler: Mutex::new(None),
@@ -1371,8 +1388,22 @@ impl MemoryService {
     ) -> Result<HybridSearchV2Result, MemoryError> {
         self.maybe_schedule_background_prewarm();
         let mm = Arc::clone(&self.model_manager);
-        self.run_blocking(move |s| mm.with_ready_embedder(|embedder| s.search_v2(req, embedder)))
-            .await
+        // The query is embedded first, holding only the embedder and within the search budget; the
+        // store lock never waits for the embedder (a rebuild batch, a slow worker).
+        let budget = self.search_budget(req.time_budget_ms);
+        let queries = vec![req.query.clone()];
+        let (vectors, waited) = self.embed_queries_off_lock(mm, queries, budget).await?;
+        let out = self
+            .run_blocking(move |s| {
+                let embedder = vectors
+                    .as_ref()
+                    .map(|v| v as &dyn goat2_memory::semantic::Embedder);
+                s.search_v2(shrink_budget(req, budget, waited), embedder)
+            })
+            .await;
+        // A search that found the embedding worker gone left the model ReadyUnloaded: rewarm now.
+        self.maybe_schedule_background_prewarm();
+        out
     }
 
     /// Runs a batch of hybrid searches over one document load (per-turn recall query plans).
@@ -1382,10 +1413,52 @@ impl MemoryService {
     ) -> Result<Vec<HybridSearchV2Result>, MemoryError> {
         self.maybe_schedule_background_prewarm();
         let mm = Arc::clone(&self.model_manager);
-        self.run_blocking(move |s| {
-            mm.with_ready_embedder(|embedder| s.search_v2_batch(reqs, embedder))
-        })
-        .await
+        // One embedding call for the whole plan, bounded by its primary (largest) budget.
+        let budget = reqs
+            .iter()
+            .map(|r| self.search_budget(r.time_budget_ms))
+            .max()
+            .unwrap_or_default();
+        let queries = reqs.iter().map(|r| r.query.clone()).collect();
+        let (vectors, waited) = self.embed_queries_off_lock(mm, queries, budget).await?;
+        let default_ms = self.search_time_budget_ms;
+        let out = self
+            .run_blocking(move |s| {
+                let reqs = reqs
+                    .into_iter()
+                    .map(|r| {
+                        let own = Duration::from_millis(r.time_budget_ms.unwrap_or(default_ms));
+                        shrink_budget(r, own, waited)
+                    })
+                    .collect();
+                let embedder = vectors
+                    .as_ref()
+                    .map(|v| v as &dyn goat2_memory::semantic::Embedder);
+                s.search_v2_batch(reqs, embedder)
+            })
+            .await;
+        self.maybe_schedule_background_prewarm();
+        out
+    }
+
+    /// A search request's time budget: its own, else the store default.
+    fn search_budget(&self, requested_ms: Option<u64>) -> Duration {
+        Duration::from_millis(requested_ms.unwrap_or(self.search_time_budget_ms))
+    }
+
+    async fn embed_queries_off_lock(
+        &self,
+        mm: Arc<BekkoModelManager>,
+        queries: Vec<String>,
+        budget: Duration,
+    ) -> Result<(Option<PrecomputedQueryEmbedder>, Duration), MemoryError> {
+        tokio::task::spawn_blocking(move || precompute_query_vectors(&mm, &queries, budget))
+            .await
+            .map_err(|e| {
+                MemoryError::Io(std::io::Error::other(format!(
+                    "memory query embedding worker failed: {e}"
+                )))
+            })
     }
 
     /// Registers a trusted bound peer device ID for per-device tombstone purge ACK tracking.

@@ -41,6 +41,7 @@ fn detail() -> crate::forge::protocol::PullRequestDetail {
         merge_state_status: None,
         behind_by: None,
         summary: fallback_pr_summary(&parsed),
+        merge_queue: None,
         merge_queue_removal: None,
         body: None,
         head_sha: Some(HEAD.into()),

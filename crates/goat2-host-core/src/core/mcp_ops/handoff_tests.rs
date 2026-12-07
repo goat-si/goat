@@ -1,0 +1,1608 @@
+use std::sync::Arc;
+
+use goat2_contracts::{
+    HandoffLocation, HandoffTarget, HandoffTargetId, HandoffTargetKnown, HandoffTitle, LogEvent,
+    ModelSelection, RequestHandoff, RequestId, RequestKind, RequestOpened, RequestOutcome,
+    RequestSecretDelivery, RequestSecretInput, RunId, RuntimeMode, SecretRequestKindKnown,
+    ThreadId, ThreadKind,
+};
+
+use crate::api::{Caller, ErrorCode, HandoffWithdrawArgs, McpHost, SurfaceResult};
+use crate::core::commands::{NewThread, create_thread};
+use crate::core::{Host, HostOptions};
+use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::stall::StallRecorder;
+use crate::store::{LaneAStore, ThreadStore};
+
+fn test_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
+    test_host_with_app(None)
+}
+fn test_host_with_app(
+    app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
+) -> (tempfile::TempDir, Host, ThreadId, Caller) {
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+    let mut opts = HostOptions::new(
+        dir.path().to_path_buf(),
+        1,
+        "ui-token".into(),
+        dir.path().display().to_string(),
+    );
+    opts.app_engine = app_engine;
+    let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+    let stall = StallRecorder::open(dir.path()).unwrap();
+    let host = Host::open(opts, store, fake, stall).unwrap();
+    let card = create_thread(
+        &host,
+        None,
+        NewThread {
+            project_id: None,
+            kind: ThreadKind::User,
+            side_chat_of: None,
+            title: "Secret handoff test".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "codex".into(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-5.3-codex".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: dir.path().display().to_string(),
+            },
+            bot_work_kind: None,
+        },
+    )
+    .unwrap();
+    let run_id = RunId::new("run_handoff_1");
+    host.runtime_update(&card.id, |rt| {
+        rt.kind = Some(ThreadKind::User);
+        rt.active_run = Some(run_id.clone());
+        rt.session_alive = true;
+        rt.process_generation = 1;
+    });
+    let caller = Caller {
+        process_generation: 1,
+        thread_id: card.id.clone(),
+        run_id,
+        kind: ThreadKind::User,
+    };
+    (dir, host, card.id, caller)
+}
+
+async fn screen_value(host: &Host, caller: &Caller, code: &str) -> serde_json::Value {
+    let result = host
+        .screen_run(
+            caller,
+            serde_json::from_value(serde_json::json!({"code":code})).unwrap(),
+            true,
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = result else {
+        panic!("screen call failed: {result:?}")
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    value["value"].clone()
+}
+
+#[test]
+fn only_a_completed_cell_carries_the_images_it_returned() {
+    use crate::screen::app_port::AppImage;
+    use goat2_contracts::ScreenRunStatus;
+    let image = |r: &str| AppImage {
+        image_ref: r.into(),
+        mime_type: "image/png",
+        bytes: vec![1, 2, 3],
+    };
+    let held = || vec![image("a"), image("b")];
+    let returned = serde_json::json!({"shot": {"imageRef": "a"}, "list": ["x"]});
+    assert_eq!(
+        super::attached_images(ScreenRunStatus::Completed, Some(&returned), held()),
+        vec![image("a")]
+    );
+    for status in [
+        ScreenRunStatus::Failed,
+        ScreenRunStatus::Stopped,
+        ScreenRunStatus::Deadline,
+        ScreenRunStatus::ResourceExhausted,
+    ] {
+        assert!(
+            super::attached_images(status.clone(), Some(&returned), held()).is_empty(),
+            "{status:?} carries no images"
+        );
+    }
+    assert!(super::attached_images(ScreenRunStatus::Completed, None, held()).is_empty());
+}
+
+/// Screenshots reach the live result only when the cell returns their imageRef, and never
+/// appear in the serialized (logged or JSON) form of the result.
+#[tokio::test]
+async fn screen_images_attach_only_when_the_cell_returns_their_ref() {
+    use crate::screen::app_port::{AppImage, AppMethod, Effect, fake::FakeApp};
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(FakeApp::new());
+    let image = |r: &str| AppImage {
+        image_ref: r.into(),
+        mime_type: "image/png",
+        bytes: vec![0x89, b'P', b'N', b'G', 7, 7, 7],
+    };
+    app.reply_with_image(
+        AppMethod::ListApps,
+        serde_json::json!({"imageRef": "shot-1", "width": 2}),
+        image("shot-1"),
+        Effect::NotSent,
+    );
+    app.reply_with_image(
+        AppMethod::ListApps,
+        serde_json::json!({"imageRef": "shot-2", "width": 2}),
+        image("shot-2"),
+        Effect::NotSent,
+    );
+    let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
+    let run = |code: &'static str| {
+        let host = host.clone();
+        let caller = caller.clone();
+        async move {
+            host.screen_run(
+                &caller,
+                serde_json::from_value(serde_json::json!({ "code": code })).unwrap(),
+                true,
+            )
+            .await
+        }
+    };
+    let returned = run("const r = await screen.list_apps(); return r").await;
+    let SurfaceResult::Ok { value, images, .. } = &returned else {
+        panic!("{returned:?}")
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["value"]["imageRef"], "shot-1");
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0], image("shot-1"));
+    let serialized = serde_json::to_string(&returned).unwrap();
+    assert!(!serialized.contains("images"), "{serialized}");
+    assert!(!serialized.contains("PNG"), "image bytes never serialize");
+
+    let dropped = run("await screen.list_apps(); return 'not returned'").await;
+    let SurfaceResult::Ok { value, images, .. } = &dropped else {
+        panic!("{dropped:?}")
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert!(
+        images.is_empty(),
+        "an image the cell did not return is dropped"
+    );
+}
+
+fn png(width: u32, height: u32, tag: u8) -> Vec<u8> {
+    let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0, tag]);
+    bytes
+}
+
+#[test]
+fn image_size_reads_png_and_jpeg_headers_only() {
+    let size =
+        |mime: &str, bytes: &[u8]| super::image_size(mime, bytes).map(|(w, h)| (w.get(), h.get()));
+    assert_eq!(size("image/png", &png(640, 480, 0)), Some((640, 480)));
+    assert_eq!(size("image/png", &png(0, 480, 0)), None, "zero width");
+    assert_eq!(
+        size("image/png", &png(640, 480, 0)[..20]),
+        None,
+        "truncated"
+    );
+    assert_eq!(size("image/jpeg", &png(640, 480, 0)), None, "type mismatch");
+    // SOI, an APP0 segment, then SOF0 with height 300 and width 400.
+    let jpeg = [
+        0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC0, 0, 11, 8, 0x01, 0x2C, 0x01, 0x90, 3,
+    ];
+    assert_eq!(size("image/jpeg", &jpeg), Some((400, 300)));
+    assert_eq!(size("image/jpeg", &jpeg[..10]), None, "truncated");
+    assert_eq!(size("image/gif", &jpeg), None);
+}
+
+/// Thumbnails (decision 2026-11-30): a completed cell's row keeps refs to at most four of the
+/// redacted screenshots it returned, stored in the thread's asset store; the log holds no
+/// bytes, and a failed cell keeps none.
+#[tokio::test]
+async fn a_completed_cell_row_keeps_up_to_four_returned_thumbnails() {
+    use crate::screen::app_port::{AppImage, AppMethod, Effect, fake::FakeApp};
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(FakeApp::new());
+    for n in 0..6u8 {
+        app.reply_with_image(
+            AppMethod::ListApps,
+            serde_json::json!({"imageRef": format!("shot-{n}")}),
+            AppImage {
+                image_ref: format!("shot-{n}"),
+                mime_type: "image/png",
+                bytes: png(32, 24, n),
+            },
+            Effect::NotSent,
+        );
+    }
+    let (_dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
+    let returned = host
+            .screen_run(
+                &caller,
+                serde_json::from_value(serde_json::json!({"code":
+                    "const out = []; for (let i = 0; i < 5; i++) out.push(await screen.list_apps()); return out"}))
+                .unwrap(),
+                true,
+            )
+            .await;
+    let SurfaceResult::Ok { value, images, .. } = &returned else {
+        panic!("{returned:?}")
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(
+        images.len(),
+        5,
+        "the live result carries every returned image"
+    );
+    let failed = host
+        .screen_run(
+            &caller,
+            serde_json::from_value(serde_json::json!({"code":
+                    "const r = await screen.list_apps(); throw new Error(r.imageRef)"}))
+            .unwrap(),
+            true,
+        )
+        .await;
+    assert!(matches!(failed, SurfaceResult::Ok { .. }), "{failed:?}");
+    let rows: Vec<_> = host
+        .inner
+        .store
+        .read_after(&thread, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::ItemCompleted(done) => match done.item.body {
+                goat2_contracts::TurnItemBody::ScreenCell { images, .. } => Some(images),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows.len(), 2, "one row per cell");
+    let kept = &rows[0];
+    assert_eq!(kept.len(), 4, "at most four thumbnails");
+    for (n, image) in kept.iter().enumerate() {
+        assert_eq!(
+            (image.width.get(), image.height.get(), image.byte_len),
+            (32, 24, png(32, 24, n as u8).len() as u64)
+        );
+        let (bytes, mime) = host
+            .inner
+            .assets
+            .read_thread_blob(&thread, &image.attachment_id)
+            .unwrap();
+        assert_eq!((bytes, mime.as_str()), (png(32, 24, n as u8), "image/png"));
+    }
+    assert!(rows[1].is_empty(), "a failed cell keeps no thumbnails");
+}
+
+/// G36: an app call refused while computer-use permission waits for the person answers
+/// needs_human with the engine's request id; after a possible effect the failed result stays
+/// and names the request; a decline stays an ordinary error.
+#[tokio::test]
+async fn a_pending_computer_use_permission_answers_needs_human() {
+    use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(FakeApp::new());
+    app.fail(
+        AppMethod::ListApps,
+        "computer_use_permission_pending",
+        Effect::NotSent,
+    );
+    app.fail(
+        AppMethod::ListApps,
+        "computer_use_permission_pending",
+        Effect::NotSent,
+    );
+    app.reply(
+        AppMethod::BindApp,
+        serde_json::json!({"pid":42,"windowId":7}),
+        Effect::NotSent,
+    );
+    app.reply(
+        AppMethod::Click,
+        serde_json::json!({"clicked":true}),
+        Effect::Started,
+    );
+    app.fail(
+        AppMethod::ListApps,
+        "computer_use_permission_pending",
+        Effect::NotSent,
+    );
+    app.fail(
+        AppMethod::ListApps,
+        "computer_use_permission_declined",
+        Effect::NotSent,
+    );
+    let (_dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
+    let run = |code: &'static str| {
+        let host = host.clone();
+        let caller = caller.clone();
+        async move {
+            host.screen_run(
+                &caller,
+                serde_json::from_value(serde_json::json!({ "code": code })).unwrap(),
+                true,
+            )
+            .await
+        }
+    };
+    let request = crate::cua::desk::permission_request_id(&thread, &caller.run_id);
+    let pending = run("return await screen.list_apps()").await;
+    let SurfaceResult::NeedsHuman { handoff, next, .. } = &pending else {
+        panic!("{pending:?}")
+    };
+    assert_eq!(handoff.handoff_id, request.to_string());
+    assert_eq!(
+        (handoff.kind.as_str(), handoff.state.as_str()),
+        ("approval", "pending")
+    );
+    assert!(handoff.title.contains("end your turn"), "{}", handoff.title);
+    assert_eq!(
+        next.as_ref().map(|n| (n.after.as_str(), n.path.as_str())),
+        Some(("approval", "screen.run"))
+    );
+
+    // A cell that catches the refusal and finishes keeps its value, naming the request.
+    let caught = run(
+        "try { await screen.list_apps(); return 'no' } catch (e) { return 'caught ' + e.code }",
+    )
+    .await;
+    let SurfaceResult::Ok { value, .. } = &caught else {
+        panic!("{caught:?}")
+    };
+    assert_eq!(
+        value["value"], "caught computer_use_permission_pending",
+        "{value}"
+    );
+    assert_eq!(value["permissionRequestId"], request.to_string(), "{value}");
+
+    let after_click = run("const a = await screen.app({window_id:7}); await a.click({window:[3,4]}); return await screen.list_apps()").await;
+    let SurfaceResult::Ok { value, .. } = &after_click else {
+        panic!("{after_click:?}")
+    };
+    assert_eq!(value["status"], "failed", "{value}");
+    assert_eq!(
+        value["possiblyLandedCallIds"].as_array().map(Vec::len),
+        Some(1),
+        "{value}"
+    );
+    assert_eq!(value["permissionRequestId"], request.to_string(), "{value}");
+
+    let declined = run("return await screen.list_apps()").await;
+    let SurfaceResult::Ok { value, .. } = &declined else {
+        panic!("{declined:?}")
+    };
+    assert_eq!(value["status"], "failed", "{value}");
+    assert!(value.get("permissionRequestId").is_none(), "{value}");
+}
+
+/// G36 review P2: after a grant, a revoke and a re-ask in the same run the engine has
+/// <base>_1 open, and needs_human names that attempt, not the closed base request.
+#[tokio::test]
+async fn needs_human_names_the_permission_attempt_that_is_open() {
+    use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
+    use goat2_contracts::{RequestKind, RequestOpened, RequestOrigin, RequestResolved};
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(FakeApp::new());
+    app.fail(
+        AppMethod::ListApps,
+        "computer_use_permission_pending",
+        Effect::NotSent,
+    );
+    let (_dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
+    let base = crate::cua::desk::permission_request_id(&thread, &caller.run_id);
+    let attempt = RequestId::new(format!("{base}_1"));
+    let opened = |id: &RequestId| {
+        LogEvent::RequestOpened(RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
+            computer_use_app: None,
+            opened_at: None,
+            request_id: id.clone(),
+            run_id: Some(caller.run_id.clone()),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Allow computer use".into(),
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: Some(RequestOrigin::Engine),
+            expires_at: None,
+            secret: None,
+            handoff: None,
+            code_cell_approval: None,
+        })
+    };
+    host.append(
+        &thread,
+        vec![
+            opened(&base),
+            LogEvent::RequestResolved(RequestResolved {
+                request_id: base.clone(),
+                outcome: goat2_contracts::RequestOutcome::Withdrawn,
+                option_id: None,
+                text: None,
+                answers: None,
+            }),
+            opened(&attempt),
+        ],
+    )
+    .unwrap();
+    let pending = host
+        .screen_run(
+            &caller,
+            serde_json::from_value(serde_json::json!({"code":"return await screen.list_apps()"}))
+                .unwrap(),
+            true,
+        )
+        .await;
+    let SurfaceResult::NeedsHuman { handoff, .. } = &pending else {
+        panic!("{pending:?}")
+    };
+    assert_eq!(handoff.handoff_id, attempt.to_string());
+}
+
+#[tokio::test]
+async fn screen_host_binds_and_clicks_app() {
+    use crate::screen::app_port::{AppBinding, AppMethod, Effect, fake::FakeApp};
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(FakeApp::new());
+    app.reply(
+        AppMethod::BindApp,
+        serde_json::json!({"pid":42,"windowId":7}),
+        Effect::NotSent,
+    );
+    app.reply(
+        AppMethod::Click,
+        serde_json::json!({"clicked":true}),
+        Effect::Started,
+    );
+    let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
+    let value = screen_value(&host, &caller, "screen.debug=true; const a=await screen.app({window_id:7}); const r=await a.click({window:[3,4]}); return ({windowId:a.windowId, result:r.result.debug.value})").await;
+    assert_eq!(
+        value,
+        serde_json::json!({"windowId":7,"result":{"clicked":true}})
+    );
+    let calls = app.calls();
+    assert_eq!(
+        calls.iter().map(|c| c.method).collect::<Vec<_>>(),
+        vec![AppMethod::BindApp, AppMethod::Click]
+    );
+    assert_eq!(
+        calls[1].ctx.binding,
+        Some(AppBinding {
+            pid: 42,
+            window_id: 7
+        })
+    );
+    assert_eq!(
+        calls[1].args,
+        serde_json::json!({"x":3,"y":4,"coordinate_space":"window_points"})
+    );
+}
+
+#[tokio::test]
+async fn screen_host_refuses_call_past_cell_limit_without_sending() {
+    use crate::screen::app_port::fake::FakeApp;
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(FakeApp::new());
+    let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
+    let value = screen_value(&host,&caller,"for (let i=0;i<64;i++) await screen.list_apps(); try { await screen.list_apps(); return 'sent' } catch(e) { return ({code:e.code,nothingSent:e.nothingSent,message:e.message}) }").await;
+    assert_eq!(value["nothingSent"], true, "{value}");
+    assert_eq!(value["code"], "call_limit", "{value}");
+    assert_eq!(app.calls().len(), 64);
+}
+
+#[tokio::test]
+async fn screen_host_mixed_app_tab_calls_keep_order() {
+    use crate::screen::app_port::{AppMethod, fake::FakeApp};
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(FakeApp::new());
+    let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
+    let value = screen_value(&host,&caller,"await screen.list_apps(); let error; try { await screen.listTabs() } catch(e) { error={code:e.code,nothingSent:e.nothingSent} } await screen.list_windows(); return error").await;
+    assert_eq!(
+        value,
+        serde_json::json!({"code":"browser_unavailable","nothingSent":true})
+    );
+    assert_eq!(
+        app.calls().iter().map(|c| c.method).collect::<Vec<_>>(),
+        vec![AppMethod::ListApps, AppMethod::ListWindows]
+    );
+}
+
+#[tokio::test]
+async fn screen_host_refuses_forged_previous_turn_and_other_thread_references() {
+    use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(FakeApp::new());
+    app.reply(
+        AppMethod::BindApp,
+        serde_json::json!({"pid":42,"windowId":7}),
+        Effect::NotSent,
+    );
+    let (dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
+    let bound = screen_value(
+        &host,
+        &caller,
+        "return await screen.bind_app({window_id:7})",
+    )
+    .await;
+    let reference = bound["targetRef"].clone();
+    assert!(reference["id"].is_string(), "{bound}");
+    let try_ref = |reference: &serde_json::Value| {
+        format!(
+            "try {{ await screen.click({{targetRef:{reference}, x:3,y:4}}); return 'sent' }} catch(e) {{ return ({{code:e.code,nothingSent:e.nothingSent}}) }}"
+        )
+    };
+    let before = app.calls().len();
+    let forged = screen_value(
+        &host,
+        &caller,
+        &try_ref(&serde_json::json!({"id":"forged","kind":"app"})),
+    )
+    .await;
+    assert_eq!(
+        forged,
+        serde_json::json!({"code":"stale_reference","nothingSent":true})
+    );
+    assert_eq!(app.calls().len(), before);
+    host.runtime_update(&thread, |rt| rt.screen_turn_id = Some("next-turn".into()));
+    let stale = screen_value(&host, &caller, &try_ref(&reference)).await;
+    assert_eq!(
+        stale,
+        serde_json::json!({"code":"stale_reference","nothingSent":true})
+    );
+    assert_eq!(app.calls().len(), before);
+    let card = create_thread(
+        &host,
+        None,
+        NewThread {
+            project_id: None,
+            kind: ThreadKind::User,
+            side_chat_of: None,
+            title: "Another thread".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "codex".into(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-5.3-codex".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: dir.path().display().to_string(),
+            },
+            bot_work_kind: None,
+        },
+    )
+    .unwrap();
+    let other_run = RunId::new("other_run");
+    host.runtime_update(&card.id, |rt| {
+        rt.kind = Some(ThreadKind::User);
+        rt.active_run = Some(other_run.clone());
+        rt.session_alive = true;
+        rt.process_generation = 1;
+    });
+    let other = Caller {
+        thread_id: card.id,
+        run_id: other_run,
+        process_generation: 1,
+        kind: ThreadKind::User,
+    };
+    let cross_thread = screen_value(&host, &other, &try_ref(&reference)).await;
+    assert_eq!(
+        cross_thread,
+        serde_json::json!({"code":"stale_reference","nothingSent":true})
+    );
+    assert_eq!(app.calls().len(), before);
+}
+
+#[tokio::test]
+async fn dropped_screen_request_keeps_started_call_row_before_run_end() {
+    use crate::screen::app_port::{
+        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
+    };
+    struct BlockingApp {
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+    #[async_trait::async_trait]
+    impl AppEngine for BlockingApp {
+        async fn readiness(&self, _: &ThreadId) -> AppReadiness {
+            AppReadiness::Ready
+        }
+        async fn call(
+            &self,
+            _: AppCallCtx,
+            _: AppMethod,
+            _: serde_json::Value,
+        ) -> Result<AppReply, AppError> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(AppReply {
+                value: serde_json::json!({}),
+                effect: crate::screen::app_port::Effect::Started,
+                image: None,
+            })
+        }
+    }
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(BlockingApp {
+        started: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let (dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
+    host.append(
+        &thread,
+        vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: caller.run_id.clone(),
+            input_ids: vec![],
+            generation: 1,
+            engine_ref: None,
+        })],
+    )
+    .unwrap();
+    let worker = host.clone();
+    let invoking = caller.clone();
+    let task = tokio::spawn(async move {
+        worker
+            .screen_run(
+                &invoking,
+                serde_json::from_value(
+                    serde_json::json!({"code":"return await screen.launch({name:'Example'})"}),
+                )
+                .unwrap(),
+                true,
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), app.started.notified())
+        .await
+        .unwrap();
+    task.abort();
+    let _ = task.await;
+    host.inner.screen.cancel(thread.as_str());
+    app.release.notify_one();
+    let guard = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        host.fence_lock(&thread).lock_owned(),
+    )
+    .await
+    .unwrap();
+    host.runtime_update(&thread, |rt| rt.active_run = None);
+    host.append(
+        &thread,
+        vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+            run_id: caller.run_id.clone(),
+            outcome: goat2_contracts::RunOutcome::Interrupted,
+            stopped_by: None,
+            reason: None,
+            token_usage: None,
+            model_unavailable: None,
+        })],
+    )
+    .unwrap();
+    drop(guard);
+    let log = std::fs::read_to_string(
+        dir.path()
+            .join("threads")
+            .join(thread.as_str())
+            .join("goat.jsonl"),
+    )
+    .unwrap();
+    assert!(log.contains("item.completed"), "missing cell row: {log}");
+    assert!(log.find("item.completed").unwrap() < log.find("run.finished").unwrap());
+}
+
+#[tokio::test]
+async fn cancelled_in_flight_call_reports_unknown_outcome() {
+    use crate::screen::app_port::{
+        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
+    };
+    struct BlockingApp(tokio::sync::Notify);
+    #[async_trait::async_trait]
+    impl AppEngine for BlockingApp {
+        async fn readiness(&self, _: &ThreadId) -> AppReadiness {
+            AppReadiness::Ready
+        }
+        async fn call(
+            &self,
+            _: AppCallCtx,
+            _: AppMethod,
+            _: serde_json::Value,
+        ) -> Result<AppReply, AppError> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(BlockingApp(tokio::sync::Notify::new()));
+    let (_dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
+    let worker = host.clone();
+    let invoking = caller.clone();
+    let task = tokio::spawn(async move {
+        worker
+            .screen_run(
+                &invoking,
+                serde_json::from_value(
+                    serde_json::json!({"code":"return await screen.launch({name:'Example'})"}),
+                )
+                .unwrap(),
+                true,
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), app.0.notified())
+        .await
+        .unwrap();
+    host.inner.screen.cancel(thread.as_str());
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap();
+    let SurfaceResult::Ok { value, .. } = result else {
+        panic!("unexpected result")
+    };
+    assert_eq!(value["error"]["code"], "unknown_outcome");
+    assert_eq!(value["error"]["effectStarted"], true);
+    assert_eq!(value["possiblyLandedCallIds"], serde_json::json!([1]));
+}
+
+/// G30: the screen_run tool's own registry example (registry.json screen.run, return 1) runs
+/// end to end and returns 1.
+#[tokio::test]
+async fn the_registry_example_cell_returns_its_value() {
+    crate::screen::test_support::ensure_helper();
+    let registry: serde_json::Value = serde_json::from_str(
+        goat2_host_mcp_catalog::SOURCES
+            .iter()
+            .find(|s| s.name == "registry.json")
+            .expect("registry.json source")
+            .json,
+    )
+    .unwrap();
+    let entry = registry
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "screen.run")
+        .expect("screen.run in the registry");
+    let example = entry["examples"][0]["args"].clone();
+    assert_eq!(example, serde_json::json!({"code":"return 1"}));
+    let (_dir, host, _thread, caller) = test_host();
+    let SurfaceResult::Ok { value, .. } = host
+        .screen_run(&caller, serde_json::from_value(example).unwrap(), true)
+        .await
+    else {
+        panic!("unexpected result")
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["value"], 1, "{value}");
+}
+
+/// P3-S (owner 2026-12-01): screen_run says whether tabs are ready, host_status follows the
+/// desktop's attachment, and nothing is ready without an attached desktop.
+#[tokio::test]
+async fn tabs_are_ready_only_while_a_desktop_is_attached() {
+    use crate::api::WsHost;
+    crate::screen::test_support::ensure_helper();
+    let (_dir, host, _thread, caller) = test_host();
+    let run = |host: Host, caller: Caller| async move {
+        let SurfaceResult::Ok { value, .. } = host
+            .screen_run(
+                &caller,
+                serde_json::from_value(serde_json::json!({"code":"1"})).unwrap(),
+                true,
+            )
+            .await
+        else {
+            panic!("unexpected result")
+        };
+        value["availability"].clone()
+    };
+    assert_eq!(
+        run(host.clone(), caller.clone()).await,
+        serde_json::json!([{"kind":"tab","available":false,"reason":"helper_unavailable"}])
+    );
+    assert!(!host.host_status().unwrap().screen_relay_ready);
+    let mut status = host.watch_host_status().unwrap();
+    status.borrow_and_update();
+    let relay = host.inner.screen_relay.clone();
+    relay.serve_for_tests();
+    relay.set_environment("env".into());
+    let desktop = crate::screen::relay::fake::FakeDesktop::attach(&relay, |_| None);
+    assert!(status.has_changed().unwrap(), "attaching wakes host_status");
+    assert!(host.host_status().unwrap().screen_relay_ready);
+    assert_eq!(
+        run(host.clone(), caller.clone()).await,
+        serde_json::json!([{"kind":"tab","available":true}])
+    );
+    relay.detach(desktop.seq);
+    assert!(!host.host_status().unwrap().screen_relay_ready);
+}
+
+#[tokio::test]
+async fn screen_run_availability_reports_phone_readiness_when_phone_engine_configured() {
+    crate::screen::test_support::ensure_helper();
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+    let mut opts = HostOptions::new(
+        dir.path().to_path_buf(),
+        1,
+        "tok".into(),
+        dir.path().display().to_string(),
+    );
+    let phone_engine = Arc::new(crate::screen::phone_port::Goat2PhoneEngine::new_default());
+    opts.phone_engine = Some(phone_engine.clone());
+    let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+    let stall = StallRecorder::open(dir.path()).unwrap();
+    let host = Host::open(opts, store, fake, stall).unwrap();
+
+    let card = create_thread(
+        &host,
+        None,
+        NewThread {
+            project_id: None,
+            kind: ThreadKind::User,
+            side_chat_of: None,
+            title: "Phone availability test".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            engine: goat2_contracts::EngineConfig {
+                provider_instance_id: "codex".into(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-5.3-codex".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: dir.path().display().to_string(),
+                interaction_mode: None,
+            },
+            bot_work_kind: None,
+        },
+    )
+    .unwrap();
+    let run_id = RunId::new("run-phone-avail-1");
+    host.runtime_update(&card.id, |rt| {
+        rt.kind = Some(ThreadKind::User);
+        rt.active_run = Some(run_id.clone());
+        rt.session_alive = true;
+        rt.process_generation = 1;
+    });
+    let caller = Caller {
+        process_generation: 1,
+        thread_id: card.id.clone(),
+        run_id,
+        kind: ThreadKind::User,
+    };
+
+    // Fail-closed by default (DenyAllPhonePolicy) -> available: false with reason.
+    let SurfaceResult::Ok { value, .. } = host
+        .screen_run(
+            &caller,
+            serde_json::from_value(serde_json::json!({"code": "return 1"})).unwrap(),
+            true,
+        )
+        .await
+    else {
+        panic!("expected screen_run ok");
+    };
+    let avail = value["availability"]
+        .as_array()
+        .expect("availability array");
+    let phone = avail
+        .iter()
+        .find(|e| e["kind"] == "phone")
+        .expect("phone availability entry must be present");
+    assert_eq!(phone["available"], serde_json::json!(false));
+    assert!(phone["reason"].as_str().is_some_and(|s| !s.is_empty()));
+
+    // Attach AllowAllPhonePolicy -> available: true.
+    phone_engine.attach_access_policy(Arc::new(crate::screen::phone_port::AllowAllPhonePolicy));
+    let SurfaceResult::Ok { value, .. } = host
+        .screen_run(
+            &caller,
+            serde_json::from_value(serde_json::json!({"code": "return 2"})).unwrap(),
+            true,
+        )
+        .await
+    else {
+        panic!("expected screen_run ok");
+    };
+    let avail = value["availability"]
+        .as_array()
+        .expect("availability array");
+    let phone = avail
+        .iter()
+        .find(|e| e["kind"] == "phone")
+        .expect("phone availability entry must be present");
+    assert_eq!(
+        phone,
+        &serde_json::json!({"kind": "phone", "available": true})
+    );
+    host.shutdown().await;
+}
+
+/// W2-C S2-20 + S2-26: `screen_run` preserves rich cell receipts (`partial`, `journal`,
+/// `safety`, `windowsOpened`, `imageMetadata`, `hostErrors`, `hostErrorsMayHaveLanded`,
+/// error receipt fields) on both success and failure/partial outcomes, and documents
+/// `screen.cursor` in `SCREEN_TARGET_API`.
+#[tokio::test]
+async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_image_metadata() {
+    use crate::screen::app_port::{AppImage, AppMethod, Effect, fake::FakeApp};
+    crate::screen::test_support::ensure_helper();
+    assert!(
+        crate::mcp::SCREEN_TARGET_API.contains(
+            "cursor: { state(): Promise<object>; setEnabled(enabled: boolean): Promise<object> };"
+        ),
+        "SCREEN_TARGET_API must document screen.cursor"
+    );
+
+    let png: Vec<u8> = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, b'I', b'D', b'A', b'T', 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB4, 0x00, 0x00, 0x00,
+        0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let app = Arc::new(FakeApp::new());
+    app.reply(
+        AppMethod::BindApp,
+        serde_json::json!({"pid": 42, "windowId": 7}),
+        Effect::NotSent,
+    );
+    app.reply_with_image(
+        AppMethod::Screenshot,
+        serde_json::json!({
+            "imageRef": "img-shot-1",
+            "observationId": "obs-1",
+            "regionId": "reg-1",
+            "_observed": ["observed:window_opened:9001"]
+        }),
+        AppImage {
+            image_ref: "img-shot-1".into(),
+            mime_type: "image/png",
+            bytes: png.clone(),
+        },
+        Effect::NotSent,
+    );
+    let (_dir, host, _thread, caller) = test_host_with_app(Some(app.clone()));
+
+    // 1. Success path: preserves journal, windowsOpened, and imageMetadata.
+    let SurfaceResult::Ok { value, images, .. } = host
+        .screen_run(
+            &caller,
+            serde_json::from_value(serde_json::json!({
+                "code": "const a = await screen.app({window_id: 7}); return await a.screenshot();"
+            }))
+            .unwrap(),
+            true,
+        )
+        .await
+    else {
+        panic!("expected Ok result");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(images.len(), 1);
+    assert_eq!(
+        value["windowsOpened"],
+        serde_json::json!([{"window_id": 9001}]),
+        "{value}"
+    );
+    assert_eq!(
+        value["imageMetadata"],
+        serde_json::json!([{
+            "imageRef": "img-shot-1",
+            "mimeType": "image/png",
+            "width": 2,
+            "height": 3,
+            "byteLen": png.len(),
+        }]),
+        "{value}"
+    );
+    assert_eq!(
+        value["journal"].as_array().map(Vec::len),
+        Some(2),
+        "{value}"
+    );
+
+    // 2. Failure after an effecting call that may have landed: preserves partial, journal,
+    //    safety.possibleCommit, hostErrors, and rich error fields.
+    app.reply(
+        AppMethod::BindApp,
+        serde_json::json!({"pid": 42, "windowId": 7}),
+        Effect::NotSent,
+    );
+    app.reply(
+            AppMethod::GetAccessibilityTree,
+            serde_json::json!({
+                "observationId": "obs-2",
+                "mode": "full",
+                "indexedText": "[1] AXButton \"Send\"",
+                "elements": [{"index": 1, "role": "AXButton", "name": "Send", "ref": {"targetId": "t", "observationId": "obs-2", "index": 1}}]
+            }),
+            Effect::NotSent,
+        );
+    app.reply(
+        AppMethod::Click,
+        serde_json::json!({"sent": true, "_observed": ["observed:window_opened:9002"]}),
+        Effect::Started,
+    );
+    app.fail(AppMethod::TypeText, "downstream_boom", Effect::Unknown);
+
+    let SurfaceResult::Ok { value, .. } = host
+            .screen_run(
+                &caller,
+                serde_json::from_value(serde_json::json!({
+                    "code": "const a = await screen.app({window_id: 7}); await a.observe(); await a.click(1); await a.type('hi');"
+                }))
+                .unwrap(),
+                true,
+            )
+            .await
+        else {
+            panic!("expected Ok envelope for failed cell");
+        };
+    assert_eq!(value["status"], "failed", "{value}");
+    assert_eq!(value["safety"]["possibleCommit"], true, "{value}");
+    assert_eq!(value["error"]["effectStarted"], true, "{value}");
+    assert_eq!(value["error"]["nothingSent"], false, "{value}");
+    assert_eq!(value["error"]["safety"]["possibleCommit"], true, "{value}");
+    assert!(
+        value["partial"]
+            .as_array()
+            .is_some_and(|arr| arr.len() >= 2),
+        "expected partial call receipts: {value}"
+    );
+    assert!(
+        value["journal"]
+            .as_array()
+            .is_some_and(|arr| arr.len() == 4),
+        "expected 4 journal entries: {value}"
+    );
+    assert_eq!(value["hostErrorsMayHaveLanded"], true, "{value}");
+    assert!(
+        value["hostErrors"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty()),
+        "{value}"
+    );
+    assert_eq!(
+        value["windowsOpened"],
+        serde_json::json!([{"window_id": 9002}]),
+        "{value}"
+    );
+}
+
+#[tokio::test]
+async fn host_initializes_screen_relay_with_local_environment_id_immediately() {
+    use crate::screen::relay::TabPort;
+    let (_dir, host, _thread, _caller) = test_host();
+    let key = host
+        .inner
+        .screen_relay
+        .thread_key(&ThreadId::new("t1"))
+        .expect("screen_relay must have goat2-local environment set at host creation");
+    assert_eq!(key.as_str(), "goat2-local:t1");
+}
+
+#[tokio::test]
+async fn screen_cell_does_not_follow_finished_run() {
+    crate::screen::test_support::ensure_helper();
+    let (dir, host, thread, caller) = test_host();
+    host.append(
+        &thread,
+        vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: caller.run_id.clone(),
+            input_ids: vec![],
+            generation: 1,
+            engine_ref: None,
+        })],
+    )
+    .unwrap();
+    let worker = host.clone();
+    let invoking = caller.clone();
+    let task = tokio::spawn(async move {
+        worker
+            .screen_run(
+                &invoking,
+                serde_json::from_value(serde_json::json!({"code":"while(true) {}"})).unwrap(),
+                true,
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            if matches!(
+                host.inner.screen.admit(thread.as_str()),
+                Err(crate::screen::supervisor::SupervisorError::PendingLimit)
+            ) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let guard = host.fence_lock(&thread).lock_owned().await;
+    host.inner.screen.cancel(thread.as_str());
+    host.runtime_update(&thread, |rt| rt.active_run = None);
+    host.append(
+        &thread,
+        vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+            run_id: caller.run_id.clone(),
+            outcome: goat2_contracts::RunOutcome::Interrupted,
+            stopped_by: None,
+            reason: None,
+            token_usage: None,
+            model_unavailable: None,
+        })],
+    )
+    .unwrap();
+    drop(guard);
+    let _ = task.await.unwrap();
+    let log = std::fs::read_to_string(
+        dir.path()
+            .join("threads")
+            .join(thread.as_str())
+            .join("goat.jsonl"),
+    )
+    .unwrap();
+    let tail = log.split("run.finished").last().unwrap();
+    assert!(
+        !tail.contains("item.completed"),
+        "cell followed run.finished: {log}"
+    );
+}
+
+#[tokio::test]
+async fn handoff_create_opens_secret_request_and_withdraw_closes_it_cleanly() {
+    let (_dir, host, thread_id, caller) = test_host();
+
+    // Open a secret request with clientRequestId and wait: false.
+    let created = host
+        .handoff_create(
+            &caller,
+            RequestSecretInput {
+                kind: Some(SecretRequestKindKnown::Login),
+                label: "GitHub sign-in".into(),
+                reason: "Sign in to check release status.".into(),
+                placeholder: None,
+                delivery: None,
+                origin: Some("https://github.com/login?next=/org".into()),
+                timeout_ms: Some(120_000),
+                client_request_id: Some("gh-login-1".into()),
+                wait: Some(false),
+            },
+        )
+        .await;
+    let handoff_id = match created {
+        SurfaceResult::NeedsHuman { handoff, next, .. } => {
+            assert_eq!(handoff.kind, "secret");
+            assert_eq!(handoff.title, "GitHub sign-in");
+            assert_eq!(handoff.state, "open");
+            assert_eq!(handoff.target_path, "handoff.create");
+            assert!(handoff.expires_at.is_some());
+            assert_eq!(
+                next.as_ref().map(|n| (n.after.as_str(), n.path.as_str())),
+                Some(("input", "handoff.create"))
+            );
+            handoff.handoff_id
+        }
+        other => panic!("expected needs_human, got {other:?}"),
+    };
+
+    // Thread fold holds the open value-free secret request with normalized origin.
+    let fold = host.inner.store.fold(&thread_id).unwrap();
+    assert_eq!(fold.open_requests.len(), 1);
+    let opened = &fold.open_requests[0];
+    assert_eq!(opened.request_id.as_str(), handoff_id);
+    assert_eq!(opened.kind, RequestKind::Secret);
+    let secret = opened.secret.as_ref().expect("secret metadata present");
+    assert_eq!(secret.site_origin.as_deref(), Some("https://github.com"));
+
+    // Repeating with the same clientRequestId and matching args returns the same open request
+    // without duplicating.
+    let repeat = host
+        .handoff_create(
+            &caller,
+            RequestSecretInput {
+                kind: Some(SecretRequestKindKnown::Login),
+                label: "GitHub sign-in".into(),
+                reason: "Sign in to check release status.".into(),
+                placeholder: None,
+                delivery: None,
+                origin: Some("https://github.com".into()),
+                timeout_ms: Some(120_000),
+                client_request_id: Some("gh-login-1".into()),
+                wait: Some(false),
+            },
+        )
+        .await;
+    match repeat {
+        SurfaceResult::NeedsHuman { handoff, .. } => {
+            assert_eq!(handoff.handoff_id, handoff_id);
+        }
+        other => panic!("expected deduplicated needs_human, got {other:?}"),
+    }
+    assert_eq!(
+        host.inner
+            .store
+            .fold(&thread_id)
+            .unwrap()
+            .open_requests
+            .len(),
+        1
+    );
+
+    // Repeating with the same clientRequestId but different arguments while open returns
+    // Conflict / idempotency_mismatch.
+    let open_mismatch = host
+        .handoff_create(
+            &caller,
+            RequestSecretInput {
+                kind: Some(SecretRequestKindKnown::Login),
+                label: "Different secret label".into(),
+                reason: "Sign in to check release status.".into(),
+                placeholder: None,
+                delivery: None,
+                origin: Some("https://github.com".into()),
+                timeout_ms: Some(120_000),
+                client_request_id: Some("gh-login-1".into()),
+                wait: Some(false),
+            },
+        )
+        .await;
+    match open_mismatch {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::Conflict);
+            assert_eq!(error.reason, "idempotency_mismatch");
+        }
+        other => panic!("expected idempotency_mismatch on open mismatch, got {other:?}"),
+    }
+
+    // Another thread cannot withdraw this thread's open handoff.
+    let other_card = create_thread(
+        &host,
+        None,
+        NewThread {
+            project_id: None,
+            kind: ThreadKind::User,
+            side_chat_of: None,
+            title: "Other thread".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            engine: goat2_contracts::EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "codex".into(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-5.3-codex".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: host.inner.opts.default_cwd.clone(),
+            },
+            bot_work_kind: None,
+        },
+    )
+    .unwrap();
+    let other_run = RunId::new("run_other_1");
+    host.runtime_update(&other_card.id, |rt| {
+        rt.kind = Some(ThreadKind::User);
+        rt.active_run = Some(other_run.clone());
+        rt.session_alive = true;
+        rt.process_generation = 1;
+    });
+    let other_caller = Caller {
+        process_generation: 1,
+        thread_id: other_card.id.clone(),
+        run_id: other_run,
+        kind: ThreadKind::User,
+    };
+    let cross_thread = host
+        .handoff_withdraw(
+            &other_caller,
+            HandoffWithdrawArgs {
+                handoff_id: handoff_id.clone(),
+            },
+        )
+        .await;
+    match cross_thread {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::NotFound);
+            assert_eq!(error.reason, "not_found");
+        }
+        other => panic!("expected not_found on cross-thread withdraw, got {other:?}"),
+    }
+    assert_eq!(
+        host.inner
+            .store
+            .fold(&thread_id)
+            .unwrap()
+            .open_requests
+            .len(),
+        1
+    );
+
+    // Withdrawing closes the open request with RequestOutcome::Withdrawn.
+    let withdrawn = host
+        .handoff_withdraw(
+            &caller,
+            HandoffWithdrawArgs {
+                handoff_id: handoff_id.clone(),
+            },
+        )
+        .await;
+    match withdrawn {
+        SurfaceResult::Ok { value, .. } => {
+            assert_eq!(value["handoff"]["handoffId"], handoff_id);
+            assert_eq!(value["handoff"]["kind"], "secret");
+            assert_eq!(value["handoff"]["state"], "cancelled");
+            assert_eq!(value["handoff"]["targetPath"], "handoff.create");
+        }
+        other => panic!("expected ok withdrawal, got {other:?}"),
+    }
+    assert!(
+        host.inner
+            .store
+            .fold(&thread_id)
+            .unwrap()
+            .open_requests
+            .is_empty()
+    );
+
+    // Second withdrawal fails with Conflict (matching v1 Handoffs.withdraw).
+    let again = host
+        .handoff_withdraw(
+            &caller,
+            HandoffWithdrawArgs {
+                handoff_id: handoff_id.clone(),
+            },
+        )
+        .await;
+    match again {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::Conflict);
+            assert_eq!(error.reason, "conflict");
+        }
+        other => panic!("expected conflict on second withdraw, got {other:?}"),
+    }
+
+    // Repeating handoff.create with the withdrawn clientRequestId and mismatched args fails
+    // with Conflict / idempotency_mismatch.
+    let resolved_mismatch = host
+        .handoff_create(
+            &caller,
+            RequestSecretInput {
+                kind: None,
+                label: "GitHub sign-in".into(),
+                reason: "Sign in to check release status.".into(),
+                placeholder: None,
+                delivery: None,
+                origin: None,
+                timeout_ms: None,
+                client_request_id: Some("gh-login-1".into()),
+                wait: Some(false),
+            },
+        )
+        .await;
+    match resolved_mismatch {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::Conflict);
+            assert_eq!(error.reason, "idempotency_mismatch");
+        }
+        other => panic!("expected idempotency_mismatch on resolved mismatch, got {other:?}"),
+    }
+
+    // Repeating handoff.create with the withdrawn clientRequestId and matching args reports
+    // cancelled.
+    let after = host
+        .handoff_create(
+            &caller,
+            RequestSecretInput {
+                kind: Some(SecretRequestKindKnown::Login),
+                label: "GitHub sign-in".into(),
+                reason: "Sign in to check release status.".into(),
+                placeholder: None,
+                delivery: None,
+                origin: Some("https://github.com/login".into()),
+                timeout_ms: None,
+                client_request_id: Some("gh-login-1".into()),
+                wait: Some(false),
+            },
+        )
+        .await;
+    match after {
+        SurfaceResult::Ok { value, .. } => {
+            assert_eq!(value["status"], "cancelled");
+        }
+        other => panic!("expected cancelled status, got {other:?}"),
+    }
+
+    // Verify the persisted log has RequestOpened(Secret) and RequestResolved(Withdrawn).
+    let lines = host.inner.store.read_after(&thread_id, 0).unwrap();
+    assert!(lines.iter().any(|l| matches!(
+        &l.event,
+        LogEvent::RequestResolved(r)
+            if r.request_id.as_str() == handoff_id && r.outcome == RequestOutcome::Withdrawn
+    )));
+}
+
+#[tokio::test]
+async fn handoff_validation_and_withdraw_guards_match_v1() {
+    let (_dir, host, thread_id, caller) = test_host();
+
+    // wait:false without clientRequestId is refused.
+    let no_key = host
+        .handoff_create(
+            &caller,
+            RequestSecretInput {
+                kind: None,
+                label: "Webhook secret".into(),
+                reason: "Verify payloads.".into(),
+                placeholder: None,
+                delivery: None,
+                origin: None,
+                timeout_ms: None,
+                client_request_id: None,
+                wait: Some(false),
+            },
+        )
+        .await;
+    assert!(matches!(
+        no_key,
+        SurfaceResult::Error { error } if error.code == ErrorCode::InvalidRequest
+    ));
+
+    // Login without origin is refused.
+    let login_no_origin = host
+        .handoff_create(
+            &caller,
+            RequestSecretInput {
+                kind: Some(SecretRequestKindKnown::Login),
+                label: "Site login".into(),
+                reason: "Sign in.".into(),
+                placeholder: None,
+                delivery: None,
+                origin: None,
+                timeout_ms: None,
+                client_request_id: None,
+                wait: None,
+            },
+        )
+        .await;
+    assert!(matches!(
+        login_no_origin,
+        SurfaceResult::Error { error } if error.code == ErrorCode::InvalidRequest
+    ));
+
+    // origin + delivery:file is refused.
+    let origin_and_file = host
+        .handoff_create(
+            &caller,
+            RequestSecretInput {
+                kind: None,
+                label: "Token".into(),
+                reason: "Auth.".into(),
+                placeholder: None,
+                delivery: Some(RequestSecretDelivery::File),
+                origin: Some("https://example.com".into()),
+                timeout_ms: None,
+                client_request_id: None,
+                wait: None,
+            },
+        )
+        .await;
+    assert!(matches!(
+        origin_and_file,
+        SurfaceResult::Error { error } if error.code == ErrorCode::InvalidRequest
+    ));
+
+    // Non-http(s) origin is refused and never echoed in the error message.
+    let canary = "ftp://CANARY-SECRET-NEVER-ECHO@example.com";
+    let bad_origin = host
+        .handoff_create(
+            &caller,
+            RequestSecretInput {
+                kind: None,
+                label: "Token".into(),
+                reason: "Auth.".into(),
+                placeholder: None,
+                delivery: None,
+                origin: Some(canary.into()),
+                timeout_ms: None,
+                client_request_id: None,
+                wait: None,
+            },
+        )
+        .await;
+    match bad_origin {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::InvalidRequest);
+            assert!(!error.message.contains("CANARY-SECRET-NEVER-ECHO"));
+        }
+        other => panic!("expected invalid_request, got {other:?}"),
+    }
+
+    // Browser/desktop RequestKind::Handoff cannot be withdrawn via handoff.withdraw.
+    let browser_handoff = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
+        computer_use_app: None,
+        opened_at: None,
+        request_id: RequestId::new("ho_browser_1"),
+        run_id: None,
+        item_id: None,
+        kind: RequestKind::Handoff,
+        summary: "Finish sign-in".into(),
+        context: None,
+        options: None,
+        recommended: None,
+        item: None,
+        origin: None,
+        expires_at: None,
+        secret: None,
+        handoff: Some(RequestHandoff {
+            target: HandoffTarget::Known(HandoffTargetKnown::Browser {
+                tab_id: HandoffTargetId::parse("tab-1").unwrap(),
+            }),
+            title: HandoffTitle::parse("Finish a step in Sign in").unwrap(),
+            location: HandoffLocation::parse("The agent's browser tab").unwrap(),
+        }),
+        code_cell_approval: None,
+    };
+    host.append(&thread_id, vec![LogEvent::RequestOpened(browser_handoff)])
+        .unwrap();
+    let refused_browser = host
+        .handoff_withdraw(
+            &caller,
+            HandoffWithdrawArgs {
+                handoff_id: "ho_browser_1".into(),
+            },
+        )
+        .await;
+    assert!(matches!(
+        refused_browser,
+        SurfaceResult::Error { error }
+            if error.code == ErrorCode::InvalidRequest && error.reason == "invalid_request"
+    ));
+
+    // Unknown handoffId returns NotFound.
+    let missing = host
+        .handoff_withdraw(
+            &caller,
+            HandoffWithdrawArgs {
+                handoff_id: "sec_missing".into(),
+            },
+        )
+        .await;
+    assert!(matches!(
+        missing,
+        SurfaceResult::Error { error }
+            if error.code == ErrorCode::NotFound && error.reason == "not_found"
+    ));
+}

@@ -1,0 +1,446 @@
+//! Driver callbacks, embedded daemon stop and human input signals, activity, session lock and cursor hub wiring.
+
+use super::*;
+
+impl CuaAppEngine {
+    /// Builds the `on_emergency_stop` and `on_human_input` callbacks shared by `McpStdio` helper
+    /// channels and `EmbeddedDaemon` transport paths (`DF-705`, `WL-106`/`WL-207`).
+    pub(super) fn build_driver_callbacks(&self) -> DriverCallbacks {
+        let stop_handle = self.stop_handle();
+        let in_flight_calls = self.in_flight_calls.clone();
+        let pending_approval_count = self.pending_approval_count.clone();
+        let activity_estop = self.activity_handle();
+        let on_emergency_stop: crate::cua::driver::EmergencyStopCallback =
+            Arc::new(move |reason: String| {
+                let in_flight = in_flight_calls.load(std::sync::atomic::Ordering::Acquire) > 0;
+                let (has_session, within_lease) = activity_estop.has_live_session_or_lease();
+                let has_pending_approval =
+                    pending_approval_count.load(std::sync::atomic::Ordering::Acquire) > 0;
+                if !in_flight && !within_lease && !has_session && !has_pending_approval {
+                    tracing::debug!(
+                        target: "goat2_host::cua::engine",
+                        reason = %reason,
+                        "ignoring helper/daemon personStop while computer use is idle"
+                    );
+                    return;
+                }
+                let (_now, normalized, newly_stopped, inflight_threads) =
+                    stop_handle.trigger_emergency_stop_now(&reason);
+                let cleanup = stop_handle.clone();
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(async move {
+                        let halted = {
+                            let mut locked = cleanup.inner.lock().await;
+                            cleanup
+                                .finish_cleanup_locked(&mut locked, inflight_threads)
+                                .await
+                        };
+                        if newly_stopped {
+                            cleanup
+                                .record_emergency_stop_for(&halted, &normalized)
+                                .await;
+                        }
+                    });
+                }
+            });
+        let pause_hi = self.pause.clone();
+        let in_flight_hi = self.in_flight_calls.clone();
+        let activity_hi = self.activity_handle();
+        let cursor_phases_hi = self.cursor_phases.clone();
+        let active_cursor_targets_hi = self.active_cursor_targets.clone();
+        let active_kill_hi = self.active_kill.clone();
+        let overlay_bridge_hi = self.overlay_bridge.clone();
+        let live_frames_signal_hi = self.live_frames_signal.clone();
+        let live_control_state_hi = self.live_control_state.clone();
+        let on_human_input: crate::cua::driver::HumanInputCallback = Arc::new(move |at, kind| {
+            let has_live_lease = live_control_state_hi.has_any_lease();
+            if !ORDINARY_INPUT_PAUSES && !has_live_lease {
+                return;
+            }
+            let now = now_ms();
+            let in_flight = in_flight_hi.load(std::sync::atomic::Ordering::Acquire) > 0;
+            let (_, within_lease) = activity_hi.has_live_session_or_lease();
+            if !within_lease && !in_flight && !has_live_lease {
+                return;
+            }
+            let paused = {
+                let mut pause = pause_hi.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = pause.human_input(now, &[(at, kind)]);
+                pause.is_paused()
+            };
+            if paused {
+                // Privacy Rule 4: local desktop human input ALWAYS wins over remote live view.
+                live_control_state_hi.revoke_all();
+                pause_all_cursors_with(
+                    &cursor_phases_hi,
+                    &active_cursor_targets_hi,
+                    CursorHideReason::HumanInput,
+                );
+                let mut bridge = overlay_bridge_hi.lock().unwrap_or_else(|e| e.into_inner());
+                bridge.clear_active_for_suppression();
+                hide_active_overlay_with_reason(&active_kill_hi, "human_input");
+                live_frames_signal_hi.bump();
+            }
+        });
+        DriverCallbacks {
+            on_emergency_stop: Some(on_emergency_stop),
+            on_human_input: Some(on_human_input),
+        }
+    }
+
+    /// Triggers the active `EmbeddedDaemon` emergency-stop callback (or fails closed directly via
+    /// `self.stop_handle()` when `self.embedded_callbacks` is `None`), respecting the
+    /// active/pending-approval guard. Returns `true` when emergency stop was triggered
+    /// (`WL-106`/`WL-207`).
+    pub fn trigger_embedded_daemon_emergency_stop(&self, reason: &str) -> bool {
+        let in_flight = self
+            .in_flight_calls
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0;
+        let (has_session, within_lease) = self.activity_handle().has_live_session_or_lease();
+        let has_pending_approval = self
+            .pending_approval_count
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0;
+        if !in_flight && !within_lease && !has_session && !has_pending_approval {
+            tracing::debug!(
+                target: "goat2_host::cua::engine",
+                reason = %reason,
+                "ignoring helper/daemon personStop while computer use is idle"
+            );
+            return false;
+        }
+        let cb = self
+            .embedded_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|c| c.on_emergency_stop.clone());
+        if let Some(cb) = cb {
+            cb(reason.to_owned());
+            return true;
+        }
+        // Fail closed even when `embedded_callbacks` is `None` (e.g., pending approval before
+        // driver spawn or after a transport drop): stop directly via `self.stop_handle()`.
+        let stop_handle = self.stop_handle();
+        let (_now, normalized, newly_stopped, inflight_threads) =
+            stop_handle.trigger_emergency_stop_now(reason);
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let halted = {
+                    let mut locked = stop_handle.inner.lock().await;
+                    stop_handle
+                        .finish_cleanup_locked(&mut locked, inflight_threads)
+                        .await
+                };
+                if newly_stopped {
+                    stop_handle
+                        .record_emergency_stop_for(&halted, &normalized)
+                        .await;
+                }
+            });
+        }
+        true
+    }
+
+    /// Reports a human-input event into the active `EmbeddedDaemon` `on_human_input` callback
+    /// (or handles it directly when `self.embedded_callbacks` is `None`), returning `true` when
+    /// processed (`WL-106`/`WL-207`).
+    pub fn report_embedded_daemon_human_input(
+        &self,
+        at: i64,
+        kind: Option<crate::cua::input_log::InputKind>,
+    ) -> bool {
+        let cb = self
+            .embedded_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|c| c.on_human_input.clone());
+        if let Some(cb) = cb {
+            cb(at, kind);
+            return true;
+        }
+        let has_live_lease = self.live_control_state.has_any_lease();
+        if !ORDINARY_INPUT_PAUSES && !has_live_lease {
+            return false;
+        }
+        let now = now_ms();
+        let in_flight = self
+            .in_flight_calls
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0;
+        let (_, within_lease) = self.activity_handle().has_live_session_or_lease();
+        if !within_lease && !in_flight && !has_live_lease {
+            return false;
+        }
+        let paused = {
+            let mut pause = self.pause.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = pause.human_input(now, &[(at, kind)]);
+            pause.is_paused()
+        };
+        if paused {
+            self.live_control_state.revoke_all();
+            pause_all_cursors_with(
+                &self.cursor_phases,
+                &self.active_cursor_targets,
+                CursorHideReason::HumanInput,
+            );
+            let mut bridge = self
+                .overlay_bridge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            bridge.clear_active_for_suppression();
+            hide_active_overlay_with_reason(&self.active_kill, "human_input");
+            self.live_frames_signal.bump();
+        }
+        true
+    }
+
+    /// Inspects an `EmbeddedDaemon` driver reply envelope for embedded safety signals
+    /// (`personStop`, `emergency_stopped`, `aborted_by_user`, `humanInput`) and dispatches them.
+    /// Returns `true` when a hard stop signal (`personStop` / `emergency_stopped` /
+    /// `aborted_by_user`) was present in `structuredContent` (even when `isError` is `false`).
+    pub(super) fn dispatch_embedded_daemon_signals_for_driver(
+        &self,
+        driver: &CuaDriver,
+        envelope: &Value,
+    ) -> bool {
+        if driver.transport() != DriverTransport::EmbeddedDaemon {
+            return false;
+        }
+        let Some(structured) = envelope
+            .get("result")
+            .and_then(|r| r.get("structuredContent"))
+        else {
+            return false;
+        };
+        let mut stopped = false;
+        if let Some(person_stop) = structured
+            .get("personStop")
+            .filter(|v| !v.is_null() && v.as_bool() != Some(false))
+        {
+            let reason = person_stop
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(EMERGENCY_STOP_ESC_REASON);
+            let _ = self.trigger_embedded_daemon_emergency_stop(reason);
+            stopped = true;
+        } else if matches!(
+            structured
+                .get("refusal")
+                .and_then(|r| r.get("code"))
+                .or_else(|| structured.get("code"))
+                .and_then(Value::as_str),
+            Some("emergency_stopped" | "aborted_by_user")
+        ) {
+            let _ = self.trigger_embedded_daemon_emergency_stop(EMERGENCY_STOP_ESC_REASON);
+            stopped = true;
+        }
+        if let Some(hi) = structured.get("humanInput") {
+            let at = hi.get("at").and_then(Value::as_i64).unwrap_or_else(now_ms);
+            let kind = match hi.get("kind").and_then(Value::as_str) {
+                Some("keyboard") => Some(crate::cua::input_log::InputKind::Keyboard),
+                Some("pointer") => Some(crate::cua::input_log::InputKind::Pointer),
+                _ => None,
+            };
+            let _ = self.report_embedded_daemon_human_input(at, kind);
+        }
+        if let Some(secure_active) = structured
+            .get("secureInput")
+            .or_else(|| structured.get("secure_input_active"))
+            .or_else(|| structured.get("secureField"))
+            .and_then(Value::as_bool)
+        {
+            self.set_helper_secure_input_active(secure_active);
+        }
+        stopped
+    }
+
+    pub(super) fn dispatch_embedded_daemon_signals(&self, inner: &Inner, envelope: &Value) -> bool {
+        inner
+            .driver
+            .as_ref()
+            .is_some_and(|d| self.dispatch_embedded_daemon_signals_for_driver(d, envelope))
+    }
+
+    /// Attaches the host-owned agent cursor phase tracker for live cursor snapshot emissions.
+    pub fn with_cursor_phases(self, phases: ScreenCursorPhases) -> Self {
+        self.set_cursor_phases(phases);
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn record_test_lease(&self, thread: &ThreadId) {
+        let mut inner = self.inner.lock().await;
+        inner.leases.record_use(
+            thread,
+            &AppNeed::App {
+                pid: 42,
+                window_id: 7,
+                app: Some("com.apple.TextEdit".into()),
+            },
+            now_ms(),
+        );
+    }
+
+    pub(super) fn activity_handle(&self) -> ActivityHandle {
+        ActivityHandle {
+            in_flight_calls: self.in_flight_calls.clone(),
+            in_flight_threads: self.in_flight_threads.clone(),
+            session_expiries: self.session_expiries.clone(),
+            lease_expiries: self.lease_expiries.clone(),
+            active_until: self.active_until.clone(),
+            pause: self.pause.clone(),
+            session_locked: self.session_locked.clone(),
+            escape_tap_available: self.escape_tap_available.clone(),
+            desk: self.desk.clone(),
+            activity_tx: self.activity_tx.clone(),
+            expiry_task: self.activity_expiry_task.clone(),
+            live_frames_signal: self.live_frames_signal.clone(),
+        }
+    }
+
+    pub(super) fn publish_activity(&self) {
+        self.activity_handle().publish();
+    }
+
+    /// Invalidates the cached readiness answer so the next check probes live.
+    pub fn invalidate_readiness(&self) {
+        *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub fn is_session_locked(&self) -> bool {
+        self.session_locked
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Live snapshot of computer-use activity and safety state.
+    pub fn cua_activity_state(&self) -> CuaActivityState {
+        self.activity_handle().snapshot()
+    }
+
+    /// Subscribes to live computer-use activity and safety state transitions.
+    pub fn watch_cua_activity(&self) -> tokio::sync::watch::Receiver<CuaActivityState> {
+        self.publish_activity();
+        self.activity_tx.subscribe()
+    }
+
+    /// Handles OS session lock / unlock (or wake / user-did-become-active) transitions.
+    /// Always invalidates the readiness cache; on lock halts active sessions gracefully
+    /// (`SIGTERM`-first so `HeldJournal` releases modifiers); on unlock never lifts an explicit
+    /// human emergency stop and never overwrites helper Input Monitoring with host-process TCC.
+    pub async fn on_session_lock(&self, locked: bool, reasons: &[String]) {
+        tracing::info!(
+            target: "goat2_host::cua::engine",
+            locked,
+            reasons = ?reasons,
+            "computer use session lock transition"
+        );
+        self.invalidate_readiness();
+        self.session_locked
+            .store(locked, std::sync::atomic::Ordering::SeqCst);
+        if locked {
+            self.live_control_state.revoke_all();
+            {
+                let mut bridge = self
+                    .overlay_bridge
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                bridge.clear_active_for_suppression();
+                hide_active_overlay_with_reason(&self.active_kill, "screen_locked");
+            }
+            if let Some(mut kill) = self
+                .active_kill
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                kill.kill_now();
+            }
+            self.pause_all_cursors(CursorHideReason::Ended);
+            self.activity_handle().clear_all();
+            let mut inner = self.inner.lock().await;
+            let released = inner.leases.release_all();
+            let now = now_ms();
+            {
+                let mut pause = self.pause();
+                for thread in &released {
+                    pause.owner_ended(thread.as_str(), now);
+                }
+            }
+            inner.resume_cards.clear();
+            let confirmed = Self::stop_driver_and_monitor(
+                &self.active_kill,
+                &self.capture_cancel_dirty,
+                &self.unconfirmed_stop_fenced,
+                self.stop_shutdown_timeout(),
+                &mut inner,
+            )
+            .await;
+            if !confirmed {
+                self.mark_unconfirmed_stop_locked(&mut inner);
+            }
+            self.activity_handle().clear_all();
+        } else {
+            if !self.uses_helper() {
+                self.escape_tap_available.store(
+                    Self::host_escape_tap_available(),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+            }
+            self.publish_activity();
+        }
+        self.live_frames_signal.bump();
+    }
+
+    pub(super) fn stop_handle(&self) -> EngineStopHandle {
+        EngineStopHandle {
+            desk: self.desk.clone(),
+            inner: self.inner.clone(),
+            ready: self.ready.clone(),
+            pause: self.pause.clone(),
+            in_flight_threads: self.in_flight_threads.clone(),
+            pending_approval_count: self.pending_approval_count.clone(),
+            embedded_callbacks: self.embedded_callbacks.clone(),
+            active_kill: self.active_kill.clone(),
+            capture_cancel_dirty: self.capture_cancel_dirty.clone(),
+            unconfirmed_stop_fenced: self.unconfirmed_stop_fenced.clone(),
+            control_observer: self.control_observer.clone(),
+            cursor_phases: self.cursor_phases.clone(),
+            active_cursor_targets: self.active_cursor_targets.clone(),
+            overlay_bridge: self.overlay_bridge.clone(),
+            activity: self.activity_handle(),
+            live_frames_signal: self.live_frames_signal.clone(),
+            live_control_state: self.live_control_state.clone(),
+        }
+    }
+
+    /// Attaches both the host-owned agent cursor phase tracker and `CursorHub`'s native overlay
+    /// sink so live `CursorPhaseEvent`s (including `overlay_only` toggles) drive the macOS
+    /// helper's fd 3 overlay with canonical `AgentCursorOwner`, sequence, and nested `{fx, fy}` point.
+    pub fn attach_cursor_hub(
+        self: &Arc<Self>,
+        hub: &Arc<crate::cursor::CursorHub>,
+        phases: ScreenCursorPhases,
+    ) {
+        self.set_cursor_phases(phases);
+        self.overlay_hub_wired
+            .store(true, std::sync::atomic::Ordering::Release);
+        let weak = Arc::downgrade(self);
+        hub.set_native_overlay_sink(move |event| {
+            if let Some(engine) = weak.upgrade() {
+                engine.handle_cursor_phase_event(event);
+            }
+        });
+    }
+
+    /// Attaches the host-owned agent cursor phase tracker for live cursor snapshot emissions.
+    pub fn set_cursor_phases(&self, phases: ScreenCursorPhases) {
+        *self
+            .cursor_phases
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(phases);
+    }
+}

@@ -532,7 +532,7 @@ fn production_sources() -> Vec<(String, String)> {
 fn every_memory_turn_off_and_ceiling_path_withdraws_live_memory() {
     let sources = production_sources();
     for path in [
-        "goat2-host-core/src/core/commands.rs",
+        "goat2-host-core/src/core/commands/execute_8_9_14.rs",
         "goat2-host-core/src/dev_import.rs",
     ] {
         let (_, code) = sources

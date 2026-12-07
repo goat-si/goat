@@ -420,6 +420,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
     () => (openingStart > 0 ? allTimelineEntries.slice(openingStart) : allTimelineEntries),
     [allTimelineEntries, openingStart],
   );
+  // LegendList 3.3.5 keeps its opening end target for up to 2 s after onLoad and re-resolves it when rows change.
+  // Revealing the held older entries in that window can resolve it against the first page's stale end (2343 of
+  // 92180 px in the owner-load thread) and release follow on a slow CPU. Once this list has loaded the thread it
+  // opened, initialScrollAtEnd turns off, which drops that target on the next data change; from then on
+  // maintainVisibleContentPosition and the end pin keep the place, as they do for later pages.
+  const [loadedListIdentity, setLoadedListIdentity] = useState<string | null>(null);
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [settlingListIdentity, setSettlingListIdentity] = useState<string | null>(listIdentityKey);
   const [playingAudioRows, setPlayingAudioRows] = useState<ReadonlyMap<HTMLAudioElement, string>>(
@@ -772,6 +778,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const handleListLoad = () => {
     onCitationListLoad();
     setFindListReady(true);
+    setLoadedListIdentity(listIdentityKey);
   };
   useSentCallReveal({
     entries: timelineEntries,
@@ -1298,6 +1305,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       // A list that mounts again opens again: hold older entries until it loads (openingFirstEntryId).
       setFindListReady(false);
       setOpeningFirstEntryId(null);
+      setLoadedListIdentity(null);
       // Refresh frames only read the list; disclosure frames still run so the
       // settle flag clears.
       cancelContentOverflowFrame();
@@ -1455,7 +1463,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 liveFollowEnabled &&
                 !findActive &&
                 citationRequest === null &&
-                rememberedPosition?.atEnd !== false
+                rememberedPosition?.atEnd !== false &&
+                loadedListIdentity !== listIdentityKey
               }
               // Legend needs a data refresh to mount new pins without a scroll event.
               dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}

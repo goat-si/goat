@@ -11,6 +11,7 @@ import type { ForgePort } from "./forgePort";
 import type { PrActionScope } from "./forgePrActionsPort";
 import type { usePrActions } from "./usePrActions";
 import { deriveChecksState } from "./pullRequestPresentation";
+import { pullRequestIsHeld } from "./pullRequestHold";
 
 type State = ReturnType<typeof usePrActions>;
 export function PrChangeBase({ detail, state, port, canWrite, github, scope, onRefresh }: { detail: PullRequestDetail; state: State; port: ForgePort; canWrite: boolean; github: boolean; scope: PrActionScope | null; onRefresh: () => void }) {
@@ -82,6 +83,17 @@ export function PrRerunAllChecks({ detail, state, port }: { detail: PullRequestD
   const headSha = detail.headSha;
   if (detail.summary.state !== "open" || !detail.checks?.length || !headSha || !actionPolicy(detail, state, port).action("rerun-all-checks")) return null;
   return <div className="flex items-center justify-end text-xs"><Button size="xs" variant="outline" disabled={state.pending} onClick={() => { if (!armed) { setArmed(true); return; } setArmed(false); void state.perform("action", { action: "rerun-all-checks", headSha }); }}>{armed ? t("pullRequestPanel.confirmRerunAll") : t("pullRequestPanel.rerunAllChecks")}</Button></div>;
+}
+export function PrMergeQueue({ detail, state, port, onRefresh }: { detail: PullRequestDetail; state: State; port: ForgePort; onRefresh: () => void }) {
+  const t = useWebT();
+  const [armed, setArmed] = useState(false);
+  const queue = detail.mergeQueue;
+  const headSha = detail.headSha;
+  if (detail.summary.state !== "open" || !queue?.enabled || !headSha) return null;
+  const queued = queue.entryState !== null;
+  const action = queued ? "dequeue-merge-queue" : "enqueue-merge-queue";
+  if ((!queued && (queue.autoMergeAllowed || pullRequestIsHeld(detail))) || !actionPolicy(detail, state, port).action(action)) return null;
+  return <div className="flex flex-col items-start gap-1">{queued && armed ? <span className="text-xs text-muted-foreground">{t("pullRequestPanel.dequeueHeadRace")}</span> : null}<Button size="xs" variant="outline" disabled={state.pending} onClick={() => { if (!armed) { setArmed(true); return; } setArmed(false); void state.perform("action", { action, headSha }).then((ok) => { if (ok) onRefresh(); }); }}>{queued ? t(armed ? "pullRequestPanel.confirmDequeue" : "pullRequestPanel.dequeue") : t(armed ? "pullRequestPanel.confirmEnqueue" : "pullRequestPanel.enqueue")}</Button></div>;
 }
 export function PrApproveWorkflows({ detail, state, port }: { detail: PullRequestDetail; state: State; port: ForgePort }) {
   const t = useWebT();
