@@ -1,0 +1,554 @@
+//! System frames, background commands, tasks, subagent traces and stream events.
+
+use super::*;
+
+impl Inner {
+    pub(super) fn on_system(&self, state: &mut State, message: &Value) {
+        let subtype = message.get("subtype").and_then(Value::as_str).unwrap_or("");
+        // A new CLI turn after a held or absorbed result is the queued steer running (v1 keeps the
+        // steered turn open across Claude's own result, ClaudeSteerLifecycle.ts). Which steer runs
+        // is told by its own `started` or echo (v1 markSteersAccepted).
+        if subtype == "init"
+            && let Some(turn) = state.turn.as_mut()
+            && turn.absorbed_result
+        {
+            turn.absorbed_result = false;
+            turn.held_result = None;
+        }
+        self.track_background_commands(state, subtype, message);
+        match subtype {
+            "task_started" | "task_progress" | "task_updated" | "task_notification" => {
+                self.on_task(state, subtype, message)
+            }
+            "compact_boundary" => {
+                let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
+                    return;
+                };
+                // Its usage and item belong to the active turn: announce the turn first.
+                self.report_turn_started(state);
+                let id = protocol::str_field(message, "uuid").unwrap_or_else(util::uuid);
+                let metadata = message.get("compact_metadata");
+                let before = metadata
+                    .and_then(|m| m.get("pre_tokens"))
+                    .and_then(Value::as_u64);
+                let after = metadata
+                    .and_then(|m| m.get("post_tokens"))
+                    .and_then(Value::as_u64);
+                // v1: a compaction resets the measurement to the compacted size.
+                if let Some(turn) = state.turn.as_mut() {
+                    if let Some((_, usage)) = turn.stream_usage.as_mut() {
+                        *usage = None;
+                    }
+                    turn.last_usage = None;
+                }
+                if let Some(after) = after.filter(|tokens| *tokens > 0) {
+                    self.emit_usage(state, UsageSample::Count(after), None);
+                }
+                let item = self.item(
+                    state,
+                    &turn_id,
+                    &id,
+                    Some(&id),
+                    TurnItemStatus::Completed,
+                    TurnItemBody::Compaction {
+                        driver: Some(DRIVER.to_string()),
+                        summary: None,
+                        before_token_count: before,
+                        after_token_count: after,
+                    },
+                );
+                self.complete(state, &turn_id, item, Some(&id));
+            }
+            // Claude retries the API for the running turn (v1 ClaudeAdapterV2.ts:7119): the host
+            // shows the wait and gives up when its budget runs out.
+            "api_retry" => {
+                let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
+                    return;
+                };
+                self.report_turn_started(state);
+                let (failure, retry) = api_retry(message);
+                self.emit(EngineEvent::ProviderRetry {
+                    turn_id,
+                    failure,
+                    retry,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// v1 applyBackgroundTaskRosterMessage (ClaudeAdapterV2.ts:6350-6440) for the opaque kind
+    /// (`local_bash`, ClaudeBackgroundTasks.ts:6-13): a started task joins the roster unless it is
+    /// explicitly foreground, a notification removes it, `background_tasks_changed` replaces it.
+    pub(super) fn track_background_commands(
+        &self,
+        state: &mut State,
+        subtype: &str,
+        message: &Value,
+    ) {
+        let is_command =
+            |value: &Value| value.get("task_type").and_then(Value::as_str) == Some("local_bash");
+        // Subagent liveness: local_agent tasks from task_started until a terminal update.
+        let task_id = protocol::str_field(message, "task_id");
+        if let Some(task_id) = &task_id {
+            let terminal_update = subtype == "task_updated"
+                && matches!(
+                    message
+                        .get("patch")
+                        .and_then(|p| p.get("status"))
+                        .and_then(Value::as_str),
+                    Some("completed" | "failed" | "killed")
+                );
+            match subtype {
+                "task_started"
+                    if message.get("task_type").and_then(Value::as_str) == Some("local_agent")
+                        && !state.finished_subagent_tasks.contains(task_id) =>
+                {
+                    state.live_subagent_tasks.insert(task_id.clone());
+                }
+                "task_notification" => {
+                    state.live_subagent_tasks.remove(task_id);
+                    state.finished_subagent_tasks.insert(task_id.clone());
+                }
+                _ if terminal_update => {
+                    state.live_subagent_tasks.remove(task_id);
+                    state.finished_subagent_tasks.insert(task_id.clone());
+                }
+                _ => {}
+            }
+        }
+        match subtype {
+            "task_started" if is_command(message) => {
+                if message.get("is_backgrounded").and_then(Value::as_bool) == Some(false) {
+                    return;
+                }
+                if let Some(task_id) = protocol::str_field(message, "task_id") {
+                    state.background_commands.insert(task_id);
+                }
+            }
+            "task_notification" => {
+                if let Some(task_id) = protocol::str_field(message, "task_id") {
+                    state.background_commands.remove(&task_id);
+                }
+            }
+            "task_updated" => {
+                if let Some(task_id) = protocol::str_field(message, "task_id") {
+                    let patch = message.get("patch");
+                    let terminal = matches!(
+                        patch.and_then(|p| p.get("status")).and_then(Value::as_str),
+                        Some("completed" | "failed" | "killed")
+                    );
+                    let backgrounded = patch
+                        .and_then(|p| p.get("is_backgrounded"))
+                        .and_then(Value::as_bool);
+                    if terminal || backgrounded == Some(false) {
+                        state.background_commands.remove(&task_id);
+                    } else if backgrounded == Some(true) && is_command(message) {
+                        state.background_commands.insert(task_id);
+                    }
+                }
+            }
+            "background_tasks_changed" => {
+                let Some(tasks) = message.get("tasks").and_then(Value::as_array) else {
+                    return;
+                };
+                state.background_commands = tasks
+                    .iter()
+                    .filter(|task| is_command(task))
+                    .filter_map(|task| protocol::str_field(task, "task_id"))
+                    .filter(|id| !id.is_empty())
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+
+    /// Claude `task_*` frames for subagents (v1 `ClaudeAdapterV2.ts` task lifecycle; R32-R33).
+    pub(super) fn on_task(&self, state: &mut State, subtype: &str, message: &Value) {
+        let Some(task_id) = protocol::str_field(message, "task_id") else {
+            return;
+        };
+        let tool_use_id = protocol::str_field(message, "tool_use_id")
+            .or_else(|| state.tasks.get(&task_id).cloned());
+        let Some(tool_use_id) = tool_use_id else {
+            return;
+        };
+        // Only Agent-tool tasks are subagents; shell and monitor tasks are not (v1
+        // `isClaudeOpaqueBackgroundTaskType`).
+        let is_subagent = state
+            .turn
+            .as_ref()
+            .and_then(|turn| turn.tools.get(&tool_use_id))
+            .map(|tool| items::is_subagent_tool(&tool.name))
+            .unwrap_or(false)
+            || state.async_subagents.contains_key(&tool_use_id)
+            || state.tasks.contains_key(&task_id);
+        if !is_subagent {
+            return;
+        }
+        state.tasks.insert(task_id.clone(), tool_use_id.clone());
+        // A background subagent belongs to the turn that started it, even when another turn (or
+        // none) is active now.
+        let turn_id = state
+            .async_subagents
+            .get(&tool_use_id)
+            .map(|subagent| subagent.turn_id.clone())
+            .or_else(|| state.turn.as_ref().map(|turn| turn.id.clone()));
+        let description = protocol::str_field(message, "description");
+        let status = match subtype {
+            "task_notification" => match message.get("status").and_then(Value::as_str) {
+                Some("completed") => TurnItemStatus::Completed,
+                Some("failed") => TurnItemStatus::Failed,
+                _ => TurnItemStatus::Cancelled,
+            },
+            "task_updated" => match message
+                .get("patch")
+                .and_then(|p| p.get("status"))
+                .and_then(Value::as_str)
+            {
+                Some("completed") => TurnItemStatus::Completed,
+                Some("failed") => TurnItemStatus::Failed,
+                Some("killed") => TurnItemStatus::Cancelled,
+                Some("pending") => TurnItemStatus::Pending,
+                _ => TurnItemStatus::Running,
+            },
+            _ => TurnItemStatus::Running,
+        };
+        let progress = match subtype {
+            "task_notification" => protocol::str_field(message, "summary"),
+            "task_progress" => description.clone(),
+            _ => None,
+        };
+        self.emit(EngineEvent::SubagentUpdate {
+            turn_id: turn_id.clone(),
+            subagent_id: tool_use_id.clone(),
+            status: status.clone(),
+            title: if subtype == "task_started" {
+                description
+            } else {
+                None
+            },
+            progress: progress.clone(),
+        });
+        if subtype == "task_notification"
+            && let Some(subagent) = state.async_subagents.remove(&tool_use_id)
+        {
+            let turn_id = subagent.turn_id;
+            let body = self.subagent_body(state, &tool_use_id, &subagent.call, progress);
+            let item = self.item(
+                state,
+                &turn_id,
+                &tool_use_id,
+                Some(&tool_use_id),
+                status,
+                body,
+            );
+            self.complete(state, &turn_id, item, Some(&tool_use_id));
+        }
+    }
+
+    pub(super) fn ensure_subagent_trace<'a>(
+        state: &'a mut State,
+        tool_use_id: &str,
+        model: Option<String>,
+        prompt: Option<&str>,
+    ) -> &'a mut SubagentTrace {
+        if !state.subagent_traces.contains_key(tool_use_id) {
+            if state.subagent_traces.len() >= MAX_SUBAGENT_TRACES
+                && let Some(oldest) = state
+                    .subagent_traces
+                    .iter()
+                    .min_by_key(|(_, trace)| trace.started_ms)
+                    .map(|(id, _)| id.clone())
+            {
+                state.subagent_traces.remove(&oldest);
+            }
+            state.subagent_traces.insert(
+                tool_use_id.to_owned(),
+                SubagentTrace::new(util::now_ms(), model.clone(), prompt),
+            );
+        }
+        let trace = state
+            .subagent_traces
+            .get_mut(tool_use_id)
+            .expect("inserted trace");
+        if trace.model.is_none() && model.is_some() {
+            trace.model = model;
+        }
+        trace
+    }
+
+    pub(super) fn on_subagent_assistant(
+        &self,
+        state: &mut State,
+        parent_id: &str,
+        message: &Value,
+    ) {
+        let msg = message.get("message");
+        let model = msg
+            .and_then(|m| m.get("model"))
+            .and_then(Value::as_str)
+            .and_then(|m| sanitize_subagent_name(m, 200));
+        let mut texts = Vec::new();
+        let mut tools = Vec::new();
+        if let Some(blocks) = msg.and_then(|m| m.get("content")).and_then(Value::as_array) {
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(t) = block
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            texts.push(t.to_owned());
+                        }
+                    }
+                    Some("tool_use") => {
+                        if let Some(name) = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .and_then(|n| sanitize_subagent_name(n, 200))
+                        {
+                            tools.push(name);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let now = util::now_ms();
+        let trace = Self::ensure_subagent_trace(state, parent_id, model.clone(), None);
+        if let Some(m) = &model {
+            trace.model = Some(m.clone());
+        }
+        let joined = texts.join("\n");
+        if joined.is_empty() && tools.is_empty() {
+            trace.last_ms = trace.last_ms.max(now);
+            return;
+        }
+        let text = (!joined.is_empty()).then(|| {
+            let (bounded, cut) = cut_subagent_step_text(&joined);
+            if cut {
+                trace.truncated = true;
+            }
+            bounded
+        });
+        let step_model = trace.model.clone();
+        trace.push_step(SubagentTraceStep {
+            kind: goat2_contracts::SubagentStepKind::Model,
+            at_ms: now,
+            model: step_model,
+            text,
+            tools,
+            error: false,
+        });
+    }
+
+    pub(super) fn on_subagent_user(&self, state: &mut State, parent_id: &str, message: &Value) {
+        let Some(blocks) = message
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array)
+        else {
+            return;
+        };
+        let now = util::now_ms();
+        let trace = Self::ensure_subagent_trace(state, parent_id, None, None);
+        for block in blocks {
+            if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                continue;
+            }
+            let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+            let raw = block
+                .get("content")
+                .map(items::tool_result_text)
+                .unwrap_or_default();
+            let trimmed = raw.trim();
+            if trimmed.is_empty() && !is_error {
+                continue;
+            }
+            let text = (!trimmed.is_empty()).then(|| {
+                let (bounded, cut) = cut_subagent_step_text(trimmed);
+                if cut {
+                    trace.truncated = true;
+                }
+                bounded
+            });
+            trace.push_step(SubagentTraceStep {
+                kind: goat2_contracts::SubagentStepKind::ToolOutput,
+                at_ms: now,
+                model: None,
+                text,
+                tools: Vec::new(),
+                error: is_error,
+            });
+        }
+    }
+
+    pub(super) fn subagent_body(
+        &self,
+        state: &mut State,
+        tool_use_id: &str,
+        call: &ToolCall,
+        result: Option<String>,
+    ) -> TurnItemBody {
+        let prompt = call
+            .input
+            .get("prompt")
+            .or_else(|| call.input.get("description"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let input_model = call
+            .input
+            .get("model")
+            .and_then(Value::as_str)
+            .and_then(|m| sanitize_subagent_name(m, 200));
+        let now = util::now_ms();
+        let trace = Self::ensure_subagent_trace(
+            state,
+            tool_use_id,
+            input_model.clone(),
+            (!prompt.is_empty()).then_some(prompt.as_str()),
+        );
+        trace.last_ms = trace.last_ms.max(now);
+        if result.is_some() {
+            trace.result = result.clone();
+        }
+        let model = trace.model.clone().or(input_model);
+        let duration_ms =
+            (trace.last_ms > trace.started_ms).then(|| (trace.last_ms - trace.started_ms) as u64);
+        TurnItemBody::Subagent {
+            subagent_id: tool_use_id.to_string(),
+            origin: SubagentOrigin::ProviderNative,
+            driver: DRIVER.to_string(),
+            provider_instance_id: self.provider_instance_id.clone(),
+            child_thread_id: None,
+            child_session_id: None,
+            model,
+            duration_ms,
+            prompt,
+            progress: call
+                .input
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            result,
+        }
+    }
+
+    pub(super) fn on_stream_event(&self, state: &mut State, message: &Value) {
+        let Some(turn) = state.turn.as_mut() else {
+            return;
+        };
+        let Some(event) = message.get("event") else {
+            return;
+        };
+        match event.get("type").and_then(Value::as_str) {
+            Some("message_start") => {
+                let message_id = event
+                    .get("message")
+                    .and_then(|m| m.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                turn.stream_message = message_id.clone();
+                // v1: message_start begins a new measurement.
+                turn.last_usage = None;
+                let usage = event
+                    .get("message")
+                    .and_then(|m| m.get("usage"))
+                    .filter(|u| !u.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                turn.stream_usage = Some((message_id.unwrap_or_default(), Some(usage.clone())));
+                self.emit_usage(state, UsageSample::Message(usage), None);
+            }
+            Some("message_delta") => {
+                let Some(delta) = event.get("usage").filter(|u| !u.is_null()) else {
+                    return;
+                };
+                let Some((_, Some(current))) = turn.stream_usage.as_mut() else {
+                    return;
+                };
+                *current = usage::merge_stream_usage(current, delta);
+                let merged = current.clone();
+                self.emit_usage(state, UsageSample::Message(merged), None);
+            }
+            Some("content_block_delta") => {
+                let delta = event.get("delta");
+                let (kind, field) = match delta.and_then(|d| d.get("type")).and_then(Value::as_str)
+                {
+                    Some("text_delta") => (ContentStreamKind::AssistantText, "text"),
+                    // v1 reasoningDeltas (ClaudeAdapterV2.ts:6809-6820): thinking streams live on
+                    // the reasoning item's id; the snapshot completes it under the same id.
+                    Some("thinking_delta") => (ContentStreamKind::ReasoningText, "thinking"),
+                    _ => return,
+                };
+                let (Some(message_id), Some(index), Some(text)) = (
+                    turn.stream_message.clone(),
+                    event.get("index").and_then(Value::as_u64),
+                    delta.and_then(|d| d.get(field)).and_then(Value::as_str),
+                ) else {
+                    return;
+                };
+                self.emit_delta(turn, &message_id, index, kind, text);
+            }
+            // A thinking block can start with text already (v1 :6799-6808).
+            Some("content_block_start") => {
+                let block = event.get("content_block");
+                if block.and_then(|b| b.get("type")).and_then(Value::as_str) != Some("thinking") {
+                    return;
+                }
+                let (Some(message_id), Some(index), Some(text)) = (
+                    turn.stream_message.clone(),
+                    event.get("index").and_then(Value::as_u64),
+                    block
+                        .and_then(|b| b.get("thinking"))
+                        .and_then(Value::as_str),
+                ) else {
+                    return;
+                };
+                self.emit_delta(
+                    turn,
+                    &message_id,
+                    index,
+                    ContentStreamKind::ReasoningText,
+                    text,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// A live delta on the block's item id (`<message id>:<block index>`, the id its completed
+    /// item gets from the snapshot). Assistant text keeps the `TextDelta` shorthand.
+    pub(super) fn emit_delta(
+        &self,
+        turn: &Turn,
+        message_id: &str,
+        index: u64,
+        kind: ContentStreamKind,
+        text: &str,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let turn_id = turn.id.clone();
+        let item_id = ItemId::from(format!("{message_id}:{index}"));
+        let text = text.to_string();
+        self.emit(match kind {
+            ContentStreamKind::AssistantText => EngineEvent::TextDelta {
+                turn_id,
+                item_id,
+                text,
+            },
+            stream_kind => EngineEvent::ContentDelta {
+                turn_id,
+                item_id,
+                stream_kind,
+                text,
+            },
+        });
+    }
+}
