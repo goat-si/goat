@@ -196,6 +196,35 @@ test("missing or doubled markers are reported and block write", () => {
   assert.match(problems(tree)[0] ?? "", /found 2 and 2/);
 });
 
+test("names outside the markers but inside the array, or a second Pi declaration, are refused", () => {
+  const tree = synced();
+  const good = tree.get(claude) ?? "";
+  tree.set(claude, good.replace("    // @generated end claude-read-targets\n", '    // @generated end claude-read-targets\n    "thread.send",\n'));
+  assert.deepEqual(problems(tree), [claude + ': the claude-read-targets markers must enclose the whole array (begin right after "= &[", end right before "];")']);
+  tree.set(claude, good.replace("&[\n    // @generated begin", '&[\n    "thread.send",\n    // @generated begin'));
+  assert.match(problems(tree)[0] ?? "", /must enclose the whole array/);
+  assert.equal(runCodegen(tree, "write").writes.size, 0);
+  tree.set(claude, good);
+  tree.set(pi, (tree.get(pi) ?? "") + 'const GOAT_CALL_READ_TARGETS = new Set(["thread.send"]);\n');
+  assert.deepEqual(problems(tree), [pi + ": GOAT_CALL_READ_TARGETS is declared outside its pi-read-targets markers"]);
+});
+
+test("CRLF files are refused instead of rewritten", () => {
+  const tree = synced();
+  tree.set(claude, (tree.get(claude) ?? "").replaceAll("\n", "\r\n"));
+  assert.deepEqual(problems(tree), [claude + ": has CR line endings; the generator reads and writes LF only"]);
+  assert.equal(runCodegen(tree, "write").writes.size, 0);
+});
+
+test("a commented-out Source or prompt-group path does not count as listed", () => {
+  const tree = synced();
+  tree.set(CATALOG_RS, sources(["registry.json", "catalog/box.json"]).replace("    Source {\n        name: \"catalog/box.json\"", "    /* Source {\n        name: \"catalog/box.json\"").replace("    },\n];", "    }, */\n];"));
+  assert.deepEqual(problems(tree), [CATALOG_RS + ": SOURCES is missing catalog/box.json (add a Source for it; its tools are not loaded)"]);
+  tree.set(CATALOG_RS, sources(["registry.json", "catalog/box.json"]));
+  tree.set(INSTRUCTIONS_RS, groups(["surface.call", "thread.read", "thread.send"]).replace('"thread.send"', '"thread.send",\n            // "box.list",\n'));
+  assert.deepEqual(problems(tree), [INSTRUCTIONS_RS + ": MCP_CATALOG_GROUPS is missing catalog path box.list (add it to a group)"]);
+});
+
 test("the repository's catalog, generated allowlists, SOURCES and prompt groups are in sync", () => {
   const tree = new Map<string, string>();
   for (const rel of inputPaths(NodeFS.readdirSync(NodePath.join(repoRoot, CATALOG_DIR)).sort())) {

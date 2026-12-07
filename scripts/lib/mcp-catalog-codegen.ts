@@ -210,7 +210,8 @@ function block(text: string, start: string, file: string, problems: string[]): s
     problems.push(file + ": unterminated " + JSON.stringify(start));
     return undefined;
   }
-  return text.slice(begin + start.length, end);
+  // Comments are not code: a commented-out Source or path must not count as listed.
+  return text.slice(begin + start.length, end).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
 }
 
 /** catalog.rs SOURCES: registry.json first, then every catalog/*.json exactly once, each name equal to its include_str!. */
@@ -267,6 +268,10 @@ const endMarker = (id: string): RegExp => new RegExp("^[ \\t]*// @generated end 
 
 /** The lines between a target's begin and end markers, as [start, end) offsets. */
 function region(text: string, target: GeneratedTarget, problems: string[]): [number, number] | undefined {
+  if (text.includes("\r")) {
+    problems.push(target.file + ": has CR line endings; the generator reads and writes LF only");
+    return undefined;
+  }
   const begins = [...text.matchAll(beginMarker(target.id))];
   const ends = [...text.matchAll(endMarker(target.id))];
   const [begin] = begins;
@@ -278,6 +283,16 @@ function region(text: string, target: GeneratedTarget, problems: string[]): [num
   const start = begin.index + begin[0].length + 1;
   if (end.index < start) {
     problems.push(target.file + ": the end marker of " + target.id + " comes before its begin marker");
+    return undefined;
+  }
+  const before = text.slice(0, begin.index);
+  const after = text.slice(end.index + end[0].length);
+  if (target.format === "rust-array" && (!before.endsWith("= &[\n") || !after.startsWith("\n];"))) {
+    problems.push(target.file + ": the " + target.id + " markers must enclose the whole array (begin right after \"= &[\", end right before \"];\")");
+    return undefined;
+  }
+  if (target.format === "pi-set" && (before.includes(PI_PREFIX) || after.includes(PI_PREFIX))) {
+    problems.push(target.file + ": GOAT_CALL_READ_TARGETS is declared outside its " + target.id + " markers");
     return undefined;
   }
   return [start, end.index];
