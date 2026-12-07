@@ -5642,27 +5642,23 @@ async fn outbound_caps_lift_grok_fx_acp_preserve_write_receipts_handoffs_and_rea
     let (url, host) = serve().await;
 
     // 1. Grok, fx, and acpRegistry get 32 KiB (NOT 8 KiB) while Antigravity keeps 8 KiB.
+    // R1-L2 (#4348) keeps every single describe entry under 7,500 B, so a batched `paths` describe
+    // of three project.* entries (~17 KiB) sits between the 8 KiB and 32 KiB caps.
+    let between_caps = json!({"paths": ["project.create", "project.update", "project.read"], "detail": "full", "includeOutputSchema": true});
     for token in ["grok", "fx", "acpRegistry"] {
-        let res = call(
-            &url,
-            token,
-            "goat_describe",
-            json!({"path": "project.create", "detail": "full", "includeOutputSchema": true}),
-        )
-        .await;
+        let res = call(&url, token, "goat_describe", between_caps.clone()).await;
         assert_eq!(res["status"], "ok", "{token}: {res}");
         assert!(
             res.get("truncated").is_none(),
-            "{token} should not truncate ~11 KiB payload under 32 KiB cap"
+            "{token} should not truncate ~17 KiB payload under 32 KiB cap"
+        );
+        let bytes = res.to_string().len();
+        assert!(
+            bytes > super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES && bytes < 32 * 1024,
+            "{token}: payload must sit between the 8 KiB and 32 KiB caps, got {bytes}"
         );
     }
-    let agy_desc = call(
-        &url,
-        "antigravity",
-        "goat_describe",
-        json!({"path": "project.create", "detail": "full", "includeOutputSchema": true}),
-    )
-    .await;
+    let agy_desc = call(&url, "antigravity", "goat_describe", between_caps).await;
     assert_eq!(agy_desc["truncated"], true);
     assert_eq!(
         agy_desc["maxBytes"].as_u64().unwrap(),
