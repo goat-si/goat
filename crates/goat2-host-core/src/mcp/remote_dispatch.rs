@@ -1352,6 +1352,9 @@ impl RemoteDispatchService {
         file.write_all(&bytes)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)?;
+        // Windows cannot open a folder as a file (ERROR_ACCESS_DENIED), and NTFS journals the rename
+        // (docs/design/windows-landmine-audit.md WA-1).
+        #[cfg(unix)]
         std::fs::File::open(parent)?.sync_all()?;
         Ok(())
     }

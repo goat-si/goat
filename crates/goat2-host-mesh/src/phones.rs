@@ -1340,7 +1340,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    std::fs::File::open(dir)?.sync_all()
+    // Windows cannot open a folder as a file (ERROR_ACCESS_DENIED), and NTFS journals the rename
+    // (docs/design/windows-landmine-audit.md WA-1).
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 /// An existing file of the phone store made owner-only (0600); a missing one is fine.
