@@ -213,56 +213,6 @@ function openModelPickerForTrigger(
   requestToggleModelPicker({ inSideChat, doc });
 }
 
-export function ComposerUsageChip(props: {
-  readonly usage: UsageSelection | null | undefined;
-  readonly onSwitchModel?: (() => void) | undefined;
-}) {
-  useWebT();
-  const state = deriveComposerUsageThreshold(props.usage);
-  if (!state) return null;
-  const handleSwitchModel = (event: MouseEvent<HTMLButtonElement>) =>
-    openModelPickerForTrigger(event, props.onSwitchModel);
-  return (
-    <button
-      type="button"
-      data-composer-usage-chip={state.level}
-      aria-label={state.detail}
-      onClick={handleSwitchModel}
-      style={{
-        alignItems: "center",
-        backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
-        border: "1px solid var(--goat2-border, #ECECEE)",
-        borderRadius: 999,
-        color: "var(--goat2-ink, #111113)",
-        cursor: "pointer",
-        display: "inline-flex",
-        fontFamily: '"SF Pro", system-ui, sans-serif',
-        fontSize: 11,
-        fontWeight: 500,
-        gap: 5,
-        lineHeight: "16px",
-        padding: "2px 8px",
-        whiteSpace: "nowrap",
-      }}
-    >
-      <span
-        aria-hidden="true"
-        style={{
-          backgroundColor:
-            state.level === "exhausted"
-              ? "var(--goat2-danger, #D83A3A)"
-              : "var(--goat2-muted, #5E5E64)",
-          borderRadius: "50%",
-          flexShrink: 0,
-          height: 6,
-          width: 6,
-        }}
-      />
-      <span>{state.label}</span>
-    </button>
-  );
-}
-
 export function StatusBanners(props: {
   readonly items: ReadonlyArray<StatusBannerItem>;
   readonly maxWidth?: number;

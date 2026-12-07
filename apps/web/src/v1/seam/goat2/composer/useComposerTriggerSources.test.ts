@@ -19,13 +19,9 @@ import { V1ThreadComposer } from "./V1ThreadComposer.tsx";
 import { isPathSuggestionCurrent, useComposerTriggers } from "./useComposerTriggers.ts";
 import {
   __resetComposerTriggerCachesForTests,
-  buildBrowserTabMentionItems,
-  buildModelMentionItems,
   buildSkillTriggerItems,
   buildSlashCommandItems,
   buildSlashMenuItems,
-  buildThreadMentionItems,
-  rankWorkspaceEntries,
   useComposerTriggerSources,
   slashCommandItemsForPromptPosition,
   type ProviderSkillSourceKind,
@@ -436,89 +432,6 @@ describe("Web-S3 — GOAT 1 skill & trigger ranking, Korean/multi-token/NFKD, 8-
     expect(scoreProviderSkillMultiToken(shortDescSkill, "deploy")!).toBeLessThan(
       scoreProviderSkillMultiToken(descOnlySkill, "deploy")!,
     );
-  });
-
-  it("supports multi-token and NFKD matching across @ files, threads, tabs, and models", () => {
-    const files = rankWorkspaceEntries(
-      [
-        { path: "apps/web/src/v1/seam/goat2/composer/composerTriggerSearch.ts", kind: "file" },
-        { path: "docs/Café-Guide.md", kind: "file" },
-        { path: "README.md", kind: "file" },
-      ],
-      "composer search",
-    );
-    expect(files.map((f) => f.path)).toEqual([
-      "apps/web/src/v1/seam/goat2/composer/composerTriggerSearch.ts",
-    ]);
-
-    const accentedFiles = rankWorkspaceEntries(
-      [
-        { path: "docs/Café-Guide.md", kind: "file" },
-        { path: "README.md", kind: "file" },
-      ],
-      "cafe guide",
-    );
-    expect(accentedFiles.map((f) => f.path)).toEqual(["docs/Café-Guide.md"]);
-
-    const cards = {
-      t1: {
-        id: "t1",
-        kind: "user",
-        title: "Fix résumé export pipeline",
-        updatedAt: "2026-12-01T10:00:00Z",
-        engine: { cwd: "/repo/payments" },
-      },
-      t2: {
-        id: "t2",
-        kind: "user",
-        title: "Auth refactor",
-        updatedAt: "2026-12-01T09:00:00Z",
-        engine: { cwd: "/repo/core" },
-      },
-    } as unknown as Record<string, ThreadCard>;
-
-    expect(buildThreadMentionItems(cards, null, "resume payments").map((t) => t.threadId)).toEqual(["t1"]);
-    expect(buildThreadMentionItems(cards, null, "refactor auth").map((t) => t.threadId)).toEqual(["t2"]);
-
-    const tabs = buildBrowserTabMentionItems(
-      {
-        tab1: { tabId: "tab1", url: "https://docs.example.com/café/api", title: "API Reference", favicon: null },
-      },
-      "cafe api",
-    );
-    expect(tabs.map((t) => t.tabId)).toEqual(["tab1"]);
-
-    const providers = [
-      {
-        instanceId: "codex-main",
-        driver: "codex",
-        displayName: "Codex",
-        enabled: true,
-        probe: {
-          status: "ready",
-          models: [
-            { slug: "gpt-5.4", name: "GPT-5.4", shortName: "GPT-5.4", isCustom: false, isLegacy: false, capabilities: null },
-          ],
-        },
-      },
-      {
-        instanceId: "claude-main",
-        driver: "claudeAgent",
-        displayName: "Claude",
-        enabled: true,
-        probe: {
-          status: "ready",
-          models: [
-            { slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", shortName: "Sonnet 4.6", isCustom: false, isLegacy: false, capabilities: null },
-          ],
-        },
-      },
-    ] as unknown as ServerProviderEntry[];
-
-    expect(buildModelMentionItems(providers, "codex 5.4").map((m) => m.model)).toEqual(["gpt-5.4"]);
-    expect(buildModelMentionItems(providers, "claude sonnet").map((m) => m.model)).toEqual([
-      "claude-sonnet-4-6",
-    ]);
   });
 
   it("classifies all 8 GOAT 1 skill source kinds and formats / menu skill labels as /skill:<name>", () => {

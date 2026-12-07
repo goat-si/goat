@@ -232,26 +232,6 @@ export function initializeAppearance(): void {
   }
 }
 
-export async function resetAppearancePreferences(): Promise<boolean> {
-  const okSettings = await updateClientSettings({
-    fontFamilySans: DEFAULT_CLIENT_SETTINGS.fontFamilySans,
-    fontFamilyCode: DEFAULT_CLIENT_SETTINGS.fontFamilyCode,
-    fontFamilyComposer: DEFAULT_CLIENT_SETTINGS.fontFamilyComposer,
-    fontFamilyTerminal: DEFAULT_CLIENT_SETTINGS.fontFamilyTerminal,
-    fontSizeInterface: DEFAULT_CLIENT_SETTINGS.fontSizeInterface,
-    fontSizePrompt: DEFAULT_CLIENT_SETTINGS.fontSizePrompt,
-    fontSizeCode: DEFAULT_CLIENT_SETTINGS.fontSizeCode,
-    fontSizeTerminal: DEFAULT_CLIENT_SETTINGS.fontSizeTerminal,
-    fontSmoothing: DEFAULT_CLIENT_SETTINGS.fontSmoothing,
-    wordWrap: DEFAULT_CLIENT_SETTINGS.wordWrap,
-    chatWidth: DEFAULT_CLIENT_SETTINGS.chatWidth,
-    diffColorScheme: DEFAULT_CLIENT_SETTINGS.diffColorScheme,
-    appearanceContrast: DEFAULT_CLIENT_SETTINGS.appearanceContrast,
-  });
-  const okMotion = setReducedMotion(false);
-  return okSettings && okMotion;
-}
-
 export function __resetAppearancePrefsForTests(): void {
   if (clientSettingsUnsubscribe !== null) {
     clientSettingsUnsubscribe();

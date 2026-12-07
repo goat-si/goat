@@ -33,13 +33,10 @@ import {
 } from "./composerTriggerEngine.ts";
 import {
   __resetComposerTriggerCachesForTests,
-  buildBrowserTabMentionItems,
-  buildModelMentionItems,
   buildPullRequestItems,
   buildSkillTriggerItems,
   buildSlashCommandItems,
   buildSlashMenuItems,
-  buildThreadMentionItems,
   createHostWorkspacePathSearchPort,
   HOST_WORKSPACE_SEARCH_LIMIT,
   HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS,
@@ -573,77 +570,6 @@ describe("useComposerTriggerSources — host workspace_search_entries, models, t
     });
 
     client.close();
-  });
-
-  it("filters @ models (enabled, non-disabled probe, non-legacy, >= 2 chars), threads, and open browser tabs", () => {
-    const providers = [
-      {
-        instanceId: "codex",
-        driver: "codex",
-        displayName: "Codex",
-        enabled: true,
-        probe: {
-          status: "ready",
-          models: [
-            { slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, isLegacy: false, capabilities: null },
-            { slug: "gpt-legacy", name: "GPT Legacy", isCustom: false, isLegacy: true, capabilities: null },
-          ],
-        },
-      },
-      {
-        instanceId: "disabled-p",
-        driver: "claudeAgent",
-        displayName: "Disabled",
-        enabled: false,
-        probe: {
-          status: "ready",
-          models: [{ slug: "claude-x", name: "Claude X", isCustom: false, capabilities: null }],
-        },
-      },
-      {
-        instanceId: "probed-disabled",
-        driver: "claudeAgent",
-        displayName: "Probe Disabled",
-        enabled: true,
-        probe: {
-          status: "disabled",
-          models: [{ slug: "claude-y", name: "Claude Y", isCustom: false, capabilities: null }],
-        },
-      },
-    ] as unknown as ServerProviderEntry[];
-
-    // Below 2 chars -> empty
-    expect(buildModelMentionItems(providers, "g")).toEqual([]);
-    // >= 2 chars -> only active non-legacy models
-    const models = buildModelMentionItems(providers, "gp");
-    expect(models.map((m) => m.model)).toEqual(["gpt-5.4"]);
-
-    // Threads exclude active, bot, archived, and sideChatOf
-    const cards = {
-      active: { id: "active", kind: "user", title: "Current thread", updatedAt: "2026-11-30T10:00:00Z", engine: { cwd: "/repo" } },
-      other: { id: "other", kind: "user", title: "Auth refactor", updatedAt: "2026-11-30T09:00:00Z", engine: { cwd: "/repo" } },
-      bot: { id: "bot", kind: "bot", title: "Main bot", updatedAt: "2026-11-30T11:00:00Z", engine: { cwd: "/repo" } },
-      worker: { id: "worker", kind: "worker", title: "Worker", updatedAt: "2026-11-30T11:00:00Z", engine: { cwd: "/repo" } },
-      child: { id: "child", kind: "user", parent: { threadId: "active" }, title: "Child", updatedAt: "2026-11-30T11:00:00Z", engine: { cwd: "/repo" } },
-      arch: { id: "arch", kind: "user", title: "Archived thread", archivedAt: "2026-11-29T00:00:00Z", updatedAt: "2026-11-29T00:00:00Z", engine: { cwd: "/repo" } },
-      side: { id: "side", kind: "user", title: "Side 1", sideChatOf: "active", updatedAt: "2026-11-30T10:30:00Z", engine: { cwd: "/repo" } },
-    } as unknown as Record<string, ThreadCard>;
-
-    const threads = buildThreadMentionItems(cards, "active", "");
-    expect(threads.map((t) => t.threadId)).toEqual(["other"]);
-    const remote = buildThreadMentionItems({ remote: { ...cards.other!, id: "remote", machine: { nodeId: "m2", name: " Mac Studio " } } }, "active", "");
-    expect(remote[0]).toMatchObject({ id: "thread:m2:remote", description: "Thread · Mac Studio" });
-
-    // Browser tabs skip null URLs and match title/url
-    const tabs = buildBrowserTabMentionItems(
-      {
-        t1: { tabId: "t1", url: "https://docs.example.com/api", title: "API Reference", favicon: null },
-        t2: { tabId: "t2", url: null, title: null, favicon: null },
-      },
-      "api",
-    );
-    expect(tabs).toHaveLength(1);
-    expect(tabs[0]?.url).toBe("https://docs.example.com/api");
   });
 
   it("filters $ skills respecting disabledGlobalSkills, disabledBuiltInSkills, userInvocable, and message-invocable built-ins", () => {

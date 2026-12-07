@@ -722,19 +722,3 @@ export function parseThemeFile(value: unknown): ThemeDefinition {
     ...(value.managed === true ? { managed: true } : {}),
   };
 }
-
-export function serializeThemeFile(theme: ThemeDefinition): string {
-  const canonicalTheme = canonicalizeThemeDefinition(theme);
-  const file: ThemeFile = {
-    version: THEME_FILE_VERSION,
-    id: canonicalTheme.id,
-    name: canonicalTheme.label,
-    appearance: canonicalTheme.appearance,
-    colors: canonicalTheme.colors,
-    ...(canonicalTheme.variants ? { variants: canonicalTheme.variants } : {}),
-    ...(canonicalTheme.collection ? { collection: canonicalTheme.collection } : {}),
-    ...(canonicalTheme.css !== undefined ? { css: canonicalTheme.css } : {}),
-    ...(canonicalTheme.managed ? { managed: true } : {}),
-  };
-  return `${JSON.stringify(file, null, 2)}\n`;
-}

@@ -11,7 +11,6 @@
   "settings.nav.noMatches": "Nenhuma configuração encontrada.",
   "settings.nav.resultsAria": "Resultados da busca de configurações",
   "settings.nav.searchPlaceholder": "Buscar configurações",
-  "settings.planned.description": "Esta parte das Configurações chega em uma versão futura do GOAT 2.",
   "settings.securitySystem.osPermissionsTitle": "Permissões do sistema",
   "settings.securitySystem.osPermissionsUnavailable": "As verificações de permissões do sistema estão disponíveis no app para desktop.",
   "settings.subpage.backTo": "Voltar para {page}",

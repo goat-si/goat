@@ -12,7 +12,6 @@
   "planned.panel-pull-requests": "Pull requests del hilo",
   "planned.pull-requests": "Pull requests que tus bots abrieron o revisaron",
   "planned.routines": "Programaciones y desencadenantes que inician bots",
-  "planned.settings-section": "Esta parte de Configuración",
   "planned.tooltip": "{what} · aún no disponible",
   "planned.undecided": "Por decidir"
 }

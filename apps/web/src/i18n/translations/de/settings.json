@@ -11,7 +11,6 @@
   "settings.nav.noMatches": "Keine passende Einstellung.",
   "settings.nav.resultsAria": "Suchergebnisse in den Einstellungen",
   "settings.nav.searchPlaceholder": "Einstellungen durchsuchen",
-  "settings.planned.description": "Dieser Teil der Einstellungen kommt in einer späteren GOAT-2-Version.",
   "settings.securitySystem.osPermissionsTitle": "Systemberechtigungen",
   "settings.securitySystem.osPermissionsUnavailable": "Prüfungen der Systemberechtigungen sind in der Desktop-App verfügbar.",
   "settings.subpage.backTo": "Zurück zu {page}",

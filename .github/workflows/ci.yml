@@ -541,6 +541,8 @@ jobs:
           esac
           git fetch --no-tags --depth=1 origin "$V1_LIFT_REF_FULL"
           GOAT_V1_LIFT_SOURCE="$GITHUB_WORKSPACE" python3 scripts/v1-lift.py --check
+          # Write mode must leave a checked tree unchanged and --check must see bridge re-export drift.
+          GOAT_V1_LIFT_SOURCE="$GITHUB_WORKSPACE" bash scripts/test-v1-lift.sh
 
   # Lightweight change & PR-policy classifier for fast push/PR jobs (job-level filter rather than workflow-level
   # `paths:` so Repo Hygiene and PR Fast Gate always produce explicit green evidence on docs-only and Draft PRs and

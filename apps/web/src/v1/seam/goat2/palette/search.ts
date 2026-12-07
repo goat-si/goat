@@ -1,16 +1,11 @@
 // Global thread search helpers & debounced host search RPC adapter for Wave 6-W2 Command Palette.
 // Matches P5-S SearchRequest / SearchMatch / SearchResults shapes (crates/goat2-host/src/search/mod.rs)
-// while providing instant local fuzzy search over HostState.cards and honest offline/error fallback.
+// with honest offline/error fallback.
 import { useEffect, useRef, useState } from "react";
-import type { Project, ThreadCard, ThreadKindKnown } from "@goat2/contracts-rs";
-import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
-import { threadKey } from "../../../../host/threadIdentity.ts";
+import type { ThreadKindKnown } from "@goat2/contracts-rs";
 import { useWebLocale, webT } from "../../../../i18n/index.ts";
 
 export const DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS = 160;
-const LOCAL_RECENT_LIMIT = 8;
-const LOCAL_QUERY_LIMIT = 15;
-const COMBINED_QUERY_LIMIT = 20;
 
 export interface PaletteThreadSearchRequest {
   readonly query: string;
@@ -265,154 +260,6 @@ export function scoreFields(query: string, fields: ReadonlyArray<WeightedField>)
     combined += tokenBest;
   }
   return combined;
-}
-
-function projectNameOf(
-  projectId: string | null | undefined,
-  cwd: string | null | undefined,
-  projectById: ReadonlyMap<string, Project>,
-): string | null {
-  if (projectId) {
-    const project = projectById.get(projectId);
-    if (project) return project.title;
-  }
-  if (cwd) {
-    const trimmed = cwd.replace(/[/\\]+$/, "");
-    const parts = trimmed.split(/[/\\]/);
-    const leaf = parts.at(-1);
-    if (leaf) return leaf;
-  }
-  return null;
-}
-
-export function searchLocalThreads(
-  cards: Readonly<Record<string, ThreadCard>>,
-  projects: ReadonlyArray<Project>,
-  query: string,
-  opts: { readonly limit?: number } = {},
-): MergedThreadHit[] {
-  const projectById = new Map<string, Project>(projects.map((p) => [p.id, p]));
-  const normQuery = normalizeSearchText(query);
-  const limit = opts.limit ?? (normQuery ? LOCAL_QUERY_LIMIT : LOCAL_RECENT_LIMIT);
-  const hits: MergedThreadHit[] = [];
-
-  for (const card of Object.values(cards)) {
-    if (card.sideChatOf || card.kind === "worker" || card.parent != null) continue;
-    const archived = Boolean(card.archivedAt);
-    if (!normQuery && archived) continue;
-
-    const projectName = projectNameOf(card.projectId, card.engine.cwd, projectById);
-    const statusLabel = formatThreadStatusLabel(card.status);
-    const title = card.title?.trim() || (card.kind === "bot" ? "Bot chat" : "Untitled thread");
-
-    let score = 0;
-    if (normQuery) {
-      const matched = scoreFields(normQuery, [
-        { text: title, weight: 1.5 },
-        { text: projectName, weight: 1.1 },
-        { text: effectiveThreadCwd(card) ?? "", weight: 0.7 },
-        { text: statusLabel, weight: 0.9 },
-        { text: card.status, weight: 0.8 },
-        { text: card.latestAnswerExcerpt, weight: 0.85 },
-      ]);
-      if (matched === null) continue;
-      score = archived ? Math.max(1, Math.round(matched * 0.75)) : matched;
-    }
-
-    hits.push({
-      threadId: threadKey(card.id, card.machine),
-      title,
-      projectName,
-      status: card.status,
-      statusLabel,
-      updatedAt: card.updatedAt,
-      archived,
-      kind: card.kind === "bot" ? "bot" : "user",
-      botId: card.botId ?? null,
-      source: "local",
-      snippet: null,
-      messageId: null,
-      score,
-    });
-  }
-
-  hits.sort((a, b) => {
-    if (a.archived !== b.archived) return a.archived ? 1 : -1;
-    if (b.score !== a.score) return b.score - a.score;
-    return b.updatedAt.localeCompare(a.updatedAt);
-  });
-
-  return hits.slice(0, limit);
-}
-
-export function mergeThreadSearchResults(
-  localHits: ReadonlyArray<MergedThreadHit>,
-  remoteMatches: ReadonlyArray<PaletteThreadSearchMatch>,
-  cards: Readonly<Record<string, ThreadCard>>,
-  projects: ReadonlyArray<Project>,
-  limit = COMBINED_QUERY_LIMIT,
-): MergedThreadHit[] {
-  if (remoteMatches.length === 0) return localHits.slice(0, limit);
-
-  const projectById = new Map<string, Project>(projects.map((p) => [p.id, p]));
-  const remoteByThread = new Map<string, PaletteThreadSearchMatch>();
-  const remoteKey = (match: PaletteThreadSearchMatch) =>
-    threadKey(match.threadId, match.host ? { nodeId: match.host } : null);
-  for (const match of remoteMatches) {
-    if (match.sideChat === true || match.kind === "worker") continue;
-    const key = remoteKey(match);
-    if (!remoteByThread.has(key)) {
-      remoteByThread.set(key, match);
-    }
-  }
-
-  const seen = new Set<string>();
-  const merged: MergedThreadHit[] = [];
-
-  for (const local of localHits) {
-    seen.add(local.threadId);
-    const remote = remoteByThread.get(local.threadId);
-    if (remote) {
-      merged.push({
-        ...local,
-        source: remote.source || local.source,
-        snippet: remote.snippet?.trim() ? remote.snippet.trim() : local.snippet,
-        messageId: remote.messageId ?? local.messageId,
-      });
-    } else {
-      merged.push(local);
-    }
-  }
-
-  for (const remote of remoteMatches) {
-    const key = remoteKey(remote);
-    if (remote.sideChat === true || remote.kind === "worker" || seen.has(key)) continue;
-    seen.add(key);
-    const card = cards[key] ?? (!remote.host ? cards[remote.threadId] : undefined);
-    const status = card?.status ?? remote.status ?? "idle";
-    const projectName = projectNameOf(
-      card?.projectId ?? remote.projectId,
-      card?.engine.cwd,
-      projectById,
-    );
-    merged.push({
-      threadId: key,
-      title: (card?.title?.trim() || remote.title?.trim() || "Untitled thread"),
-      projectName,
-      status,
-      statusLabel: formatThreadStatusLabel(status),
-      updatedAt: card?.updatedAt ?? remote.updatedAt,
-      archived: Boolean(card?.archivedAt ?? remote.archived),
-      kind: card?.kind === "bot" || remote.kind === "bot" ? "bot" : "user",
-      botId: card?.botId ?? null,
-      source: remote.source || "title",
-      snippet: remote.snippet?.trim() ? remote.snippet.trim() : null,
-      messageId: remote.messageId ?? null,
-      score: 100,
-    });
-  }
-
-  return merged.slice(0, limit);
 }
 
 const hostSearcherCache = new WeakMap<
