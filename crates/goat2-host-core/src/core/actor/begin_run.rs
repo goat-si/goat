@@ -2,6 +2,11 @@
 
 use super::*;
 
+#[path = "begin_run_helpers.rs"]
+mod helpers;
+
+use helpers::TurnRecall;
+
 impl Actor {
     #[inline(never)]
     pub(super) fn begin_run(
@@ -183,33 +188,7 @@ impl Actor {
         let native_compact = is_native_compaction(&driver, &batch, continuation.is_some());
         // A completed run proves the engine accepted this fork's context before this start.
         // Other outcomes may be declines, so retain the log check for those cases.
-        let portable = if !self.portable_delivered
-            && card.latest_run_outcome == Some(goat2_contracts::LatestRunOutcome::Completed)
-        {
-            self.portable_delivered = true;
-            Ok(None)
-        } else if !self.portable_delivered {
-            if let Some(lineage) = card.forked_from.clone() {
-                let store = self.host.inner.store.clone();
-                let target = self.id.clone();
-                match tokio::task::spawn_blocking(move || {
-                    portable_fork_input(store.as_ref(), &target, &lineage)
-                })
-                .await
-                {
-                    Ok(result) => result,
-                    Err(err) => Err(format!("cannot load fork history: {err}")),
-                }
-            } else {
-                self.portable_delivered = true;
-                Ok(None)
-            }
-        } else {
-            Ok(None)
-        };
-        if matches!(portable, Ok(None)) {
-            self.portable_delivered = true;
-        }
+        let portable = self.portable_fork_payload(&card).await;
         let host = &self.host;
         let mut inputs = engine_inputs(
             &host.inner.store,
@@ -235,114 +214,20 @@ impl Actor {
         let context_awareness =
             crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
                 .context_awareness;
-        let pending_handoff = if continuation.is_none()
+        let handoff_eligible = continuation.is_none()
             && portable.is_ok()
             && !native_compact
-            && !crate::core::handoff::is_deferred_slash_command(&batch)
-        {
-            self.host
-                .inner
-                .store
-                .fold(&self.id)
-                .and_then(|fold| fold.pending_handoff)
-        } else {
-            None
-        };
-        let consolidate_bot_handoff =
-            card.kind == ThreadKind::Bot && self.brief_due.is_some() && pending_handoff.is_some();
-        let mut bot_handoff_ctx: Option<crate::bot::brief::HandoffContext> = None;
-        let mut fallback_handoff_prompt: Option<String> = None;
-        let handoff_completed = if let Some(pending) = pending_handoff {
-            let now = crate::util::now_rfc3339();
-            self.host.item_started(
-                &self.id,
-                Box::new(crate::core::handoff::pending_handoff_item(
-                    &self.id, &run_id, &card, &pending, &now,
-                )),
-            );
-            let store = self.host.inner.store.clone();
-            let thread_id = self.id.clone();
-            let card_for_handoff = card.clone();
-            let pending_for_handoff = pending.clone();
-            let run_for_handoff = run_id.clone();
-            let inputs_for_handoff = input_ids.clone();
-            let values = self.host.inner.approval_values.clone();
-            let prepared = match tokio::task::spawn_blocking(move || {
-                crate::core::handoff::prepare_provider_handoff(
-                    store.as_ref(),
-                    &thread_id,
-                    &card_for_handoff,
-                    &pending_for_handoff,
-                    &run_for_handoff,
-                    &inputs_for_handoff,
-                    &values,
-                )
-            })
-            .await
-            {
-                Ok(result) => result,
-                Err(err) => Err(format!("cannot prepare provider handoff: {err}")),
-            };
-            let done_at = crate::util::now_rfc3339();
-            match &prepared {
-                Ok(ready) => {
-                    if consolidate_bot_handoff {
-                        // Bot threads consolidate provider handoff inside the single bot session
-                        // brief (redacted recent conversation + concise handoff line, 0 raw tool
-                        // frames, no double-wrapping with `prepend_handoff_context`). Keep the
-                        // prepared prompt as a fallback in case `apply_brief` returns None.
-                        let (from_provider, to_provider) = crate::core::commands::provider_names(
-                            &self.host,
-                            pending.from_provider_instance_id.as_str(),
-                            pending.to_provider_instance_id.as_str(),
-                        );
-                        bot_handoff_ctx = Some(crate::bot::brief::HandoffContext {
-                            from_provider,
-                            from_model: pending.from_model_selection.model.clone(),
-                            to_provider,
-                            to_model: card.engine.model_selection.model.clone(),
-                            covered_runs: ready.covered_run_ordinals,
-                        });
-                        fallback_handoff_prompt = ready.prompt_context.clone();
-                    } else if context_awareness && let Some(prompt_context) = &ready.prompt_context
-                    {
-                        crate::core::handoff::prepend_handoff_context(prompt_context, &mut inputs);
-                    }
-                    Some(crate::core::handoff::completed_handoff_item(
-                        &self.id,
-                        &run_id,
-                        &card,
-                        &pending,
-                        Ok(ready),
-                        &self.host.inner.approval_values,
-                        &done_at,
-                    ))
-                }
-                Err(reason) => {
-                    // TurnItemBody::Handoff contract: when handoff preparation fails, record a
-                    // failed handoff item on the accepted run and let the run go on without it;
-                    // the provider move itself is never undone.
-                    tracing::warn!(
-                        thread = %self.id,
-                        run = %run_id,
-                        handoff = %pending.context_handoff_id,
-                        reason,
-                        "provider handoff preparation failed; continuing run without handoff context"
-                    );
-                    Some(crate::core::handoff::completed_handoff_item(
-                        &self.id,
-                        &run_id,
-                        &card,
-                        &pending,
-                        Err(reason),
-                        &self.host.inner.approval_values,
-                        &done_at,
-                    ))
-                }
-            }
-        } else {
-            None
-        };
+            && !crate::core::handoff::is_deferred_slash_command(&batch);
+        let (handoff_completed, bot_handoff_ctx, fallback_handoff_prompt) = self
+            .prepare_turn_handoff(
+                handoff_eligible,
+                &card,
+                &run_id,
+                &input_ids,
+                context_awareness,
+                &mut inputs,
+            )
+            .await;
         // P0-01.8: the memory policy this turn's memory (the bot brief's notes, the recalled
         // block) is gathered under; checked again right before the send.
         let turn_memory_generation = self.host.inner.memory.policy_generation_for(&self.id);
@@ -384,51 +269,16 @@ impl Actor {
         // materialize any missing built-in SKILL.md files and prepend a compact
         // `<goat_capability_update>` block to `inputs[0].text` (never mutating persisted
         // `InputAccepted.text`). Only committed to `session.injected_caps` on `Accepted`.
-        let mut pending_caps_update: Option<crate::skills::builtin::SessionCapabilityMask> = None;
-        if continuation.is_none()
+        let pending_caps_update = if continuation.is_none()
             && portable.is_ok()
             && !native_compact
             && !crate::core::handoff::is_deferred_slash_command(&batch)
             && !inputs.is_empty()
-            && let Some(sess) = self.session.as_ref()
         {
-            let prev_caps = sess.injected_caps;
-            let live_settings = self.host.inner.settings.get();
-            let current_caps = compute_live_capability_mask(
-                &self.host,
-                sess.has_goat_tools,
-                sess.screen_capable,
-                &sess.provider_instance_id,
-                sess.driver.driver_kind(),
-                &live_settings,
-            );
-            if current_caps != prev_caps {
-                if current_caps.has_expansion_from(prev_caps) {
-                    let data_dir = self.host.inner.opts.data_dir.clone();
-                    let delta = tokio::task::spawn_blocking(move || {
-                        crate::skills::builtin::materialize_capability_delta(
-                            &data_dir,
-                            prev_caps,
-                            current_caps,
-                            crate::mcp::listed,
-                        )
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    if let Some(delta_block) = delta {
-                        if inputs[0].text.is_empty() {
-                            inputs[0].text = delta_block;
-                        } else {
-                            inputs[0].prepend_context(&format!("{delta_block}\n\n"));
-                        }
-                        pending_caps_update = Some(current_caps);
-                    }
-                } else {
-                    pending_caps_update = Some(current_caps);
-                }
-            }
-        }
+            self.live_capability_update(&mut inputs).await
+        } else {
+            None
+        };
         // Bound before the engine can call goat_send_to_user for this run (the start window).
         // A bot's quick message (fast tier) carries the one-reply hint in its engine text.
         if continuation.is_none() && !native_compact {
@@ -442,18 +292,7 @@ impl Actor {
             );
         }
         crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
-        let mut binding_hints = crate::screen::ScreenBindingHints::default();
-        for q in &batch {
-            if crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
-                .context_awareness
-                && is_trusted_context_input(q)
-                && !q.context_records.is_empty()
-            {
-                binding_hints.merge(crate::screen::ScreenBindingHints::from_context_records(
-                    &q.context_records,
-                ));
-            }
-        }
+        let binding_hints = self.screen_binding_hints(&batch);
         let (pgen, slot) = (self.pgen, permit.slot());
         // The TurnStarted promise covers start_turn only; a continuation start publishes early.
         if continuation.is_none() && session.reports_turn_started() {
@@ -472,25 +311,7 @@ impl Actor {
             // end_unstarted_run (or finish_run for Unknown), which settles any MCP work done in
             // the window. Known gap for engines without TurnStarted: a call from an older turn
             // the driver is still waiting out counts for this run.
-            self.host.runtime_update(&self.id, |rt| {
-                if rt.active_run.as_ref() != Some(&run_id) {
-                    rt.report = None;
-                    rt.notified.clear();
-                    rt.last_answer.clear();
-                }
-                rt.busy = true;
-                rt.active_run = Some(run_id.clone());
-                rt.stopping = false;
-                rt.start_hold = None;
-                rt.start_hold_pending_run = None;
-                rt.pending_start = None;
-                rt.run_stop = None;
-                rt.screen_turn_id = None;
-                rt.screen_binding_hints = binding_hints;
-                rt.run_slot = Some(slot);
-                rt.session_alive = true;
-                rt.process_generation = pgen;
-            });
+            self.publish_starting_run(&run_id, pgen, slot, binding_hints);
         }
         let (stopped_during_start, start_stop_notify) = self.host.set_start_hold_pending(
             &self.id,
@@ -520,114 +341,26 @@ impl Actor {
         // input injection (120ms hard deadline) right before `session.start_turn(inputs, &settings)`.
         // Both `Provided` and `Recalled` turn receipts are recorded ONLY after `TurnStartResult::Accepted`
         // so declined or refused turns never leave phantom receipts (F9).
-        let mut newly_recalled_keys: Vec<(String, String)> = Vec::new();
-        let mut pending_provided_l1: Option<crate::memory::context::FrozenL1Context> = None;
-        let mut pending_recall_receipt: Option<(
-            crate::memory::recall::TurnRecallRequest,
-            crate::memory::recall::TurnRecallOutput,
-        )> = None;
-        // P0-01.8: what to restore if memory was turned off (or the ceiling changed) before the
-        // send: (the input's text before the recalled block, the session's recalled chunks
-        // before this turn).
-        let mut recall_fence = None;
-        if portable.is_ok() && continuation.is_none() {
-            let (receipt_l1, prior_recalled_chunks, prior_recall_turns, prev_user_msg) =
-                if let Some(live) = self.session.as_ref() {
-                    let l1 = if !live.provided_receipt_recorded {
-                        live.frozen_l1.clone()
-                    } else {
-                        None
-                    };
-                    (
-                        l1,
-                        live.recalled_chunks.clone(),
-                        live.recalled_turns_count,
-                        live.last_user_message.clone(),
-                    )
-                } else {
-                    (None, std::collections::HashSet::new(), 0, None)
-                };
-            pending_provided_l1 = receipt_l1;
-
-            if let Some(current_msg) = raw_user_query.as_deref() {
-                let bot_profile = resolve_owning_bot(&self.host, &card);
-                let memory_settings = self.host.inner.settings.get();
-                let is_slash = native_compact
-                    || crate::core::handoff::is_deferred_slash_command(&batch)
-                    || crate::memory::recall::is_bare_slash_input(current_msg);
-                let brief_included_bot_notes = brief.is_some()
-                    && inputs.first().is_some_and(|i| {
-                        i.text.contains("## Standing notes\n")
-                            && !i.text.contains("## Standing notes\n(none)")
-                    });
-                let recall_req = crate::memory::recall::TurnRecallRequest {
-                    thread_id: self.id.clone(),
-                    turn_id: Some(run_id.as_str().to_owned()),
-                    memory_enabled: memory_settings.memory_enabled
-                        && crate::bot::capabilities::personal_memory_access(&self.host, &self.id),
-                    thread_kind: card.kind.clone(),
-                    ceiling: self.host.inner.memory.thread_ceiling(&self.id),
-                    incognito: false,
-                    is_continuation: false,
-                    is_bare_slash_command: is_slash,
-                    bot_id: bot_profile.as_ref().map(|b| b.bot_id.as_str().to_owned()),
-                    exclude_shared_memory:
-                        !crate::bot::capabilities::effective_thread_capabilities(
-                            &self.host, &self.id,
-                        )
-                        .personal_memory,
-                    current_user_message: current_msg.to_owned(),
-                    previous_user_message: prev_user_msg,
-                    project_key: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
-                    cwd: Some(cwd.clone()),
-                    prior_recall_turns,
-                    brief_included_bot_notes,
-                };
-                let prior_chunks = prior_recalled_chunks.clone();
-                let mut dedup_set = prior_recalled_chunks;
-                let recalled_opt = if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst)
-                {
-                    None
-                } else {
-                    let notified = start_stop_notify.notified();
-                    tokio::pin!(notified);
-                    notified.as_mut().enable();
-                    if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst) {
-                        None
-                    } else {
-                        tokio::select! {
-                            biased;
-                            () = &mut notified => None,
-                            recalled = crate::memory::recall::recall_for_turn(
-                                &self.host.inner.memory,
-                                &recall_req,
-                                &mut dedup_set,
-                            ) => recalled,
-                        }
-                    }
-                };
-                if let Some(recalled) = recalled_opt
-                    && let Some(last_input) = inputs.last_mut()
-                {
-                    recall_fence = Some((last_input.text.clone(), prior_chunks));
-                    if last_input.text.is_empty() {
-                        last_input.text = recalled.rendered_block.clone();
-                    } else {
-                        last_input.text.push_str("\n\n");
-                        last_input.text.push_str(&recalled.rendered_block);
-                    }
-                    newly_recalled_keys = recalled
-                        .chunks
-                        .iter()
-                        .map(|c| c.chunk_key.clone())
-                        .collect();
-                    pending_recall_receipt = Some((recall_req, recalled));
-                    if let Some(live) = self.session.as_mut() {
-                        live.recalled_chunks = dedup_set;
-                    }
-                }
-            }
-        }
+        let TurnRecall {
+            mut newly_recalled_keys,
+            pending_provided_l1,
+            mut pending_recall_receipt,
+            mut recall_fence,
+        } = self
+            .recall_turn_memory(
+                portable.is_ok() && continuation.is_none(),
+                &card,
+                &run_id,
+                &batch,
+                native_compact,
+                brief.is_some(),
+                raw_user_query.as_deref(),
+                &cwd,
+                &mut inputs,
+                &stopped_during_start,
+                &start_stop_notify,
+            )
+            .await;
         #[cfg(test)]
         crate::core::commands::pause_test_memory(&format!("recall-pause:{}", self.id)).await;
         // P0-01.8 (v1 #3973): memory turned off, or this thread's ceiling changed, after this
@@ -694,24 +427,7 @@ impl Actor {
                 capability_policy: session_capability_policy,
             }));
         }
-        let current = self.host.inner.store.card(&self.id);
-        let refusal = if let Some(current) = current.as_ref() {
-            unsupported_plan_reason_now(&self.host, current).or_else(|| {
-                let current_plan = effective_card_plan(&self.host, current);
-                let sent_plan = matches!(
-                    settings.interaction_mode,
-                    goat2_contracts::ProviderInteractionMode::Plan
-                );
-                (current_plan != sent_plan
-                    || current.engine.provider_instance_id != card.engine.provider_instance_id
-                    || current.engine.runtime_mode != settings.runtime_mode)
-                    .then(|| {
-                        "thread configuration changed before turn start; retry the input".to_owned()
-                    })
-            })
-        } else {
-            None
-        };
+        let (current, refusal) = self.turn_start_refusal(&card, &settings);
         let result = if let Some(reason) = refusal {
             TurnStartResult::Declined { reason }
         } else if current.is_none() {
@@ -910,69 +626,12 @@ impl Actor {
                 if let Some((_, brief)) = brief {
                     crate::bot::brief_taken(&self.host, brief);
                 }
-                self.host
-                    .inner
-                    .memory
-                    .receipts()
-                    .configure_persistence_root(self.host.inner.memory.memory_root());
-                self.host
-                    .inner
-                    .memory
-                    .begin_turn_receipt(&self.id, run_id.as_str());
-                if let Some(frozen) = &pending_provided_l1 {
-                    crate::memory::context::record_frozen_l1_receipt(
-                        &self.host.inner.memory,
-                        &self.id,
-                        Some(run_id.as_str()),
-                        frozen,
-                    );
-                }
-                let recalled_this_turn = if let Some((req, recalled)) = &pending_recall_receipt {
-                    crate::memory::recall::record_recall_receipt(
-                        &self.host.inner.memory,
-                        req,
-                        recalled,
-                    );
-                    true
-                } else {
-                    false
-                };
-                if self.host.inner.memory.receipts().has_receipts(&self.id) {
-                    self.host
-                        .inner
-                        .memory
-                        .receipts()
-                        .persist_thread_receipts_async(
-                            self.host.inner.memory.memory_root().to_path_buf(),
-                            self.id.clone(),
-                        );
-                }
-                if let Some(live) = self.session.as_mut() {
-                    if pending_provided_l1.is_some() {
-                        live.provided_receipt_recorded = true;
-                    }
-                    if recalled_this_turn {
-                        live.recalled_turns_count = live.recalled_turns_count.saturating_add(1);
-                    }
-                    if let Some(msg) = &raw_user_query
-                        && !msg.trim().is_empty()
-                        && !crate::memory::recall::is_bare_slash_input(msg)
-                    {
-                        live.last_user_message = Some(msg.clone());
-                    }
-                    crate::memory::context::persist_session_memory_state(
-                        self.host.inner.memory.memory_root().to_path_buf(),
-                        self.id.clone(),
-                        crate::memory::context::PersistedSessionMemoryState {
-                            engine_ref: live.engine_ref.clone(),
-                            frozen_l1: live.frozen_l1.clone(),
-                            provided_receipt_recorded: live.provided_receipt_recorded,
-                            recalled_chunks: live.recalled_chunks.iter().cloned().collect(),
-                            recalled_turns_count: live.recalled_turns_count,
-                            last_user_message: live.last_user_message.clone(),
-                        },
-                    );
-                }
+                self.record_accepted_turn_memory(
+                    &run_id,
+                    &pending_provided_l1,
+                    &pending_recall_receipt,
+                    &raw_user_query,
+                );
                 let mut digest_capture = RunDigestCapture::default();
                 for input in &batch {
                     digest_capture.capture_input(input);
