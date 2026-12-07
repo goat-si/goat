@@ -29,13 +29,13 @@ ports and web code.
 | Diff | Viewer, viewed files | T3 usePullRequestFilesViewed.ts:14 | Lazy Code tab, review bound to head V1PullRequestDetailSurface.tsx:55,235; viewed-file persistence not verified | candidate | M |
 | Create | Generated title/body, draft, base | T3 apps/server/src/git/GitManager.ts:735,3029,3131 | git_actions.rs:1582,1701,1748 | none | - |
 | Merge | Methods, auto-merge | T3 GitHubPullRequestProvider.ts:102 | pr-writes.ts:117 merge and auto-merge actions | none | - |
-| Merge | Merge queue removal wake | T3 and GOAT 1 apps/server/src/orchestration-v2/pullRequestWatch.ts:272,529 | Activity shape has no queue field (helper validation.ts:83); pr_watch.rs:748 | small | S |
+| Merge | Merge queue removal wake | T3 apps/server/src/orchestration-v2/pullRequestWatch.ts:269-284,453-458 | GitHub removal event carried in detail and persisted by pr_watch | implemented | S |
 | Worktree | Check out a PR locally or into a worktree | T3 PullRequestDetailActions.tsx:93,133 | pr_checkout.rs:136,750,845 | none | - |
 | Worktree | PR worktree on a remote machine | Orca start-points/pr-start-point.ts:1 | Worktree option hidden for machine (V1PullRequestDetailSurface.tsx:396) | small | M |
 | Git | Push, pull, publish | T3 GitManager.ts:3223 | git_actions.rs:763; publish host.rs:1727-1838 | none | - |
 | Providers | GitLab, Bitbucket, Forgejo, GitCafe | Orca forge-provider.ts:75-266 | helper drivers/registry.ts:7,82 | none | - |
 | Providers | Azure DevOps reads | T3 AzureDevOpsPullRequestCli.ts:150,232,596; Orca forge-provider.ts:227 | Lane L3 (goat2_forge_azure_devops): credential-bound REST reads (list, summary, detail with policy checks, timeline, diff) in drivers/azure-devops*.ts; az login / AZURE_DEVOPS_EXT_PAT source forge/azure_credentials.rs; writes next | closed (reads) | L |
-| Providers | Gitea reads | Orca forge-provider.ts:266 | Not found | small | M |
+| Providers | Gitea reads | Orca forge-provider.ts:266 | Missing at 48779df28aa. Lane L4 (goat2_forge_gitea): branch discovery, pr.list and tea / GITEA_TOKEN login for Gitea and Forgejo (forge-gitea.md); detail, checks and writes were already in the v1 Forgejo driver | closed by L4 | - |
 | Platforms | Stopped WSL distro guard | Orca pr-start-point-wsl-gate.ts:10,20,25 | Not found | candidate | M |
 | Performance | Rate limits, caching | T3 GitHubRequestPolicy.ts:458; Orca gh-account-token.ts:117 | Credential-scoped quota drivers/github.ts:150,168; polls host.rs:61 | none | - |
 

@@ -197,16 +197,25 @@ describe("switching the language translates the rail, inbox, settings and decisi
   it.each(SWITCHED_LOCALES)("the inbox follows the language (%s)", async (locale) => {
     setGoat2InboxSource({ connected: true, waiting: [], unwatched: [], cards: {}, threads: {} });
     const view = mount(<V1InboxScreen onOpenThread={() => {}} />);
+    const search = view.querySelector<HTMLInputElement>("[data-inbox-search]");
+    expect(search?.getAttribute("placeholder")).toBe(en["inbox.searchPlaceholder"]);
     expect(view.textContent).toContain(en["inbox.emptyTitle"]);
+    expect(view.textContent).toContain(en["inbox.emptyDescription"]);
 
-    expectSomeDiffer(locale, ["inbox.emptyTitle", "inbox.subtitle"]);
+    expectSomeDiffer(locale, ["inbox.emptyTitle", "inbox.emptyDescription", "inbox.searchPlaceholder"]);
     await switchLanguage(locale);
+    const searchPlaceholder = translated(locale, "inbox.searchPlaceholder");
     const empty = translated(locale, "inbox.emptyTitle");
-    const subtitle = translated(locale, "inbox.subtitle");
+    const emptyDescription = translated(locale, "inbox.emptyDescription");
     await waitFor(
-      () => (view.textContent?.includes(empty) && view.textContent.includes(subtitle)) ?? false,
-      () => locale + " inbox: " + view.textContent,
+      () =>
+        search?.getAttribute("placeholder") === searchPlaceholder &&
+        (view.textContent?.includes(empty) ?? false) &&
+        (view.textContent?.includes(emptyDescription) ?? false),
+      () => locale + " inbox: " + search?.getAttribute("placeholder") + " / " + view.textContent,
     );
+    expect(view.textContent).toContain(translated(locale, "inbox.waitingHeader", { count: "0" }));
+    expect(view.textContent).toContain(translated(locale, "inbox.filter.decisions"));
   });
 
   it.each(SWITCHED_LOCALES)("settings follow the language (%s)", async (locale) => {

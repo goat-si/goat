@@ -14,6 +14,8 @@ use super::{ForgeError, PullRequestRef, helper::validate_summary};
 pub struct PullRequestDetail {
     pub summary: PullRequestSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_queue_removal: Option<goat2_contracts::PullRequestMergeQueueRemoval>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head_sha: Option<String>,
@@ -264,12 +266,20 @@ pub(super) fn validate_detail(
             "reviewers",
             "checks",
             "mergeCapabilities",
+            "mergeQueueRemoval",
         ],
     ) || !optional(&value, "body", Value::is_string)
         || !optional(&value, "headSha", trimmed)
         || !optional(&value, "reviewers", |v| array(v, actor))
         || !optional(&value, "checks", |v| array(v, check))
         || !optional(&value, "mergeCapabilities", merge)
+        || !optional(&value, "mergeQueueRemoval", |v| {
+            object(v, &["id", "removedAt", "reason"])
+                && v.get("id").is_some_and(trimmed)
+                && v.get("removedAt").is_some_and(trimmed)
+                && v.get("reason")
+                    .is_some_and(|v| v.is_null() || v.is_string())
+        })
     {
         return Err(ForgeError::Transport);
     }
@@ -393,6 +403,7 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
     fn from(value: PullRequestDetail) -> Self {
         Self {
             summary: value.summary,
+            merge_queue_removal: value.merge_queue_removal,
             body: value.body,
             head_sha: value.head_sha,
             reviewers: value.reviewers,

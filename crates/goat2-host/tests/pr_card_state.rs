@@ -191,6 +191,7 @@ fn open_detail(number: u32, branch: &str, check_status: &str) -> ProtoDetail {
         _ => PullRequestChecksState::Passing,
     };
     ProtoDetail {
+        merge_queue_removal: None,
         summary: PullRequestSummary {
             host: "github.com".into(),
             repository: "owner/repo".into(),
@@ -273,6 +274,7 @@ async fn start_ws_host(
         credential_source: None,
         cli_credentials: None,
         azure_credentials: None,
+        gitea_credentials: None,
         poll: ForgePollCadence {
             open_interval: Duration::from_secs(600),
             checks_pending_interval: Duration::from_secs(600),
