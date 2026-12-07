@@ -3,6 +3,28 @@ import assert from 'node:assert/strict';
 import { analyzeRustSource, analyzePlaceholderSource } from './ratchets.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
+import { windowsReadonlySyncFindings } from './ratchet-windows-sync.ts';
+
+test('Windows read-only sync ratchet flags folder syncs outside Unix-only code', () => {
+  const check = (file: string, source: string) => windowsReadonlySyncFindings(file, source).map(x => x.line);
+  assert.deepEqual(check('crates/a/src/lib.rs', [
+    'fn bad(dir: &Path) -> io::Result<()> {',
+    '    std::fs::File::open(dir)?.sync_all()',
+    '}',
+    'fn chained(dir: &Path) -> io::Result<()> { File::open(dir).and_then(|d| d.sync_all()) }',
+    'fn gated(dir: &Path) -> io::Result<()> {',
+    '    #[cfg(unix)]',
+    '    std::fs::File::open(dir)?.sync_all()?;',
+    '    Ok(())',
+    '}',
+    'fn best_effort(dir: &Path) { if let Ok(folder) = std::fs::File::open(dir) { let _ = folder.sync_all(); } }',
+    'fn written(p: &Path) -> io::Result<()> { let f = File::create(p)?; f.sync_all() }',
+    'fn ignored(dir: &Path) { let _ = std::fs::File::open(dir).and_then(|d| d.sync_all()); }',
+    '#[cfg(test)] mod t { fn t(d: &Path) { File::open(d).unwrap().sync_all().unwrap(); } }',
+  ].join('\n')), [2, 4]);
+  assert.deepEqual(check('crates/a/src/unix.rs', '#![cfg(unix)]\nfn f(d: &Path) { File::open(d).unwrap().sync_all().unwrap(); }'), []);
+  assert.deepEqual(check('crates/a/tests/it.rs', 'fn f(d: &Path) { File::open(d).unwrap().sync_all().unwrap(); }'), []);
+});
 
 test('Windows child process ratchet detects missing hide settings in each language', () => {
   const check = (file: string, source: string) => windowsSpawnFindings(file, source).map(x => x.line);

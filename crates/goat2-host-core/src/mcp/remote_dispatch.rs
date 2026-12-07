@@ -11048,6 +11048,25 @@ mod unit_tests {
         assert!(reopened.pending_cancels().is_empty());
     }
 
+    /// UI receipts persist and reopen on every platform. Windows refuses to open a folder for sync
+    /// (ERROR_ACCESS_DENIED), which failed every UI receipt write there after the rename had already
+    /// landed (docs/design/windows-landmine-audit.md WA-1).
+    #[test]
+    fn ui_receipts_persist_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = RemoteDispatchService::open(Some(dir.path()), None);
+        svc.persist_ui_locked(&PersistedState::default()).unwrap();
+        assert!(
+            dir.path()
+                .join("remote-dispatch")
+                .join("state.json")
+                .is_file()
+        );
+        let reopened = RemoteDispatchService::open(Some(dir.path()), None);
+        assert!(!reopened.ui_receipt_store_unreadable);
+        assert!(!reopened.persist_blocked);
+    }
+
     #[test]
     fn old_peer_commit_refusal_is_scoped_to_empty_id_bad_frame() {
         let refusal = PeerRpcResponse::err(
