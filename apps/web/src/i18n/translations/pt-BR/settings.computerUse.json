@@ -124,6 +124,7 @@
   "settings.computerUse.readiness.troubleshootingToggle": "Setup & troubleshooting",
   "settings.computerUse.remote.aria": "Permissões e apps locais",
   "settings.computerUse.remote.body": "O diagnóstico do auxiliar, as permissões do sistema e os apps permitidos por conversa são gerenciados diretamente em {target}. As configurações de Ativar o uso do computador e de cursor do agente acima valem para {target}.",
+  "settings.computerUse.remote.grantThere": "Mostra o que {target} informa. Conceda as permissões no próprio {target}; o auxiliar e as configurações do sistema abrem lá.",
   "settings.computerUse.remote.title": "Permissões e apps permitidos",
   "settings.computerUse.revealFailed": "Não foi possível mostrar o auxiliar no Finder.",
   "settings.computerUse.saveFailed": "Não foi possível salvar a configuração de uso do computador.",

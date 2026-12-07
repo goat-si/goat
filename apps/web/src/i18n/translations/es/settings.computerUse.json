@@ -124,6 +124,7 @@
   "settings.computerUse.readiness.troubleshootingToggle": "Setup & troubleshooting",
   "settings.computerUse.remote.aria": "Permisos y aplicaciones locales",
   "settings.computerUse.remote.body": "Los diagnósticos del asistente, los permisos del sistema operativo y las aplicaciones permitidas por hilo se gestionan directamente en {target}. Los ajustes de arriba para activar el uso del ordenador y el cursor del agente se aplican a {target}.",
+  "settings.computerUse.remote.grantThere": "Se muestra lo que informa {target}. Concede los permisos en el propio {target}; el asistente y los ajustes del sistema se abren allí.",
   "settings.computerUse.remote.title": "Permisos y aplicaciones permitidas",
   "settings.computerUse.revealFailed": "No se pudo mostrar el asistente en Finder.",
   "settings.computerUse.saveFailed": "No se pudo guardar el ajuste de uso del ordenador.",

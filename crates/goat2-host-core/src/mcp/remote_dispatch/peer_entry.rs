@@ -46,6 +46,18 @@ pub(super) async fn handle_peer_rpc_ui_settings(
             false,
         );
     }
+    // A thread's always-allowed apps here: the same trust as starting a thread here.
+    if goat2_host_peer::remote_settings::needs_thread_control(&frame)
+        && !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads))
+    {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to manage this machine's threads",
+            false,
+        );
+    }
     let reply = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
         host,
         frame,

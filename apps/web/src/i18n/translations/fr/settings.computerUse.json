@@ -124,6 +124,7 @@
   "settings.computerUse.readiness.troubleshootingToggle": "Setup & troubleshooting",
   "settings.computerUse.remote.aria": "Autorisations et applications locales",
   "settings.computerUse.remote.body": "Le diagnostic de l’utilitaire, les autorisations du système et les applications autorisées par fil se gèrent directement sur {target}. Les paramètres Activer l’utilisation de l’ordinateur et Curseur de l’agent ci-dessus s’appliquent à {target}.",
+  "settings.computerUse.remote.grantThere": "Affiche ce que {target} signale. Accordez les autorisations sur {target} lui-même ; l’assistant et les réglages système s’ouvrent là-bas.",
   "settings.computerUse.remote.title": "Autorisations et applications autorisées",
   "settings.computerUse.revealFailed": "Impossible d’afficher l’utilitaire dans le Finder.",
   "settings.computerUse.saveFailed": "Impossible d’enregistrer le paramètre d’utilisation de l’ordinateur.",

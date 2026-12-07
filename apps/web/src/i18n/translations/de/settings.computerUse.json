@@ -124,6 +124,7 @@
   "settings.computerUse.readiness.troubleshootingToggle": "Setup & troubleshooting",
   "settings.computerUse.remote.aria": "Lokale Berechtigungen und Apps",
   "settings.computerUse.remote.body": "Helfer-Diagnose, Betriebssystem-Berechtigungen und erlaubte Apps pro Thread werden direkt auf {target} verwaltet. Die Einstellungen „Computersteuerung aktivieren“ und „Agenten-Cursor“ oben gelten für {target}.",
+  "settings.computerUse.remote.grantThere": "Angezeigt wird, was {target} meldet. Berechtigungen erteilst du auf {target} selbst; Helfer und Systemeinstellungen öffnen sich dort.",
   "settings.computerUse.remote.title": "Berechtigungen und erlaubte Apps",
   "settings.computerUse.revealFailed": "Der Helfer konnte nicht im Finder angezeigt werden.",
   "settings.computerUse.saveFailed": "Einstellung der Computersteuerung konnte nicht gespeichert werden.",

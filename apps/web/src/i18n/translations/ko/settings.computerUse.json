@@ -124,6 +124,7 @@
   "settings.computerUse.readiness.troubleshootingToggle": "설정 및 문제 해결",
   "settings.computerUse.remote.aria": "로컬 권한과 앱",
   "settings.computerUse.remote.body": "헬퍼 진단, OS 권한, 스레드별 허용된 앱은 {target}에서 직접 관리해요. 위의 컴퓨터 조작 켜기와 에이전트 커서 설정은 {target}에 적용돼요.",
+  "settings.computerUse.remote.grantThere": "{target}가 보고한 상태예요. 권한은 {target}에서 직접 허용하세요. 도우미와 시스템 설정은 그쪽에서 열려요.",
   "settings.computerUse.remote.title": "권한과 허용된 앱",
   "settings.computerUse.revealFailed": "Finder에서 헬퍼를 보여 주지 못했어요.",
   "settings.computerUse.saveFailed": "컴퓨터 조작 설정을 저장하지 못했어요.",

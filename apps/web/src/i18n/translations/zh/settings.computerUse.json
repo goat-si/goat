@@ -124,6 +124,7 @@
   "settings.computerUse.readiness.troubleshootingToggle": "Setup & troubleshooting",
   "settings.computerUse.remote.aria": "本地权限与应用",
   "settings.computerUse.remote.body": "辅助程序诊断、系统权限和各线程允许的应用直接在 {target} 上管理。上方的“启用电脑操作”和智能体光标设置适用于 {target}。",
+  "settings.computerUse.remote.grantThere": "显示的是 {target} 报告的状态。请在 {target} 本机上授予权限；辅助程序和系统设置会在那里打开。",
   "settings.computerUse.remote.title": "权限与允许的应用",
   "settings.computerUse.revealFailed": "无法在 Finder 中显示辅助程序。",
   "settings.computerUse.saveFailed": "无法保存电脑操作设置。",

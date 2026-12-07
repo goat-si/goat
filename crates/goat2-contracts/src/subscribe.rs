@@ -5489,7 +5489,9 @@ pub enum ClientFrame {
     /// it, macOS first). Answer: `command_result` with `computerUsePermissions`, or `not_available`
     /// (passing) where `host_status.computerUsePermissions` is not true. A read: the host asks the
     /// driver each time, a repeat with the same `clientRequestId` asks again and is never replayed.
-    /// Local UI; closed, with one fixed error that never echoes input.
+    /// Closed, with one fixed error that never echoes input. With `machine` (only when
+    /// `host_status.remoteComputerUse`) it reads that Pen-linked machine's permissions instead;
+    /// granting them still happens at that machine's screen.
     #[serde(deserialize_with = "closed_computer_use_permissions")]
     #[schemars(extend("additionalProperties" = false))]
     ComputerUsePermissions {
@@ -5499,6 +5501,15 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
+        /// Settings > Computer use for another Pen-linked machine.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Reserved read: identical repeats rerun, never replay. Other commands or arguments under
     /// the key yield idempotency_conflict. Answer: computerUseApps, or not_available.
@@ -5512,6 +5523,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another Pen-linked machine (Settings > Computer use
+        /// for that machine; `host_status.remoteComputerUse`).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Reserved read for the composer `@` picker: lists running GUI apps (plus visible window
     /// titles only when already permitted without triggering any OS TCC prompt) and installed
@@ -5558,6 +5579,16 @@ pub enum ClientFrame {
             )
         )]
         app: String,
+        /// The thread's machine when it runs on another Pen-linked machine (Settings > Computer use
+        /// for that machine; `host_status.remoteComputerUse`).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Person-only UI command: immediately halts all active computer-use sessions and leases on
     /// this host (or on `machine`, when forwarded by an owner-trusted full peer) until a person
@@ -9793,6 +9824,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_source_control: bool,
+        /// This host also routes machine-targeted `computer_use_permissions` to the named Pen peer
+        /// (Settings > Computer use for another machine: its permissions, helper and readiness).
+        /// Clients send `machine` on it only when this is true. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_computer_use: bool,
         /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
         /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
         /// the named Pen peer. Clients send those frames with `machine` only
@@ -11814,11 +11851,12 @@ closed_frame!(closed_subscribe_phones, String, { #[serde(deserialize_with = "cli
 closed_frame!(closed_create_phone_invite, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
-closed_frame!(closed_list_computer_use_apps, (String, String, ThreadId), {
+closed_frame!(closed_list_computer_use_apps, (String, String, ThreadId, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-    thread_id: ThreadId
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+    thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine));
 closed_frame!(closed_list_desktop_apps, (String, String, Option<ThreadId>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -11829,12 +11867,13 @@ closed_frame!(closed_native_app_icon_url, (String, String, crate::desktop_apps::
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     app: crate::desktop_apps::NativeAppIconRef
 }, |r: Raw| (r.req_id, r.client_request_id, r.app));
-closed_frame!(closed_revoke_computer_use_app, (String, String, ThreadId, String), {
+closed_frame!(closed_revoke_computer_use_app, (String, String, ThreadId, String, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     thread_id: ThreadId,
-    #[serde(deserialize_with = "crate::computer_use_permissions::read_app")] app: String
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.app));
+    #[serde(deserialize_with = "crate::computer_use_permissions::read_app")] app: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.app, r.machine));
 closed_frame!(closed_stop_computer_use, (String, String, Option<String>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -11846,9 +11885,10 @@ closed_frame!(closed_resume_computer_use, (String, String, Option<crate::Machine
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine));
-closed_frame!(closed_computer_use_permissions, (String, String), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
-}, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(closed_computer_use_permissions, (String, String, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.machine));
 closed_frame!(closed_answer_phone_pairing, (String, String, String, bool), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::phone::read_phone_id")] pairing_id: String, accept: bool

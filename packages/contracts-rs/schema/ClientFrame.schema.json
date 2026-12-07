@@ -11609,12 +11609,16 @@
     },
     {
       "additionalProperties": false,
-      "description": "Read this host's computer-use permissions for Settings > Permissions (C5-38; P3-U serves\nit, macOS first). Answer: `command_result` with `computerUsePermissions`, or `not_available`\n(passing) where `host_status.computerUsePermissions` is not true. A read: the host asks the\ndriver each time, a repeat with the same `clientRequestId` asks again and is never replayed.\nLocal UI; closed, with one fixed error that never echoes input.",
+      "description": "Read this host's computer-use permissions for Settings > Permissions (C5-38; P3-U serves\nit, macOS first). Answer: `command_result` with `computerUsePermissions`, or `not_available`\n(passing) where `host_status.computerUsePermissions` is not true. A read: the host asks the\ndriver each time, a repeat with the same `clientRequestId` asks again and is never replayed.\nClosed, with one fixed error that never echoes input. With `machine` (only when\n`host_status.remoteComputerUse`) it reads that Pen-linked machine's permissions instead;\ngranting them still happens at that machine's screen.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Computer use for another Pen-linked machine."
         },
         "reqId": {
           "maxLength": 256,
@@ -11641,6 +11645,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another Pen-linked machine (Settings > Computer use\nfor that machine; `host_status.remoteComputerUse`)."
         },
         "reqId": {
           "maxLength": 256,
@@ -11706,6 +11714,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another Pen-linked machine (Settings > Computer use\nfor that machine; `host_status.remoteComputerUse`)."
         },
         "reqId": {
           "maxLength": 256,

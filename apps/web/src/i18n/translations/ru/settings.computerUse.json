@@ -124,6 +124,7 @@
   "settings.computerUse.readiness.troubleshootingToggle": "Setup & troubleshooting",
   "settings.computerUse.remote.aria": "Локальные разрешения и приложения",
   "settings.computerUse.remote.body": "Диагностика помощника, разрешения ОС и разрешённые приложения для каждого треда управляются прямо на {target}. Настройки «Включить управление компьютером» и курсора агента выше относятся к {target}.",
+  "settings.computerUse.remote.grantThere": "Показано то, что сообщает {target}. Разрешения выдаются на самом {target}; помощник и системные настройки открываются там.",
   "settings.computerUse.remote.title": "Разрешения и разрешённые приложения",
   "settings.computerUse.revealFailed": "Не удалось показать помощника в Finder.",
   "settings.computerUse.saveFailed": "Не удалось сохранить настройку управления компьютером.",
