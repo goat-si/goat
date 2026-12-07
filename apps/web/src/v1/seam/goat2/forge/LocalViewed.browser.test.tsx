@@ -33,3 +33,14 @@ it("persists local range marks, folds files, and resets on a new head", async ()
   await page.getByRole("button", { name: "Refresh pull request" }).click();
   await expect.element(page.getByRole("checkbox", { name: "Viewed b.ts" })).not.toBeChecked();
 });
+it("enables local viewed marks when the provider declares environment state", async () => {
+  const capabilities = { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "environment", review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } };
+  const port = { ...createTestForgePort({ enabled: true }), supportsPrMethod: (method: string) => method === "pull_request_capabilities", getPrCapabilities: async () => ({ capabilities, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } }), supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("a.ts"), truncated: false, nextCursor: null }) };
+  installForgePort(port);
+  const el = document.createElement("div"); el.style.cssText = "width:1000px;height:800px;display:flex"; document.body.append(el);
+  const root = createRoot(el);
+  root.render(<V1Boundary><V1PullRequestDetailSurface threadId="t1" cwd="/repo" reference={{ host: "github.com", repository: "goat-si/goat", number: 7712 }} detailTab="code" visible onChangeDetailTab={() => {}} onBackToList={() => {}} /></V1Boundary>);
+  cleanup = () => { root.unmount(); el.remove(); };
+  await page.getByRole("checkbox", { name: "Viewed a.ts" }).click();
+  await expect.element(page.getByRole("checkbox", { name: "Viewed a.ts" })).toBeChecked();
+});
