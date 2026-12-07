@@ -177,6 +177,7 @@ async fn report_case(remote: bool) {
                     status: OriginReportStatus::Completed,
                     summary: "Lane landed abc123".into(),
                     client_request_id: Some("final-report".into()),
+                    attachments: None,
                 },
             )
             .await,

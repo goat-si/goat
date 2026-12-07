@@ -28,29 +28,20 @@ async fn opencode_turn_projects_valid_items() {
         model: "test/model".into(),
         options: None,
     };
-    let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::from("opencode-test"),
-        engine: EngineConfig {
+    let spec = SessionSpec::new(
+        ThreadId::from("opencode-test"),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("opencode"),
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::FullAccess,
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: McpEndpoint {
+        McpEndpoint {
             url: "http://127.0.0.1:1/mcp".into(),
             bearer_token: format!("{}", std::process::id()),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    };
+    );
     let mut handle = factory.start(spec).await.expect("session starts");
     let input = vec![EngineInput {
         authored_text: None,
@@ -62,12 +53,7 @@ async fn opencode_turn_projects_valid_items() {
         text: "hello".into(),
         attachments: vec![],
     }];
-    let settings = TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-        run_id: None,
-        model_selection: model,
-        runtime_mode: RuntimeMode::FullAccess,
-    };
+    let settings = TurnSettings::new(model, RuntimeMode::FullAccess);
     assert!(matches!(
         handle.session.start_turn(input, &settings).await,
         TurnStartResult::Accepted { .. }
@@ -182,29 +168,20 @@ async fn compaction_item_crosses_helper_before_turn_completion() {
         model: "test/model".into(),
         options: None,
     };
-    let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::from("opencode-compaction"),
-        engine: EngineConfig {
+    let spec = SessionSpec::new(
+        ThreadId::from("opencode-compaction"),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("opencode"),
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::FullAccess,
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: McpEndpoint {
+        McpEndpoint {
             url: "http://127.0.0.1:1/mcp".into(),
             bearer_token: "synthetic".into(),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    };
+    );
     let mut handle = factory.start(spec).await.expect("session starts");
     let result = handle
         .session
@@ -219,12 +196,7 @@ async fn compaction_item_crosses_helper_before_turn_completion() {
                 text: "compact-turn".into(),
                 attachments: vec![],
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: model,
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(model, RuntimeMode::FullAccess),
         )
         .await;
     assert!(matches!(result, TurnStartResult::Accepted { .. }));

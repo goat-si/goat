@@ -14,6 +14,7 @@ pub mod history;
 pub mod hlc;
 pub mod index;
 pub mod io;
+pub mod labels;
 pub mod lww;
 #[cfg(feature = "semantic-onnx")]
 pub mod onnx_backend;
@@ -553,6 +554,7 @@ impl MemoryStore {
         // 3. Episodic virtual merged views (`episodic/YYYY-MM-DD.md`)
         for date in list_dates(&self.root)? {
             if let Some(merged) = render_merged_date(&self.root, &date)? {
+                let labels = labels::derive_file_labels(&merged.path, &merged.content);
                 entries.push(MemoryFileEntry {
                     path: merged.path,
                     kind: MemoryFileKind::Episodic,
@@ -563,6 +565,9 @@ impl MemoryStore {
                     virtual_merged: true,
                     has_conflict: false,
                     provenance: None,
+                    title: labels.title,
+                    subtitle: labels.subtitle,
+                    summary: labels.summary,
                 });
             }
         }
@@ -3653,6 +3658,7 @@ impl MemoryStore {
         let fm = parse_frontmatter(&content);
         let slug = path_to_slug(&info.path);
         let has_conflict = conflicts_by_slug.get(&slug).is_some_and(|v| !v.is_empty());
+        let labels = labels::derive_file_labels(&info.path, &content);
 
         Ok(Some(MemoryFileEntry {
             path: info.path,
@@ -3664,6 +3670,9 @@ impl MemoryStore {
             virtual_merged: false,
             has_conflict,
             provenance: fm.provenance().map(str::to_owned),
+            title: labels.title,
+            subtitle: labels.subtitle,
+            summary: labels.summary,
         }))
     }
 

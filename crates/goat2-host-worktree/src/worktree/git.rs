@@ -270,8 +270,6 @@ impl Git {
         mut opts: GitOptions<'_>,
     ) -> Result<GitOutput, GitCommandError> {
         let args: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
-        #[cfg(feature = "test-support")]
-        spawn_log::record(operation, cwd, &args);
         let command = format!("git {}", args.join(" "));
         let fail = |reason, detail: String, exit_code| GitCommandError {
             operation,
@@ -314,7 +312,12 @@ impl Git {
         let mut attempts = 0u64;
         let spawned = loop {
             match cmd.spawn() {
-                Ok(child) => break child,
+                Ok(child) => {
+                    // Counts processes that started, not attempts (lane WC S2 review P2).
+                    #[cfg(feature = "test-support")]
+                    spawn_log::record(operation, cwd, &args);
+                    break child;
+                }
                 Err(e) if e.raw_os_error() == Some(ETXTBSY) && attempts < 10 => {
                     attempts += 1;
                     tokio::time::sleep(Duration::from_millis(20 * attempts)).await;

@@ -219,31 +219,25 @@ mod tests {
 
     fn test_spec(external: Vec<ResolvedExternalMcpServer>) -> SessionSpec {
         SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::from("thr-acp-1"),
-            engine: EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::from("grok"),
-                model_selection: ModelSelection {
-                    instance_id: ProviderInstanceId::from("grok"),
-                    model: "grok-4".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::ApprovalRequired,
-                cwd: "/tmp".into(),
-            },
-            resume: None,
-            mcp: McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "acp-goat-token-0123456789".into(),
-            },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
-            instance: None,
             external_mcp_servers: external,
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                ThreadId::from("thr-acp-1"),
+                EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: ProviderInstanceId::from("grok"),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId::from("grok"),
+                        model: "grok-4".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: "/tmp".into(),
+                },
+                McpEndpoint {
+                    url: "http://127.0.0.1:4242/mcp".into(),
+                    bearer_token: "acp-goat-token-0123456789".into(),
+                },
+            )
         }
     }
 

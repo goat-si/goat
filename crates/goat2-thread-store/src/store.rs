@@ -15,7 +15,8 @@ use crate::contract::*;
 use crate::error::{Result, StoreError};
 use crate::fold;
 use crate::fsutil::{
-    atomic_write, new_uuid, now_rfc3339, random_hex, sync_dir, validate_thread_id,
+    atomic_write, new_uuid, now_rfc3339, random_hex, sync_dir, validate_new_thread_id,
+    validate_thread_id,
 };
 use crate::index::{self, INDEX_FILE, Index, RebuildReason};
 use crate::line::{self, Parsed};
@@ -651,8 +652,19 @@ static NEXT_LOG_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileId {
-    /// Unix: device and inode, from fstat of the open handle.
-    Unix { dev: u64, ino: u64 },
+    /// Unix: device and inode, from fstat of the open handle, plus what tells a new file from the
+    /// one it replaced when the file system hands the freed inode number out again (ext4 does so
+    /// at once, fuck-powershell case ext4-inode-reuse): the birth time (statx, None where the
+    /// file system does not record it) and on Linux the inode generation (FS_IOC_GETVERSION, None
+    /// where the file system does not answer it). Neither changes when the store appends, and a
+    /// value missing on one side and present on the other never compares equal. Where a file
+    /// system offers neither, only device and inode remain, as before.
+    Unix {
+        dev: u64,
+        ino: u64,
+        birth: Option<(u64, u32)>,
+        generation: Option<u32>,
+    },
     /// Windows `FileIdInfo`: 64-bit volume serial number and 128-bit file id (unique on NTFS
     /// and ReFS).
     WinIdInfo { serial: u64, id: u128 },
@@ -681,10 +693,16 @@ fn file_id(file: &File, meta: &std::fs::Metadata, path: &Path) -> Option<FileId>
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let _ = (file, path);
+        let _ = path;
         Some(FileId::Unix {
             dev: meta.dev(),
             ino: meta.ino(),
+            birth: meta
+                .created()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| (d.as_secs(), d.subsec_nanos())),
+            generation: inode_generation(file),
         })
     }
     #[cfg(windows)]
@@ -697,6 +715,30 @@ fn file_id(file: &File, meta: &std::fs::Metadata, path: &Path) -> Option<FileId>
         let _ = (file, meta, path);
         None
     }
+}
+
+/// The inode generation of the open handle (ext4, XFS, Btrfs and others answer
+/// FS_IOC_GETVERSION). A file system hands a reused inode number a new generation, so this tells
+/// a recreated file from the one it replaced. None where the file system does not answer.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn inode_generation(file: &File) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    // The kernel writes an int (ext4, XFS and Btrfs all put_user an int to the argument).
+    let mut generation: libc::c_int = 0;
+    // SAFETY: the descriptor is open for the call's duration and the argument points to an int
+    // the kernel may write.
+    let rc = unsafe {
+        libc::ioctl(
+            file.as_raw_fd(),
+            libc::FS_IOC_GETVERSION,
+            &mut generation as *mut libc::c_int,
+        )
+    };
+    (rc == 0).then_some(generation as u32)
+}
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn inode_generation(_file: &File) -> Option<u32> {
+    None
 }
 
 /// The Windows identity from the handle's answers (pure, so tests can inject them). `fs_name` is
@@ -3450,7 +3492,7 @@ impl Store {
         stop_after: u8,
     ) -> Result<ThreadCard> {
         let id = id.unwrap_or_else(|| ThreadId::new(new_uuid()));
-        validate_thread_id(id.as_str())?;
+        validate_new_thread_id(id.as_str())?;
         let _reservation = self.reserve_create(&id);
         self.create_reserved(id, created, stop_after)
     }
@@ -3610,7 +3652,7 @@ impl Store {
     /// crash between rename and index commit is reconciled on startup or retry, and rolls back
     /// cleanly on any post-rename error including directory sync failure.
     pub fn restore_thread_dir(&self, id: &ThreadId, staged_dir: &Path) -> Result<ThreadCard> {
-        validate_thread_id(id.as_str())?;
+        validate_new_thread_id(id.as_str())?;
         let _guard = self.reserve_create(id);
         // V: nothing is published (or cleared, or marked) on a read-only store or an unsupported
         // volume. The host checks the same before it stages anything.
@@ -6024,6 +6066,55 @@ fn needs_startup_check(fold: &Fold, card: &ThreadCard) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ext4-inode-reuse: same device and inode is not the same file when the birth time or the
+    /// inode generation differs, or when one side has a value the other lacks.
+    #[test]
+    fn a_reused_inode_with_another_birth_or_generation_is_another_file() {
+        let id = |birth, generation| FileId::Unix {
+            dev: 7,
+            ino: 42,
+            birth,
+            generation,
+        };
+        let original = id(Some((100, 5)), Some(9));
+        assert_eq!(original, id(Some((100, 5)), Some(9)));
+        assert_ne!(original, id(Some((100, 6)), Some(9)), "new birth time");
+        assert_ne!(original, id(Some((100, 5)), Some(10)), "new generation");
+        assert_ne!(
+            original,
+            id(None, Some(9)),
+            "birth time missing on one side"
+        );
+        assert_ne!(
+            original,
+            id(Some((100, 5)), None),
+            "generation missing on one side"
+        );
+    }
+
+    /// The parts read from a real handle stay the same across the store's own appends (so a
+    /// reopened handle is accepted) and, on a file system that records them, are present.
+    #[cfg(unix)]
+    #[test]
+    fn a_handle_identity_survives_appends() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("goat.jsonl");
+        let read = || {
+            let file = File::open(&path).unwrap();
+            let meta = file.metadata().unwrap();
+            file_id(&file, &meta, &path).unwrap()
+        };
+        std::fs::write(&path, b"{}\n").unwrap();
+        let before = read();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"{}\n").unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        assert_eq!(before, read());
+    }
     /// Coordinator rule: on Windows the data folder must be on a local NTFS or ReFS drive; any
     /// other volume is named in the refusal.
     #[test]

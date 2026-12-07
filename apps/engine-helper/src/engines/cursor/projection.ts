@@ -19,9 +19,10 @@ const CURSOR_FILE_CHANGE_PATCH_MAX_BYTES = 64 * 1024;
 
 function buildNewFilePatch(filePath: string, fileText: string): { patch?: string; patchOmitted?: true; additions: number; deletions: number } {
   const cleanPath = filePath.replace(/^\/+/, "") || "file";
-  const hasTrailingNewline = fileText.endsWith("\n");
-  const body = hasTrailingNewline ? fileText.slice(0, -1) : fileText;
-  const lines = fileText.length === 0 ? [] : body.split("\n");
+  const normalizedText = fileText.replace(/\r\n/g, "\n");
+  const hasTrailingNewline = normalizedText.endsWith("\n");
+  const body = hasTrailingNewline ? normalizedText.slice(0, -1) : normalizedText;
+  const lines = normalizedText.length === 0 ? [] : body.split("\n");
   const header = [
     `diff --git a/${cleanPath} b/${cleanPath}`,
     "new file mode 100644",

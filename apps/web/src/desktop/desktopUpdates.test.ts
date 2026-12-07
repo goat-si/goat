@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopUpdateState } from "../env.d.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import { createDesktopUpdatesStore, describeDesktopUpdateStatus } from "./desktopUpdates.ts";
+import { createDesktopUpdatesStore, describeDesktopUpdateStatus, describeLastInstallFailure } from "./desktopUpdates.ts";
 
 afterEach(() => {
   setWebLocaleForTest(null);
@@ -34,6 +34,27 @@ function makeState(overrides: Partial<DesktopUpdateState> = {}): DesktopUpdateSt
 }
 
 describe("describeDesktopUpdateStatus", () => {
+  it("#4262: words the Windows installer's reason for each exit code, with the folder it names", () => {
+    const failed = (installerExitCode: number, folder: string | null) =>
+      describeLastInstallFailure(makeState({ lastInstallFailure: { version: "1.1.0", installerExitCode, folder } }), "en");
+    expect(failed(6, "C:\\P\\GOAT 2.update-new")).toBe(
+      "Update v1.1.0 did not install because a folder from an earlier update is in the way: C:\\P\\GOAT 2.update-new. Move it somewhere else, then install the update again.",
+    );
+    expect(failed(8, "D:\\Tools")).toContain("custom folder that an update cannot replace: D:\\Tools.");
+    expect(failed(7, "C:\\P\\GOAT 2.update-old")).toContain("It now runs from C:\\P\\GOAT 2.update-old;");
+    expect(failed(4, null)).toBe("Update v1.1.0 did not install because a GOAT file was still in use. Install the update again once GOAT has fully quit.");
+    expect(failed(3, null)).toBe("Update v1.1.0 did not install (installer exit code 3). Your installed version was not changed.");
+    expect(failed(6, null)).toContain("installer exit code 6");
+    expect(describeLastInstallFailure(makeState(), "en")).toBeNull();
+    const summary = describeDesktopUpdateStatus(
+      makeState({ status: "up-to-date", lastInstallFailure: { version: "1.1.0", installerExitCode: 5, folder: null } }),
+      "en",
+    );
+    expect(summary.failureNotice).toBe("Update v1.1.0 did not install (installer exit code 5). Your installed version was not changed.");
+    expect(summary.actionKind).toBe("check");
+    expect(describeDesktopUpdateStatus(makeState({ status: "up-to-date" }), "en").failureNotice).toBeUndefined();
+  });
+
   it("formats every updater lifecycle state accurately", () => {
     expect(describeDesktopUpdateStatus(null)).toMatchObject({
       actionLabel: null,

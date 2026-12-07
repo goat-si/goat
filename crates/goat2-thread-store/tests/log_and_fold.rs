@@ -468,6 +468,39 @@ fn invalid_thread_ids_and_duplicates_are_refused() {
     ));
 }
 
+/// fuck-powershell case reserved-dos-device-names: a thread id is a folder name, and on Windows a
+/// folder named CON or nul.x opens a device instead. Thread folders move between hosts, so such
+/// an id is refused on every platform; near names stay valid.
+#[test]
+fn thread_ids_naming_a_dos_device_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    for bad in [
+        "CON",
+        "con",
+        "Nul",
+        "aux.txt",
+        "COM1",
+        "lpt9",
+        "PRN.",
+        "nul.tar.gz",
+    ] {
+        assert!(
+            matches!(
+                store.create_thread(Some(tid(bad)), created("x", "/w")),
+                Err(StoreError::InvalidThreadId(_))
+            ),
+            "{bad}"
+        );
+        assert!(!dir.path().join("threads").join(bad).exists(), "{bad}");
+    }
+    for ok in ["console", "COM10", "CON1", "nullable", "lpt0"] {
+        store
+            .create_thread(Some(tid(ok)), created("x", "/w"))
+            .unwrap();
+    }
+}
+
 #[test]
 fn open_asks_counts_requests_for_a_person_and_not_resend_holds() {
     let dir = tempfile::tempdir().unwrap();
