@@ -97,6 +97,9 @@ type Hooks struct {
 	failWrite func(nodeID, role string, sid uint32) error
 	// counted, when set, is called once a session's bytes are in the traffic totals.
 	counted func()
+	// afterAccept, when set, runs right after websocket.Accept returns and before s.mu.Lock()
+	// registers the socket (lets internal tests reproduce handshake-window races deterministically).
+	afterAccept func(nodeID, role string)
 }
 
 // Server is a relay. It is an http.Handler.
@@ -667,6 +670,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.unreserve(k)
 		return
 	}
+	if f := s.Hooks.afterAccept; f != nil {
+		f(nodeID, role)
+	}
 	ws.SetReadLimit(-1)
 	origin := s.requestOrigin(r)
 	k.ws, k.out = ws, newOutq(ws, s.Limits.WriteTimeout, k.budget)
@@ -694,7 +700,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		acctSet[k] = struct{}{}
 	}
-	abort := s.closing || (k.ent != nil && s.Entitlements != nil && s.Entitlements.isRevokedAt(k.ent, s.entitlementNow()))
+	abort := s.closing
 	rm := s.rooms[nodeID]
 	if rm == nil {
 		rm = &room{
