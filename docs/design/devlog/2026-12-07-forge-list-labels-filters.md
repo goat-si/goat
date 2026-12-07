@@ -42,3 +42,6 @@ Reviewer risk: GitHub applies the new search qualifiers; other forge drivers do 
 Azure list labels may have no color. The fake Azure list regression failed with an empty list before the fix and passed with a null color afterwards; helper and host validation preserve null while still rejecting malformed colors. `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` passed 6 tests before the integration merge.
 
 On the integration merge, `cargo test -p goat2-contracts --test generated` found the newly merged `PullRequestActionMcpResult` schema stale because it embeds the changed summary. Regeneration and the required-nullable label schema test passed; the schema rejects malformed colors. `pnpm check:ratchets` reported `rust-file-lines-over-1000` 251 / 250; comparing all changed Rust file line counts to the integration base showed no threshold crossings, and the ratchet configuration was unchanged.
+
+## Peer filter compatibility review follow-up
+The local status is not evidence for a peer. The forge port strips author and draft from peer-targeted list requests, and strips them for an unsupported local host. A peer regression failed before the fix, then `pnpm exec vitest run src/v1/seam/goat2/forge/forgePort.test.ts` passed 21 tests, including a supported local request.

@@ -618,11 +618,16 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     async listPullRequests(input) {
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
-      const cursor = input.cursor;
-      const key = JSON.stringify([machineNodeId ?? null, input.threadId ?? null, input.cwd, input.host ?? null, input.repository ?? null, input.query ?? null,
-        input.author ?? null, input.draft ?? null, input.state, input.involvement, input.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
+      // Host status describes the connected host, not an independently versioned peer.
+      const { author, draft, ...base } = input;
+      const forwardFilters = machineNodeId === undefined && prWriteMethods.has("pull_request_list_filters");
+      const wireInput = { ...base, ...(forwardFilters && author !== undefined ? { author } : {}),
+        ...(forwardFilters && draft !== undefined ? { draft } : {}) };
+      const cursor = wireInput.cursor;
+      const key = JSON.stringify([machineNodeId ?? null, wireInput.threadId ?? null, wireInput.cwd, wireInput.host ?? null, wireInput.repository ?? null, wireInput.query ?? null,
+        wireInput.author ?? null, wireInput.draft ?? null, wireInput.state, wireInput.involvement, wireInput.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
       return coalesced(`pull_request_list:${key}`, async () => {
-        const result = await client.pullRequestList(input);
+        const result = await client.pullRequestList(wireInput);
         if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
         if (!result.value?.pullRequestList) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_list" }));
         return result.value.pullRequestList;
