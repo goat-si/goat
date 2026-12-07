@@ -10,4 +10,5 @@
 - `pnpm -r typecheck`, `pnpm check:ratchets`, `cargo check -p goat2-host --tests`: passed before the latest contract test/schema edits. Focused web unit tests: 30 passed.
 - `cargo fmt --check`: passed after rebase.
 - Pending checks: the focused GitHub transport test failed first because the query used `status:failure`, then passed with `status:pending`. Contract generation passed 6 tests and the workspace typecheck passed after this change; browser and host verification remain outstanding.
+- Multi-label filter: fake-transport test failed before the change and passed afterward. Up to ten names are sent as separate AND qualifiers; the capability is `pull_request_list_advanced_filters_v2` so a host from the earlier single-label checkpoint is treated as unsupported.
 - NOT RUN: Clippy, host tests, full helper and browser tests, screenshots. GH-22 is not started.

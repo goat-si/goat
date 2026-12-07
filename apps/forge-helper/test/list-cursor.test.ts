@@ -15,7 +15,8 @@ test("cursor scope separates review, checks and label filters", () => {
   assert.notEqual(listScopeHash(scope), listScopeHash({ ...scope, review: "approved" } as typeof scope));
   assert.notEqual(listScopeHash(scope), listScopeHash({ ...scope, checks: "passing" } as typeof scope));
   assert.notEqual(listScopeHash({ ...scope, checks: "passing" } as typeof scope), listScopeHash({ ...scope, checks: "pending" } as typeof scope));
-  assert.notEqual(listScopeHash(scope), listScopeHash({ ...scope, label: "needs review" } as typeof scope));
+  assert.notEqual(listScopeHash(scope), listScopeHash({ ...scope, labels: ["needs review"] } as typeof scope));
+  assert.notEqual(listScopeHash({ ...scope, labels: ["bug", "needs review"] } as typeof scope), listScopeHash({ ...scope, labels: ["bug", "other"] } as typeof scope));
 });
 
 test("inclusive boundary excludes previously delivered rows and advances over fetched ties", () => {

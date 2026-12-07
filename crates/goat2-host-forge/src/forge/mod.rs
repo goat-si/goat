@@ -69,7 +69,7 @@ pub struct PullRequestListRef {
     pub draft: Option<bool>,
     pub review: Option<String>,
     pub checks: Option<String>,
-    pub label: Option<String>,
+    pub labels: Option<Vec<String>>,
     pub state: goat2_contracts::PullRequestListState,
     pub involvement: goat2_contracts::PullRequestInvolvement,
     pub limit: u8,

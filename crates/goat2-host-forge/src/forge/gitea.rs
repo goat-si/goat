@@ -112,7 +112,7 @@ impl ForgeHost {
             draft: None,
             review: None,
             checks: None,
-            label: None,
+            labels: None,
             state: PullRequestListState::Open,
             involvement: PullRequestInvolvement::All,
             limit: DISCOVERY_LIMIT,

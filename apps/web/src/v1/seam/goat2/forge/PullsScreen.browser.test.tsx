@@ -107,7 +107,7 @@ describe("PullsScreen (Chromium browser)", () => {
     await page.viewport(1440, 900);
     let labelReads = 0;
     let supportsFilters = false;
-    const requests: Array<{ author?: string; draft?: boolean; review?: string; checks?: string; label?: string }> = [];
+    const requests: Array<{ author?: string; draft?: boolean; review?: string; checks?: string; labels?: string[] }> = [];
     const base = makeBrowserForgePort();
     installForgePort({ ...base, supportsPullRequestListFilters: () => supportsFilters, supportsPullRequestAdvancedListFilters: () => supportsFilters,
       listPullRequests: async (input) => { requests.push(input); return base.listPullRequests!(input); },
@@ -202,11 +202,13 @@ describe("PullsScreen (Chromium browser)", () => {
       await page.getByRole("option", { name: "Approved" }).click();
       await page.getByRole("combobox", { name: "Checks" }).click();
       await page.getByRole("option", { name: "Passing" }).click();
-      await page.getByRole("textbox", { name: "Label" }).fill("needs review");
-      expect(requests.every((request) => request.author === undefined && request.draft === undefined && request.review === undefined && request.checks === undefined && request.label === undefined)).toBe(true);
+      await page.getByRole("textbox", { name: "Labels" }).fill('bug" is:open');
+      await expect.poll(() => mount.textContent ?? "").toContain("without quotes or backslashes");
+      await page.getByRole("textbox", { name: "Labels" }).fill("bug\nneeds review");
+      expect(requests.every((request) => request.author === undefined && request.draft === undefined && request.review === undefined && request.checks === undefined && request.labels === undefined)).toBe(true);
       supportsFilters = true;
       await page.getByRole("button", { name: "Refresh pull requests" }).click();
-      await expect.poll(() => requests.some((request) => request.author === "jun" && request.draft === false && request.review === "approved" && request.checks === "passing" && request.label === "needs review")).toBe(true);
+      await expect.poll(() => requests.some((request) => request.author === "jun" && request.draft === false && request.review === "approved" && request.checks === "passing" && request.labels?.join("|") === "bug|needs review")).toBe(true);
       await page.getByRole("button", { name: "Filter pull requests" }).click();
       await page.getByRole("combobox", { name: "Checks" }).click();
       await page.getByRole("option", { name: "Pending" }).click();

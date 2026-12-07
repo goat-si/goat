@@ -1,6 +1,6 @@
 // Toolbar for GOAT 2's full-screen Pull Requests route (`V1PullRequestsScreen`).
 // Adapted from GOAT 1 `PullRequestsColumn.tsx` and `PullRequestListFilters.tsx` (T3 Code / goat-si, MIT).
-import type { RefObject } from "react";
+import { useId, type RefObject } from "react";
 import type { PullRequestInvolvement, PullRequestListState } from "@goat2/contracts-rs";
 import {
   ArrowDownUpIcon,
@@ -13,6 +13,7 @@ import {
 } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
+import { Textarea } from "../../../components/ui/textarea";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import { RefreshIcon } from "../../../components/ui/refresh-icon";
 import {
@@ -27,6 +28,7 @@ import { cn } from "../../../lib/utils";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import {
   hasSecondaryFilters,
+  labelFilterValues,
   type PullRequestChecksFilter,
   type PullRequestDraftFilter,
   type PullRequestReviewFilter,
@@ -199,6 +201,7 @@ export function V1PullRequestsToolbar({
   onScopeChange,
 }: V1PullRequestsToolbarProps) {
   const webT = useWebT();
+  const labelHintId = useId();
   const secondaryFilterActive = hasSecondaryFilters(filters);
   const authorChoices =
     filters.author && !availableAuthors.some((login) => login.toLowerCase() === filters.author.toLowerCase())
@@ -375,7 +378,8 @@ export function V1PullRequestsToolbar({
 
               <label className="grid gap-1">
                 <span>{webT("pulls.filter.label")}</span>
-                <Input aria-label={webT("pulls.filter.label")} value={filters.label} maxLength={100} onChange={(event) => onUpdateFilters({ label: event.target.value })} />
+                <Textarea aria-label={webT("pulls.filter.label")} aria-describedby={labelHintId} aria-invalid={labelFilterValues(filters.label) === null} value={filters.label} maxLength={1009} onChange={(event) => onUpdateFilters({ label: event.target.value })} />
+                <span id={labelHintId}>{webT(labelFilterValues(filters.label) === null ? "pulls.filter.labelInvalid" : "pulls.filter.labelHint")}</span>
               </label>
 
               {secondaryFilterActive ? (

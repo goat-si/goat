@@ -9185,11 +9185,16 @@
         "involvement": {
           "$ref": "#/$defs/PullRequestInvolvement"
         },
-        "label": {
-          "maxLength": 100,
-          "minLength": 1,
-          "pattern": "^[^\"\\\\\\x00-\\x1f\\x7f]+$",
-          "type": "string"
+        "labels": {
+          "items": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^\"\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+            "type": "string"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
         },
         "limit": {
           "format": "uint8",

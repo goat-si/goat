@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import type { PullRequestListCursor, PullRequestSummary } from "@goat2/contracts-rs";
 import { ForgeError, type PullRequestListKey } from "./protocol.ts";
 
-export function listScopeHash(key: Pick<PullRequestListKey, "scopeId" | "query" | "state" | "involvement" | "author" | "draft" | "review" | "checks" | "label">): string {
+export function listScopeHash(key: Pick<PullRequestListKey, "scopeId" | "query" | "state" | "involvement" | "author" | "draft" | "review" | "checks" | "labels">): string {
   const scope: unknown[] = [key.scopeId, key.query?.trim() ?? "", key.state, key.involvement];
-  if (key.author !== undefined || key.draft !== undefined || key.review !== undefined || key.checks !== undefined || key.label !== undefined) scope.push(key.author ?? null, key.draft ?? null);
-  if (key.review !== undefined || key.checks !== undefined || key.label !== undefined) scope.push(key.review ?? null, key.checks ?? null, key.label ?? null);
+  if (key.author !== undefined || key.draft !== undefined || key.review !== undefined || key.checks !== undefined || key.labels !== undefined) scope.push(key.author ?? null, key.draft ?? null);
+  if (key.review !== undefined || key.checks !== undefined || key.labels !== undefined) scope.push(key.review ?? null, key.checks ?? null, key.labels ?? null);
   return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
 }
 

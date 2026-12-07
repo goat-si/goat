@@ -97,14 +97,21 @@ export function serverListFilterArgs(
   };
 }
 
+/** Each line is one label; GitHub requires every selected label. */
+export function labelFilterValues(text: string): string[] | null {
+  const labels = text.split("\n").map((value) => value.trim()).filter(Boolean);
+  if (labels.length > 10 || labels.some((value) => value.length > 100 || /["\\\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(value))) return null;
+  return labels;
+}
+
 /** Advanced search arguments are optional and never sent to an older host. */
-export function serverAdvancedListFilterArgs(filters: Pick<PullRequestScreenFilters, "review" | "checks" | "label">, supported: boolean): { review?: string; checks?: string; label?: string } {
+export function serverAdvancedListFilterArgs(filters: Pick<PullRequestScreenFilters, "review" | "checks" | "label">, supported: boolean): { review?: string; checks?: string; labels?: string[] } {
   if (!supported) return {};
-  const label = filters.label.trim();
+  const labels = labelFilterValues(filters.label);
   return {
     ...(filters.review === "all" ? {} : { review: filters.review }),
     ...(filters.checks === "all" ? {} : { checks: filters.checks }),
-    ...(label.length > 0 && label.length <= 100 && !/["\\\x00-\x1f\x7f]/u.test(label) ? { label } : {}),
+    ...(labels && labels.length > 0 ? { labels } : {}),
   };
 }
 
@@ -173,7 +180,7 @@ export function readPullRequestScreenFilters(storage?: FilterStorage): PullReque
     draft: pickValue(stored.draft, DRAFT_VALUES, d.draft),
     review: pickValue(stored.review, REVIEW_VALUES, d.review),
     checks: pickValue(stored.checks, CHECKS_VALUES, d.checks),
-    label: pickText(stored.label),
+    label: typeof stored.label === "string" && stored.label.length <= 1009 ? stored.label : "",
     density: pickValue(stored.density, DENSITY_VALUES, d.density),
   };
 }
@@ -380,7 +387,7 @@ export function hasSecondaryFilters(filters: PullRequestScreenFilters): boolean 
     filters.draft !== "all" ||
     filters.review !== "all" ||
     filters.checks !== "all" ||
-    filters.label !== ""
+    filters.label.trim() !== ""
   );
 }
 
@@ -438,7 +445,8 @@ export function filterPullRequests(
       }
     }
     if (filters.checks !== "all" && summary.checksState !== filters.checks) return false;
-    if (filters.label && !entry.labels?.some((label) => label.name.toLowerCase() === filters.label.trim().toLowerCase())) return false;
+    const labels = labelFilterValues(filters.label);
+    if (labels === null || !labels.every((name) => entry.labels?.some((label) => label.name.toLowerCase() === name.toLowerCase()))) return false;
     return matchesPullRequestQuery(entry, filters.query);
   });
 }

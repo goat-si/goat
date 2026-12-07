@@ -508,15 +508,15 @@ impl ScopedForgeBackend for HelperBackend {
             || request.draft.is_some()
             || request.review.is_some()
             || request.checks.is_some()
-            || request.label.is_some()
+            || request.labels.is_some()
         {
             scope.extend([json!(request.author), json!(request.draft)]);
         }
-        if request.review.is_some() || request.checks.is_some() || request.label.is_some() {
+        if request.review.is_some() || request.checks.is_some() || request.labels.is_some() {
             scope.extend([
                 json!(request.review),
                 json!(request.checks),
-                json!(request.label),
+                json!(request.labels),
             ]);
         }
         let scope_hash = format!(
@@ -562,8 +562,8 @@ impl ScopedForgeBackend for HelperBackend {
         if let Some(checks) = &request.checks {
             params["checks"] = json!(checks);
         }
-        if let Some(label) = &request.label {
-            params["label"] = json!(label);
+        if let Some(labels) = &request.labels {
+            params["labels"] = json!(labels);
         }
         if let Some(cursor) = &request.cursor {
             params["cursor"] = json!(cursor);

@@ -590,13 +590,13 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       const page = await read(pr.listChangeRequests({ cwd: key.cwd, host: key.host, repository: key.repository,
         state: key.state, involvement: key.involvement, viewer, limit: key.limit,
         ...(key.query === undefined ? {} : { query: key.query }),
-        ...((key.author === undefined && key.draft === undefined && key.review === undefined && key.checks === undefined && key.label === undefined) ? {} : { filters: {
+        ...((key.author === undefined && key.draft === undefined && key.review === undefined && key.checks === undefined && key.labels === undefined) ? {} : { filters: {
           ...(key.author === undefined ? {} : { author: key.author }),
           ...(key.draft === undefined ? {} : { draft: key.draft ? "only" as const : "hide" as const }),
           ...(key.review === undefined ? {} : { review: key.review }),
           // The vendored provider interface predates pending as a list filter.
           ...(key.checks === undefined ? {} : { checks: key.checks as "passing" | "failing" }),
-          ...(key.label === undefined ? {} : { labels: [[key.label]] }),
+          ...(key.labels === undefined ? {} : { labels: key.labels.map((label) => [label]) }),
         } }),
         ...(key.cursor === undefined ? {} : { cursor: key.cursor }) }), key, credential, signal, fail);
       const syncedAt = new Date().toISOString();

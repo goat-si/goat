@@ -30,6 +30,8 @@
   "pulls.filter.draftOnly": "仅草稿",
   "pulls.filter.host": "主机",
   "pulls.filter.label": "标签",
+  "pulls.filter.labelHint": "每行一个，最多 10 个。",
+  "pulls.filter.labelInvalid": "最多输入 10 个标签，每个不超过 100 个字符，且不含引号或反斜杠。",
   "pulls.filter.project": "项目",
   "pulls.filter.review": "审查状态",
   "pulls.filter.reviewApproved": "已批准",

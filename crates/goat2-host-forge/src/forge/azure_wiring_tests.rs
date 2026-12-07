@@ -209,7 +209,7 @@ impl Fixture {
             draft: None,
             review: None,
             checks: None,
-            label: None,
+            labels: None,
             state: goat2_contracts::PullRequestListState::Open,
             involvement: goat2_contracts::PullRequestInvolvement::All,
             limit: 10,
