@@ -158,9 +158,11 @@ pub struct OwnedChild {
 impl OwnedChild {
     pub fn spawn(command: &mut tokio::process::Command) -> std::io::Result<Self> {
         command.kill_on_drop(true);
+        #[cfg(windows)]
+        command.no_console_window_with(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
         let child = spawn_locked(|| command.spawn())?;
         #[cfg(windows)]
-        let job = crate::windows_job::own(&child)?;
+        let job = crate::windows_job::own_before_resume(&child)?;
         Ok(Self {
             child,
             #[cfg(windows)]

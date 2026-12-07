@@ -23,6 +23,7 @@ async fn stopping_the_supervised_pen_releases_only_its_process() {
     tokio::time::timeout(Duration::from_secs(10), async {
         while !dir.path().join("started").exists() || !external_dir.path().join("started").exists()
         {
+            // discipline-allow: test-fixed-sleep bounded polling of a child-owned marker or OS handle
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

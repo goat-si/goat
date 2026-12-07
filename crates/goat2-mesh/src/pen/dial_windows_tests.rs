@@ -22,7 +22,7 @@ fn target() -> ServiceTarget {
     }
 }
 
-async fn open_fixture(folder: &Path, body: &str) -> ServiceStream {
+async fn open_fixture(folder: &Path, first: &str, body: &str) -> ServiceStream {
     let target = target();
     std::fs::write(folder.join("channel"), "release\n").unwrap();
     std::fs::write(
@@ -33,7 +33,7 @@ async fn open_fixture(folder: &Path, body: &str) -> ServiceStream {
     let binary = folder.join("pen.cmd");
     std::fs::write(
         &binary,
-        format!("@echo off\r\ntype \"%~dp0ready\" 1>&2\r\n{body}"),
+        format!("@echo off\r\n{first}\r\ntype \"%~dp0ready\" 1>&2\r\n{body}"),
     )
     .unwrap();
     let node = PenNode {
@@ -68,7 +68,7 @@ fn assert_exited(handle: &OwnedHandle) {
 async fn repeated_ready_pipe_drops_reap_each_process() {
     let dir = tempfile::tempdir().unwrap();
     for _ in 0..3 {
-        let stream = open_fixture(dir.path(), STUBBORN).await;
+        let stream = open_fixture(dir.path(), "", STUBBORN).await;
         let handle = process_handle(&stream);
         drop(stream);
         assert_exited(&handle);
@@ -80,6 +80,7 @@ async fn half_close_still_delivers_the_reply() {
     let dir = tempfile::tempdir().unwrap();
     let mut stream = open_fixture(
         dir.path(),
+        "",
         "set /p line=\r\necho final reply\r\nexit /b 0\r\n",
     )
     .await;
@@ -94,14 +95,23 @@ async fn half_close_still_delivers_the_reply() {
 async fn abrupt_owner_exit_reaps_its_pipe_only() {
     const FIXTURE: &str = "GOAT_TEST_PEN_PIPE_OWNER_DIR";
     if let Some(folder) = std::env::var_os(FIXTURE) {
-        let stream = open_fixture(Path::new(&folder), STUBBORN).await;
+        let folder = Path::new(&folder);
+        // The pipe starts its descendant as its first command, before sending the ready line.
+        let first = concat!(
+            r#"start "" /b "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command ""#,
+            "$d=$env:GOAT_TEST_PEN_PIPE_OWNER_DIR; ",
+            "[IO.File]::WriteAllText((Join-Path $d 'pid.tmp'),[string]$PID); ",
+            "[IO.File]::Move((Join-Path $d 'pid.tmp'),(Join-Path $d 'descendant')); ",
+            r#"[Threading.Thread]::Sleep(-1)""#
+        );
+        let stream = open_fixture(folder, first, STUBBORN).await;
         println!("owned-pipe={}", stream.child.id().unwrap());
         std::future::pending::<()>().await;
         return;
     }
     let dir = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
-    let mut independent = open_fixture(other.path(), STUBBORN).await;
+    let mut independent = open_fixture(other.path(), "", STUBBORN).await;
     let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.no_console_window()
@@ -127,12 +137,28 @@ async fn abrupt_owner_exit_reaps_its_pipe_only() {
     })
     .await
     .unwrap();
-    // SAFETY: the owner holds the fixture alive until we have a handle and terminate the owner.
-    let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
-    assert!(!raw.is_null());
-    let owned = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let open_process = |pid| {
+        // SAFETY: the fixture remains alive until we hold both handles and terminate its owner.
+        let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+        assert!(!raw.is_null());
+        unsafe { OwnedHandle::from_raw_handle(raw) }
+    };
+    let owned = open_process(pid);
+    let pid_file = dir.path().join("descendant");
+    let descendant = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Ok(pid) = std::fs::read_to_string(&pid_file) {
+                break open_process(pid.trim().parse().unwrap());
+            }
+            // discipline-allow: test-fixed-sleep bounded polling for the descendant's atomic PID marker
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     owner.kill().await.unwrap();
     assert_exited(&owned);
+    assert_exited(&descendant);
     assert!(independent.child.try_wait().unwrap().is_none());
     let survivor = process_handle(&independent);
     drop(independent);
@@ -167,6 +193,7 @@ async fn cancelling_before_ready_releases_the_childs_file_handle() {
     });
     tokio::time::timeout(Duration::from_secs(10), async {
         while !started.exists() {
+            // discipline-allow: test-fixed-sleep bounded polling of a child-owned marker or OS handle
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -183,6 +210,7 @@ async fn cancelling_before_ready_releases_the_childs_file_handle() {
     assert!(matches!(opener.await, Err(err) if err.is_cancelled()));
     tokio::time::timeout(Duration::from_secs(5), async {
         while exclusive().is_err() {
+            // discipline-allow: test-fixed-sleep bounded polling of a child-owned marker or OS handle
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
