@@ -315,7 +315,11 @@ textGenerationModelSelection?: ModelSelection, sourceControlWritingStyle?: Sourc
 /**
  * Replaces the host-to-login GitHub account choices; an empty map clears them.
  */
-githubAccountChoices?: { [key in string]: string }, sourceControlCustomInstructions?: string, followChangeRequestTemplates?: boolean,
+githubAccountChoices?: { [key in string]: string },
+/**
+ * Atomically set or clear one host's GitHub account choice.
+ */
+githubAccountChoicePatch?: { [key in string]: string | null }, sourceControlCustomInstructions?: string, followChangeRequestTemplates?: boolean,
 /**
  * Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; ""
  * clears it). Absent leaves it; null is invalid.

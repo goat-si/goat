@@ -2904,6 +2904,13 @@ export class FakeHost implements Transport {
         if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
         if (frame.sourceControlWritingStyle !== undefined) this.settings = { ...this.settings, sourceControlWritingStyle: frame.sourceControlWritingStyle };
         if (frame.githubAccountChoices !== undefined) this.settings = { ...this.settings, githubAccountChoices: frame.githubAccountChoices };
+        if (frame.githubAccountChoicePatch !== undefined) {
+          const choices = { ...this.settings.githubAccountChoices };
+          for (const [host, login] of Object.entries(frame.githubAccountChoicePatch)) {
+            if (login === null) delete choices[host]; else choices[host] = login;
+          }
+          this.settings = { ...this.settings, githubAccountChoices: choices };
+        }
         if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
         if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
         if (frame.lanConnections !== undefined) {

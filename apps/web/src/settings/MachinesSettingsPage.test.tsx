@@ -666,7 +666,7 @@ describe("Settings › Machines", () => {
     transport.sent = [];
     act(() => { accountPicker.value = "other"; accountPicker.dispatchEvent(new Event("change", { bubbles: true })); });
     const accountUpdate = transport.sent.find((frame): frame is Extract<ClientFrame, { type: "update_settings" }> => frame.type === "update_settings");
-    expect(accountUpdate?.githubAccountChoices).toEqual({ "github.com": "other" });
+    expect(accountUpdate?.githubAccountChoicePatch).toEqual({ "github.com": "other" });
 
     transport.sent = [];
     const originSwitch = container.querySelector<HTMLButtonElement>(

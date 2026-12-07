@@ -1668,6 +1668,15 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "std::collections::BTreeMap<String, String>")]
         github_account_choices: Option<std::collections::BTreeMap<String, String>>,
+        /// Atomically set or clear one host's GitHub account choice.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "std::collections::BTreeMap<String, Option<String>>")]
+        github_account_choice_patch: Option<std::collections::BTreeMap<String, Option<String>>>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",

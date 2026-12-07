@@ -27,3 +27,13 @@ fn account_choices_round_trip_in_file_and_patch() {
         "bob"
     );
 }
+
+#[test]
+fn single_account_choice_patch_round_trips() {
+    let patch = json!({"type":"update_settings","reqId":"1","clientRequestId":"1","githubAccountChoicePatch":{"github.com":"bob"}});
+    let frame: ClientFrame = serde_json::from_value(patch).unwrap();
+    assert_eq!(
+        serde_json::to_value(frame).unwrap()["githubAccountChoicePatch"],
+        json!({"github.com":"bob"})
+    );
+}

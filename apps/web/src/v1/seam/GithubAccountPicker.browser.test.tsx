@@ -20,7 +20,7 @@ it("lists GitHub accounts and saves the chosen login", async () => {
     const picker = node.querySelector<HTMLSelectElement>('[data-github-account-host="github.com"]')!;
     expect(Array.from(picker.options, (option) => option.value)).toEqual(["", "alice", "bob"]);
     await act(async () => { picker.value = "bob"; picker.dispatchEvent(new Event("change", { bubbles: true })); });
-    expect(fixture.save).toHaveBeenCalledWith({ githubAccountChoices: { "github.com": "bob", "other.example": "carol" } });
+    expect(fixture.save).toHaveBeenCalledWith({ githubAccountChoicePatch: { "github.com": "bob" } });
   } finally { await act(async () => root.unmount()); node.remove(); }
 });
 

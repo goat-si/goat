@@ -135,16 +135,12 @@ export function SourceControlSettingsMain() {
   const chooseAccount = (host: string, login: string) => {
     if (!hostLive || savingAccount || !hostSettings || isAllEnvironments) return;
     const generation = scopeGenRef.current;
-    const choices = { ...hostSettings.githubAccountChoices };
-    if (login) choices[host] = login;
-    else delete choices[host];
     setSavingAccount(true);
     setAccountError(null);
-    void savePatch({ githubAccountChoices: choices }).then((result) => {
+    void savePatch({ githubAccountChoicePatch: { [host]: login || null } }).then((result) => {
       if (!mountedRef.current || scopeGenRef.current !== generation) return;
       setSavingAccount(false);
-      if (result.ok) setHostSettings((prev) => prev ? { ...prev, githubAccountChoices: choices } : prev);
-      else setAccountError(result.error || webT("app.hostRefused"));
+      if (!result.ok) setAccountError(result.error || webT("app.hostRefused"));
     }).catch(() => {
       if (!mountedRef.current || scopeGenRef.current !== generation) return;
       setSavingAccount(false);

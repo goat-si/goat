@@ -81,10 +81,21 @@ async fn settings_choice_reaches_gh_and_unavailable_choice_fails_closed() {
     .await;
     let _thread = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy().into_owned();
-    send_json(&mut ws, json!({"type":"update_settings","reqId":"choose-bob","clientRequestId":"choose-bob","githubAccountChoices":{"GitHub.com":"bob"}})).await;
+    send_json(&mut ws, json!({"type":"update_settings","reqId":"choose-bob","clientRequestId":"choose-bob","githubAccountChoices":{"GitHub.com":"bob","other.example":"carol"}})).await;
     assert_eq!(
         recv_until(&mut ws, |v| v["reqId"] == "choose-bob").await["ok"],
         true
+    );
+    send_json(&mut ws, json!({"type":"update_settings","reqId":"patch-bob","clientRequestId":"patch-bob","githubAccountChoicePatch":{"GitHub.com":"bob"}})).await;
+    assert_eq!(
+        recv_until(&mut ws, |v| v["reqId"] == "patch-bob").await["ok"],
+        true
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(data.path().join("settings.json")).unwrap()).unwrap();
+    assert_eq!(
+        saved["settings"]["githubAccountChoices"]["other.example"],
+        "carol"
     );
     send_json(&mut ws, json!({"type":"update_settings","reqId":"invalid-host","clientRequestId":"invalid-host","githubAccountChoices":{"https://evil":"bob"}})).await;
     assert_eq!(

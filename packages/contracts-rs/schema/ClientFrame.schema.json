@@ -5905,6 +5905,16 @@
         "followChangeRequestTemplates": {
           "type": "boolean"
         },
+        "githubAccountChoicePatch": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Atomically set or clear one host's GitHub account choice.",
+          "type": "object"
+        },
         "githubAccountChoices": {
           "additionalProperties": {
             "type": "string"
