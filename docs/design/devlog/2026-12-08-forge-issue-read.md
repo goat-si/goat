@@ -11,3 +11,9 @@ T3's tracker uses GraphQL and paginates labels, assignees and linked closing PRs
 On code head `cfbebeaeb5b801664be6728d035d424ed52d0a5d`, the full helper suite passed 190 + 261 tests, workspace typecheck, ratchets, v1-lift and fakeHost/ForgePort unit tests (52) passed, and contract bless (6), issue fixtures (12) and roundtrip (44) passed. Host check, clippy on touched crates, forge host tests (411), peer guard test and focused browser tests (94) passed. The final forge wiring suite passed 70 tests, including the issue read and capability checks. An earlier wiring run passed the issue handler but timed out in the VCS live-status test; that case passed alone and the full suite passed on rerun. Formatting passed and no `.dSYM` bundles were found.
 
 NOT RUN: live GitHub reads; independent review; GOAT 1 issue-preview comparison (the requested file is absent at the pinned ref).
+
+## Latest-base rebase
+
+Rebased on `a69162f1b132bc27e8381a731536542dd278669d` before the stacked preview. The earlier gates above apply to the prior code head; final combined-base verification is in progress.
+
+NOT RUN: final latest-base host, contract, helper and UI checks; live GitHub reads; independent review.
