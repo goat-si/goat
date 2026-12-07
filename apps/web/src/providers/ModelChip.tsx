@@ -16,7 +16,7 @@ import { effortStepFraction, findReasoningDescriptor, modelSelectionsEqual, reso
 import { useProviderCall, useProviderEntries } from "./context.tsx";
 import { favoriteKey, toggleFavorite, useFavorites } from "./favorites.ts";
 import { openProviders } from "./navigation.ts";
-import { addedProviders, providerState, title, titleParts, iconOf } from "./view.ts";
+import { DOT_COLOR, addedProviders, providerState, title, titleParts, iconOf } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { findCatalogModel, type Selection } from "./defaultSelection.ts";
 import { FAINT, FONT, INK, LINE, Logo, MUTED, text } from "./ui.tsx";
@@ -191,9 +191,12 @@ const needsYou = (e: ServerProviderEntry | undefined) => {
   return need === "sign-in" || need === "install" || need === "repair" ? need : null;
 };
 
-/** v1 ProviderInstanceIcon statusDot: 8px, top-left, ringed in the surface colour behind it; red as Needs repair (#D83A3A). */
-function StatusDot({ ring }: { ring: string }) {
-  return <span data-status-dot="" aria-hidden="true" style={{ backgroundColor: "var(--goat2-danger, #D83A3A)", borderRadius: 99, boxShadow: `${ring} 0px 0px 0px 2px`, height: 8, left: -2, position: "absolute", top: -2, width: 8 }} />;
+type NeedsYou = NonNullable<ReturnType<typeof needsYou>>;
+
+/** v1 ProviderInstanceIcon statusDot: 8px, top-left, ringed in the surface colour behind it. The Providers screen's
+ * colours: red for Needs repair, blue for a setup step (sign in, install; issue 4258). */
+function StatusDot({ ring, need }: { ring: string; need: NeedsYou }) {
+  return <span data-status-dot={need} aria-hidden="true" style={{ backgroundColor: DOT_COLOR[need === "repair" ? "red" : "blue"], borderRadius: 99, boxShadow: `${ring} 0px 0px 0px 2px`, height: 8, left: -2, position: "absolute", top: -2, width: 8 }} />;
 }
 
 /** Speed glyphs (proposal image): a bolt for Fast, a bolt with speed lines for Ultrafast. */
@@ -355,10 +358,11 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     ? (open ? "var(--goat2-selected-strong, #E8E8E8)" : "var(--goat2-surface-muted, #F3F3F3)")
     : "var(--goat2-surface, #FFFFFF)";
   const logoSize = composer ? 13 : 16;
+  const chipNeed = needsYou(entry);
   const logo = (
     <span data-model-chip-logo="" style={{ alignItems: "center", display: "flex", flexShrink: 0, height: logoSize, justifyContent: "center", position: "relative", width: logoSize }}>
       <Logo icon={entry ? iconOf(entry) : { driver }} size={logoSize} />
-      {needsYou(entry) ? <StatusDot ring={bg} /> : null}
+      {chipNeed ? <StatusDot ring={bg} need={chipNeed} /> : null}
     </span>
   );
   const align = popupAlign ?? (composer ? "end" : "start");
@@ -794,7 +798,7 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
           // v1 ModelPickerSidebar.tsx:149-155: an unavailable provider says why first, then a locked-out one gives the lock's reason.
           <RailButton key={p.instanceId} label={needsYou(p) ? t("providers.modelChip.needsYouLabel", { name: title(p) }) : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p, locked)}
             active={!q && active === p.instanceId} onClick={() => selectTab(p.instanceId)}
-            needs={needsYou(p) !== null} lockedOut={!matchesProviderLock(p, locked)}
+            need={needsYou(p)} lockedOut={!matchesProviderLock(p, locked)}
             description={needsYou(p) && !matchesProviderLock(p, locked) ? lockedProviderReason(p, locked) : undefined}>
             <Logo icon={iconOf(p)} size={14} />
           </RailButton>
@@ -939,7 +943,8 @@ function Star({ filled, size = 14 }: { filled: boolean; size?: number }) {
  * surfaces), red status dot at full opacity (board 2O3S-0). A provider a started thread's lock rules out: disabled at
  * half opacity (v1 ModelPickerSidebar.tsx:139-160), unless it needs you: its tab then opens the sign-in panel (owner 2026-11-30).
  */
-function RailButton({ children, label, active, needs, lockedOut = false, description, onClick }: { children: ReactNode; label: string; active: boolean; needs?: boolean; lockedOut?: boolean; description?: string | undefined; onClick: () => void }) {
+function RailButton({ children, label, active, need = null, lockedOut = false, description, onClick }: { children: ReactNode; label: string; active: boolean; need?: NeedsYou | null; lockedOut?: boolean; description?: string | undefined; onClick: () => void }) {
+  const needs = need !== null;
   const bg = active ? "var(--goat2-popover-selected, #EDEDED)" : "var(--goat2-popover, #FFFFFF)";
   const off = lockedOut && !needs;
   return (
@@ -948,7 +953,7 @@ function RailButton({ children, label, active, needs, lockedOut = false, descrip
       style={{ all: "unset", alignItems: "center", borderRadius: 7, display: "flex", flexShrink: 0, height: 27, justifyContent: "center", width: 27, cursor: off ? "not-allowed" : "pointer", ...(off ? { opacity: 0.5 } : {}), ...(active ? { backgroundColor: bg } : {}) }}>
       <span style={{ display: "flex", height: 14, position: "relative", width: 14 }}>
         <span style={{ display: "flex", ...(needs ? { opacity: 0.55 } : {}) }}>{children}</span>
-        {needs ? <StatusDot ring={bg} /> : null}
+        {need ? <StatusDot ring={bg} need={need} /> : null}
       </span>
     </button>
   );

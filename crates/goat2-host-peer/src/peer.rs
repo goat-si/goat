@@ -298,8 +298,39 @@ pub struct PeerProviderSummary {
     pub enabled: bool,
     pub status: goat2_contracts::ServerProviderState,
     pub installed: bool,
+    /// What a switched-on provider needs from the person before it can run (#4258): reported
+    /// apart from `status`, which a driver sets to `error` for both. Absent when it needs
+    /// nothing (or from an older host).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<PeerProviderNeed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<goat2_contracts::ProviderWireUsage>,
+}
+
+/// [PeerProviderSummary::needs]: a setup step, not a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerProviderNeed {
+    /// The provider is not installed on this machine.
+    Install,
+    /// Installed, signed out.
+    SignIn,
+}
+
+impl PeerProviderNeed {
+    /// The need of a provider list row: only a switched-on provider needs anything.
+    pub fn of(enabled: bool, probe: &goat2_contracts::ProviderProbeResult) -> Option<Self> {
+        use goat2_contracts::{ServerProviderAuthStatus, ServerProviderCli};
+        if !enabled {
+            None
+        } else if !probe.installed || probe.cli == Some(ServerProviderCli::Missing) {
+            Some(Self::Install)
+        } else if probe.auth.status == ServerProviderAuthStatus::Unauthenticated {
+            Some(Self::SignIn)
+        } else {
+            None
+        }
+    }
 }
 
 /// Serde adapter for `Option<DrainState>` (snake_case string on the wire).

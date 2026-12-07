@@ -228,6 +228,13 @@ pub struct ProviderInstance {
     /// Which of those a provider sign-in set (an API key): signing out removes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sign_in_environment: Vec<String>,
+    /// Who decides `enabled` (#4258). `Some(true)`: GOAT does, for a built-in default slot the
+    /// person never set: it stays on exactly while the provider is installed on this machine, so
+    /// a new machine never lists missing providers as broken. `Some(false)`: the person set it.
+    /// `None`: any write through this module (saved as `Some(false)`), or a file written before
+    /// this field, which [Providers::open] reads once ([untouched_default]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_enabled: Option<bool>,
 }
 
 /// Names only: config values can be paths with a person's user name.
@@ -243,9 +250,93 @@ impl std::fmt::Debug for ProviderInstance {
             .field("secret_config", &self.secret_config)
             .field("environment", &self.environment)
             .field("sign_in_environment", &self.sign_in_environment)
+            .field("auto_enabled", &self.auto_enabled)
             .finish()
     }
 }
+
+impl ProviderInstance {
+    /// The built-in slot of `driver` (instance id = driver) as GOAT seeds it: on, and GOAT's to
+    /// decide until the person sets it (#4258).
+    pub fn default_slot(driver: &str) -> Self {
+        Self {
+            instance_id: driver.to_owned(),
+            driver: driver.to_owned(),
+            enabled: true,
+            auto_enabled: Some(true),
+            ..Default::default()
+        }
+    }
+
+    /// Whether GOAT decides this instance's `enabled` (see [ProviderInstance::auto_enabled]).
+    pub fn auto(&self) -> bool {
+        self.auto_enabled == Some(true)
+    }
+}
+
+/// A default slot exactly as GOAT seeded it before `auto_enabled` existed: on, with nothing the
+/// person set (name, settings, variables, sign-in values). A slot the person switched off, named
+/// or configured is theirs.
+fn untouched_default(instance: &ProviderInstance) -> bool {
+    instance.instance_id == instance.driver
+        && instance.enabled
+        && instance.acp_agent_id.is_none()
+        && instance.display_name.is_none()
+        && instance.config.is_empty()
+        && instance.secret_config.is_empty()
+        && instance.environment.is_empty()
+        && instance.sign_in_environment.is_empty()
+}
+
+/// The instances as saved: one whose `auto_enabled` is unset was written by a person's command,
+/// so the file says so (a later start must not read it as an untouched legacy slot).
+fn for_file(instances: &[ProviderInstance]) -> Vec<ProviderInstance> {
+    instances
+        .iter()
+        .cloned()
+        .map(|mut instance| {
+            instance.auto_enabled.get_or_insert(false);
+            instance
+        })
+        .collect()
+}
+
+/// What a check says about a GOAT-decided slot's install state: `Some(false)` when the
+/// provider is known missing, `Some(true)` when known present, `None` when the check could
+/// not tell (a timeout or a failure before the provider was found keeps the slot as it is).
+fn install_known(probe: &ProviderProbeResult) -> Option<bool> {
+    if !probe.installed || probe.cli == Some(goat2_contracts::ServerProviderCli::Missing) {
+        Some(false)
+    } else if probe.cli == Some(goat2_contracts::ServerProviderCli::Present)
+        || probe.version.is_some()
+        || probe.status != ServerProviderState::Error
+    {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// The row of a GOAT-decided slot switched off because the provider is not installed here:
+/// off (`disabled`), and known missing (`installed: false`, `cli: missing`), unlike the
+/// placeholder of a slot the person switched off, whose install state is unknown.
+fn not_installed_row(mut probe: ProviderProbeResult) -> ProviderProbeResult {
+    probe.status = ServerProviderState::Disabled;
+    probe.installed = false;
+    probe.cli = Some(goat2_contracts::ServerProviderCli::Missing);
+    probe.version = None;
+    probe.installed_version = None;
+    probe.binary_path = None;
+    probe.models.clear();
+    probe.auth = unknown_auth();
+    if probe.message.as_deref().is_none_or(str::is_empty) {
+        probe.message = Some(NOT_INSTALLED.to_owned());
+    }
+    probe
+}
+
+/// The message of a [not_installed_row] whose check gave none.
+const NOT_INSTALLED: &str = "Not installed on this machine.";
 
 /// Why a provider command was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,14 +467,21 @@ impl Providers {
                 Vec::new()
             }
         };
+        // A default slot saved before `auto_enabled` existed and still exactly as GOAT seeded it
+        // was never set by the person: GOAT decides it from now on (#4258).
+        for instance in &mut instances {
+            if instance.auto_enabled.is_none()
+                && factories.contains_key(&instance.driver)
+                && untouched_default(instance)
+            {
+                instance.auto_enabled = Some(true);
+            }
+        }
+        // A built-in slot the file does not list yet: GOAT decides whether it is on (on until the
+        // first check says the provider is not installed here).
         for driver in factories.keys() {
             if !instances.iter().any(|i| &i.instance_id == driver) {
-                instances.push(ProviderInstance {
-                    instance_id: driver.clone(),
-                    driver: driver.clone(),
-                    enabled: true,
-                    ..Default::default()
-                });
+                instances.push(ProviderInstance::default_slot(driver));
             }
         }
         // Variable values. An unreadable file is kept aside (never overwritten, its content
@@ -973,6 +1071,8 @@ impl Providers {
     ) {
         let pending = &pending;
         let options = &options;
+        // A GOAT-decided slot switched on or off by its check: saved once all checks are in.
+        let decided = &std::sync::atomic::AtomicBool::new(false);
         let mut probes: futures_util::stream::FuturesUnordered<_> = targets
             .iter()
             .map(|(i, generation)| async move {
@@ -987,32 +1087,34 @@ impl Providers {
                 // never probed (it would fall back to the shared home's credentials).
                 // `route`: the model route the probe read (None: turned off, not probed or no
                 // route), recorded only when this probe's result is applied below.
-                let (mut probe, usage_update, target, machine_skills, route) = if !i.enabled {
-                    (
-                        status_only(ServerProviderState::Disabled, "Turned off in settings."),
-                        ProbeUsageUpdate::Unchanged,
-                        None,
-                        Vec::new(),
-                        None,
-                    )
-                } else {
-                    match self.target_of(i) {
-                        Ok(target) => {
-                            // First, so an ACP waiting_row lands as its sign-in is published.
-                            let skills = host.host_skills(&i.driver, None).await;
-                            let (probe, usage_update) = probe(factory, &target, options).await;
-                            let route = factory.model_route(&target);
-                            (probe, usage_update, Some(target), skills, route)
-                        }
-                        Err(why) => (
-                            status_only(ServerProviderState::Error, &why),
+                // A GOAT-decided slot is checked even while off: its check decides it (#4258).
+                let (mut probe, usage_update, target, machine_skills, route) =
+                    if !i.enabled && !i.auto() {
+                        (
+                            status_only(ServerProviderState::Disabled, "Turned off in settings."),
                             ProbeUsageUpdate::Unchanged,
                             None,
                             Vec::new(),
                             None,
-                        ),
-                    }
-                };
+                        )
+                    } else {
+                        match self.target_of(i) {
+                            Ok(target) => {
+                                // First, so an ACP waiting_row lands as its sign-in is published.
+                                let skills = host.host_skills(&i.driver, None).await;
+                                let (probe, usage_update) = probe(factory, &target, options).await;
+                                let route = factory.model_route(&target);
+                                (probe, usage_update, Some(target), skills, route)
+                            }
+                            Err(why) => (
+                                status_only(ServerProviderState::Error, &why),
+                                ProbeUsageUpdate::Unchanged,
+                                None,
+                                Vec::new(),
+                                None,
+                            ),
+                        }
+                    };
                 // A turned-off registry instance keeps no sign-in (v1 driverSnapshots.ts:71-78).
                 let turned_off = !i.enabled && i.driver == ACP_REGISTRY;
                 // The result is written and published as soon as it is in; sign-in methods
@@ -1038,6 +1140,34 @@ impl Providers {
                         || (marker && row_gen < generation);
                     let mut renewed_epoch = None;
                     if applied {
+                        // A GOAT-decided slot follows its check: off while the provider is not
+                        // installed here, on once it is (#4258). A person's choice is never moved.
+                        let st = &mut *state;
+                        if let Some(slot) = st
+                            .instances
+                            .iter_mut()
+                            .find(|s| s.instance_id == id && s.auto())
+                        {
+                            match install_known(&probe) {
+                                Some(installed) => {
+                                    if slot.enabled != installed {
+                                        slot.enabled = installed;
+                                        decided.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    }
+                                    if !installed {
+                                        probe = not_installed_row(probe);
+                                    }
+                                }
+                                // Switched off as not installed, and this check could not
+                                // tell: the slot keeps its row.
+                                None if !slot.enabled => {
+                                    if let Some(previous) = st.probes.get(&id) {
+                                        probe = previous.clone();
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
                         let epoch = state.workspace_epochs.get(&id).copied().unwrap_or(0);
                         if i.enabled
                             && state.probe_catalog_epochs.get(&id) == Some(&epoch)
@@ -1128,6 +1258,20 @@ impl Providers {
             })
             .collect();
         while futures_util::StreamExt::next(&mut probes).await.is_some() {}
+        if decided.load(std::sync::atomic::Ordering::SeqCst) {
+            self.save_decided();
+        }
+    }
+
+    /// Save what the checks decided for GOAT-decided slots, so the next start begins from it.
+    /// Through the writer like every settings write; a failed save only means the next start
+    /// decides again.
+    fn save_decided(&self) {
+        let _writer = self.writer.lock().expect("provider settings writer");
+        let instances = self.state.lock().expect("providers").instances.clone();
+        if let Err(err) = save(&self.path, &instances) {
+            tracing::warn!(%err, "provider defaults decided by their checks not saved");
+        }
     }
 
     /// Ready only when every listed instance has a row: the initial probe's results can be
@@ -1886,6 +2030,8 @@ impl Providers {
             let mut next = instances[existing_idx].clone();
             if let Some(next_enabled) = enabled {
                 next.enabled = next_enabled;
+                // The person set it: GOAT no longer decides this slot (#4258).
+                next.auto_enabled = Some(false);
             }
             let existing_secrets = state.secrets.get(&next.instance_id);
             let current_full_config = merged_config(&next, existing_secrets);
@@ -1994,19 +2140,14 @@ impl Providers {
         // Keep a default instance for every built-in factory not explicitly listed in Dev.
         for driver in self.factories.keys() {
             if !next_instances.iter().any(|i| &i.instance_id == driver) {
-                next_instances.push(ProviderInstance {
-                    instance_id: driver.clone(),
-                    driver: driver.clone(),
-                    enabled: true,
-                    ..Default::default()
-                });
+                next_instances.push(ProviderInstance::default_slot(driver));
             }
         }
         let (secrets, version) = {
             let state = self.state.lock().expect("providers");
             (state.secrets.clone(), state.settings_version)
         };
-        let wrote = settings::save_private_if_absent(&self.path, &next_instances)
+        let wrote = settings::save_private_if_absent(&self.path, &for_file(&next_instances))
             .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
         if !wrote {
             return Ok(None);
@@ -2827,6 +2968,19 @@ impl Providers {
             "a provider settings write ran without the writer mutex"
         );
         state.settings_version += 1;
+        // A GOAT-decided slot a check switched while this write was saving keeps the check's
+        // decision (the writer copied the list before it); a person's write already made the
+        // slot theirs.
+        let mut instances = instances;
+        for next in instances.iter_mut().filter(|i| i.auto()) {
+            if let Some(current) = state
+                .instances
+                .iter()
+                .find(|c| c.instance_id == next.instance_id && c.auto())
+            {
+                next.enabled = current.enabled;
+            }
+        }
         state.instances = instances;
         state.secrets = secrets;
     }
@@ -3039,7 +3193,7 @@ fn wire_usage_in(
 }
 
 fn save(path: &Path, instances: &[ProviderInstance]) -> std::io::Result<()> {
-    settings::save_private(path, &instances)
+    settings::save_private(path, &for_file(instances))
 }
 
 /// Later phases of one sign-in flow; an update of an older flow or another instance is dropped.
