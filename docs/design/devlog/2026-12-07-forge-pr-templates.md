@@ -80,3 +80,12 @@ Review follow-up: switching templates now preserves a manually edited body. The 
 failed first because the second template replaced the edits, then passed. Template discovery reads
 raw blob bytes, skips binary and invalid UTF-8, and rejects blobs over 8000 bytes with a visible
 explanation. The two corresponding host tests failed first and passed after the change.
+
+The GH-16 squash `d5c2eec39a` is the integration base. Peer template support is now
+advertised in the mesh handshake and exposed for the target machine; older peers are denied
+template-specific reads and create fields. The browser test for a capable peer failed before
+the capability path and now passes; the older/unknown peer remains gated. On the current
+review fix, contract generation passed six tests, both picker browser files passed 14 tests,
+forge UI and port unit tests passed 37, fake-host unit tests passed 29, workspace typechecking,
+ratchets, formatting, and `scripts/test-v1-lift.sh` passed. The lane target is about 16 GiB;
+kache owns trimming and no build output was deleted.
