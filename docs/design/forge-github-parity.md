@@ -275,15 +275,37 @@ Updated by lane GH as slices move. LANDED = squash on goat2; READY = open PR wit
 
 | Slice | PR | State |
 |---|---|---|
-| Parity doc | #4204 | LANDED a18c97fb3b |
+| Parity doc | #4204, #4243 | LANDED a18c97fb3b, 735bd9ef7a |
 | GH-01 required-check badges | #4207 | LANDED 34f30c4e56 |
 | Label chip descenders (owner report) | #4210 | LANDED 2f5a80f6e1 |
-| GH-02 rebase wake | #4232 | READY (lane F train) |
+| GH-02 rebase wake | #4232 | LANDED 5906823444 |
 | GH-03 terminal news | - | Dropped (matches GOAT 1 and T3) |
-| GH-04 merge state and behind count | #4241 | open |
-| GH-06 check output fallback | #4226 | READY (lane F train) |
-| GH-07a viewed state read | #4239 | open |
-| GH-07b viewed mark/unmark | - | in review fixes |
+| GH-04 merge state and behind count | #4241 | LANDED 734eed2055 |
+| GH-05 re-run all checks | #4345 | LANDED 350c90e2fd |
+| GH-06 check output fallback | #4226 | LANDED b635e7f431 |
+| GH-07a viewed state read | #4239 | LANDED a1b2c47bb1 |
+| GH-07b viewed mark/unmark | #4255 | LANDED af85078bac |
+| GH-08 local viewed marks | #4351 | LANDED b54af50f44 |
+| GH-09 delete own comment | #4279 | LANDED ff11bfc10b |
+| GH-10 dismiss review | #4333 | LANDED 80fddd10c9 |
+| GH-11 suggestion blocks, part 1 (replacement) | #4247 | LANDED 0938ae0f24 |
+| GH-11b suggestion original lines | - | in progress (needs diff hunk on review comments) |
+| GH-12 edit assignees | #4324 | LANDED bbc3b40c7b |
+| GH-13 edit milestone | - | in progress (server-side milestone lookup) |
+| GH-14 change base branch | #4347 | LANDED 352ddbae88 |
+| GH-15 allow maintainer edits | #4319 | LANDED 9dcf434458 |
+| GH-16 base picker on PR create | - | in progress (review fix: explicit target repository) |
+| GH-17 labels in list summaries | #4335 | LANDED 10ac3e1364 |
+| GH-18 closing issues | #4253, #4271 | LANDED 021cb60d70, a0578f2592 |
+| GH-19 PR link previews | #4248 | LANDED 222c41b242 |
+| GH-20 server-side author/draft filters | #4341 | LANDED 32ef773ec4 |
+| GH-21 server-side review/checks/label filters | - | in progress |
+| GH-22 assigned / mentions involvement | - | in progress |
+| GH-23 merge queue enqueue/dequeue | - | in progress (review fix: merge hold) |
+| GH-24 workflow runs | #4277 | LANDED 1ea98d0676 |
+| GH-25 cancel workflow run | #4309 | LANDED 69b758f1c2 |
+| GH-32 PR template choice | - | in progress |
+| GH-26 to GH-31, GH-33 to GH-37 | - | not started |
 
 ## Owned by other lanes (not built here)
 
