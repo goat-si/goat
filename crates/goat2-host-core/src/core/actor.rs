@@ -1613,6 +1613,9 @@ struct Actor {
     /// Queued input IDs accepted from non-terminal PR watch progress wakes (`pr-watch:progress:`),
     /// so `start_run` marks `Runtime.latest_run_background_wake` accurately.
     progress_wake_inputs: std::collections::HashSet<InputId>,
+    /// Set when this actor held a pull request watch update because a turn ran: once the thread
+    /// is idle it asks the watch to send its updates (`pr_watch::flush_soon`).
+    watch_updates_held: bool,
     /// Set when a write to this thread's log fails. A failed write can leave the store refusing
     /// writes until restart, and an engine request nobody can see must not wait: the fenced
     /// thread stops its engine session and starts no run until the host restarts.
@@ -1816,6 +1819,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         forgotten: false,
         continuations: Vec::new(),
         progress_wake_inputs: std::collections::HashSet::new(),
+        watch_updates_held: false,
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch,
@@ -1896,6 +1900,11 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 continue;
             }
             actor.withdraw_stale_starts();
+            // Watch updates held during a turn go now, together, once nothing runs.
+            if actor.watch_updates_held && matches!(actor.phase, Phase::Idle) {
+                actor.watch_updates_held = false;
+                crate::core::pr_watch::flush_soon(&actor.host, &actor.id);
+            }
             if actor.deferred_bot_switch.is_some()
                 && matches!(actor.phase, Phase::Idle)
                 && actor.apply_deferred_bot_switch().await
