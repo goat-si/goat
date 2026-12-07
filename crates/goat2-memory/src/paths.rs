@@ -521,6 +521,10 @@ pub fn check_path_collision(root: &Path, logical_path: &str) -> Result<(), Memor
 }
 
 /// Sanitizes an arbitrary identifier (e.g. device id, project key, thread id) into a safe path slug.
+///
+/// Its output names existing files (device shards, `projects/<key>.md`, `threads/<id>.md`,
+/// `bots/<id>/`), so it stays byte-for-byte stable: changing it would silently re-route existing
+/// memory. Human text (fact keys, subject-derived page names) uses [sanitize_label_slug].
 pub fn sanitize_slug(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.trim().chars() {
@@ -538,6 +542,57 @@ pub fn sanitize_slug(input: &str) -> String {
     } else {
         trimmed
     }
+}
+
+/// Byte cap of a [sanitize_label_slug] result (`validate_slug` allows 240; leaves room for a page
+/// path prefix and suffixes).
+pub const LABEL_SLUG_MAX_BYTES: usize = 120;
+
+/// Slug for human text (fact keys, subject-derived topic pages) that keeps Unicode letters and
+/// digits, so Korean text no longer collapses to `------`.
+///
+/// NFC-normalizes, keeps `char::is_alphanumeric` plus `_` and `.`, turns every other run of
+/// characters into one `-`, trims `-`/`.` at both ends and caps the result at
+/// [LABEL_SLUG_MAX_BYTES] on a char boundary. The result always passes [validate_slug]; a candidate
+/// that does not (a Windows device name such as `con`) becomes `h-<sha256 prefix>` of the input.
+/// Empty or symbol-only input returns `default`, as [sanitize_slug] does.
+pub fn sanitize_label_slug(input: &str) -> String {
+    let nfc: String = input.trim().nfc().collect();
+    let mut out = String::with_capacity(nfc.len().min(LABEL_SLUG_MAX_BYTES));
+    let mut pending_dash = false;
+    for ch in nfc.chars() {
+        if ch.is_alphanumeric() || matches!(ch, '_' | '.') {
+            let extra = ch.len_utf8() + usize::from(pending_dash && !out.is_empty());
+            if out.len() + extra > LABEL_SLUG_MAX_BYTES {
+                break;
+            }
+            if pending_dash && !out.is_empty() {
+                out.push('-');
+            }
+            pending_dash = false;
+            out.push(ch);
+        } else {
+            pending_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches(|c: char| c == '-' || c == '.');
+    if trimmed.is_empty() {
+        return if nfc.chars().any(char::is_alphanumeric) {
+            label_slug_hash_fallback(&nfc)
+        } else {
+            "default".to_owned()
+        };
+    }
+    if validate_slug(trimmed, trimmed).is_ok() {
+        trimmed.to_owned()
+    } else {
+        label_slug_hash_fallback(&nfc)
+    }
+}
+
+fn label_slug_hash_fallback(nfc: &str) -> String {
+    let hash = crate::io::sha256_hex(nfc.as_bytes());
+    format!("h-{}", &hash[..12])
 }
 
 /// Checks that `root` and every component of `rel` inside `root` contains NO symlinks.
@@ -773,5 +828,73 @@ mod tests {
             Some("2026-12-01")
         );
         assert_eq!(episodic_date_from_path("projects/foo.md"), None);
+    }
+
+    #[test]
+    fn label_slug_keeps_korean_and_never_collapses_to_dashes() {
+        // The old ASCII-only slug turned every Hangul syllable into '-' (fact:------).
+        assert_eq!(sanitize_slug("배포 일정"), "-----");
+        assert_eq!(sanitize_label_slug("배포 일정"), "배포-일정");
+        assert_ne!(
+            sanitize_label_slug("배포 일정"),
+            sanitize_label_slug("회의 시간")
+        );
+        // NFD input (macOS file names) maps to the same NFC slug.
+        let nfd: String = "한글 메모".nfd().collect();
+        assert_eq!(sanitize_label_slug(&nfd), "한글-메모");
+        assert_eq!(
+            sanitize_label_slug("  --Hello,,  World!!--  "),
+            "Hello-World"
+        );
+        assert_eq!(sanitize_label_slug("c++ version"), "c-version");
+        assert_eq!(sanitize_label_slug(""), "default");
+        assert_eq!(sanitize_label_slug("--- !!! ..."), "default");
+    }
+
+    #[test]
+    fn label_slug_is_always_a_valid_page_slug() {
+        let long_korean = "가".repeat(200);
+        let long_four_byte = "𝟘".repeat(100);
+        let cases = [
+            "../../etc/passwd",
+            "..\\..\\windows\\system32",
+            "a/b\\c",
+            "..",
+            ".hidden",
+            "trailing.",
+            "nul\0byte",
+            "rtl\u{202e}mark\u{200b}zero",
+            "tab\tnew\nline",
+            "CON",
+            "con.txt",
+            "Lpt1",
+            "<script>:\"|?*",
+            long_korean.as_str(),
+            long_four_byte.as_str(),
+        ];
+        for case in cases {
+            let slug = sanitize_label_slug(case);
+            validate_slug(&slug, &slug).unwrap_or_else(|e| panic!("{case:?} -> {slug:?}: {e}"));
+            assert!(slug.len() <= LABEL_SLUG_MAX_BYTES, "{case:?} -> {slug:?}");
+            assert!(!slug.contains("--"), "{case:?} -> {slug:?}");
+            for page in ["concepts", "sites"] {
+                let path = format!("{page}/{slug}.md");
+                classify_path(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+            }
+        }
+        assert_eq!(sanitize_label_slug("../../etc/passwd"), "etc-passwd");
+        assert_eq!(sanitize_label_slug("trailing."), "trailing");
+        let con = sanitize_label_slug("CON");
+        assert!(con.starts_with("h-") && con.len() == 14, "{con}");
+        assert_eq!(con, sanitize_label_slug("CON"), "fallback is deterministic");
+        assert_ne!(con, sanitize_label_slug("PRN"));
+        // A cut on a char boundary never ends in '.' or '-'.
+        let edge = format!(
+            "{}.{}",
+            "a".repeat(LABEL_SLUG_MAX_BYTES - 1),
+            "b".repeat(10)
+        );
+        let cut = sanitize_label_slug(&edge);
+        assert_eq!(cut, "a".repeat(LABEL_SLUG_MAX_BYTES - 1));
     }
 }

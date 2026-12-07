@@ -157,6 +157,7 @@ impl ForgeBackend for MockForgeBackend {
         Ok(match params {
             PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
             PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: Some("fixture log".into()), detail: None }),
+            PrReadParams::WorkflowRuns { .. } => ForgeRead::WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns { runs: vec![], jobs: vec![], truncated: false }),
             PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]})).unwrap()),
             PrReadParams::ViewedFiles => ForgeRead::ViewedFiles(serde_json::from_value(json!({"files":[{"path":"a","state":"dismissed"}],"truncated":true})).unwrap()),
             PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None }),
@@ -612,6 +613,8 @@ fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> Pr
             required: Some(true),
             placeholder: None,
         }]),
+        merge_state_status: None,
+        behind_by: None,
         merge_capabilities: None,
     }
 }
@@ -2500,6 +2503,8 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let mut detail = sample_detail(PullRequestChecksState::Passing, "success");
     detail.maintainer_can_modify = Some(false);
     detail.can_edit_maintainer_edits = Some(true);
+    detail.merge_state_status = Some(goat2_host::forge::protocol::MergeStateStatus::Blocked);
+    detail.behind_by = Some(3);
     let backend = MockForgeBackend::with_detail(detail);
     let pr_driver = MockPrDriver::new();
     let (host, mut ws, server) =
@@ -2612,6 +2617,11 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
         pg4["value"]["pullRequestDetail"]["canEditMaintainerEdits"],
         true
     );
+    assert_eq!(
+        pg4["value"]["pullRequestDetail"]["mergeStateStatus"],
+        "BLOCKED"
+    );
+    assert_eq!(pg4["value"]["pullRequestDetail"]["behindBy"], 3);
     assert_eq!(backend.detail_calls.load(Ordering::SeqCst), 1);
 
     host.shutdown().await;
@@ -2629,6 +2639,7 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
     let thread_id = start_thread(&host, workspace.path()).await;
     for (kind, field) in [
         ("pull_request_check_log", "pullRequestCheckLog"),
+        ("pull_request_workflow_runs", "pullRequestWorkflowRuns"),
         ("pull_request_timeline", "pullRequestTimeline"),
         ("pull_request_viewed_files", "pullRequestViewedFiles"),
         ("pull_request_diff", "pullRequestDiff"),
@@ -3636,6 +3647,7 @@ impl ScopedForgeBackend for MockScopedBackend {
                 | ForgeOperation::PullRequestTimeline
                 | ForgeOperation::PullRequestViewedFiles
                 | ForgeOperation::PullRequestCheckLog
+                | ForgeOperation::PullRequestWorkflowRuns
                 | ForgeOperation::PullRequestDiff
                 | ForgeOperation::PullRequestDiffFileContents => {
                     Err(Box::new(goat2_host::forge::ForgeError::Unavailable) as ForgeBackendError)

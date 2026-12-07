@@ -23,7 +23,7 @@ export type CommandBody<T extends CommandType = CommandType> = T extends Command
   ? Omit<FrameOf<CommandFrame, T>, "reqId" | "clientRequestId">
   : never;
 export type CommandResult = FrameOf<HostFrame, "command_result">;
-export type TerminalFrame = FrameOf<HostFrame, "terminal_output" | "terminal_exited" | "error">;
+export type TerminalFrame = FrameOf<HostFrame, "terminal_output" | "terminal_exited" | "terminal_resized" | "error">;
 // The host's one unscoped terminal_error of an input overflow episode, after the terminal id
 // (goat2-host terminal/ws.rs INPUT_OVERFLOW). Input it gets later in the episode is dropped quietly.
 export const TERMINAL_INPUT_OVERFLOW = ": input dropped: the terminal core is not keeping up; type or paste it again";

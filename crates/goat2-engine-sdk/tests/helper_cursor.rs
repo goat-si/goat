@@ -50,35 +50,21 @@ fn setup(thread: &str) -> (HelperFactory, SessionSpec, TurnSettings) {
         model: "auto".into(),
         options: None,
     };
-    let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::from(thread),
-        engine: EngineConfig {
+    let spec = SessionSpec::new(
+        ThreadId::from(thread),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("cursor"),
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::FullAccess,
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: McpEndpoint {
+        McpEndpoint {
             url: "http://127.0.0.1:9/mcp".into(),
             bearer_token: "fake-mcp".into(),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    };
-    let settings = TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-        run_id: None,
-        model_selection: model,
-        runtime_mode: RuntimeMode::FullAccess,
-    };
+    );
+    let settings = TurnSettings::new(model, RuntimeMode::FullAccess);
     (factory, spec, settings)
 }
 

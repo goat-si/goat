@@ -66,12 +66,7 @@ async fn one_turn(factory: &dyn EngineFactory, driver: &str, model: String) {
         skills: Default::default(),
     };
     let mut handle = factory.start(spec).await.expect("start");
-    let settings = TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-        run_id: None,
-        model_selection: selection,
-        runtime_mode: RuntimeMode::FullAccess,
-    };
+    let settings = TurnSettings::new(selection, RuntimeMode::FullAccess);
     let started = handle
         .session
         .start_turn(

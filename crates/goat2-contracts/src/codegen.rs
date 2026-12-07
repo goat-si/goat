@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 258] = [
+pub const ROOTS: [&str; 261] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -38,6 +38,7 @@ pub const ROOTS: [&str; 258] = [
     "PullRequestThreadReplyInput",
     "PullRequestThreadResolutionInput",
     "PullRequestReactionInput",
+    "PullRequestFileViewedInput",
     "PullRequestReviewerCandidatesInput",
     "PullRequestReviewerRequestInput",
     "PullRequestLabelChangeInput",
@@ -88,6 +89,8 @@ pub const ROOTS: [&str; 258] = [
     "ThreadRepliesInbox",
     "ReviewFindingsRecordMcpInput",
     "ReviewFindingsRecordMcpResult",
+    "PullRequestActionMcpInput",
+    "PullRequestActionMcpResult",
     "MachineRef",
     "MachineStatus",
     "HostSample",
@@ -395,6 +398,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadRepliesInbox>(&cfg)?;
         export::<ReviewFindingsRecordMcpInput>(&cfg)?;
         export::<ReviewFindingsRecordMcpResult>(&cfg)?;
+        export::<PullRequestActionMcpInput>(&cfg)?;
+        export::<PullRequestActionMcpResult>(&cfg)?;
         export::<MachineRef>(&cfg)?;
         export::<MachineStatus>(&cfg)?;
         export::<HostSample>(&cfg)?;
@@ -487,6 +492,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestThreadReplyInput>(&cfg)?;
         export::<PullRequestThreadResolutionInput>(&cfg)?;
         export::<PullRequestReactionInput>(&cfg)?;
+        export::<PullRequestFileViewedInput>(&cfg)?;
         export::<PullRequestReviewerCandidatesInput>(&cfg)?;
         export::<PullRequestReviewerRequestInput>(&cfg)?;
         export::<PullRequestLabelChangeInput>(&cfg)?;
@@ -953,6 +959,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ThreadRepliesInbox>(&mut files, "ThreadRepliesInbox");
     schema_file::<ReviewFindingsRecordMcpInput>(&mut files, "ReviewFindingsRecordMcpInput");
     schema_file::<ReviewFindingsRecordMcpResult>(&mut files, "ReviewFindingsRecordMcpResult");
+    schema_file::<PullRequestActionMcpInput>(&mut files, "PullRequestActionMcpInput");
+    schema_file::<PullRequestActionMcpResult>(&mut files, "PullRequestActionMcpResult");
     schema_file::<MachineRef>(&mut files, "MachineRef");
     schema_file::<MachineStatus>(&mut files, "MachineStatus");
     schema_file::<HostSample>(&mut files, "HostSample");
@@ -1007,6 +1015,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestThreadReplyInput>(&mut files, "PullRequestThreadReplyInput");
     schema_file::<PullRequestThreadResolutionInput>(&mut files, "PullRequestThreadResolutionInput");
     schema_file::<PullRequestReactionInput>(&mut files, "PullRequestReactionInput");
+    schema_file::<PullRequestFileViewedInput>(&mut files, "PullRequestFileViewedInput");
     schema_file::<PullRequestReviewerCandidatesInput>(
         &mut files,
         "PullRequestReviewerCandidatesInput",
@@ -1209,6 +1218,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "thread_replies_inbox",
         "review_findings_record_mcp_input",
         "review_findings_record_mcp_result",
+        "pull_request_action_mcp_input",
+        "pull_request_action_mcp_result",
         "machine_ref",
         "direct_route",
         "host_engine_group",
@@ -1310,6 +1321,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_thread_reply_input",
         "pull_request_thread_resolution_input",
         "pull_request_reaction_input",
+        "pull_request_file_viewed_input",
         "pull_request_reviewer_candidates_input",
         "pull_request_reviewer_request_input",
         "pull_request_label_change_input",

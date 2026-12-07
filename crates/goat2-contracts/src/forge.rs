@@ -285,6 +285,24 @@ pub struct PullRequestDetail {
     #[ts(optional)]
     pub closing_issues: Option<Box<PullRequestClosingIssues>>,
     pub summary: PullRequestSummary,
+    /// Provider merge state; unknown future values are preserved.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub merge_state_status: Option<String>,
+    /// Number of commits the branch is behind its base, when known.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "u32")]
+    #[ts(optional)]
+    pub behind_by: Option<u32>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

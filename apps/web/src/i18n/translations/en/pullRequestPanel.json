@@ -124,5 +124,16 @@
   "pullRequestPanel.viewedTruncated": "Only some viewed states are shown.",
   "pullRequestPanel.workflowOne": "{count} workflow awaiting approval",
   "pullRequestPanel.workflowOther": "{count} workflows awaiting approval",
+  "pullRequestPanel.workflowRunsAttempt": "Attempt",
+  "pullRequestPanel.workflowRunsEmpty": "No workflow runs.",
+  "pullRequestPanel.workflowRunsEmptyJobs": "No jobs.",
+  "pullRequestPanel.workflowRunsError": "Could not load workflow runs. Close and reopen to retry.",
+  "pullRequestPanel.workflowRunsLoading": "Loading…",
+  "pullRequestPanel.workflowRunsMoreJobs": "Showing the first 50 jobs",
+  "pullRequestPanel.workflowRunsMoreRuns": "Showing the latest 30 runs",
+  "pullRequestPanel.workflowRunsOpen": "Open run",
+  "pullRequestPanel.workflowRunsStarted": "Started",
+  "pullRequestPanel.workflowRunsTitle": "Workflow runs",
+  "pullRequestPanel.workflowRunsUpdated": "Updated",
   "pullRequestPanel.working": "Working..."
 }

@@ -88,23 +88,6 @@ fn spec(dir: &Path, url: &str, env: &[(&str, &str)]) -> SessionSpec {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: "t".into(),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: "agent".into(),
-            model_selection: selection(),
-            runtime_mode: RuntimeMode::ApprovalRequired,
-            cwd: dir.to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: url.into(),
-            bearer_token: "screen-token".into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
         instance: Some(goat2_engine_api::ProviderTarget {
             instance_id: goat2_contracts::ProviderInstanceId::new("test"),
             launch: Some(LaunchSpec {
@@ -117,9 +100,20 @@ fn spec(dir: &Path, url: &str, env: &[(&str, &str)]) -> SessionSpec {
             server_url: None,
             server_password: None,
         }),
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            "t".into(),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "agent".into(),
+                model_selection: selection(),
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: dir.to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: url.into(),
+                bearer_token: "screen-token".into(),
+            },
+        )
     }
 }
 
@@ -170,12 +164,7 @@ async fn run(
                 text: "go".into(),
                 attachments: vec![],
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: selection(),
-                runtime_mode: RuntimeMode::ApprovalRequired,
-            },
+            &TurnSettings::new(selection(), RuntimeMode::ApprovalRequired),
         )
         .await;
     let (mut text, mut approvals) = (String::new(), Vec::new());
@@ -449,12 +438,7 @@ async fn run_permission_choice(
                 text: "go".into(),
                 attachments: vec![],
             }],
-            &TurnSettings {
-                run_id: None,
-                model_selection: selection(),
-                runtime_mode: RuntimeMode::ApprovalRequired,
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-            },
+            &TurnSettings::new(selection(), RuntimeMode::ApprovalRequired),
         )
         .await;
     let mut shown_decisions = Vec::new();

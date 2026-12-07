@@ -93,6 +93,21 @@ pub struct MemoryFileEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub provenance: Option<String>,
+    /// Human label for the file (frontmatter `title:`/`name:`, the first `# ` heading, or the
+    /// host's project name / thread title / bot name for `projects/<key>.md`, `threads/<id>.md`
+    /// and `bots/<id>/...`). Absent when nothing better than the path is known; the path stays
+    /// the file's identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    /// Short context under the title (e.g. `Routine · Ops bot`, the episodic date).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subtitle: Option<String>,
+    /// First fact or line of the page body, clipped, for previews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
 }
 
 /// One historical revision of a memory file.

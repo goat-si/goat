@@ -124,5 +124,16 @@
   "pullRequestPanel.viewedTruncated": "Показаны не все состояния.",
   "pullRequestPanel.workflowOne": "Рабочих процессов ожидает одобрения: {count}",
   "pullRequestPanel.workflowOther": "Рабочих процессов ожидает одобрения: {count}",
+  "pullRequestPanel.workflowRunsAttempt": "Попытка",
+  "pullRequestPanel.workflowRunsEmpty": "Нет запусков.",
+  "pullRequestPanel.workflowRunsEmptyJobs": "Нет заданий.",
+  "pullRequestPanel.workflowRunsError": "Не удалось загрузить запуски. Закройте и откройте снова для повтора.",
+  "pullRequestPanel.workflowRunsLoading": "Загрузка…",
+  "pullRequestPanel.workflowRunsMoreJobs": "Показаны первые 50 заданий",
+  "pullRequestPanel.workflowRunsMoreRuns": "Показаны последние 30 запусков",
+  "pullRequestPanel.workflowRunsOpen": "Открыть запуск",
+  "pullRequestPanel.workflowRunsStarted": "Начало",
+  "pullRequestPanel.workflowRunsTitle": "Запуски рабочих процессов",
+  "pullRequestPanel.workflowRunsUpdated": "Обновлено",
   "pullRequestPanel.working": "Выполняется..."
 }

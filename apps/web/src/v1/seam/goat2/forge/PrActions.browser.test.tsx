@@ -259,6 +259,14 @@ it("does not enable merge when authoritative inputs are missing", async () => {
   show({ detail: { ...PR_DETAIL, headSha: undefined, summary: { ...PR_OPEN, mergeability: undefined, checksState: undefined } } as typeof PR_DETAIL });
   await expect.element(page.getByRole("button", { name: "Merge pull request" })).toBeDisabled();
 });
+it.each(["BLOCKED", "UNKNOWN", "FUTURE_STATUS", "BEHIND", "DIRTY", "DRAFT"])("keeps merge disabled for explicit %s state despite a mergeable summary", async (mergeStateStatus) => {
+  show({ detail: { ...PR_DETAIL, mergeStateStatus, summary: { ...PR_OPEN, checksState: "passing" }, checks: [{ name: "build", status: "success", description: null, url: null }] } });
+  await expect.element(page.getByRole("button", { name: "Merge pull request" }), { timeout: 2500 }).toBeDisabled();
+});
+it.each(["CLEAN", "HAS_HOOKS", "UNSTABLE"])("allows an otherwise ready merge with %s state", async (mergeStateStatus) => {
+  show({ detail: { ...PR_DETAIL, mergeStateStatus, summary: { ...PR_OPEN, checksState: "passing" }, checks: [{ name: "build", status: "success", description: null, url: null }] } });
+  await expect.element(page.getByRole("button", { name: "Merge pull request" }), { timeout: 2500 }).toBeEnabled();
+});
 it("makes auto-merge the primary action while checks are pending", async () => {
   const caps = { ...permissions, autoMergeEnabled: false, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "enable-auto-merge"], expectedHeadMergeMethods: ["squash"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "enable-auto-merge"] } };
   const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "pending" as const }, checks: [{ name: "build", status: "pending" as const, description: null, url: null }] };

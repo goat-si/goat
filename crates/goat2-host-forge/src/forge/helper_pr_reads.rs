@@ -8,6 +8,9 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
         PrReadParams::Timeline => serde_json::from_value(value).map(ForgeRead::Timeline),
         PrReadParams::ViewedFiles => serde_json::from_value(value).map(ForgeRead::ViewedFiles),
         PrReadParams::CheckLog { .. } => serde_json::from_value(value).map(ForgeRead::CheckLog),
+        PrReadParams::WorkflowRuns { .. } => {
+            serde_json::from_value(value).map(ForgeRead::WorkflowRuns)
+        }
         PrReadParams::Diff { .. } => serde_json::from_value(value).map(ForgeRead::Diff),
         PrReadParams::Contents { .. } => {
             serde_json::from_value(value).map(ForgeRead::DiffFileContents)
@@ -33,6 +36,12 @@ fn input_for(
         PrReadParams::CheckLog { check_url } => {
             input["checkUrl"] = json!(check_url);
             "pr.check_log"
+        }
+        PrReadParams::WorkflowRuns { run_id } => {
+            if let Some(id) = run_id {
+                input["runId"] = json!(id);
+            }
+            "pr.workflow_runs"
         }
         PrReadParams::Diff {
             cursor,
@@ -426,9 +435,12 @@ mod tests {
             .dispatched = true;
         assert!(receive_frame(
             &generation,
-            &serde_json::to_vec(&json!({"id":frame.id,"result":{"log":"tail","detail":null}}))
+            &serde_json::to_vec(&json!({"id":frame.id,"result":{"log":"GitHub returned no log for this job; it concluded failure.\nBuild failed\nsrc/a:4 failure: broken","detail":null}}))
                 .unwrap()
         ));
-        assert!(matches!(read.await.unwrap(), ForgeRead::CheckLog(_)));
+        let ForgeRead::CheckLog(value) = read.await.unwrap() else {
+            panic!("wrong read result")
+        };
+        assert!(value.log.unwrap().contains("src/a:4 failure: broken"));
     }
 }

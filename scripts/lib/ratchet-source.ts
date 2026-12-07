@@ -3,6 +3,8 @@ import type { RatchetFinding, RatchetId } from "./ratchets.ts";
 import { SPAWN_GUARD_ALLOWLIST } from "./spawn-guard-allowlist.ts";
 
 export const MAX_FILE_LINES = 1000;
+/** Giant files: one more ratchet so splitting a 10k+ line file shows even when its parts stay over 1000. */
+export const GIANT_FILE_LINES = 5000;
 
 export const CODE_FILE_PATTERN = /\.[cm]?[jt]sx?$/u;
 export const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/u;
@@ -115,6 +117,7 @@ export function analyzeRustSource(file: string, text: string): RatchetFinding[] 
   const findings: RatchetFinding[] = [];
   const lines = countLines(text);
   if (lines > MAX_FILE_LINES) findings.push({ ratchet: "rust-file-lines-over-1000", file, line: lines, detail: `${lines} lines (> ${MAX_FILE_LINES})` });
+  if (lines > GIANT_FILE_LINES) findings.push({ ratchet: "rust-file-lines-over-5000", file, line: lines, detail: `${lines} lines (> ${GIANT_FILE_LINES})` });
   addMatches(findings, file, rustProductionMask(text), /\b(?:todo|unimplemented)\s*!/gu, "rust-unimplemented-macros");
   addMatches(findings, file, rustProductionMask(text, true), PLACEHOLDER, "unwired-stub-placeholders");
   const hooks: RatchetFinding[] = [];

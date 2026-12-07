@@ -17,8 +17,8 @@ use tokio::task::JoinHandle;
 
 use super::history::HistoryRead;
 use super::service::{
-    AttachHandle, Subscription, TerminalCursor, TerminalError, TerminalEvent, TerminalInfo,
-    TerminalService,
+    AttachHandle, GridChange, Subscription, TerminalCursor, TerminalError, TerminalEvent,
+    TerminalInfo, TerminalService,
 };
 use crate::api::{CommandError, Reason, WsHost, command_error};
 
@@ -319,6 +319,7 @@ pub fn handle(
             after,
             cols,
             rows,
+            resize_notifications,
             ..
         } => {
             if let Some(problem) = grid_problem(cols, rows) {
@@ -337,6 +338,7 @@ pub fn handle(
                 live: live.clone(),
                 sub_id: sub_id.clone(),
                 terminal_id,
+                resizes: resize_notifications == Some(true),
             };
             let handle = tokio::spawn(stream(service, out, after, cols, rows));
             spawn_sub(sub_id, handle, Some(live));
@@ -668,6 +670,8 @@ struct Out {
     live: Arc<AtomicBool>,
     sub_id: String,
     terminal_id: String,
+    /// The client asked for `terminal_resized` frames (`resizeNotifications` on `subscribe_terminal`).
+    resizes: bool,
 }
 
 impl Out {
@@ -712,11 +716,61 @@ impl Out {
         .await
     }
 
+    /// The terminal's grid, for a client that asked for it, unless a newer one of this attach was
+    /// sent already (`sent`: the last `seq` sent); true when the stream may go on.
+    async fn resized(&self, grid: GridChange, sent: &mut Option<u64>) -> bool {
+        if !self.resizes || sent.is_some_and(|seq| seq >= grid.seq) {
+            return true;
+        }
+        *sent = Some(grid.seq);
+        self.send(HostFrame::TerminalResized {
+            sub_id: self.sub_id.clone(),
+            terminal_id: self.terminal_id.clone(),
+            cols: grid.cols,
+            rows: grid.rows,
+        })
+        .await
+    }
+
     /// Everything the attach's buffer holds after `at`. Output always comes from the buffer, so a
     /// frame never splits a character and never mixes attaches; a cursor a clear made stale is a reset.
     async fn drain(&self, attach: &AttachHandle, at: &mut TerminalCursor) -> bool {
+        self.drain_to(attach, at, None).await
+    }
+
+    /// [`Self::drain`], but no further than `until`: output after a resize goes out after that
+    /// resize's frame, so the client parses it under its grid. An `until` of another epoch is from
+    /// before a clear this stream already read past (events arrive in order): nothing to send.
+    async fn drain_to(
+        &self,
+        attach: &AttachHandle,
+        at: &mut TerminalCursor,
+        until: Option<TerminalCursor>,
+    ) -> bool {
         loop {
-            let r = attach.read(Some(*at), REPLAY_CHUNK);
+            let max = match until {
+                Some(u) if u.epoch == at.epoch => {
+                    if at.position >= u.position {
+                        return true;
+                    }
+                    usize::try_from(u.position - at.position)
+                        .unwrap_or(REPLAY_CHUNK)
+                        .min(REPLAY_CHUNK)
+                }
+                // A clear this stream has not read yet (epochs only grow): a reset read from the
+                // new buffer's start (position 0 after a clear), no further than `until`.
+                Some(u) if u.epoch > at.epoch => usize::try_from(u.position)
+                    .unwrap_or(REPLAY_CHUNK)
+                    .min(REPLAY_CHUNK),
+                Some(_) => return true,
+                None => REPLAY_CHUNK,
+            };
+            let r = attach.read(Some(*at), max);
+            // The buffer moved on to a later clear than `until`'s: those bytes belong after
+            // events this stream has not handled yet (its `Cleared`, a resize), which send them.
+            if until.is_some_and(|u| r.epoch != u.epoch) {
+                return true;
+            }
             if (!r.read.data.is_empty() || r.read.gap || r.reset)
                 && !self.output(r.epoch, &r.read, r.reset).await
             {
@@ -865,7 +919,13 @@ async fn stream(
             epoch: sub.read.epoch,
             position: first.position,
         };
-        if !out.drain(&attach, &mut at).await {
+        // The replay up to the subscription, then the grid of this attach at that point (a
+        // reconnected client may hold an older one). Later output and grid changes follow as
+        // events, taken under the same lock as this grid.
+        let mut grid_sent = None;
+        if !out.drain_to(&attach, &mut at, Some(sub.grid.at)).await
+            || !out.resized(sub.grid, &mut grid_sent).await
+        {
             return;
         }
         let mut events = sub.events;
@@ -875,19 +935,41 @@ async fn stream(
                 disconnects = 0;
                 loop {
                     match events.recv().await {
-                        Ok(TerminalEvent::Output { .. })
-                        | Ok(TerminalEvent::Cleared)
-                        | Err(broadcast::error::RecvError::Lagged(_)) => {
-                            if !out.drain(&attach, &mut at).await {
+                        Ok(TerminalEvent::Output { epoch, end, .. }) => {
+                            let until = TerminalCursor {
+                                epoch,
+                                position: end,
+                            };
+                            if !out.drain_to(&attach, &mut at, Some(until)).await {
+                                return;
+                            }
+                        }
+                        // Only the reset itself: output after the clear follows with its events.
+                        Ok(TerminalEvent::Cleared { at: cleared }) => {
+                            if !out.drain_to(&attach, &mut at, Some(cleared)).await {
+                                return;
+                            }
+                        }
+                        // Fell behind: the output from the buffer, and the grid again in case a
+                        // resize was among the missed events. Older resizes still queued are
+                        // skipped by their `seq`.
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            if !out.drain(&attach, &mut at).await
+                                || !out.resized(attach.grid(), &mut grid_sent).await
+                            {
+                                return;
+                            }
+                        }
+                        // Output before the resize first, then the grid it changed to.
+                        Ok(TerminalEvent::Resized(grid)) => {
+                            if !out.drain_to(&attach, &mut at, Some(grid.at)).await
+                                || !out.resized(grid, &mut grid_sent).await
+                            {
                                 return;
                             }
                         }
                         Ok(TerminalEvent::Exited { reason }) => break reason,
-                        Ok(
-                            TerminalEvent::Resized { .. }
-                            | TerminalEvent::Restarted
-                            | TerminalEvent::Finished { .. },
-                        ) => {}
+                        Ok(TerminalEvent::Restarted | TerminalEvent::Finished { .. }) => {}
                         Err(broadcast::error::RecvError::Closed) => {
                             break json!({"reason": "core_disconnected"});
                         }
@@ -1064,6 +1146,7 @@ mod tests {
                 live: Arc::new(AtomicBool::new(true)),
                 sub_id: "s".into(),
                 terminal_id: info.address.clone(),
+                resizes: false,
             },
             None,
             80,
@@ -1118,6 +1201,293 @@ mod tests {
         );
     }
 
+    fn resize_test_service(core: &FakeCore) -> Arc<TerminalService> {
+        Arc::new(TerminalService::new(TerminalConfig {
+            data_dir: "/Users/test/.goat2-dev".into(),
+            socket: core.socket.clone(),
+            hc_program: None,
+            history_lines: 1_000,
+            history_bytes: 1 << 20,
+        }))
+    }
+
+    /// One viewer's subscription, past its first paint; `resizes` is its `resizeNotifications`
+    /// opt-in, and such a viewer is told the current grid right after the paint.
+    async fn viewer(
+        service: &Arc<TerminalService>,
+        terminal_id: &str,
+        sub_id: &str,
+        resizes: bool,
+        grid: (u16, u16),
+    ) -> mpsc::Receiver<crate::ws::Tagged> {
+        let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(64);
+        tokio::spawn(stream(
+            service.clone(),
+            Out {
+                frames,
+                live: Arc::new(AtomicBool::new(true)),
+                sub_id: sub_id.into(),
+                terminal_id: terminal_id.into(),
+                resizes,
+            },
+            None,
+            80,
+            24,
+        ));
+        loop {
+            let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("first paint")
+                .unwrap()
+                .0;
+            if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
+                break;
+            }
+        }
+        if resizes {
+            let now = next_resized(&mut rx, Duration::from_secs(5))
+                .await
+                .expect("the grid after the paint");
+            assert_eq!(
+                (now["cols"].clone(), now["rows"].clone()),
+                (json!(grid.0), json!(grid.1))
+            );
+        }
+        rx
+    }
+
+    /// The next `terminal_resized` frame, or None when none comes within `wait`.
+    async fn next_resized(
+        rx: &mut mpsc::Receiver<crate::ws::Tagged>,
+        wait: Duration,
+    ) -> Option<Value> {
+        tokio::time::timeout(wait, async {
+            loop {
+                let f = rx.recv().await?.0;
+                if f["type"] == "terminal_resized" {
+                    return Some(f);
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// 075 P1-5: two viewers share one terminal (one core attach). A resize sent on viewer A's
+    /// connection reaches viewer B as `terminal_resized` with the new grid (and A, which may hold
+    /// a stale grid after a reconnect); a viewer that did not opt in gets no such frame.
+    #[tokio::test]
+    async fn a_resize_by_one_viewer_reaches_the_other_viewers() {
+        let core = FakeCore::start(vec![]).await;
+        let service = resize_test_service(&core);
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        let mut a = viewer(&service, &info.address, "view-a", true, (80, 24)).await;
+        let mut b = viewer(&service, &info.address, "view-b", true, (80, 24)).await;
+        let mut old = viewer(&service, &info.address, "view-old", false, (80, 24)).await;
+
+        let (frames, _) = mpsc::channel(1);
+        let mut conn_a = Conn::new(frames);
+        let (tx, mut errors) = mpsc::unbounded_channel();
+        queue(
+            &mut conn_a,
+            &service,
+            &tx,
+            Input::Resize(info.address.clone(), 100, 40),
+        );
+
+        let seen = next_resized(&mut b, Duration::from_secs(5))
+            .await
+            .expect("viewer B hears of A's resize");
+        assert_eq!(
+            seen,
+            json!({"type": "terminal_resized", "subId": "view-b", "terminalId": info.address,
+                "cols": 100, "rows": 40})
+        );
+        let echo = next_resized(&mut a, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(
+            (echo["cols"].clone(), echo["rows"].clone()),
+            (json!(100), json!(40))
+        );
+        assert!(
+            next_resized(&mut old, Duration::from_millis(300))
+                .await
+                .is_none(),
+            "a viewer without resizeNotifications never sees the new frame"
+        );
+        assert!(errors.try_recv().is_err());
+        assert!(
+            core.log()
+                .contains(&format!("resize {} 100x40", info.address))
+        );
+
+        // The same grid again changes nothing, so nobody is told twice.
+        queue(
+            &mut conn_a,
+            &service,
+            &tx,
+            Input::Resize(info.address.clone(), 100, 40),
+        );
+        assert!(
+            next_resized(&mut b, Duration::from_millis(300))
+                .await
+                .is_none()
+        );
+
+        // A viewer that subscribes again (a reconnect, with its old 80x24 grid) is told the grid
+        // the terminal has now.
+        let _again = viewer(&service, &info.address, "view-b2", true, (100, 40)).await;
+    }
+
+    /// A resize by another client of the core (a second host, `hc attach`) arrives as the core's
+    /// resize notification and reaches every opted-in viewer once; the core repeating the grid
+    /// this host already has is not passed on.
+    #[tokio::test]
+    async fn a_resize_from_elsewhere_reaches_every_viewer_once() {
+        let core = FakeCore::start(vec![]).await;
+        let service = resize_test_service(&core);
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        let mut a = viewer(&service, &info.address, "view-a", true, (80, 24)).await;
+        let mut b = viewer(&service, &info.address, "view-b", true, (80, 24)).await;
+
+        core.resized_elsewhere(&info.address, 132, 50);
+        for rx in [&mut a, &mut b] {
+            let f = next_resized(rx, Duration::from_secs(5)).await.unwrap();
+            assert_eq!(
+                (f["cols"].clone(), f["rows"].clone()),
+                (json!(132), json!(50))
+            );
+        }
+        core.resized_elsewhere(&info.address, 132, 50);
+        assert!(
+            next_resized(&mut a, Duration::from_millis(300))
+                .await
+                .is_none()
+        );
+        assert!(
+            next_resized(&mut b, Duration::from_millis(50))
+                .await
+                .is_none()
+        );
+    }
+
+    /// Terra C review P1: a stream that fell behind (its client is slow) must not send output that
+    /// came after a resize before that resize's frame, or the client parses it under the old grid.
+    #[tokio::test]
+    async fn output_after_a_resize_follows_the_resize_frame_for_a_slow_viewer() {
+        let core = FakeCore::start(vec![]).await;
+        let service = resize_test_service(&core);
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        // One frame of room and nobody reading: the stream blocks on its first frames.
+        let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(1);
+        tokio::spawn(stream(
+            service.clone(),
+            Out {
+                frames,
+                live: Arc::new(AtomicBool::new(true)),
+                sub_id: "slow".into(),
+                terminal_id: info.address.clone(),
+                resizes: true,
+            },
+            None,
+            80,
+            24,
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        core.emit(&info.address, b"BEFORE");
+        core.resized_elsewhere(&info.address, 132, 50);
+        core.emit(&info.address, b"AFTER");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let mut shown = String::new();
+        let mut shown_at_resize = None;
+        while !shown.contains("AFTER") {
+            let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("the stream goes on")
+                .unwrap()
+                .0;
+            if f["type"] == "terminal_resized" && f["cols"] == 132 {
+                shown_at_resize = Some(shown.clone());
+            }
+            shown.push_str(f["data"].as_str().unwrap_or_default());
+        }
+        let before = shown_at_resize.expect("the 132x50 frame came before AFTER");
+        assert!(before.contains("BEFORE"), "{before:?}");
+        assert!(!before.contains("AFTER"), "{before:?}");
+    }
+
+    /// Terra C review round 2: a clear, a resize and new output queued behind a slow client arrive
+    /// as the reset, then the resize, then the new output.
+    #[tokio::test]
+    async fn a_clear_then_a_resize_keep_their_order_for_a_slow_viewer() {
+        let core = FakeCore::start(vec![]).await;
+        let service = resize_test_service(&core);
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(1);
+        tokio::spawn(stream(
+            service.clone(),
+            Out {
+                frames,
+                live: Arc::new(AtomicBool::new(true)),
+                sub_id: "slow".into(),
+                terminal_id: info.address.clone(),
+                resizes: true,
+            },
+            None,
+            80,
+            24,
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        core.emit(&info.address, b"OLD");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        service.clear(&info.address).await.unwrap();
+        core.resized_elsewhere(&info.address, 132, 50);
+        core.emit(&info.address, b"AFTER");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let mut order = Vec::new();
+        loop {
+            let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("the stream goes on")
+                .unwrap()
+                .0;
+            let data = f["data"].as_str().unwrap_or_default().to_owned();
+            if f["reset"] == true {
+                order.push("reset".to_owned());
+            }
+            if f["type"] == "terminal_resized" && f["cols"] == 132 {
+                order.push("resize".to_owned());
+            }
+            if data.contains("OLD") {
+                order.push("OLD".to_owned());
+            }
+            if data.contains("AFTER") {
+                order.push("AFTER".to_owned());
+                break;
+            }
+        }
+        let tail: Vec<_> = order
+            .iter()
+            .skip_while(|e| *e != "reset")
+            .map(String::as_str)
+            .collect();
+        assert_eq!(tail, ["reset", "resize", "AFTER"], "{order:?}");
+    }
+
     /// A clear reaches every open view as an empty reset under the new epoch (v1's `cleared` event,
     /// client-runtime terminalSession.ts:195-201), then output continues from there.
     #[tokio::test]
@@ -1142,6 +1512,7 @@ mod tests {
                 live: Arc::new(AtomicBool::new(true)),
                 sub_id: "s".into(),
                 terminal_id: info.address.clone(),
+                resizes: false,
             },
             None,
             80,
@@ -1200,6 +1571,7 @@ mod tests {
                 live: Arc::new(AtomicBool::new(true)),
                 sub_id: "s".into(),
                 terminal_id: info.address.clone(),
+                resizes: false,
             },
             None,
             80,

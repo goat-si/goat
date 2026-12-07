@@ -108,6 +108,31 @@ describe("HostClient multi-target agent_cursor tracking & desktop cursor selecti
     expect(selectPrimaryDesktopAgentCursor([acting, needsYou])?.identity.targetId).toBe("desktop:Calendar");
   });
 
+  it("parses managed popup runtime tab ids (<4-tuple>:popup:<n>) as browser cursors, never desktop cursors", () => {
+    const popupRuntimeTuple = `${JSON.stringify(["goat2-local", "thread-1", null, "12345678-1234-1234-1234-123456789abc"])}:popup:1`;
+    const popupWithEpoch = `${JSON.stringify(["goat2-local", "thread-1", "epoch-4", "tab-42"])}:popup:12`;
+    expect(extractRuntimeTabId(popupRuntimeTuple)).toBe("12345678-1234-1234-1234-123456789abc:popup:1");
+    expect(extractRuntimeTabId(popupWithEpoch)).toBe("tab-42:popup:12");
+    expect(extractBrowserTabIdFromCursorTargetId(popupRuntimeTuple)).toBe("12345678-1234-1234-1234-123456789abc:popup:1");
+    expect(isBrowserTabCursorTargetId(popupRuntimeTuple)).toBe(true);
+    expect(isBrowserTabCursorTargetId(popupWithEpoch)).toBe(true);
+    expect(
+      isDesktopComputerUseCursor({
+        identity: { targetId: popupRuntimeTuple },
+        phase: "acting",
+      }),
+    ).toBe(false);
+
+    // Reject malformed popup suffixes.
+    const baseTuple = JSON.stringify(["goat2-local", "thread-1", null, "uuid-1"]);
+    expect(extractRuntimeTabId(`${baseTuple}:popup:`)).toBeNull();
+    expect(extractRuntimeTabId(`${baseTuple}:popup:abc`)).toBeNull();
+    expect(extractRuntimeTabId(`${baseTuple}:popup:1:extra`)).toBeNull();
+    expect(extractRuntimeTabId(`${baseTuple}:other:1`)).toBeNull();
+    const nestedPopupTuple = JSON.stringify(["goat2-local", "thread-1", null, "uuid-1:popup:1"]);
+    expect(extractRuntimeTabId(`${nestedPopupTuple}:popup:2`)).toBeNull();
+  });
+
   it("tracks multiple agent_cursor targets per thread so browser cursor frames never overwrite or clear active desktop CUA cursors", () => {
     const t = new ScriptedTransport();
     const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null });

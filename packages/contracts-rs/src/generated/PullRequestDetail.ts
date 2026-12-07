@@ -6,4 +6,12 @@ import type { PullRequestClosingIssues } from "./PullRequestClosingIssues.ts";
 import type { PullRequestMergeQueueRemoval } from "./PullRequestMergeQueueRemoval.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 
-export type PullRequestDetail = { maintainerCanModify?: boolean, canEditMaintainerEdits?: boolean, closingIssues?: PullRequestClosingIssues, summary: PullRequestSummary, body?: string, headSha?: string, reviewers?: Array<PullRequestActor>, checks?: Array<PullRequestCheck>, mergeCapabilities?: MergeCapabilities, mergeQueueRemoval?: PullRequestMergeQueueRemoval, };
+export type PullRequestDetail = { maintainerCanModify?: boolean, canEditMaintainerEdits?: boolean, closingIssues?: PullRequestClosingIssues, summary: PullRequestSummary,
+/**
+ * Provider merge state; unknown future values are preserved.
+ */
+mergeStateStatus?: string,
+/**
+ * Number of commits the branch is behind its base, when known.
+ */
+behindBy?: number, body?: string, headSha?: string, reviewers?: Array<PullRequestActor>, checks?: Array<PullRequestCheck>, mergeCapabilities?: MergeCapabilities, mergeQueueRemoval?: PullRequestMergeQueueRemoval, };

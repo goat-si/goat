@@ -17,6 +17,8 @@ export interface DesktopUpdateStatusSummary {
   readonly busy: boolean;
   /** After a failed install or download (GOAT 1 #3993): the version's release page, to install it by hand. */
   readonly manualDownload?: { readonly version: string; readonly url: string };
+  /** Why the last update did not install, as the Windows installer said (#4262); shown as an error line. */
+  readonly failureNotice?: string;
 }
 
 // GOAT 2 releases publish to goat-si/goat2-releases under goat2-v<version> (.github/workflows/goat2-release.yml).
@@ -26,6 +28,23 @@ export function desktopReleasePageUrl(version: string): string {
 
 function manualDownload(version: string | null): { manualDownload?: { version: string; url: string } } {
   return version ? { manualDownload: { version, url: desktopReleasePageUrl(version) } } : {};
+}
+
+/**
+ * The Windows installer's reason for the last update that did not install, in the person's words: its message for
+ * the exit code (package-platform-release.ts buildWindowsNsisScript) with the folder it names.
+ */
+export function describeLastInstallFailure(state: DesktopUpdateState | null, locale?: WebLocale): string | null {
+  const failure = state?.lastInstallFailure;
+  if (failure === undefined) return null;
+  const { version, installerExitCode: code, folder } = failure;
+  if (code === 4) return webT("desktop.updates.lastInstallInUse", { version }, locale);
+  if (folder !== null) {
+    if (code === 6) return webT("desktop.updates.lastInstallLeftover", { version, folder }, locale);
+    if (code === 7) return webT("desktop.updates.lastInstallMovedAside", { version, folder }, locale);
+    if (code === 8) return webT("desktop.updates.lastInstallCustomFolder", { version, folder }, locale);
+  }
+  return webT("desktop.updates.lastInstallFailed", { version, code }, locale);
 }
 
 export interface DesktopUpdatesStore {
@@ -43,6 +62,12 @@ export function describeDesktopUpdateStatus(
   state: DesktopUpdateState | null,
   locale?: WebLocale,
 ): DesktopUpdateStatusSummary {
+  const summary = describeStatus(state, locale);
+  const failureNotice = describeLastInstallFailure(state, locale);
+  return failureNotice === null ? summary : { ...summary, failureNotice };
+}
+
+function describeStatus(state: DesktopUpdateState | null, locale?: WebLocale): DesktopUpdateStatusSummary {
   if (state === null) {
     return {
       description: webT("desktop.updates.disabledDescription", undefined, locale),

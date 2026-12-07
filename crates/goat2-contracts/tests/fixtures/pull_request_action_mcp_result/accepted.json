@@ -1,0 +1,11 @@
+{
+  "action": "merge",
+  "headSha": "0123456789abcdef0123456789abcdef01234567",
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "acme/repo"
+  },
+  "status": "accepted",
+  "threadId": "thr_1"
+}

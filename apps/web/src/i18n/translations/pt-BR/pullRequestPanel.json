@@ -124,5 +124,16 @@
   "pullRequestPanel.viewedTruncated": "Apenas alguns estados são exibidos.",
   "pullRequestPanel.workflowOne": "{count} fluxo de trabalho aguardando aprovação",
   "pullRequestPanel.workflowOther": "{count} fluxos de trabalho aguardando aprovação",
+  "pullRequestPanel.workflowRunsAttempt": "Tentativa",
+  "pullRequestPanel.workflowRunsEmpty": "Nenhuma execução.",
+  "pullRequestPanel.workflowRunsEmptyJobs": "Nenhum trabalho.",
+  "pullRequestPanel.workflowRunsError": "Não foi possível carregar as execuções. Feche e abra novamente para tentar.",
+  "pullRequestPanel.workflowRunsLoading": "Carregando…",
+  "pullRequestPanel.workflowRunsMoreJobs": "Mostrando os primeiros 50 trabalhos",
+  "pullRequestPanel.workflowRunsMoreRuns": "Mostrando as 30 execuções mais recentes",
+  "pullRequestPanel.workflowRunsOpen": "Abrir execução",
+  "pullRequestPanel.workflowRunsStarted": "Iniciado",
+  "pullRequestPanel.workflowRunsTitle": "Execuções de fluxo",
+  "pullRequestPanel.workflowRunsUpdated": "Atualizado",
   "pullRequestPanel.working": "Processando..."
 }

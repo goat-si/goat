@@ -85,6 +85,10 @@ hmac = "0.12"
 ignore = "0.4"
 jsonschema = { version = "0.63", default-features = false }
 libc = "0.2"
+# Release updates (lane R4-PQ-1): FIPS 204 ML-DSA-65 verification of SHA256SUMS.mldsa65.sig beside the
+# Ed25519 SHA256SUMS.sig (crates/goat2-host-service/src/update/pq.rs). RustCrypto, Apache-2.0 OR MIT, MSRV 1.87.
+# Verify-only: no default features (no getrandom); tests derive keys from fixed seeds.
+ml-dsa = { version = "0.1.2", default-features = false }
 notify = "8"
 rand = "0.9"
 regex = "1"

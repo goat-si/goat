@@ -265,7 +265,7 @@ impl SidecarTransport {
             (explicit.clone(), None)
         } else {
             let dir = make_uid_scoped_socket_dir()?;
-            let sock = dir.join("daemon.sock");
+            let sock = dir.join(SIDECAR_SOCKET_FILE);
             (sock, Some(dir))
         };
 
@@ -742,23 +742,65 @@ fn default_data_dir() -> PathBuf {
     std::env::temp_dir().join("goat2")
 }
 
-fn make_uid_scoped_socket_dir() -> Result<PathBuf, PhoneError> {
-    let base = std::env::temp_dir().join(format!(
-        "goat2-phone-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+const SIDECAR_SOCKET_FILE: &str = "daemon.sock";
+#[cfg(unix)]
+const UNIX_SUN_PATH_LIMIT: usize = 104;
+
+pub(crate) fn make_uid_scoped_socket_dir() -> Result<PathBuf, PhoneError> {
+    make_uid_scoped_socket_dir_in(&std::env::temp_dir(), SIDECAR_SOCKET_FILE)
+}
+
+pub(crate) fn make_uid_scoped_socket_dir_in(
+    temp_dir: &Path,
+    socket_name: &str,
+) -> Result<PathBuf, PhoneError> {
+    for _ in 0..4 {
+        let uuid_hex = uuid::Uuid::new_v4().simple().to_string();
+        let leaf = format!("g2p-{}", &uuid_hex[..16]);
+        let primary = temp_dir.join(&leaf);
+        #[cfg(unix)]
+        let (parent, candidate) = {
+            use std::os::unix::ffi::OsStrExt;
+            if primary.join(socket_name).as_os_str().as_bytes().len() < UNIX_SUN_PATH_LIMIT {
+                (temp_dir, primary)
+            } else {
+                let fallback_parent = Path::new("/tmp");
+                let fallback = fallback_parent.join(&leaf);
+                if fallback.join(socket_name).as_os_str().as_bytes().len() >= UNIX_SUN_PATH_LIMIT {
+                    return Err(PhoneError::Transport(format!(
+                        "UDS socket path exceeds {UNIX_SUN_PATH_LIMIT}-byte sun_path limit"
+                    )));
+                }
+                (fallback_parent, fallback)
+            }
+        };
+        #[cfg(not(unix))]
+        let (parent, candidate) = {
+            let _ = socket_name;
+            (temp_dir, primary)
+        };
+        std::fs::create_dir_all(parent)
+            .map_err(|e| PhoneError::Transport(format!("create UDS parent dir: {e}")))?;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(PhoneError::Transport(format!(
+                    "create UDS runtime dir: {e}"
+                )));
+            }
+        }
     }
-    builder
-        .create(&base)
-        .map_err(|e| PhoneError::Transport(format!("create UDS runtime dir: {e}")))?;
-    Ok(base)
+    Err(PhoneError::Transport(
+        "create UDS runtime dir: exceeded collision retries".to_owned(),
+    ))
 }
 
 async fn wait_for_sidecar_ready(
