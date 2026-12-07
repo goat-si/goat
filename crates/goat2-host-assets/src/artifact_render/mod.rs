@@ -24,7 +24,7 @@ use goat2_contracts::{
 };
 use goat2_host_kit::http_guard::{DEFAULT_DEV_ORIGINS, DESKTOP_RENDERER_ORIGINS};
 use goat2_host_store::artifacts::kv::{KvError, KvErrorCode};
-use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreError};
+use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreError, KvRefusal};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -309,6 +309,10 @@ impl StorageRefusal {
     const INTERNAL: Self = Self {
         status: 500,
         code: "internal",
+    };
+    const BUSY: Self = Self {
+        status: 503,
+        code: "busy",
     };
 }
 
@@ -624,32 +628,53 @@ impl ArtifactRenderService {
         if !handle.capabilities.storage {
             return Err(StorageRefusal::NOT_GRANTED);
         }
-        // The artifact must still exist and still declare storage.
-        let record = self.store.get(&handle.artifact_id).map_err(|e| {
-            if e.code == goat2_contracts::ArtifactErrorCode::NotFound {
-                StorageRefusal::NOT_FOUND
-            } else {
-                StorageRefusal::INTERNAL
-            }
-        })?;
-        if !record.capabilities.storage {
-            return Err(StorageRefusal::NOT_GRANTED);
-        }
-        let kv = self.store.kv();
-        let id = &handle.artifact_id;
-        let key = || body.key.as_deref().ok_or(StorageRefusal::INVALID);
-        let value = match op {
-            "get" => json!({ "value": kv.get(id, key()?).map_err(kv_refusal)? }),
-            "set" => {
-                let v = body.value.as_deref().ok_or(StorageRefusal::INVALID)?;
-                kv.set(id, key()?, v).map_err(kv_refusal)?;
-                json!({ "ok": true })
-            }
-            "delete" => json!({ "deleted": kv.delete(id, key()?).map_err(kv_refusal)? }),
-            "keys" => json!({ "keys": kv.keys(id).map_err(kv_refusal)? }),
-            _ => return Err(StorageRefusal::INVALID),
+        // Under the store's KV gate, right before the operation: the artifact still exists and
+        // declares storage, the frame's version is still kept, and this handle is still the live
+        // owner's current frame (a newer open or a closed socket in between refuses).
+        let handle_key = bearer.map(str::to_owned);
+        let still_valid = || {
+            let state = self.state();
+            let live = handle_key
+                .as_deref()
+                .and_then(|t| state.handles.get(t))
+                .is_some_and(|h| h.owner.is_alive() && h.expires_at_ms > self.now());
+            let current = state
+                .generations
+                .get(&(handle.owner.conn_id, handle.artifact_id.clone()))
+                .copied();
+            live && current == Some(handle.generation)
         };
-        let _ = &handle.version_id;
+        let id = &handle.artifact_id;
+        let key = body.key.as_deref();
+        let value_in = body.value.as_deref();
+        if !matches!(op, "get" | "set" | "delete" | "keys")
+            || (op != "keys" && key.is_none())
+            || (op == "set" && value_in.is_none())
+        {
+            return Err(StorageRefusal::INVALID);
+        }
+        let answered = self
+            .store
+            .with_kv(id, &handle.version_id, still_valid, |kv| {
+                Ok(match op {
+                    "get" => json!({ "value": kv.get(id, key.unwrap_or_default())? }),
+                    "set" => {
+                        kv.set(id, key.unwrap_or_default(), value_in.unwrap_or_default())?;
+                        json!({ "ok": true })
+                    }
+                    "delete" => json!({ "deleted": kv.delete(id, key.unwrap_or_default())? }),
+                    _ => json!({ "keys": kv.keys(id)? }),
+                })
+            });
+        let value = match answered {
+            Ok(Ok(value)) => value,
+            Ok(Err(e)) => return Err(kv_refusal(e)),
+            Err(KvRefusal::NotFound) => return Err(StorageRefusal::NOT_FOUND),
+            Err(KvRefusal::NotGranted) => return Err(StorageRefusal::NOT_GRANTED),
+            Err(KvRefusal::Stale) => return Err(StorageRefusal::STALE),
+            Err(KvRefusal::Busy) => return Err(StorageRefusal::BUSY),
+            Err(KvRefusal::Internal) => return Err(StorageRefusal::INTERNAL),
+        };
         Ok(StorageAnswer {
             value,
             shell_origin: handle.shell_origin,

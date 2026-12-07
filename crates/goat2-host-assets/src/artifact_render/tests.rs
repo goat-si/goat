@@ -605,3 +605,41 @@ fn verified_remote_texts_stay_within_their_memory_budget() {
         text.len()
     );
 }
+
+#[test]
+fn a_handle_of_a_pruned_version_is_stale() {
+    let f = fixture();
+    let id = create(&f.store, ArtifactKind::Html, true, "<p>v1</p>");
+    let render = open(&f, &owner(1), &id, true);
+    let h = render.bridge_handle.clone().unwrap();
+    let g = render.frame_generation;
+    assert!(
+        call(
+            &f,
+            Some(&h),
+            "keys",
+            serde_json::json!({"frameGeneration": g})
+        )
+        .is_ok()
+    );
+    // One rolling version in this fixture: v2 prunes v1, the version this frame shows.
+    f.store
+        .update(UpdateArtifact {
+            request: None,
+            artifact_id: id.clone(),
+            expected_version: 1,
+            edit: ArtifactEdit::Replace {
+                text: "<p>v2</p>".into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        call(
+            &f,
+            Some(&h),
+            "set",
+            serde_json::json!({"frameGeneration": g, "key": "k", "value": "v"})
+        ),
+        Err(StorageRefusal::STALE)
+    );
+}

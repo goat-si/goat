@@ -362,3 +362,77 @@ fn a_promote_replays_by_its_arguments_never_by_the_file_text() {
     assert_eq!(store.usage().unwrap().artifacts, 2);
     assert_exact(&store);
 }
+
+/// P1-C review r1 P1: a storage write in flight when the artifact is deleted either finishes before
+/// the delete removes the file, or is refused; it never recreates the file afterwards.
+#[test]
+fn a_delete_waits_for_an_in_flight_storage_write_and_leaves_no_file() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let mut req = create_req("kv", "<p>x</p>");
+    req.capabilities.storage = true;
+    let written = store.create(req).unwrap();
+    let id = written.artifact.artifact_id.clone();
+    let version_id = written.version.version_id.clone();
+    let file = store
+        .root()
+        .join(kv::KV_DIR)
+        .join(format!("{}.sqlite", id.as_str()));
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let writer = {
+        let store = store.clone();
+        let id = id.clone();
+        let version_id = version_id.clone();
+        std::thread::spawn(move || {
+            store
+                .with_kv(
+                    &id,
+                    &version_id,
+                    || true,
+                    |kv| {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        kv.set(&id, "k", "v")
+                    },
+                )
+                .unwrap()
+                .unwrap();
+        })
+    };
+    entered_rx.recv().unwrap();
+    let deleted = Arc::new(AtomicBool::new(false));
+    let deleter = {
+        let store = store.clone();
+        let id = id.clone();
+        let deleted = deleted.clone();
+        std::thread::spawn(move || {
+            store
+                .delete(&DeleteArtifact {
+                    request: None,
+                    artifact_id: id,
+                    expected_version: None,
+                })
+                .unwrap();
+            deleted.store(true, Ordering::SeqCst);
+        })
+    };
+    // The delete cannot finish while the write holds the gate.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!deleted.load(Ordering::SeqCst));
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+    deleter.join().unwrap();
+    assert!(!file.exists(), "the delete removed the file the write made");
+    // A later call is refused before it touches anything.
+    assert_eq!(
+        store
+            .with_kv(&id, &version_id, || true, |kv| kv.set(&id, "k", "v"))
+            .unwrap_err(),
+        KvRefusal::NotFound
+    );
+    assert!(!file.exists());
+}

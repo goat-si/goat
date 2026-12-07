@@ -51,11 +51,27 @@ a surface. Design: [artifacts-p1c.md](../artifacts-p1c.md).
 - C2/C3 host: `cargo test -p goat2-host --test artifacts_render` -> 3 passed; `-- --ignored` (headless
   Chrome): embedded from `http://localhost:5733`, blocked from `http://evil.example:5733` and from a page of
   a GOAT origin the frame was not opened for.
-- C3 host: `cargo test -p goat2-host --test remote_thread_view` -> 47 passed, 1 failed (a worker refusal
-  classified by reason, fixed to classify by `permission_denied` code).
+- C3 host: `cargo test -p goat2-host --test remote_thread_view` -> 48 passed (a worker member's stream is
+  closed by the owner's peer router before dispatch, so A reports `not_available`; fail closed).
+- `cargo test -p goat2-host-mcp --lib` -> 180 passed; `goat2-host-peer`, `goat2-host-skills`,
+  `goat2-contracts` (with `GOAT2_CONTRACTS_BLESS=1 --test generated`) green; clippy `-D warnings` clean on
+  every touched crate; `cargo fmt --check` clean; `pnpm -r typecheck` exit 0 (the demo host answers
+  `artifact_render_open` with `not_available`); `pnpm check:ratchets` pass; desktop
+  `ElectronProtocol.test.ts` 2 passed.
+- Pre-existing on base, not touched: goat2-host-ws `phone_frame_policy_enforces_required_scopes_for_narrowed_pairings`
+  (its `pull_request_check_log` sample lacks the required `checkUrl`).
+- Round 1 fixes: store `with_kv` under a KV gate that `delete` holds exclusively; `list_delete_tests`
+  `a_delete_waits_for_an_in_flight_storage_write_and_leaves_no_file` and render
+  `a_handle_of_a_pruned_version_is_stale`; store 67 passed, render 17 passed, host render 3 passed.
 
 NOT RUN: macOS and Windows runs (post-merge tasks), 50-run load proof (no new crash path; GC grace is a
 predicate change inside the existing two-step GC).
 
 ## Reviews
-(pending: local terra xhigh review before the PR)
+- Round 1 (terra xhigh, task thr_1a42e310cb69df0210edbd5feb4f836f) on `e162a46c3b`: REQUEST_CHANGES. P1: a
+  storage `set` racing an artifact delete could recreate the deleted artifact's KV file. P2: a handle of a
+  pruned version kept storage access. P2: generation and liveness were checked before the write, so an
+  in-flight write of a replaced frame could land. All three fixed: every call runs through
+  `ArtifactStore::with_kv`, which, under a KV gate the delete holds exclusively, rechecks the artifact,
+  its declared storage, the frame's version and the handle (alive, current generation) right before the
+  operation.

@@ -305,6 +305,20 @@ pub struct ArtifactContent {
     pub text: String,
 }
 
+/// Why [ArtifactStore::with_kv] refused before touching storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KvRefusal {
+    /// The artifact is gone.
+    NotFound,
+    /// The artifact does not declare storage.
+    NotGranted,
+    /// The frame's version is gone, or the caller's handle stopped being valid.
+    Stale,
+    /// Too many reads at once.
+    Busy,
+    Internal,
+}
+
 /// Which artifacts [ArtifactStore::list] returns: newest first (`createdAtMs`, then id), filtered by
 /// every field that is set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -411,6 +425,10 @@ struct Inner {
     writes_since_maintenance: AtomicU64,
     /// Per-artifact `window.goat.storage` files under `kv/` (P1-C).
     kv: kv::ArtifactKv,
+    /// Storage calls hold it shared while they check the artifact and run; a delete holds it
+    /// exclusively while it removes the artifact and its file, so no call recreates a deleted
+    /// artifact's file. Taken before the blob gate, never while holding it.
+    kv_gate: RwLock<()>,
     /// Held for the store's life: one process owns the store.
     _lock: File,
     #[cfg(test)]
@@ -697,6 +715,7 @@ impl ArtifactStore {
                 readers: Mutex::new(Vec::new()),
                 writes_since_maintenance: AtomicU64::new(0),
                 kv,
+                kv_gate: RwLock::new(()),
                 _lock: lock_file,
                 #[cfg(test)]
                 fail: config.fail,
@@ -712,10 +731,53 @@ impl ArtifactStore {
         &self.inner.root
     }
 
-    /// The `window.goat.storage` files of this store's artifacts (P1-C). Callers check that the
-    /// artifact exists and declares storage; deleting an artifact deletes its file.
+    /// The `window.goat.storage` files of this store's artifacts (P1-C), for tests and recovery.
+    /// Bridge calls go through [Self::with_kv].
     pub fn kv(&self) -> &kv::ArtifactKv {
         &self.inner.kv
+    }
+
+    /// Runs one `window.goat.storage` operation for a frame of `version_id` (P1-C). Under the KV
+    /// gate (a delete holds it exclusively while it removes the artifact and its file) it checks,
+    /// right before `op`: the artifact still exists, still declares storage and still keeps that
+    /// version, and `still_valid` (the caller's handle checks: owner alive, frame generation
+    /// current) holds. Nothing it refuses has touched the file.
+    pub fn with_kv<T>(
+        &self,
+        artifact_id: &ArtifactId,
+        version_id: &ArtifactVersionId,
+        still_valid: impl FnOnce() -> bool,
+        op: impl FnOnce(&kv::ArtifactKv) -> Result<T, kv::KvError>,
+    ) -> Result<Result<T, kv::KvError>, KvRefusal> {
+        let _gate = self.inner.kv_gate.read().unwrap_or_else(|p| p.into_inner());
+        {
+            let _permit = self
+                .inner
+                .reads
+                .try_acquire()
+                .map_err(|_| KvRefusal::Busy)?;
+            let conn = self.reader().map_err(|_| KvRefusal::Internal)?;
+            let record = load_artifact(&conn, artifact_id)
+                .map_err(|_| KvRefusal::Internal)?
+                .ok_or(KvRefusal::NotFound)?;
+            if !record.capabilities.storage {
+                return Err(KvRefusal::NotGranted);
+            }
+            let kept: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM artifact_versions WHERE artifact_id = ?1 AND version_id = ?2)",
+                    params![artifact_id.as_str(), version_id.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(|_| KvRefusal::Internal)?;
+            if !kept {
+                return Err(KvRefusal::Stale);
+            }
+        }
+        if !still_valid() {
+            return Err(KvRefusal::Stale);
+        }
+        Ok(op(&self.inner.kv))
     }
 
     /// This host's id (the `hostId` of local requests).
@@ -1537,6 +1599,12 @@ impl ArtifactStore {
     /// record as it was. Earlier request-ledger answers stay replayable (design section 7).
     pub fn delete(&self, req: &DeleteArtifact) -> Result<DeleteOutcome, ArtifactStoreError> {
         let _permit = self.inner.writes.try_acquire()?;
+        // No storage call runs while the artifact and its storage file go (P1-C).
+        let kv_gate = self
+            .inner
+            .kv_gate
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
         if !req.artifact_id.is_well_formed() || req.expected_version == Some(0) {
             return Err(err(Code::InvalidRequest, "invalid artifact delete"));
         }
@@ -1623,6 +1691,7 @@ impl ArtifactStore {
         };
         // Its storage goes with it (a failure leaves an orphan the next open sweeps).
         let _ = self.inner.kv.remove_artifact(&req.artifact_id);
+        drop(kv_gate);
         // Unreferenced blobs past their grace go now (none of this delete's: their grace just
         // started); a failed pass leaves counted rows the next pass finishes.
         let _ = self.gc();
