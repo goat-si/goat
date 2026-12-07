@@ -3390,6 +3390,18 @@ pub enum ClientFrame {
             regex(pattern = r"^\s*(?:\S(?:[\s\S]{0,198}\S)?)?\s*$")
         )]
         query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            regex(pattern = "^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$"),
+            length(min = 1, max = 39)
+        )]
+        author: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        draft: Option<bool>,
         state: crate::PullRequestListState,
         involvement: crate::PullRequestInvolvement,
         #[schemars(range(min = 1, max = 50))]
@@ -12394,6 +12406,8 @@ type PullRequestListFields = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<bool>,
     crate::PullRequestListState,
     crate::PullRequestInvolvement,
     u8,
@@ -12419,6 +12433,10 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         repository: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         query: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        author: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        draft: Option<bool>,
         state: crate::PullRequestListState,
         involvement: crate::PullRequestInvolvement,
         limit: u8,
@@ -12443,6 +12461,14 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
     if !valid_pr_ref(&reference)
         || repository.split('/').count() != 2
         || !(1..=50).contains(&r.limit)
+        || r.author.as_ref().is_some_and(|a| {
+            a.is_empty()
+                || a.len() > 39
+                || a.starts_with('-')
+                || a.ends_with('-')
+                || a.contains("--")
+                || !a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
         || r.query
             .as_ref()
             .is_some_and(|q| q.trim().encode_utf16().count() > 200)
@@ -12472,6 +12498,8 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         r.host,
         r.repository,
         r.query.map(|q| q.trim().to_owned()),
+        r.author,
+        r.draft,
         r.state,
         r.involvement,
         r.limit,

@@ -3609,6 +3609,9 @@ async fn repository_list_uses_origin_without_project_identity() {
             "{result}"
         );
     }
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"filtered","clientRequestId":"filtered","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","draft":false})).await;
+    let filtered = recv_until(&mut ws, |v| v["reqId"] == "filtered").await;
+    assert_eq!(filtered["ok"], true, "{filtered}");
     host.shutdown().await;
     server.abort();
 }
@@ -3685,6 +3688,10 @@ impl ScopedForgeBackend for MockScopedBackend {
         fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if request.author.is_some() {
+            assert_eq!(request.author.as_deref(), Some("alice"));
+            assert_eq!(request.draft, Some(false));
+        }
         assert_eq!(context.operation, ForgeOperation::PullRequestList);
         assert_eq!(
             value.map(SecretValue::expose),
@@ -3983,6 +3990,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "pull_request_diff",
         "pull_request_diff_file_contents",
         "pull_request_linked_threads",
+        "pull_request_list_filters",
     ] {
         assert!(
             hs_on["pullRequestMethods"]

@@ -106,7 +106,12 @@ describe("PullsScreen (Chromium browser)", () => {
   it("opens Pulls in the full main area from the rail, opens inline PR detail on row click, and leaves cleanly via Escape/Back", async () => {
     await page.viewport(1440, 900);
     let labelReads = 0;
-    installForgePort({ ...makeBrowserForgePort(), listPullRequestLabels: async () => { labelReads++; return []; } });
+    let supportsFilters = false;
+    const requests: Array<{ author?: string; draft?: boolean }> = [];
+    const base = makeBrowserForgePort();
+    installForgePort({ ...base, supportsPullRequestListFilters: () => supportsFilters,
+      listPullRequests: async (input) => { requests.push(input); return base.listPullRequests!(input); },
+      listPullRequestLabels: async () => { labelReads++; return []; } });
     const world = demoWorld();
     world.projects = [PROJECT_GOAT];
     world.forgePullRequests = {
@@ -187,6 +192,16 @@ describe("PullsScreen (Chromium browser)", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       await expect.poll(() => store.get().mode).toBe("bots");
       await expect.poll(() => mount.querySelector('[data-bot-row="main"]')).not.toBeNull();
+      mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
+      await page.getByRole("button", { name: "Filter pull requests" }).click();
+      await page.getByRole("combobox", { name: "Author" }).click();
+      await page.getByRole("option", { name: "@jun" }).click();
+      await page.getByRole("combobox", { name: "Draft status" }).click();
+      await page.getByRole("option", { name: "Hide drafts" }).click();
+      expect(requests.every((request) => request.author === undefined && request.draft === undefined)).toBe(true);
+      supportsFilters = true;
+      await page.getByRole("button", { name: "Refresh pull requests" }).click();
+      await expect.poll(() => requests.some((request) => request.author === "jun" && request.draft === false)).toBe(true);
     } finally {
       root.unmount();
       client.close();

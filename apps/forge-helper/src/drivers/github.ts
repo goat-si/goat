@@ -496,6 +496,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       const page = await read(pr.listChangeRequests({ cwd: key.cwd, host: key.host, repository: key.repository,
         state: key.state, involvement: key.involvement, viewer, limit: key.limit,
         ...(key.query === undefined ? {} : { query: key.query }),
+        ...((key.author === undefined && key.draft === undefined) ? {} : { filters: {
+          ...(key.author === undefined ? {} : { author: key.author }),
+          ...(key.draft === undefined ? {} : { draft: key.draft ? "only" as const : "hide" as const }),
+        } }),
         ...(key.cursor === undefined ? {} : { cursor: key.cursor }) }), key, credential, signal, fail);
       const syncedAt = new Date().toISOString();
       const fetched = page.items.map((row) => {

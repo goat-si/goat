@@ -59,6 +59,9 @@ fn pull_request_list_validates_its_closed_inputs() {
         ("query", json!("x".repeat(201))),
         ("repository", json!("bad")),
         ("state", json!("future")),
+        ("author", json!("bad--login")),
+        ("author", json!("a".repeat(40))),
+        ("draft", json!(null)),
     ] {
         let mut frame = base.clone();
         frame[key] = value;
@@ -68,6 +71,10 @@ fn pull_request_list_validates_its_closed_inputs() {
         );
     }
     let mut invalid = base.clone();
+    let mut filtered = base.clone();
+    filtered["author"] = json!("alice");
+    filtered["draft"] = json!(false);
+    assert!(serde_json::from_value::<ClientFrame>(filtered).is_ok());
     invalid["cursor"] =
         json!({"updatedBefore":"not-a-timestamp","delivered":1,"scopeHash":"not-a-hash"});
     assert!(serde_json::from_value::<ClientFrame>(invalid.clone()).is_err());

@@ -1589,7 +1589,8 @@ export const make = Effect.gen(function* () {
             });
           }),
         );
-      const listingServes = input.cursor === undefined && (input.query?.trim().length ?? 0) === 0;
+      const listingServes = input.cursor === undefined && (input.query?.trim().length ?? 0) === 0 &&
+        input.filters?.author === undefined && input.filters?.draft === undefined;
       return read(true).pipe(
         Effect.matchEffect({
           onSuccess: (batch) =>
