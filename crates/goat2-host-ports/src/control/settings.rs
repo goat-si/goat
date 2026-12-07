@@ -41,7 +41,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 18] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 20] = [
+pub const PERSON_ONLY_KEYS: [&str; 21] = [
     "githubAccountChoices",
     "mcpServers",
     "goatBotAlerts",
@@ -50,6 +50,7 @@ pub const PERSON_ONLY_KEYS: [&str; 20] = [
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
     "enableAgentThemeWrites",
+    "cuaStrictInputGuards",
     "showAgentCursor",
     "cursorNameLabel",
     "cursorWindowBorder",
@@ -64,9 +65,10 @@ pub const PERSON_ONLY_KEYS: [&str; 20] = [
     "cliProxyEndpoint",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 38] = [
+pub const ALL_KNOWN_KEYS: [&str; 39] = [
     "githubAccountChoices",
     "computerUseEnabled",
+    "cuaStrictInputGuards",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
     "sourceControlWritingStyle",
@@ -115,7 +117,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 38] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 39] = [
     SettingDescriptor {
         key: "githubAccountChoices",
         value_type: "object",
@@ -267,6 +269,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 38] = [
         description: "Allow agents with settings access to publish environment themes.",
     },
     SettingDescriptor {
+        key: "cuaStrictInputGuards",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Enforce strict computer-use input guards (paste block, chat send confirmation, table-cell edit guard).",
+    },
+    SettingDescriptor {
         key: "showAgentCursor",
         value_type: "boolean",
         agent_writable: false,
@@ -375,6 +383,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
             "Automatic update policy is person-only."
         }
         "enableAgentThemeWrites" => "Agent theme write permission is person-only.",
+        "cuaStrictInputGuards" => "A person chooses whether input guards restrict agents.",
         "showAgentCursor" => "Agent cursor overlay visibility is person-only.",
         "cursorNameLabel" => "Agent cursor badge display mode is person-only.",
         "cursorWindowBorder" => "Controlled window border highlight is person-only.",
@@ -897,6 +906,7 @@ pub fn build_update_frame(
         automatic_runtime_updates: None,
         automatic_server_updates: None,
         computer_use_enabled,
+        cua_strict_input_guards: None,
         show_agent_cursor: None,
         cursor_name_label: None,
         cursor_window_border: None,
@@ -1018,6 +1028,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "automaticRuntimeUpdates"
         | "automaticServerUpdates"
         | "enableAgentThemeWrites"
+        | "cuaStrictInputGuards"
         | "showAgentCursor"
         | "cursorWindowBorder"
         | "memoryEnabled"
@@ -1129,6 +1140,7 @@ pub fn build_human_update_frame(
     let mut automatic_runtime_updates = None;
     let mut automatic_server_updates = None;
     let mut computer_use_enabled = None;
+    let mut cua_strict_input_guards = None;
     let mut show_agent_cursor = None;
     let mut cursor_name_label = None;
     let mut cursor_window_border = None;
@@ -1191,6 +1203,9 @@ pub fn build_human_update_frame(
             }
             "computerUseEnabled" => {
                 computer_use_enabled = Some(parse_bool_value(key, value)?);
+            }
+            "cuaStrictInputGuards" => {
+                cua_strict_input_guards = Some(parse_bool_value(key, value)?);
             }
             "showAgentCursor" => {
                 show_agent_cursor = Some(parse_bool_value(key, value)?);
@@ -1288,6 +1303,7 @@ pub fn build_human_update_frame(
         automatic_runtime_updates,
         automatic_server_updates,
         computer_use_enabled,
+        cua_strict_input_guards,
         show_agent_cursor,
         cursor_name_label,
         cursor_window_border,
@@ -1459,6 +1475,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "automaticRuntimeUpdates"
             | "automaticServerUpdates"
             | "enableAgentThemeWrites"
+            | "cuaStrictInputGuards"
             | "showAgentCursor"
             | "cursorWindowBorder"
             | "memoryEnabled"

@@ -318,6 +318,7 @@ fn default_selection_update_frame(
         automatic_runtime_updates: None,
         automatic_server_updates: None,
         computer_use_enabled: None,
+        cua_strict_input_guards: None,
         show_agent_cursor: None,
         cursor_name_label: None,
         cursor_window_border: None,

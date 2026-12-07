@@ -939,6 +939,15 @@ const __target = (binding, note, owner, extraProps = {}) => {
       try { const { elements: _elements, ...value } = remember(await call(tab ? 'observe' : 'get_accessibility_tree', arg)); return value; }
       catch (raw) { if (!tab && arg.after === undefined) seen.observation = undefined; throw __error(raw); }
     }
+    if (!tab && arg !== null && typeof arg === 'object' && !Array.isArray(arg)) {
+      const queryShortcut = ['text', 'name', 'role', 'id'].find((k) => k in arg);
+      if (queryShortcut !== undefined)
+        throw new ScreenError(
+          'invalid_argument',
+          'observe options does not take ' + queryShortcut + '; did you mean observe({ query: { ' + queryShortcut + ' } })? It takes diff, screenshot, interactiveOnly, after, query, depth, within; nothing was sent.',
+          true,
+        );
+    }
     __only('observe options', arg, tab ? ['diff', 'screenshot', 'interactiveOnly', 'fullPage', 'scope', 'selector', 'baseObservationId'] : ['diff', 'screenshot', 'interactiveOnly', 'after', 'query', 'depth', 'within']);
     if (tab && arg.diff !== undefined && typeof arg.diff !== 'boolean')
       throw new ScreenError('invalid_argument', 'diff must be a boolean; nothing was sent.', true);
@@ -1076,6 +1085,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
         return legacyInput('click', target);
       }
       // timeoutMs is a tab's wait for its target; action names an app's accessibility action.
+      if (!tab && options !== null && typeof options === 'object' && !Array.isArray(options) && 'foreground' in options)
+        throw new ScreenError(
+          'invalid_argument',
+          'click options does not take foreground; call await app.bringToFront() first (after computer_use.request({ foreground: true })). It takes button, count, send, verify, modifiers, throwOnRefusal, action; nothing was sent.',
+          true,
+        );
       options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked'] : ['action'])]);
       if (['send', 'verify', 'checked', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, verify and checked must be booleans; nothing was sent.', true);
@@ -1714,7 +1729,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
     generation: { get: () => ref.generation, enumerable: true },
     targetRef: { get: () => guestRef, enumerable: true },
     note: { get: () => currentNote, enumerable: true },
-    ...(!tab ? { windowId: { get: () => currentWindowId, enumerable: true } } : {}),
+    ...(!tab ? {
+      windowId: { get: () => currentWindowId, enumerable: true },
+      hasWindow: { get: () => currentWindowId !== undefined && currentWindowId > 0, enumerable: true },
+    } : {}),
   });
   const lowSend = (name, value) => {
     if (tab && __inputs.has(name)) {
@@ -1994,7 +2012,7 @@ const __app = async (rawQuery) => {
   if (typeof rawQuery === 'string' && rawQuery.trim().length === 0)
     throw new ScreenError('invalid_argument', 'Name the app to bind.', true);
   if (typeof rawQuery !== 'string' && (rawQuery === null || typeof rawQuery !== 'object' || Array.isArray(rawQuery)))
-    throw new ScreenError('invalid_argument', 'Pass an app name or {bundle_id, name, path, window_id}.', true);
+    throw new ScreenError('invalid_argument', 'Pass an app name or {bundleId, name, path, windowId}.', true);
   const query = typeof rawQuery === 'string' ? { name: rawQuery.trim() } : __only('app query', rawQuery, ['bundle_id', 'bundleId', 'name', 'path', 'window_id', 'windowId', 'mentionId', 'mention_id']);
   if (query.window_id !== undefined && query.windowId !== undefined && query.window_id !== query.windowId)
     throw new ScreenError('invalid_argument', 'Pass either window_id or windowId, not conflicting values; nothing was sent.', true);
@@ -2018,7 +2036,7 @@ const __app = async (rawQuery) => {
   const listed = await __call('list_apps', {});
   // A reply cut at the channel's cap lists nothing: that is not "not running", so nothing launches.
   if (!listed || !Array.isArray(listed.apps))
-    throw new ScreenError('target_missing', 'The app list came back incomplete, so whether ' + (bundle ?? name ?? path) + ' runs is unknown and nothing was launched. Pass window_id from screen.discover().', true);
+    throw new ScreenError('target_missing', 'The app list came back incomplete, so whether ' + (bundle ?? name ?? path) + ' runs is unknown and nothing was launched. Pass windowId from screen.discover().', true);
   const rows = listed.apps;
   let id = bundle;
   let copyName;
@@ -2041,7 +2059,7 @@ const __app = async (rawQuery) => {
     // A process listed under that name without an id may be another app: the name alone cannot choose.
     const unnamed = rows.filter((item) => item.pid > 0 && item.running !== false && !item.bundle_id && item.name === name);
     if (ids.length === 1 && unnamed.length > 0)
-      throw new ScreenError('target_ambiguous', name + ' is ' + ids[0] + ' and also a process listed without an id (pid ' + unnamed.map((item) => item.pid).join(', ') + '); pass bundle_id, or window_id from screen.discover() with name.', true);
+      throw new ScreenError('target_ambiguous', name + ' is ' + ids[0] + ' and also a process listed without an id (pid ' + unnamed.map((item) => item.pid).join(', ') + '); pass bundleId, or windowId from screen.discover() with name.', true);
     id = ids[0];
   }
   if (windowId !== undefined)
@@ -2056,17 +2074,17 @@ const __app = async (rawQuery) => {
     const listedWindows = await __call('list_windows', {});
     // A list cut at the channel cap cannot show the window is not open, so nothing launches.
     if (!listedWindows || !Array.isArray(listedWindows.windows) || listedWindows.enumeration_complete === false)
-      throw new ScreenError('target_missing', 'The window list came back incomplete, so whether ' + name + ' has a window is unknown and nothing was launched. Pass window_id from screen.discover().', true);
+      throw new ScreenError('target_missing', 'The window list came back incomplete, so whether ' + name + ' has a window is unknown and nothing was launched. Pass windowId from screen.discover().', true);
     const all = listedWindows.windows.filter((item) =>
       item.app_name === name && item.pid > 0 && (item.layer === undefined || item.layer === 0) &&
       !(item.bounds && (item.bounds.width <= 1 || item.bounds.height <= 1)));
     const shown = all.filter((item) => item.is_on_screen !== false);
     if (shown.length > 1)
-      throw new ScreenError('target_ambiguous', name + ' has ' + shown.length + ' windows (' + __windowNames(shown) + '); pass window_id.', true);
+      throw new ScreenError('target_ambiguous', name + ' has ' + shown.length + ' windows (' + __windowNames(shown) + '); pass windowId.', true);
     if (shown.length === 1)
       return __appTarget(await __call('bind_app', { name, window_id: shown[0].window_id }), name, false, shown[0].window_id);
     if (all.length > 0)
-      throw new ScreenError('target_missing', name + ' has no window on screen; ' + __windowNames(all) + ' may be minimized or on another workspace. Pass window_id to bind one, or ask the person to show it.', true);
+      throw new ScreenError('target_missing', name + ' has no window on screen; ' + __windowNames(all) + ' may be minimized or on another workspace. Pass windowId to bind one, or ask the person to show it.', true);
   }
   // Linux and Windows can list a running process without the id its installed row carries. A
   // shared display name does not prove it is this app, so it is named, never bound or relaunched.
@@ -2074,7 +2092,7 @@ const __app = async (rawQuery) => {
     const names = new Set(mine.map((item) => item.name).filter((each) => typeof each === 'string'));
     const unproven = rows.filter((item) => live(item) && (item.bundle_id === undefined || item.bundle_id === null) && names.has(item.name));
     if (unproven.length > 0)
-      throw new ScreenError('target_ambiguous', label + ' may be running as ' + unproven.map((item) => item.name + ' (pid ' + item.pid + ')').join(', ') + ', listed without its id; nothing was launched. If it is, pick its window in screen.discover() and call screen.app({name: ' + JSON.stringify(String(unproven[0].name)) + ', window_id}).', true);
+      throw new ScreenError('target_ambiguous', label + ' may be running as ' + unproven.map((item) => item.name + ' (pid ' + item.pid + ')').join(', ') + ', listed without its id; nothing was launched. If it is, pick its window in screen.discover() and call screen.app({name: ' + JSON.stringify(String(unproven[0].name)) + ', windowId}).', true);
   }
   const pids = [...new Set(running.map((item) => item.pid))];
   if (pids.length > 1) {
@@ -2084,26 +2102,28 @@ const __app = async (rawQuery) => {
       let listedWindows;
       try { listedWindows = await __call('list_windows', { pid }); } catch (_) { listedWindows = undefined; }
       const ids = __own(listedWindows, pid).map((item) => item.window_id + (item.is_on_screen === false ? ' (off screen)' : ''));
-      each.push('pid ' + pid + (ids.length ? ' window_id ' + ids.join(', ') : listedWindows ? ' no window' : ' windows unknown'));
+      each.push('pid ' + pid + (ids.length ? ' windowId ' + ids.join(', ') : listedWindows ? ' no window' : ' windows unknown'));
     }
-    throw new ScreenError('target_ambiguous', label + ' runs as ' + pids.length + ' processes (' + each.join('; ') + '); nothing was launched. Pass one window_id to screen.app.', true);
+    throw new ScreenError('target_ambiguous', label + ' runs as ' + pids.length + ' processes (' + each.join('; ') + '); nothing was launched. Pass one windowId to screen.app.', true);
   }
   const by = (row) => (row.bundle_id ? { bundle_id: row.bundle_id } : { name: row.name });
   let wanted;
   if (pids.length === 1) {
     const listedWindows = await __call('list_windows', { pid: pids[0] });
     if (!listedWindows || !Array.isArray(listedWindows.windows) || listedWindows.enumeration_complete === false)
-      throw new ScreenError('target_missing', 'The window list of ' + label + ' came back incomplete; nothing was launched. Pass window_id from screen.discover().', true);
+      throw new ScreenError('target_missing', 'The window list of ' + label + ' came back incomplete; nothing was launched. Pass windowId from screen.discover().', true);
     const all = __own(listedWindows, pids[0]);
     const own = all.filter((item) => item.is_on_screen !== false);
     const named = __windowNames;
     if (own.length > 1)
-      throw new ScreenError('target_ambiguous', label + ' has ' + own.length + ' windows (' + named(own) + '); pass window_id.', true);
+      throw new ScreenError('target_ambiguous', label + ' has ' + own.length + ' windows (' + named(own) + '); pass windowId.', true);
     if (own.length === 1)
       return __appTarget(await __call('bind_app', { ...by(running[0]), window_id: own[0].window_id }), label, false, own[0].window_id);
     if (all.length > 0)
-      throw new ScreenError('target_missing', label + ' is running with no window on screen; ' + named(all) + ' may be minimized, hidden, on another Space or closed. Pass window_id to bind one, or ask the person to show it.', true);
-    throw new ScreenError('target_missing', label + ' is running (pid ' + pids[0] + ') with no window yet, so nothing was launched. Call screen.app again once it shows a window, or ask the person to open one.', true);
+      throw new ScreenError('target_missing', label + ' is running with no window on screen; ' + named(all) + ' may be minimized, hidden, on another Space or closed. Pass windowId to bind one, or ask the person to show it.', true);
+    // C2: a running macOS app with zero open windows binds a windowless handle (`windowId: 0`,
+    // `hasWindow: false`) so `app.menu(['File', 'New'])` can open a window directly.
+    return __appTarget(await __call('bind_app', { ...by(running[0]), window_id: 0 }), label, false, 0);
   } else if (path !== undefined) {
     wanted = { path };
   } else {

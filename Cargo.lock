@@ -58,7 +58,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -570,8 +569,8 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.73.1-goat.4"
-source = "git+https://github.com/goat-si/goat-cu?rev=e1d41030b95b7fab9e9ccefc350271dc1539874d#e1d41030b95b7fab9e9ccefc350271dc1539874d"
+version = "0.73.1-goat.6"
+source = "git+https://github.com/goat-si/goat-cu?rev=0c667f0b62ffb57bc7e2eacc35778afb150fc716#0c667f0b62ffb57bc7e2eacc35778afb150fc716"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -799,7 +798,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2100,8 +2099,16 @@ version = "0.0.0"
 dependencies = [
  "goat2-contracts",
  "goat2-thread-store",
+ "libc",
+ "rusqlite",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
+ "thiserror",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]
@@ -3708,7 +3715,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4114,7 +4121,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4686,10 +4693,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5638,7 +5645,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

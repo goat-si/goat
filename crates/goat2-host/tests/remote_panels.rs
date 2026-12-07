@@ -392,6 +392,8 @@ async fn host_status_advertises_remote_panels_capability() {
     assert_eq!(frame["remotePanels"], true, "{frame}");
     assert_eq!(frame["remoteThreadWorkspace"], true, "{frame}");
     assert_eq!(frame["remoteRemoveWorktree"], true, "{frame}");
+    // Lane WC: background cleanup answers and storage_cleanup_run frames.
+    assert_eq!(frame["storageCleanupBackground"], true, "{frame}");
     assert_eq!(frame["remoteMergeAndReceipts"], true, "{frame}");
     // backlog P1.md:318: this host keeps checkpoint revert markers (TurnCheckpoint.reverted).
     assert_eq!(frame["checkpointRevertMarkers"], true, "{frame}");

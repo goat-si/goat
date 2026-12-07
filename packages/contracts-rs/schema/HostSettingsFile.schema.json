@@ -87,6 +87,11 @@
           "description": "Whether computer use is enabled on this host (default true; persisted in settings.json).\nWhen false, computer use requests fail closed without launching or touching desktop apps.\nOptional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay\nsource-compatible; the host always serializes it and older files decode it as true.",
           "type": "boolean"
         },
+        "cuaStrictInputGuards": {
+          "default": true,
+          "description": "Whether strict computer-use input guards (paste block, chat send confirmation, table-cell\nedit guard) are enforced on this host (default true; persisted in settings.json) (`DF-411`).",
+          "type": "boolean"
+        },
         "cursorNameLabel": {
           "$ref": "#/$defs/CursorNameLabel",
           "default": "minimal",

@@ -984,4 +984,73 @@ describe("DeviceStreamView & DevicePanel parity", () => {
     expect(sess.stream.sendTouch.mock.calls.some(([phase]) => phase === "end")).toBe(false);
     rectSpy.mockRestore();
   });
+
+  it("yields and releases live device control capture on Escape without forwarding Escape to the device (PD-204)", async () => {
+    const sess = makeSession();
+    mockState.session = sess;
+    const onYieldControl = vi.fn();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 0, 100, 100));
+    await act(async () =>
+      root.render(
+        createElement(
+          AppAtomRegistryProvider,
+          null,
+          createElement(DeviceStreamView, {
+            environmentId: ENV_ID,
+            platform: "ios",
+            deviceId: DEVICE_ID,
+            hostId: HOST_ID,
+            visible: true,
+            onYieldControl,
+          }),
+        ),
+      ),
+    );
+    const appEl = host.querySelector<HTMLElement>('[role="application"]');
+    const imeEl = host.querySelector<HTMLTextAreaElement>("[data-device-ime]");
+    const screen = host.querySelector<HTMLElement>("[data-device-screen]");
+    expect(appEl).not.toBeNull();
+    expect(imeEl).not.toBeNull();
+    expect(screen).not.toBeNull();
+    if (!appEl || !imeEl || !screen) {
+      rectSpy.mockRestore();
+      return;
+    }
+    screen.setPointerCapture = vi.fn();
+    const ptrDown = new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 30, clientY: 40 });
+    Object.defineProperty(ptrDown, "pointerId", { value: 7 });
+    await act(async () => {
+      screen.dispatchEvent(ptrDown);
+    });
+    expect(document.activeElement).toBe(imeEl);
+
+    await act(async () => {
+      imeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      imeEl.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(sess.stream.sendTouch).toHaveBeenLastCalledWith("cancel", 0.3, 0.4);
+    expect(sess.stream.sendKey).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(imeEl);
+    expect(document.activeElement).not.toBe(appEl);
+    expect(onYieldControl).toHaveBeenCalledTimes(1);
+
+    // Also works when focus is directly on the application container.
+    appEl.focus();
+    expect(document.activeElement).toBe(appEl);
+    await act(async () => {
+      appEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      appEl.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(sess.stream.sendKey).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(appEl);
+    expect(onYieldControl).toHaveBeenCalledTimes(2);
+
+    await act(async () => root.unmount());
+    rectSpy.mockRestore();
+  });
 });

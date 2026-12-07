@@ -53,6 +53,42 @@ for (const theme of ["light", "dark"] as const) {
 }
 
 
+// Lane WC: on a host with background answers the confirm is taken at once; the panel shows the run's progress from the
+// host's feed, offers no second run, and goes when the run ends.
+it("shows the host's cleanup progress while a background run goes", async () => {
+  await page.viewport(1000, 700);
+  const fake = new FakeHost(withWorktreeCleanup(demoWorld(), true));
+  fake.serveCleanupRuns({ hold: true });
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  installCleanupPort({ watch: (cb) => client.watchStorageCleanup(cb),
+    respond: async (input) => { const r = await client.respondWorktreeCleanupPreview(input); if (!r.ok) throw new Error(r.error?.message); },
+  });
+  const host = document.createElement("div");
+  host.style.width = "800px";
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<V1AppRootOverlay><Goat2WorktreeCleanupPreviewPanel /></V1AppRootOverlay>));
+    await expect.poll(() => host.textContent).toContain("Cleanup starts when you confirm.");
+    const button = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Clean up now" || b.textContent?.trim() === "Cleaning up…");
+    await userEvent.click(button()!);
+    await expect.poll(() => host.textContent).toContain("Cleaning up: 0 of 3 worktrees checked.");
+    expect(button()?.textContent?.trim()).toBe("Cleaning up…");
+    expect(button()?.disabled).toBe(true);
+    await page.screenshot({ element: host, path: output + "panel-progress.png" });
+    const sent = fake.received as unknown as Array<Record<string, unknown>>;
+    expect(sent.filter((f) => f.type === "respond_worktree_cleanup_preview" && f.response === "confirm")).toEqual([
+      expect.objectContaining({ previewId: "preview-demo", background: true }),
+    ]);
+    fake.finishCleanupRun();
+    await expect.poll(() => host.textContent).not.toContain("Worktree cleanup preview");
+    expect(host.textContent).not.toContain("Could not start worktree cleanup");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove(); installCleanupPort(null); client.close();
+  }
+});
+
 // Owner report 2026-12-07: on a busy host "Clean up now" answers only after the whole run, past the client's command
 // bound, so it showed "Could not start worktree cleanup", stayed clickable, and every click queued another run.
 class SlowCleanupHost extends FakeHost {

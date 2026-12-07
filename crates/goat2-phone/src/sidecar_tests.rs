@@ -56,7 +56,7 @@ impl ProvisionOps for CountingMockOps {
 }
 
 #[test]
-fn pin_metadata_matches_public_releases_repo_and_fails_closed_when_unpinned() {
+fn pin_metadata_matches_public_releases_repo_and_pins_v0_1_0_alpha_1() {
     assert_eq!(RELEASES_REPO, "goat-si/agent-iphone-releases");
     assert_eq!(
         RELEASE_DOWNLOAD_BASE_URL,
@@ -68,21 +68,54 @@ fn pin_metadata_matches_public_releases_repo_and_fails_closed_when_unpinned() {
     assert_eq!(pin::archive_for("windows", "x86_64"), Some(WINDOWS_X86_64));
     assert_eq!(pin::archive_for("windows", "aarch64"), Some(WINDOWS_ARM64));
     assert_eq!(pin::archive_for("linux", "riscv64"), None);
-    for archive in [
-        DARWIN_ARM64,
-        LINUX_X86_64,
-        LINUX_ARM64,
-        WINDOWS_X86_64,
-        WINDOWS_ARM64,
-        pin::ANDROID_DEX,
-    ] {
-        assert_eq!(
-            archive.sha256, None,
-            "unreleased asset {} must stay unpinned (None)",
-            archive.name
+    let expected = [
+        (
+            DARWIN_ARM64,
+            "agent-iphone-v0.1.0-alpha.1-darwin-arm64.tar.gz",
+            "a9e55fb40f531a18a916c00f934c62882e87e5f7d3f7d155ecc139617ad9d6b1",
+        ),
+        (
+            LINUX_ARM64,
+            "agent-iphone-v0.1.0-alpha.1-linux-arm64.tar.gz",
+            "132fb9afb169ab37829f72bf13afb26acbcb3d462dd4172cd11b6af34dd51cc6",
+        ),
+        (
+            LINUX_X86_64,
+            "agent-iphone-v0.1.0-alpha.1-linux-x86_64.tar.gz",
+            "dccdfabc41d33ae89aefdf73a60f2f356055a1d457e3698d89b32085d85e2735",
+        ),
+        (
+            WINDOWS_ARM64,
+            "agent-iphone-v0.1.0-alpha.1-windows-arm64.zip",
+            "8cc35ae41548a8dd9d3e2a4a6d17950f600f285ef019844fcbecdcdfa1508dd8",
+        ),
+        (
+            WINDOWS_X86_64,
+            "agent-iphone-v0.1.0-alpha.1-windows-x86_64.zip",
+            "0d414bec11083e6dcc0a8b93bf8b48f0a4aaf79c609b6a9118def358a7159dd8",
+        ),
+        (
+            pin::ANDROID_DEX,
+            "classes.dex",
+            "b8d2fd2a5d63c8b27aa074a6f286ca9d14dd79f5f677fd2900a3b34c8213c5b1",
+        ),
+    ];
+    for (archive, expected_name, expected_sha) in expected {
+        assert_eq!(archive.name, expected_name);
+        let sha = archive.sha256.expect("v0.1.0-alpha.1 asset must be pinned");
+        assert_eq!(sha, expected_sha);
+        assert_eq!(sha.len(), 64);
+        assert!(
+            sha.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         );
         let url = pin::archive_download_url(archive);
-        assert!(url.starts_with("https://github.com/goat-si/agent-iphone-releases/"));
+        assert_eq!(
+            url,
+            format!(
+                "https://github.com/goat-si/agent-iphone-releases/releases/download/v0.1.0-alpha.1/{expected_name}"
+            )
+        );
         validate_https_url(&url).unwrap();
     }
 }
@@ -109,6 +142,10 @@ async fn provisioner_fails_closed_when_unpinned_and_blocks_dev_override_on_packa
     let ops = CountingMockOps::new(format!("agent-iphone {SIDECAR_VERSION}"));
 
     // 1. Unpinned release + auto_install=true MUST fail closed without calling download_to_file.
+    let unpinned_override = ArchiveDescriptor {
+        name: DARWIN_ARM64.name,
+        sha256: None,
+    };
     let req = ProvisionRequest {
         data_dir: dir.path(),
         host_exe: None,
@@ -116,7 +153,7 @@ async fn provisioner_fails_closed_when_unpinned_and_blocks_dev_override_on_packa
         auto_install: true,
         dev_bin_override: None,
         dev_dex_override: None,
-        archive_override: None,
+        archive_override: Some(unpinned_override),
     };
     let err = provision_sidecar_with_ops(&req, &ops).await.unwrap_err();
     assert!(matches!(err, ProvisionError::UnpinnedRelease { .. }));
@@ -139,7 +176,7 @@ async fn provisioner_fails_closed_when_unpinned_and_blocks_dev_override_on_packa
         data_dir: dir.path(),
         host_exe: Some(&packaged_host),
         platform: TargetPlatform::DarwinArm64,
-        auto_install: true,
+        auto_install: false,
         dev_bin_override: Some(fake_dev_bin.clone()),
         dev_dex_override: Some(fake_dex.clone()),
         archive_override: None,
@@ -147,7 +184,8 @@ async fn provisioner_fails_closed_when_unpinned_and_blocks_dev_override_on_packa
     let err = provision_sidecar_with_ops(&packaged_req, &ops)
         .await
         .unwrap_err();
-    assert!(matches!(err, ProvisionError::UnpinnedRelease { .. }));
+    assert!(matches!(err, ProvisionError::NotProvisioned(_)));
+    assert_eq!(ops.downloads.load(Ordering::SeqCst), 0);
 
     // 3. Unpackaged host resolves dev_bin_override + companion dev_dex_override.
     let unpackaged_host = dir.path().join("target").join("debug").join("goat2-host");

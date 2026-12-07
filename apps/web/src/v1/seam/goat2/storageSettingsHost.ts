@@ -10,7 +10,7 @@ import type {
 import type { HostClient, StorageCleanupFeed } from "../../../host/client.ts";
 import { useHostSettingsFeed, type HostSettingsFeedStatus } from "./hostSettingsFeed.ts";
 
-const NO_CLEANUP_FEED: StorageCleanupFeed = { ready: false, report: null };
+const NO_CLEANUP_FEED: StorageCleanupFeed = { ready: false, report: null, run: null };
 
 /** Matches GOAT 1 StorageSettings.tsx:340-347 rule-enablement check for the Delete now button. */
 export function hasActiveWorktreeCleanupRules(settings: HostStorageCleanupSettings): boolean {
@@ -96,9 +96,9 @@ export function useHostStorageSettings(): HostStorageSettingsState {
     runInFlightRef.current = true;
     setRunPending(true);
     try {
-      // The host answers after the whole run, which outlasts the ordinary command bound on a busy machine: keep it
-      // pending while connected so Delete now stays on Deleting… instead of reporting a failure mid-run.
-      const result = await client.command({ type: "run_storage_cleanup" }, undefined, { retainWhileConnected: true });
+      // Answered after the run (its report or error): at once plus the cleanup feed on a host with background answers,
+      // or a request kept pending while connected on an older host, so Delete now stays on Deleting… until it ends.
+      const result = await client.runStorageCleanup();
       if (mountedClientRef.current !== client) {
         return { ok: false, notAvailable: false, ignored: true, error: "" };
       }
@@ -113,7 +113,7 @@ export function useHostStorageSettings(): HostStorageSettingsState {
       }
       const report = result.value?.storageCleanupReport ?? null;
       if (report !== null) {
-        setCleanupFeed((prev) => ({ ready: prev.ready || true, report }));
+        setCleanupFeed((prev) => ({ ...prev, ready: true, report }));
       }
       return { ok: true, report };
     } catch (err) {
@@ -141,7 +141,8 @@ export function useHostStorageSettings(): HostStorageSettingsState {
     hasRules: liveSettings !== null && hasActiveWorktreeCleanupRules(liveSettings.storageCleanup),
     cleanupFeed,
     runUnavailable,
-    runPending,
+    // A run started anywhere (another window, a confirm, the schedule) shows as Deleting… too, and offers no second one.
+    runPending: runPending || cleanupFeed.run?.state === "running",
     runCleanup,
   };
 }

@@ -9,7 +9,9 @@ use serde_json::{Map, Value, json};
 
 use super::bound::BoundWindow;
 use super::observations::ScreenObservations;
-use super::observe::{ObserveCall, ObserveDeps, ObserveDriver, run_observe};
+use super::observe::{
+    CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT, ObserveCall, ObserveDeps, ObserveDriver, run_observe,
+};
 use crate::cua::driver::{EnvelopeReply, SizedImage};
 use crate::cua::screen_error::ScreenRunError;
 
@@ -737,4 +739,107 @@ async fn query_shorthand_and_last_tree_preservation_work_cleanly() {
     assert_eq!(query.value["elements"].as_array().unwrap().len(), 1);
     assert_eq!(query.value["elements"][0]["name"], "Bold");
     assert!(bound.last_tree.is_some());
+}
+
+#[tokio::test]
+async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occluded_or_frozen() {
+    let mut fake = Fake::new(vec![
+        // 1. Tree read on an occluded Chromium/Electron AXWebArea window emits warning.
+        json!({
+            "pid": 42,
+            "window_id": 7,
+            "window_title": "Electron App",
+            "window_bounds": {"x": 0, "y": 0, "width": 400, "height": 300},
+            "is_occluded": true,
+            "tree_markdown": "- [0] AXWindow \"Electron App\"\n  - [1] AXWebArea\n    - [2] AXButton \"Run\"",
+            "elements_complete": true,
+            "snapshot_id": "snap-e1",
+            "elements": [
+                {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Electron App"},
+                {"element_index": 1, "element_token": "t1", "parent_index": 0, "role": "AXWebArea"},
+                {"element_index": 2, "element_token": "t2", "parent_index": 1, "role": "AXButton", "label": "Run"}
+            ]
+        }),
+        // 2. First screenshot (not occluded, no prior hash) -> no freeze hint yet.
+        json!({
+            "pid": 42,
+            "window_id": 7,
+            "window_bounds": {"x": 0, "y": 0, "width": 400, "height": 300},
+            "screenshot_width": 400,
+            "screenshot_height": 300,
+            "snapshot_id": "snap-e1"
+        }),
+        // 3. Second identical screenshot right after input on AXWebArea window -> emits freeze hint!
+        json!({
+            "pid": 42,
+            "window_id": 7,
+            "window_bounds": {"x": 0, "y": 0, "width": 400, "height": 300},
+            "screenshot_width": 400,
+            "screenshot_height": 300,
+            "snapshot_id": "snap-e1"
+        }),
+    ]);
+    fake.image = Some(SizedImage {
+        mime_type: "image/png".into(),
+        data_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAEklEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==".into(),
+        width: 400,
+        height: 300,
+    });
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "Electron".into());
+    let mut epoch = 1;
+
+    let tree_res = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({}),
+    )
+    .await
+    .expect("tree read");
+    assert!(bound.has_ax_web_area);
+    let warnings = tree_res.value["warnings"]
+        .as_array()
+        .expect("warnings array");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str() == Some(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT)),
+        "occluded AXWebArea read should include paint-freeze hint: {warnings:?}"
+    );
+
+    let shot1 = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        true,
+        json!({}),
+    )
+    .await
+    .expect("first shot");
+    assert!(
+        shot1.value.get("hint").is_none(),
+        "first non-occluded shot should not emit freeze hint"
+    );
+
+    // Simulate an input having been driven before taking the next identical screenshot.
+    bound.input_driven_at = Some(1000);
+    let shot2 = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        true,
+        json!({}),
+    )
+    .await
+    .expect("second shot");
+    assert_eq!(
+        shot2.value.get("hint").and_then(Value::as_str),
+        Some(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT),
+        "identical screenshot after input on AXWebArea window must surface paint-freeze hint"
+    );
 }

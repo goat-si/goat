@@ -3057,6 +3057,129 @@ impl ScreenChild {
                                             continue;
                                         }
                                         let mut batch_halted_by: Option<u64> = cell_halted_by;
+                                        // C3 fast-path: a preflighted same-target `Promise.all`
+                                        // group of >= 2 `press_key` calls dispatches as a single
+                                        // `run_steps` driver RPC when the engine supports it.
+                                        let press_key_batch_target = if batch_halted_by.is_none()
+                                            && resolved.len() >= 2
+                                            && resolved.iter().all(|item| {
+                                                item.method == super::app_port::AppMethod::PressKey
+                                            }) {
+                                            let first = resolved[0].ctx.binding;
+                                            first.filter(|b| {
+                                                b.pid > 0
+                                                    && b.window_id > 0
+                                                    && resolved
+                                                        .iter()
+                                                        .all(|item| item.ctx.binding == first)
+                                            })
+                                        } else {
+                                            None
+                                        };
+                                        let batched_outcomes = if press_key_batch_target.is_some() {
+                                            for item in &resolved {
+                                                landed.lock().unwrap().insert(item.ctx.call_id);
+                                            }
+                                            let batch_inputs: Vec<(AppCallCtx, Value)> = resolved
+                                                .iter()
+                                                .map(|item| (item.ctx.clone(), item.args.clone()))
+                                                .collect();
+                                            let batch_started = std::time::Instant::now();
+                                            match engine.call_press_key_batch(&batch_inputs).await {
+                                                Some(outcomes)
+                                                    if outcomes.len() == resolved.len() =>
+                                                {
+                                                    Some((outcomes, batch_started))
+                                                }
+                                                _ => {
+                                                    // Engine fell back to sequential dispatch:
+                                                    // unmark speculative landed flags before running
+                                                    // steps individually.
+                                                    let mut landed_guard = landed.lock().unwrap();
+                                                    for item in &resolved {
+                                                        landed_guard.remove(&item.ctx.call_id);
+                                                    }
+                                                    None
+                                                }
+                                            }
+                                        } else {
+                                            None
+                                        };
+                                        if let Some((outcomes, batch_started)) = batched_outcomes {
+                                            for (item, result) in resolved.into_iter().zip(outcomes)
+                                            {
+                                                let step_started = batch_started;
+                                                let call_id = item.ctx.call_id;
+                                                let effect = match &result {
+                                                    Ok(reply) => reply.effect,
+                                                    Err(error) => error.effect(),
+                                                };
+                                                if effect.may_have_landed() {
+                                                    landed.lock().unwrap().insert(call_id);
+                                                } else {
+                                                    landed.lock().unwrap().remove(&call_id);
+                                                }
+                                                let response = match result {
+                                                    Ok(mut reply) => {
+                                                        windows_opened.collect(&reply.value);
+                                                        bindings.lock().unwrap().learn(
+                                                            item.accepted.as_ref(),
+                                                            &reply.value,
+                                                        );
+                                                        let formatted = format_app_reply_response(
+                                                            item.method,
+                                                            &mut reply,
+                                                        );
+                                                        if formatted.halts_batch {
+                                                            batch_halted_by = Some(call_id);
+                                                        }
+                                                        if formatted.halts_cell {
+                                                            cell_halted_by = Some(call_id);
+                                                        }
+                                                        let size =
+                                                            serde_json::to_vec(&formatted.response)
+                                                                .map_or(usize::MAX, |bytes| {
+                                                                    bytes.len()
+                                                                });
+                                                        if size > app_limits.return_bytes as usize {
+                                                            let landed =
+                                                                reply.effect.may_have_landed();
+                                                            json!({"error":{"code":"reply_too_large","message":"The app engine reply exceeded the cell's return limit.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
+                                                        } else {
+                                                            formatted.response
+                                                        }
+                                                    }
+                                                    Err(error) => {
+                                                        if error.code() == PERMISSION_PENDING {
+                                                            actions
+                                                                .lock()
+                                                                .unwrap()
+                                                                .permission_pending = true;
+                                                        }
+                                                        if batch_halted_by.is_none() {
+                                                            batch_halted_by = Some(call_id);
+                                                        }
+                                                        if error.effect().may_have_landed() {
+                                                            cell_halted_by = Some(call_id);
+                                                        }
+                                                        serialize_app_error(&error)
+                                                    }
+                                                };
+                                                let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
+                                                reply
+                                                    .as_object_mut()
+                                                    .unwrap()
+                                                    .extend(response.as_object().unwrap().clone());
+                                                send_frame(input, &reply).await?;
+                                                record_screen_call(
+                                                    &actions,
+                                                    &item.frame,
+                                                    &response,
+                                                    step_started,
+                                                );
+                                            }
+                                            continue;
+                                        }
                                         for item in resolved {
                                             if let Some(halted_id) = batch_halted_by {
                                                 let resp = not_run_response(halted_id);
@@ -3070,10 +3193,11 @@ impl ScreenChild {
                                                     &actions,
                                                     &item.frame,
                                                     &resp,
-                                                    item.started,
+                                                    std::time::Instant::now(),
                                                 );
                                                 continue;
                                             }
+                                            let step_started = std::time::Instant::now();
                                             let call_id = item.ctx.call_id;
                                             if item.method.is_effecting() {
                                                 landed.lock().unwrap().insert(call_id);
@@ -3142,7 +3266,7 @@ impl ScreenChild {
                                                 &actions,
                                                 &item.frame,
                                                 &response,
-                                                item.started,
+                                                step_started,
                                             );
                                         }
                                         continue;
@@ -6647,5 +6771,177 @@ mod site_note_delivery_tests {
         assert_eq!(out2.frame["value"][0]["result"]["r"]["recoverable"], true);
         assert_eq!(out2.frame["value"][1]["error"]["code"], "not_run");
         assert_eq!(out2.frame["value"][2]["result"]["c"], "confirmed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn c3_promise_all_same_target_press_key_uses_single_batch_fast_path_with_ordered_receipts()
+     {
+        use super::super::app_port::{
+            AppBinding, AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply, Effect,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{Arc, Mutex};
+
+        struct BatchPressKeyEngine {
+            batch_dispatches: Mutex<Vec<Vec<String>>>,
+            single_calls: Mutex<Vec<AppMethod>>,
+        }
+
+        #[async_trait::async_trait]
+        impl AppEngine for BatchPressKeyEngine {
+            async fn readiness(&self, _thread: &goat2_contracts::ThreadId) -> AppReadiness {
+                AppReadiness::Ready
+            }
+            async fn call(
+                &self,
+                _ctx: AppCallCtx,
+                method: AppMethod,
+                _args: Value,
+            ) -> Result<AppReply, AppError> {
+                self.single_calls.lock().unwrap().push(method);
+                Ok(AppReply {
+                    value: json!({"category": "confirmed"}),
+                    effect: Effect::Started,
+                    image: None,
+                })
+            }
+            async fn call_press_key_batch(
+                &self,
+                calls: &[(AppCallCtx, Value)],
+            ) -> Option<Vec<Result<AppReply, AppError>>> {
+                let keys: Vec<String> = calls
+                    .iter()
+                    .map(|(_, args)| {
+                        args.get("key")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned()
+                    })
+                    .collect();
+                self.batch_dispatches.lock().unwrap().push(keys);
+                let mut out = Vec::with_capacity(calls.len());
+                for idx in 0..calls.len() {
+                    out.push(Ok(AppReply {
+                        value: json!({
+                            "category": "confirmed",
+                            "result": { "stepIndex": idx },
+                            "warnings": [],
+                            "evidence": ["run_steps:batch_press_key"],
+                        }),
+                        effect: Effect::Started,
+                        image: None,
+                    }));
+                }
+                Some(out)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let target_ref = json!({
+            "kind": "app",
+            "environmentId": "thread",
+            "runId": "run",
+            "turnId": "turn",
+            "id": "t-c3",
+            "generation": 1
+        });
+        let bindings = Arc::new(Mutex::new(Bindings::default()));
+        {
+            let mut b = bindings.lock().unwrap();
+            b.turn = "turn".into();
+            b.mint(
+                "t-c3".into(),
+                target_ref.clone(),
+                AppBinding {
+                    pid: 42,
+                    window_id: 7,
+                },
+            );
+        }
+        let frames: Vec<Value> = ["Enter", "Tab", "Escape"]
+            .into_iter()
+            .enumerate()
+            .map(|(idx, key)| {
+                json!({
+                    "t": "call",
+                    "runId": "run",
+                    "turnId": "turn",
+                    "cellId": "cell-c3",
+                    "callId": (idx + 1) as u64,
+                    "method": "press_key",
+                    "targetRef": target_ref,
+                    "args": [{"targetRef": target_ref, "key": key, "batch": {"index": idx, "size": 3}}]
+                })
+            })
+            .collect();
+        let script = format!(
+            "#!/bin/sh\necho '{{\"t\":\"hello\",\"version\":1}}'\nread boot\necho '{{\"t\":\"ready\",\"version\":1}}'\nread cell\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nread r1\nread r2\nread r3\nprintf '{{\"t\":\"result\",\"cellId\":\"cell-c3\",\"status\":\"completed\",\"value\":[%s,%s,%s],\"console\":[]}}\\n' \"$r1\" \"$r2\" \"$r3\"\n",
+            serde_json::to_string(&frames[0]).unwrap(),
+            serde_json::to_string(&frames[1]).unwrap(),
+            serde_json::to_string(&frames[2]).unwrap(),
+        );
+        let path = dir.path().join("batch-press-key.sh");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
+        let engine = Arc::new(BatchPressKeyEngine {
+            batch_dispatches: Mutex::new(Vec::new()),
+            single_calls: Mutex::new(Vec::new()),
+        });
+        let actions = Arc::new(Mutex::new(super::super::supervisor::CellActions::default()));
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        let out = child
+            .run_with_engine(
+                CellRequest {
+                    brain_deadline: None,
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell-c3",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 30_000,
+                    mode: super::super::goat_port::CellMode::Screen,
+                    code_ctx: None,
+                    binding_hints: &HINTS,
+                    upload_roots: &[],
+                },
+                "thread",
+                Some(engine.clone()),
+                None,
+                None,
+                bindings,
+                Default::default(),
+                Default::default(),
+                actions.clone(),
+            )
+            .await
+            .expect("C3 press_key batch cell completes");
+
+        assert!(
+            engine.single_calls.lock().unwrap().is_empty(),
+            "same-target press_key batch must use call_press_key_batch, not sequential call()"
+        );
+        assert_eq!(
+            *engine.batch_dispatches.lock().unwrap(),
+            vec![vec![
+                "Enter".to_owned(),
+                "Tab".to_owned(),
+                "Escape".to_owned()
+            ]]
+        );
+        for idx in 0..3 {
+            assert_eq!(out.frame["value"][idx]["callId"], (idx + 1) as u64);
+            assert_eq!(out.frame["value"][idx]["result"]["c"], "confirmed");
+            assert_eq!(out.frame["value"][idx]["result"]["v"]["stepIndex"], idx);
+        }
+        let recorded = &actions.lock().unwrap().calls;
+        assert_eq!(recorded.len(), 3);
+        let outcomes: Vec<&str> = recorded.iter().map(|c| c.outcome.as_str()).collect();
+        assert_eq!(outcomes, vec!["confirmed", "confirmed", "confirmed"]);
+        let shortcuts: Vec<Option<&str>> = recorded.iter().map(|c| c.shortcut.as_deref()).collect();
+        assert_eq!(shortcuts, vec![Some("Enter"), Some("Tab"), Some("Escape")]);
     }
 }

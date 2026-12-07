@@ -28,7 +28,7 @@ DEFAULT_BLOCKED_BUNDLE_PREFIXES = (
     "com.venmo", "com.coinbase", "com.binance", "com.google.authenticator",
     "com.microsoft.azureauthenticator", "com.agilebits.onepassword",
 )
-_BUNDLE = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\Z", re.ASCII)
+_BUNDLE = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\Z", re.ASCII)
 _UDID = re.compile(r"[0-9A-Fa-f-]{1,64}\Z", re.ASCII)
 
 
