@@ -91,7 +91,7 @@ kept, the generated TypeScript and JSON Schema in `packages/contracts-rs/` byte 
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 | --- | --- | --- | --- |
-| `goat2_r3_w3_s11_subscribe_split` | R3-W3-S11-SUBSCRIBE | this slice | one commit on goat2 `a69162f1b13` (2026-12-08) |
+| `goat2_r3_w3_s11_subscribe_split` | R3-W3-S11-SUBSCRIBE | this slice | PR #4406: slice commit `f3baddd4606` on goat2 `a69162f1b13`, then two merges of goat2 (2026-12-08) |
 
 ## Verification Proofs
 
@@ -123,13 +123,26 @@ there):
 - `cargo fmt --all --check` -> exit 0 (rustfmt rewrapped six helper signatures that `pub(super)` made too long,
   and sorted one `use` list; the variant parts are macro bodies it leaves alone).
 - `pnpm --filter @goat2/web typecheck` -> exit 0.
-- `pnpm check:ratchets` -> pass: `rust-file-lines-over-5000` 3/3 (ceiling 4 -> 3), `rust-file-lines-over-1000`
+- `pnpm check:ratchets` -> pass: `rust-file-lines-over-5000` 3/3 (ceiling 4 -> 3; 0/0 after the merges below), `rust-file-lines-over-1000`
   242/250 unchanged by this slice.
 - `node scripts/check-discipline.ts origin/goat2` (it reads the committed `HEAD`) -> 0 findings. Before the
   `discipline-allow` lines it reported the 10 `#[allow(clippy::..)]` attributes the diff shows as added.
 - `python3 scripts/check-layers.py --manifests` -> ok, 49 crates, 0 layer violations.
 - Sizes: `subscribe.rs` 3,755 lines; largest child `client_frame_providers_bots.rs` 887, then
   `client_frame_pull_request_writes.rs` 853 and `client_frame_workspace_turns.rs` 851; smallest `closed_workspace.rs` 322.
+
+After PR #4406 opened, goat2 moved twice and the branch took two merges (no rebase):
+
+- `da51e5417f8` merges goat2 `9dbed6121c8`. #4404 (remote computer use) changed `subscribe.rs` (a `machine` field on
+  three `ClientFrame` variants and their closed decoders, `remote_computer_use` on `HostFrame`), so the split was
+  regenerated from goat2's `subscribe.rs` by an anchor-based version of the split script (cuts found by variant
+  names and item headers instead of line numbers). Run on the previous original, that script plus rustfmt
+  reproduces all 17 files of `f3baddd4606` byte for byte. On the merge: reconstruction check enum byte equal (7,201
+  lines), tokens 87,025/87,025; BLESS 686 passed with `packages/contracts-rs` equal to goat2's; `cargo check
+  --workspace --tests --locked`, clippy, fmt, web typecheck, ratchets, discipline and layers all pass. Parent 3,761
+  lines, largest child still 887.
+- `305024831e6` merges goat2 `124cbe6f249` (#4405, W3 slice 12, which lowered the ceiling to 1 and changes nothing
+  in `goat2-contracts`) and sets `rust-file-lines-over-5000` to 0: no production Rust file over 5,000 lines is left.
 
 NOT RUN: full `cargo test --workspace` (only `goat2-contracts` changed, its tests pass and the workspace compiles
 with tests); macOS and Windows builds (no `cfg` logic changed).
