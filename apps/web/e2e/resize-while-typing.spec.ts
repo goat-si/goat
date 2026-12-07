@@ -29,7 +29,11 @@ async function restyleCounts(browser: Browser, page: Page, drive: () => Promise<
   await browser.startTracing(page, { categories: ["devtools.timeline"] });
   await drive();
   const trace = JSON.parse((await browser.stopTracing()).toString()) as { traceEvents: Array<{ name: string; args?: { elementCount?: number } }> };
-  return trace.traceEvents.filter((e) => e.name === "UpdateLayoutTree").map((e) => e.args?.elementCount ?? 0);
+  const passes = trace.traceEvents.filter((e) => e.name === "UpdateLayoutTree");
+  // A trace without the counts proves nothing: every style pass must report how many elements it touched.
+  expect(passes.length, "style passes in the trace").toBeGreaterThan(0);
+  expect(passes.every((e) => typeof e.args?.elementCount === "number"), "every style pass reports elementCount").toBe(true);
+  return passes.map((e) => e.args!.elementCount!);
 }
 
 for (const [name, s] of Object.entries(splitters)) {
