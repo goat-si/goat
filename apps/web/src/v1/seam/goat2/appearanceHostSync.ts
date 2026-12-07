@@ -522,62 +522,6 @@ export function toThemeDefinition(palette: ImportedThemePalette): ThemeDefinitio
   };
 }
 
-/** Installs an explicit AppearanceHostPort (primarily for tests or custom transports), hydrating immediately. */
-export function installAppearanceHostPort(port: AppearanceHostPort | null): () => void {
-  ensureInitialized();
-  if (connectedClientCleanup) {
-    const teardown = connectedClientCleanup;
-    connectedClient = null;
-    connectedClientRefCount = 0;
-    connectedClientCleanup = null;
-    teardown();
-  }
-  activePort = port;
-  hostUnsupported = false;
-  if (!port) {
-    if (state.hostSyncStatus !== "local") {
-      setState({ ...state, hostSyncStatus: "local" });
-    }
-    return () => {};
-  }
-
-  let disposed = false;
-  const seqAtReadStart = localMutationSeq;
-  setState({ ...state, hostSyncStatus: "syncing" });
-  void port.read().then(
-    (snapshot) => {
-      if (disposed || activePort !== port) return;
-      if (snapshot) {
-        reconcileInitialHostRead(snapshot, port, seqAtReadStart);
-      } else {
-        hostUnsupported = true;
-        setState({ ...state, hostSyncStatus: "unsupported" });
-      }
-    },
-    () => {
-      if (disposed || activePort !== port) return;
-      setState({ ...state, hostSyncStatus: "local" });
-    },
-  );
-
-  const unsubscribe = port.subscribe
-    ? port.subscribe((next) => {
-        if (disposed || activePort !== port) return;
-        applyHostAppearanceSnapshot(next);
-      })
-    : undefined;
-
-  return () => {
-    disposed = true;
-    unsubscribe?.();
-    if (activePort === port) {
-      activePort = null;
-      hostUnsupported = false;
-      setState({ ...state, hostSyncStatus: "local" });
-    }
-  };
-}
-
 /** Connects the appearance store to a live HostClient (ref-counted per client with automatic reconnect re-sync and localStorage fallback). */
 export function connectAppearanceHost(client: HostClient): () => void {
   ensureInitialized();

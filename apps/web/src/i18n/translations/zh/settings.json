@@ -11,7 +11,6 @@
   "settings.nav.noMatches": "没有匹配的设置。",
   "settings.nav.resultsAria": "设置搜索结果",
   "settings.nav.searchPlaceholder": "搜索设置",
-  "settings.planned.description": "设置的这一部分将在 GOAT 2 的后续版本中推出。",
   "settings.securitySystem.osPermissionsTitle": "系统权限",
   "settings.securitySystem.osPermissionsUnavailable": "系统权限检查仅在桌面应用中可用。",
   "settings.subpage.backTo": "返回 {page}",

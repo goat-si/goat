@@ -12,7 +12,6 @@
   "planned.panel-pull-requests": "线程的拉取请求",
   "planned.pull-requests": "机器人创建或审核的拉取请求",
   "planned.routines": "启动机器人的时间表和触发器",
-  "planned.settings-section": "这部分设置",
   "planned.tooltip": "{what} · 尚未开放",
   "planned.undecided": "未定"
 }

@@ -135,15 +135,59 @@ def resolve_local(base, spec):
     return None
 
 def resolve_seam(base, spec):
-    """An owner-approved adaptation may import a GOAT 2 seam module that has no v1 file at the mirrored path.
-    It resolves as a bridge, so the generated re-export carries it like any other."""
-    cand = "apps/web/src/" + spec[2:] if spec.startswith("~/") else os.path.normpath(os.path.join(os.path.dirname(base), spec))
-    for ext in [".ts", ".tsx"]:
-        target = mirror(cand + ext)
-        if target.startswith("seam/"): target = target[len("seam/"):]
-        if cand + ext not in FILES and os.path.isfile(os.path.join(SEAM, target)):
-            return "apps/web/src/" + target
-    return None
+    """An owner-approved adaptation may import GOAT 2 code that has no v1 file. Resolved from the lifted file's real
+    location (apps/web/src/v1/<mirror>), the import lands in one of three places; returns (kind, target) or (None, None):
+      SEAM    inside apps/web/src/v1/seam/ (~/seam/goat2/timeline/webI18n): imported directly, so no re-export file;
+      GOAT2   outside apps/web/src/v1/ (../../../i18n/index from components/pullRequest/): imported directly; a re-export
+              "mirrored" there would overwrite GOAT 2 source (apps/web/src/i18n/index.ts);
+      BRIDGE  elsewhere in apps/web/src/v1/, with a seam module at the same path under seam/: the generated
+              re-export carries it like any v1 bridge."""
+    spec = spec.partition("?")[0]
+    origin = OUT if spec.startswith("~/") else os.path.dirname(os.path.join(OUT, mirror(base)))
+    cand = os.path.normpath(os.path.join(origin, spec[2:] if spec.startswith("~/") else spec))
+    for ext in ["", ".ts", ".tsx"]:
+        path = cand + ext
+        rel = os.path.relpath(path, OUT)
+        if rel.startswith(".." + os.sep):
+            if os.path.isfile(path): return "GOAT2", os.path.relpath(path, ROOT)
+        elif rel.startswith("seam" + os.sep):
+            if os.path.isfile(path): return "SEAM", os.path.relpath(path, ROOT)
+        else:
+            v1_path = rel if rel.startswith("packages" + os.sep) else "apps/web/src/" + rel
+            if v1_path not in FILES and os.path.isfile(os.path.join(SEAM, rel)): return "BRIDGE", v1_path
+    return None, None
+
+BRIDGE_HEADERS = (b"// Bridge: v1 ", b"/* Bridge: v1 ")
+SPEC_RE = re.compile(r"""(?:from|import)\s*\(?\s*["']([^"']+)["']""")
+
+def tree_importers(targets):
+    """{target: {importer}} for the files under apps/web/src/v1/ whose relative or ~/ imports land on a target. Generated
+    re-exports exist for lifted files only; any other code imports the seam module by its seam/ path."""
+    found = {}
+    for d, _, names in os.walk(OUT):
+        for n in names:
+            if not n.endswith((".ts", ".tsx")): continue
+            p = os.path.join(d, n)
+            if p in targets: continue
+            for spec in SPEC_RE.findall(open(p, encoding="utf-8", errors="replace").read()):
+                spec = spec.partition("?")[0]
+                if spec.startswith("~/"): cand = os.path.join(OUT, spec[2:])
+                elif spec.startswith("."): cand = os.path.normpath(os.path.join(d, spec))
+                else: continue
+                for ext in ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]:
+                    if cand + ext in targets: found.setdefault(cand + ext, set()).add(os.path.relpath(p, ROOT))
+    return found
+
+def bridge_mirrors():
+    """Generated re-export files on disk: every file under apps/web/src/v1/ (outside seam/) that starts with a bridge header."""
+    found = set()
+    for d, dirs, names in os.walk(OUT):
+        if d == OUT and "seam" in dirs: dirs.remove("seam")
+        for n in names:
+            p = os.path.join(d, n)
+            with open(p, "rb") as fh:
+                if fh.read(16).startswith(BRIDGE_HEADERS): found.add(p)
+    return found
 
 # Side-effect imports (import "x";) count too: TypeScript does not resolve them, so only this scan catches a missing one.
 IMPORT_RE = re.compile(r"""(?:^|\n)\s*(?:import|export)\s[^;=]*?from\s*["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)|@import\s+["']([^"']+)["']|(?:^|
@@ -218,8 +262,11 @@ def main(check):
             spec = m.group(1) or m.group(2) or m.group(3) or m.group(4)
             if spec.startswith("~/") or spec.startswith("."):
                 tgt = resolve_local(f, spec) if not spec.endswith(".css") else os.path.normpath(os.path.join(os.path.dirname(f), spec))
-                if tgt is None and f in ADAPTED: tgt = resolve_seam(f, spec)
+                kind = None
+                if tgt is None and f in ADAPTED: kind, tgt = resolve_seam(f, spec)
                 if tgt is None: problems.append(f"unresolved {spec} in {f}"); continue
+                if kind in ("SEAM", "GOAT2"):  # direct import of GOAT 2 code: nothing to generate
+                    rows.append((f, spec, kind, tgt)); continue
                 kind = "LIFT" if tgt in lifted else "BRIDGE"
                 if kind == "BRIDGE": bridges.setdefault(tgt, set()).add(f)
                 rows.append((f, spec, kind, tgt))
@@ -248,7 +295,8 @@ def main(check):
                 tgt = os.path.normpath(os.path.join(os.path.dirname(f), m.group(1)))
                 if tgt not in lifted: problems.append(f"unlifted CSS asset {m.group(1)} in {f}")
                 else: rows.append((f, m.group(1), "LIFT", tgt))
-    # mirrored re-export files for relative/~ bridges
+    # mirrored re-export files for relative/~ bridges; --check compares them with what write mode would write
+    mirrors = {}
     for tgt in sorted(bridges):
         seam_file = os.path.join(SEAM, mirror(tgt))
         if not os.path.exists(seam_file) and not tgt.startswith("packages/"):
@@ -258,6 +306,8 @@ def main(check):
             # Lifted package files reach sibling bridges by relative path (./state/runtime.ts), which the alias map
             # does not cover, so package bridges get the same mirrored re-export as app bridges.
         mirror_path = os.path.join(OUT, mirror(tgt))
+        if os.path.relpath(mirror_path, OUT).startswith((".." + os.sep, "seam" + os.sep)):
+            problems.append(f"bridge re-export would land outside the v1 tree or in seam/: {os.path.relpath(mirror_path, ROOT)} ({tgt})"); continue
         rel = os.path.relpath(seam_file, os.path.dirname(mirror_path))
         rel = rel if rel.startswith(".") else "./" + rel
         if tgt.endswith(".css"):
@@ -267,31 +317,47 @@ def main(check):
             # export * does not forward a default export (v1 ChatMarkdown is imported as a default)
             if os.path.exists(seam_file) and re.search(r"^export default ", open(seam_file).read(), re.M):
                 body += f'export {{ default }} from "{rel}";\n'
-        if not check:
+        mirrors[mirror_path] = body
+    for mirror_path, body in sorted(mirrors.items()):
+        shown = os.path.relpath(mirror_path, ROOT)
+        if os.path.exists(mirror_path) and not open(mirror_path, "rb").read(16).startswith(BRIDGE_HEADERS):
+            problems.append(f"bridge re-export would overwrite a non-bridge file: {shown}")
+        elif check:
+            if not os.path.exists(mirror_path) or open(mirror_path).read() != body:
+                problems.append(f"bridge re-export missing or stale: {shown}: rerun scripts/v1-lift.py")
+        else:
             os.makedirs(os.path.dirname(mirror_path), exist_ok=True)
             open(mirror_path, "w").write(body)
+    orphans = bridge_mirrors() - set(mirrors)
+    importers = tree_importers(orphans) if orphans else {}
+    for orphan in sorted(orphans):
+        shown = os.path.relpath(orphan, ROOT)
+        if orphan in importers:  # GOAT 2 code reached a generated file: it must import the seam module itself
+            problems.append(f"bridge re-export no lifted file needs is imported by {', '.join(sorted(importers[orphan]))}: "
+                            f"import seam/{os.path.relpath(orphan, OUT)} there, then rerun scripts/v1-lift.py ({shown})")
+        elif check: problems.append(f"orphan bridge re-export (no lifted file imports it): {shown}: rerun scripts/v1-lift.py")
+        else: os.remove(orphan); print(f"removed orphan bridge re-export {shown}")
     aliases["~"] = "apps/web/src/v1"
-    if not check:
-        open(os.path.join(OUT, "aliases.json"), "w").write(json.dumps(dict(sorted(aliases.items())), indent=2) + "\n")
-        for name, body in tsconfigs(aliases).items(): open(os.path.join(WEB, name), "w").write(body)
-    else:
-        for name, body in tsconfigs(aliases).items():
-            path = os.path.join(WEB, name)
-            if not os.path.exists(path) or open(path).read() != body: problems.append(f"apps/web/{name} is stale: rerun scripts/v1-lift.py")
-    if not check:
-        os.makedirs(os.path.dirname(INVENTORY), exist_ok=True)
-        with open(INVENTORY, "w") as w:
-            w.write(f"# 071 — v1 lift inventory (generated by scripts/v1-lift.py from goat {V1_REF})\n\n")
-            w.write(f"Lifted files: {len(lifted)}. Bridges: {len(bridges)}. Externals: {len(externals)}.\n\n")
-            w.write("## Bridges (seam modules)\n\n| v1 path | used by |\n|---|---|\n")
-            for t in sorted(bridges): w.write(f"| {t} | {', '.join(sorted(os.path.basename(x) for x in bridges[t]))} |\n")
-            w.write("\n## Externals (v1 lock version)\n\n| package | version |\n|---|---|\n")
-            for p, v in sorted(externals.items()): w.write(f"| {p} | {v} |\n")
-            w.write("\n## Imports\n\n| file | import | kind | target |\n|---|---|---|---|\n")
-            for r in rows: w.write("| " + " | ".join(r) + " |\n")
+    inventory = [f"# 071 — v1 lift inventory (generated by scripts/v1-lift.py from goat {V1_REF})\n\n",
+                 f"Lifted files: {len(lifted)}. Bridges: {len(bridges)}. Externals: {len(externals)}.\n\n",
+                 "## Bridges (seam modules)\n\n| v1 path | used by |\n|---|---|\n"]
+    inventory += [f"| {t} | {', '.join(sorted(os.path.basename(x) for x in bridges[t]))} |\n" for t in sorted(bridges)]
+    inventory.append("\n## Externals (v1 lock version)\n\n| package | version |\n|---|---|\n")
+    inventory += [f"| {p} | {v} |\n" for p, v in sorted(externals.items())]
+    inventory.append("\n## Imports\n\n| file | import | kind | target |\n|---|---|---|---|\n")
+    inventory += ["| " + " | ".join(r) + " |\n" for r in rows]
+    # Every generated file: --check compares it with the tree, write mode writes it.
+    generated = {os.path.join(OUT, "aliases.json"): json.dumps(dict(sorted(aliases.items())), indent=2) + "\n", INVENTORY: "".join(inventory)}
+    generated.update({os.path.join(WEB, name): body for name, body in tsconfigs(aliases).items()})
+    for path, body in generated.items():
+        if check:
+            if not os.path.exists(path) or open(path).read() != body: problems.append(f"{os.path.relpath(path, ROOT)} is stale: rerun scripts/v1-lift.py")
+        else:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").write(body)
     for p in problems: print(p)
     print(f"v1-lift: {len(lifted)} lifted, {len(bridges)} bridges, {len(externals)} externals, {len(problems)} problems")
-    if check and problems: sys.exit(1)
+    if problems: sys.exit(1)
 
 def tsconfigs(aliases):
     """apps/web/tsconfig.v1.paths.json: the alias map (aliases.json + the hand-written seam/npm-aliases.json) as TypeScript

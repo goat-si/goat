@@ -33,29 +33,6 @@ export function hasMarkdownFilePrimaryAction(input: {
   );
 }
 
-export function markdownFileCopyMenuItems({
-  targetPath,
-  workspaceRelativePath,
-}: Pick<MarkdownFileLinkMeta, "targetPath" | "workspaceRelativePath">) {
-  const items = [
-    {
-      id: "copy-full",
-      label: webT("chat.copyFullPath"),
-      value: splitFilePathPosition(targetPath).path,
-      title: webT("chat.fullPath"),
-    },
-  ];
-  if (workspaceRelativePath !== null) {
-    items.unshift({
-      id: "copy-relative",
-      label: webT("chat.copyRelativePath"),
-      value: workspaceRelativePath,
-      title: webT("chat.relativePath"),
-    });
-  }
-  return items;
-}
-
 export function shouldUseMarkdownFileBrowserPrimaryAction(input: {
   readonly iconPath: string;
   readonly canOpenInEditor: boolean;

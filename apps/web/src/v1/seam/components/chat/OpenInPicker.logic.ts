@@ -23,22 +23,3 @@ export function useFileOpenInTarget(
   if (remoteMachine !== null) return false;
   return editors.length > 0 && hasOpenInTarget(environmentId === primaryEnvironmentId, remote);
 }
-
-export function useThreadOpenInPicker(
-  environmentId: EnvironmentId,
-  primaryEnvironmentId: EnvironmentId | null,
-  projectName: string | undefined,
-) {
-  const threadId = useTimelineThreadId();
-  const remoteMachine = useRemoteThreadMachine(threadId);
-  const remote = useRemoteOpenState(environmentId);
-  const { editors } = useDesktopAvailableEditors();
-  return {
-    showOpenInPicker:
-      remoteMachine === null &&
-      Boolean(projectName) &&
-      editors.length > 0 &&
-      hasOpenInTarget(environmentId === primaryEnvironmentId, remote),
-    availableEditors: remoteMachine === null ? editors : [],
-  };
-}

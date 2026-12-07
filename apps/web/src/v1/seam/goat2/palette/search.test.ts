@@ -6,9 +6,7 @@ import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import {
   fuzzyScore,
-  mergeThreadSearchResults,
   resolveHostThreadSearcher,
-  searchLocalThreads,
   usePaletteRemoteThreadSearch,
   type HostThreadSearcher,
   type RemoteThreadSearchState,
@@ -54,59 +52,12 @@ const PROJECTS: Project[] = [
 ];
 
 describe("palette host search seam (search.ts)", () => {
-  it("keeps equal thread IDs from different machines distinct in search results", () => {
-    const machine = { nodeId: "peer", name: "Peer" };
-    const remote = makeCard("same", "Remote thread", { machine });
-    const local = makeCard("same", "Local thread");
-    const hits = searchLocalThreads({ same: local, [threadKey(remote.id, machine)]: remote }, PROJECTS, "thread");
-    expect(hits.map((hit) => hit.threadId).sort()).toEqual([threadKey("same", machine), "same"].sort());
-  });
   beforeEach(() => {
     vi.useFakeTimers();
   });
 
   afterEach(() => {
     vi.useRealTimers();
-  });
-
-  it("scores fuzzy multi-token queries across local thread cards and merges remote hits", () => {
-    expect(fuzzyScore("appst", "Appearance settings")).not.toBeNull();
-    expect(fuzzyScore("zzz", "Appearance settings")).toBeNull();
-
-    const cards: Record<string, ThreadCard> = {
-      t1: makeCard("t1", "Fix OAuth redirect", { latestAnswerExcerpt: "Refreshed PKCE flow" }),
-      t2: makeCard("t2", "Database migration", { updatedAt: "2026-11-30T11:00:00.000Z" }),
-    };
-
-    const local = searchLocalThreads(cards, PROJECTS, "oauth");
-    expect(local.map((h) => h.threadId)).toEqual(["t1"]);
-
-    const merged = mergeThreadSearchResults(
-      local,
-      [
-        {
-          threadId: "t1",
-          title: "Fix OAuth redirect",
-          updatedAt: "2026-11-30T12:00:00.000Z",
-          source: "assistant_message",
-          snippet: "The PKCE verifier matched the callback.",
-          messageId: "m-1",
-        },
-        {
-          threadId: "t2",
-          title: "Database migration",
-          updatedAt: "2026-11-30T11:00:00.000Z",
-          source: "user_message",
-          snippet: "Check oauth token table columns.",
-          messageId: "m-2",
-        },
-      ],
-      cards,
-      PROJECTS,
-    );
-    expect(merged.map((h) => h.threadId)).toEqual(["t1", "t2"]);
-    expect(merged[0]?.snippet).toBe("The PKCE verifier matched the callback.");
-    expect(merged[1]?.snippet).toBe("Check oauth token table columns.");
   });
 
   it("detects searchThreads on HostClient and unwraps both direct and command_result shapes", async () => {

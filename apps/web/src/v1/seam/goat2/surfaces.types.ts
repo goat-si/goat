@@ -3,7 +3,7 @@ export interface V1ComposerDraftChips { readonly pullRequestChips: ReadonlyArray
 // to this file, so its typecheck never walks v1 internals (v1 needs its own compiler options); vite resolves it to
 // surfaces.ts, and tsconfig.v1.json checks that surfaces.ts implements exactly these declarations. Declarations only,
 // valid under both compiler setups.
-import type { ComponentType, HTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode, Ref, SVGProps } from "react";
+import type { ComponentType, HTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode, Ref } from "react";
 import type { El } from "../../../paper/parts";
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: import("../../../env.d.ts").DesktopSnapShotContext };
 export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: Extract<import("../../../env.d.ts").DesktopSnapShotCaptureResult, { readonly ok: true }>) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
@@ -33,7 +33,6 @@ export interface V1ProviderSubagentRowProps {
   readonly actions?: ReactNode;
 }
 export declare const V1ProviderSubagentRow: ComponentType<V1ProviderSubagentRowProps>;
-export declare const V1AgentInlineRow: ComponentType<V1ProviderSubagentRowProps & { readonly avatar?: ReactNode; readonly onOpenAgent?: (() => void) | null }>;
 export declare const V1AgentProviderIcon: ComponentType<{ readonly provider: V1ProviderSubagentRowProps['provider']; readonly driver?: string | null }>;
 export declare const V1AgentTimeLabel: ComponentType<{ readonly startedAt: number | null; readonly endedAt?: number | null; readonly live: boolean }>;
 
@@ -55,10 +54,6 @@ export declare function getThreadConfirmations(): {
 };
 /** ?v1fixture: CSS scoping and portal-root check (e2e/v1fixture.spec.ts). */
 export declare const V1Fixture: ComponentType;
-/** v1's GOAT mark (components/GoatWordmark.tsx): a currentColor svg, sized by width/height; needs no [data-v1] boundary. */
-export declare const GoatWordmark: ComponentType<SVGProps<SVGSVGElement>>;
-/** v1's project icon without a favicon (ProjectFavicon fallback: ProjectMonogram from the project name). */
-export declare const ProjectAvatar: ComponentType<{ name: string; className?: string }>;
 /** Prepares the thread list's v1 shells for these cards ahead of its next draw (a hidden window does not render). */
 export declare function prepareThreadShells(cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>, all?: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>): void;
 /** Optional identity block shown at the top of the compact rail account popover. */
@@ -222,7 +217,6 @@ export interface PersistedModelSelection {
   readonly model: string;
   readonly options?: Array<{ id: string; value: string | boolean }> | null;
 }
-export declare function readPersistedLastUsedModel(): PersistedModelSelection | null;
 export declare function writePersistedLastUsedModel(selection: PersistedModelSelection | null): void;
 export declare function useLastUsedModelSelection(): PersistedModelSelection | null;
 export declare function firstHealthyProviderSelection(
@@ -285,9 +279,8 @@ export declare const SidebarResizeHandle: ComponentType<{
   readonly cssVarTarget?: HTMLElement | null;
 }>;
 
-/** Left-rail destination IDs and preference adapters delegating to lifted v1 destinationRail.logic.ts (G23 Item D). */
-export declare const GOAT2_RAIL_DESTINATIONS: readonly ["activity", "decisions", "usage", "pullRequests", "memory", "scheduled", "fleet"];
-export type Goat2RailDestinationId = (typeof GOAT2_RAIL_DESTINATIONS)[number];
+/** Left-rail destination IDs (lifted v1 destinationRail.logic.ts via sidebar/railPrefs.ts, G23 Item D). */
+export type Goat2RailDestinationId = "activity" | "decisions" | "usage" | "pullRequests" | "memory" | "scheduled" | "fleet";
 export interface Goat2RailPrefs {
   readonly order: string[];
   readonly shown: string[];
@@ -302,10 +295,7 @@ export interface Goat2RailContextOverrides {
   readonly memoryAvailable?: boolean | undefined;
 }
 export declare function resolveGoat2RailDestinations(prefs?: Goat2RailPrefs, context?: Goat2RailContextOverrides): ResolvedGoat2RailDestination[];
-export declare function setGoat2RailDestinationShown(prefs: Goat2RailPrefs | undefined, id: Goat2RailDestinationId, shown: boolean): Goat2RailPrefs;
-export declare function moveGoat2RailDestination(prefs: Goat2RailPrefs | undefined, id: Goat2RailDestinationId, delta: -1 | 1): Goat2RailPrefs;
 export declare function isGoat2RailCustomized(prefs?: Goat2RailPrefs, context?: Goat2RailContextOverrides): boolean;
-export declare function resetGoat2RailPrefs(): Goat2RailPrefs;
 
 /** Unified left-rail `•••` popover: hidden destination quick-jump, bots pin/unpin, and rail customization (G23 Item D). */
 export interface RailMoreBotEntry {
@@ -456,17 +446,6 @@ export declare function isDefaultKeybindingCommand(command: string): boolean;
 /** Reactive theme mode & appearance store (Wave 6-W3 / Wave 6-W2 Command Palette theme switching). */
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedAppearance = "light" | "dark";
-export declare function useTheme(): {
-  readonly theme: ThemeMode;
-  readonly resolvedTheme: ResolvedAppearance;
-  readonly systemDark: boolean;
-  readonly appearanceMode: ThemeMode;
-  readonly setTheme: (next: ThemeMode | (string & {})) => boolean;
-  readonly setAppearanceMode: (next: ThemeMode) => boolean;
-  readonly setThemeHalf: (mode: ResolvedAppearance, themeId: string) => boolean;
-  readonly themeHalves: Readonly<Record<ResolvedAppearance, string | null>> | null;
-};
-export declare function setTheme(next: ThemeMode | (string & {})): boolean;
 
 /** GOAT 2 view of v1's commandPaletteBus (preserves P5-U AddProjectPalette `open: "add-project"`). */
 export interface CommandPaletteBusDetail {
@@ -474,7 +453,6 @@ export interface CommandPaletteBusDetail {
   readonly query?: string;
 }
 export declare function openCommandPalette(detail?: CommandPaletteBusDetail): void;
-export declare function onOpenCommandPalette(listener: (detail: CommandPaletteBusDetail) => void): () => void;
 
 /** Bootstraps the reactive theme store and live appearance CSS variables on document.documentElement. */
 export declare function initializeAppearance(): void;
@@ -634,11 +612,6 @@ export declare const V1ThreadTerminal: ComponentType<{ threadId: string | null; 
  * "Add project script" without scripts; a run opens a new drawer terminal and types the command into it. Draws nothing
  * for a thread outside a project. displayMode "panel" is v1's ≡ details row (P3-W), "toolbar" v1's header actions.
  */
-export declare const V1ThreadProjectScripts: ComponentType<{
-  threadId: string | null;
-  cwd: string | null;
-  displayMode?: "toolbar" | "panel";
-}>;
 /** The header's "Toggle terminal drawer" (v1 PanelLayoutControls, P3-T): the thread's drawer open state in v1's
  * terminalUiStateStore, the same one the mod+j binding toggles, and v1's shortcut label. Unavailable without a workspace. */
 export declare function useThreadTerminalDrawer(threadId: string | null, cwd: string | null): {
@@ -1364,11 +1337,6 @@ export declare const V1ComposerStashMenu: ComponentType<{
   readonly onDelete: (entry: V1PromptStashEntry) => void;
   readonly onClose: () => void;
 }>;
-export declare const V1ComposerStashButton: ComponentType<{
-  readonly disabled: boolean;
-  readonly shortcutLabel: string;
-  readonly onStash: () => void;
-}>;
 
 /** Unified thread composer state hook (draft persistence, large pastes, ArrowUp/Down history, Prompt Stash; W5-S1). */
 export declare function useV1ThreadComposerState(input: {
@@ -1774,25 +1742,6 @@ export declare const V1WorktreeTableSection: ComponentType;
 // P3-G / S12: Forge GitActionsControl, Thread PR chip, and Pull Requests right-panel tab openers.
 export declare function useForgeCapability(client: import("../../../host/client.ts").HostClient | null): boolean;
 export declare function installForgePort(port: import("./forge/forgePort.ts").ForgePort | null): void;
-export declare const V1GitActionsControl: ComponentType<{
-  readonly threadId?: string | null | undefined;
-  readonly gitCwd: string | null;
-  readonly displayMode?: "toolbar" | "panel" | undefined;
-  readonly compact?: boolean | undefined;
-  readonly workspaceMutationId?: string | null | undefined;
-  readonly onOpenChanges?: (() => void) | undefined;
-  readonly onOpenPullRequest?: ((pr: import("@goat2/contracts-rs").PullRequestSummary) => void) | undefined;
-}>;
-export declare const V1ThreadPrChip: ComponentType<{
-  readonly threadId: string;
-  readonly cwd: string | null;
-  readonly onOpenPullRequest: (summary: import("@goat2/contracts-rs").PullRequestSummary) => void;
-}>;
-export declare function openThreadPullRequest(
-  threadId: string | null,
-  summary: import("@goat2/contracts-rs").PullRequestSummary,
-): void;
-export declare function openThreadPullRequestsList(threadId: string | null): void;
 /** GOAT 1's work-row pull request chips for a bot home task row (lane goat2_pr_presentation_parity S3). */
 export declare const V1BotTaskPullRequestChips: ComponentType<{
   readonly pullRequests: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }> | null | undefined;
@@ -1823,44 +1772,6 @@ export type ThreadComputerUseDockState =
   | "human_paused";
 export type EmergencyStopSource = "keyboard";
 
-export interface ComputerUseStatusPillProps {
-  readonly status: ComputerUseSessionStatus;
-  readonly botName?: string | null;
-  readonly pausedByHumanInput?: boolean;
-  readonly busy?: boolean;
-  readonly onReturnToBot?: () => void;
-  readonly onResume?: () => void;
-  readonly onStop?: () => void;
-  readonly onOpenSettings?: () => void;
-  readonly locale?: CuaLocale;
-  readonly className?: string;
-}
-
-export interface ComputerUseEscStopHistoryLineProps {
-  readonly targetSummary?: string | null;
-  readonly timestampLabel?: string | null;
-  readonly onResume?: () => void;
-  readonly resuming?: boolean;
-  readonly locale?: CuaLocale;
-  readonly className?: string;
-}
-
-export interface ComputerUseApprovalReceiptProps {
-  readonly decision: ComputerUseReceiptDecision;
-  readonly botName: string;
-  readonly target: string;
-  readonly timestampLabel?: string | null;
-  readonly locale?: CuaLocale;
-  readonly className?: string;
-}
-
-export interface UseEscEmergencyStopOptions {
-  readonly active: boolean;
-  readonly onEmergencyStop: (source: EmergencyStopSource) => void;
-  readonly target?: EventTarget | null;
-  readonly capture?: boolean;
-}
-
 export interface ThreadComputerUseStripProps {
   readonly emergencyStopped: boolean;
   readonly emergencyReason?: string | null;
@@ -1888,27 +1799,8 @@ export declare function hasActiveComputerUseStrip(input: {
   readonly cursorNeedsYou?: boolean;
   readonly dockState?: ThreadComputerUseDockState;
 }): boolean;
-export declare const ComputerUseStatusPill: ComponentType<ComputerUseStatusPillProps>;
-export declare const ComputerUseApprovalReceipt: ComponentType<ComputerUseApprovalReceiptProps>;
-export declare const ComputerUseEscStopHistoryLine: ComponentType<ComputerUseEscStopHistoryLineProps>;
-export declare function useEscEmergencyStop(options: UseEscEmergencyStopOptions): void;
 export declare const DeviceSystemCoordinator: ComponentType;
 export declare const ComputerUseEmergencyStopCoordinator: ComponentType;
-
-/** Fail-closed SHA-256 worktree setup-script approval card (staged for dock/settings integration). */
-export interface V1SetupScriptApprovalCardProps {
-  readonly scriptPath: string;
-  readonly projectName?: string | undefined;
-  readonly worktreeName?: string | undefined;
-  readonly digest: string;
-  readonly previousApprovedDigest?: string | null | undefined;
-  readonly scriptPreview?: string | null | undefined;
-  readonly busy?: boolean | undefined;
-  readonly error?: string | null | undefined;
-  readonly onApprove: (digest: string) => void;
-  readonly onDeny: () => void;
-}
-export declare const V1SetupScriptApprovalCard: ComponentType<V1SetupScriptApprovalCardProps>;
 
 /** Collapsible 7-day soft-deleted threads restore list (Settings › Archived threads). */
 export interface V1SoftDeletedThreadReceipt {
@@ -1956,28 +1848,15 @@ export interface ProviderUpdatesActionProps {
   readonly onOpenChange?: (open: boolean) => void;
   readonly className?: string;
 }
-export interface UpdateEverythingDialogProps {
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly initialTab?: FleetUpdateTab;
-  readonly initialCheck?: import("../../../host/fleetUpdateRpc.ts").FleetUpdateCheckResult | null;
-  readonly onSnapshotChange?: (
-    snapshot: import("../../../host/fleetUpdateRpc.ts").FleetUpdateCheckResult,
-    counts: { readonly appAndServers: number; readonly runtimes: number; readonly total: number },
-  ) => void;
-}
 export declare const ProviderUpdatesAction: ComponentType<ProviderUpdatesActionProps>;
 /** The rail's warning when a machine's memory, disk or CPU is critical (upstream t3code #44713); renders nothing otherwise. */
 export declare const RailHostPressureWarning: ComponentType<Record<string, never>>;
-export declare const UpdateEverythingDialog: ComponentType<UpdateEverythingDialogProps>;
 
 export type SidebarRowLayout = "auto" | "two-line" | "one-line";
 export declare const DEFAULT_SIDEBAR_ROW_LAYOUT: SidebarRowLayout;
-export declare const SIDEBAR_ROW_LAYOUT_STORAGE_KEY: string;
 export declare function getSidebarRowLayout(): SidebarRowLayout;
 export declare function setSidebarRowLayout(layout: SidebarRowLayout): void;
 export declare function useSidebarRowLayout(): SidebarRowLayout;
-export declare function resolveSidebarRowVariant(section: "priority" | "pinned" | "active" | "settled" | "snoozed", parentVariant: "card" | "slim" | undefined, layout: SidebarRowLayout): "card" | "slim";
 
 export declare function startWorkspaceFocus(): () => void;
 export declare function moveWorkspaceFocus(direction: 1 | -1, fromArea?: string): boolean;

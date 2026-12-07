@@ -16,7 +16,6 @@ import {
   t,
 } from "./index.ts";
 import { SettingsNav } from "../settings/SettingsNav.tsx";
-import { PlannedSettingsPage } from "../settings/PlannedSettingsPage.tsx";
 import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
 import { SharedTitlebarControls } from "../shell/TopBar.tsx";
 import { MACHINE_FORMS } from "./machine.ts";
@@ -246,7 +245,7 @@ describe("web i18n live rendering in English and Korean", () => {
     view.unmount();
   });
 
-  it("renders PlannedSettingsPage, TopBar bell aria-label, and StatusBanners in Korean vs English", () => {
+  it("renders TopBar bell aria-label and StatusBanners in Korean vs English", () => {
     setWebLocaleForTest("en");
     const enBanners = deriveStatusBanners({
       connection: "closed",
@@ -301,11 +300,6 @@ describe("web i18n live rendering in English and Korean", () => {
     expect(bannersView.container.textContent).toContain("다시 시도");
     expect(bannersView.container.textContent).toContain("모델 전환");
     bannersView.unmount();
-
-    const plannedView = mount(createElement(PlannedSettingsPage, { label: "스냅샷" }));
-    expect(plannedView.container.textContent).toContain("스냅샷");
-    expect(plannedView.container.textContent).toContain("다음 GOAT 2 업데이트에서 지원할 예정이에요.");
-    plannedView.unmount();
 
     const topBarView = mount(
       createElement(SharedTitlebarControls, {

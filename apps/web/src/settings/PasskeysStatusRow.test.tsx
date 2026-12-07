@@ -4,12 +4,10 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import {
-  PasskeyRuntimeDockCard,
   PasskeysStatusRow,
   type DesktopPasskeyStateSnapshot,
   type DesktopPasskeysBridge,
   type PasskeyBackendStatus,
-  type PasskeyRuntimePromptState,
 } from "./PasskeysStatusRow.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,23 +42,6 @@ async function flush(): Promise<void> {
     await Promise.resolve();
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
-}
-
-function makePrompt(
-  overrides: Partial<PasskeyRuntimePromptState> = {},
-): PasskeyRuntimePromptState {
-  return {
-    requestId: "req-passkey-1",
-    operation: "assert",
-    rpId: "example.com",
-    origin: "https://app.example.com",
-    phase: "pending_presence",
-    requiresUserPresence: true,
-    startedAt: "2026-12-02T00:00:00.000Z",
-    settledAt: null,
-    detail: null,
-    ...overrides,
-  };
 }
 
 describe("PasskeysStatusRow", () => {
@@ -237,136 +218,5 @@ describe("PasskeysStatusRow", () => {
     const unmount = cleanups.pop();
     unmount?.();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("PasskeyRuntimeDockCard", () => {
-  it("renders active pending_presence prompt with rpId, origin, cancel action, and zero secret material", async () => {
-    const onCancel = vi.fn();
-    const secretChallengeCanary = "CANARY_CHALLENGE_NEVER_RENDER_12345";
-    const secretSignatureCanary = "CANARY_SIGNATURE_NEVER_RENDER_67890";
-    const promptWithExtraFields = {
-      ...makePrompt({
-        requestId: "req-live-1",
-        operation: "assert",
-        rpId: "example.com",
-        origin: "https://app.example.com",
-        phase: "pending_presence",
-      }),
-      challengeB64url: secretChallengeCanary,
-      signatureB64url: secretSignatureCanary,
-    } as PasskeyRuntimePromptState;
-
-    const container = await render(
-      <PasskeyRuntimeDockCard prompt={promptWithExtraFields} onCancel={onCancel} />,
-    );
-
-    expect(container.querySelector('[data-passkey-phase="pending_presence"]')).not.toBeNull();
-    expect(container.textContent).toContain("Passkey sign-in");
-    expect(container.textContent).toContain("Waiting for Touch ID");
-    expect(container.textContent).toContain("example.com");
-    expect(container.textContent).toContain("https://app.example.com");
-    expect(container.textContent).toContain("Touch ID / user presence required");
-    expect(container.innerHTML).not.toContain(secretChallengeCanary);
-    expect(container.innerHTML).not.toContain(secretSignatureCanary);
-
-    const cancelBtn = container.querySelector<HTMLButtonElement>("button");
-    expect(cancelBtn?.textContent?.trim()).toBe("Cancel");
-    await act(async () => {
-      cancelBtn?.click();
-    });
-    expect(onCancel).toHaveBeenCalledWith("req-live-1");
-  });
-
-  it("renders all settled and handoff dock phases cleanly in EN and KO", async () => {
-    const blocked = await render(
-      <PasskeyRuntimeDockCard
-        prompt={makePrompt({
-          operation: "register",
-          rpId: "accounts.google.com",
-          origin: "https://accounts.google.com",
-          phase: "blocked_origin",
-          settledAt: "2026-12-02T00:00:05.000Z",
-        })}
-      />,
-    );
-    expect(blocked.querySelector('[role="alert"]')).not.toBeNull();
-    expect(blocked.textContent).toContain("Passkey registration");
-    expect(blocked.textContent).toContain("Blocked origin");
-    expect(blocked.textContent).toContain("Complete sign-in directly in your browser");
-    expect(blocked.querySelector("button")).toBeNull();
-
-    const cancelled = await render(
-      <PasskeyRuntimeDockCard
-        prompt={makePrompt({
-          phase: "cancelled",
-          settledAt: "2026-12-02T00:00:05.000Z",
-        })}
-      />,
-    );
-    expect(cancelled.textContent).toContain("Cancelled");
-    expect(cancelled.textContent).toContain("You cancelled the passkey prompt");
-
-    const timedOut = await render(
-      <PasskeyRuntimeDockCard
-        prompt={makePrompt({
-          phase: "timed_out",
-          settledAt: "2026-12-02T00:00:30.000Z",
-        })}
-      />,
-    );
-    expect(timedOut.textContent).toContain("Timed out");
-    expect(timedOut.textContent).toContain("confirmation window expired");
-
-    const unavailable = await render(
-      <PasskeyRuntimeDockCard
-        prompt={makePrompt({
-          phase: "unavailable",
-          settledAt: "2026-12-02T00:00:02.000Z",
-          detail: "macOS helper not installed",
-        })}
-      />,
-    );
-    expect(unavailable.textContent).toContain("Bridge unavailable");
-    expect(unavailable.textContent).toContain(
-      "macOS AuthenticationServices passkey helper is not installed in this build.",
-    );
-
-    const unrecognizedDetail = await render(
-      <PasskeyRuntimeDockCard
-        prompt={makePrompt({
-          phase: "unavailable",
-          settledAt: "2026-12-02T00:00:02.000Z",
-          detail: "Raw internal English bridge error 500",
-        })}
-      />,
-    );
-    expect(unrecognizedDetail.textContent).toContain("Raw internal English bridge error 500");
-
-    const completed = await render(
-      <PasskeyRuntimeDockCard
-        prompt={makePrompt({
-          phase: "completed",
-          settledAt: "2026-12-02T00:00:03.000Z",
-        })}
-      />,
-    );
-    expect(completed.textContent).toContain("Completed");
-    expect(completed.textContent).toContain("Passkey verification completed");
-
-    await act(async () => {
-      setWebLocaleForTest("ko");
-    });
-    expect(blocked.textContent).toContain("패스키 등록");
-    expect(blocked.textContent).toContain("차단된 출처");
-    expect(completed.textContent).toContain("완료됨");
-    expect(unavailable.textContent).toContain(
-      "이 빌드에는 macOS AuthenticationServices 패스키 도우미가 설치되어 있지 않아요.",
-    );
-    expect(unavailable.textContent).not.toContain("macOS helper not installed");
-    expect(unrecognizedDetail.textContent).toContain(
-      "네이티브 패스키 브리지가 요청을 완료하지 못했어요.",
-    );
-    expect(unrecognizedDetail.textContent).not.toContain("Raw internal English bridge error 500");
   });
 });
