@@ -2,25 +2,29 @@
 // Below 768px (`(max-width: 767px)`), the inline second sidebar auto-collapses without mutating the persisted
 // desktop `ui.sidebarOpen` preference. Toggling the sidebar while narrow opens it as an overlay drawer dismissed
 // by Escape, backdrop click, or toggling again; widening back >= 768px restores desktop `ui.sidebarOpen`.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isImeComposingEvent } from "./ime.ts";
 
 export const NARROW_VIEWPORT_QUERY = "(max-width: 767px)";
 
-function subscribeNarrow(onChange: () => void): () => void {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
-  const mql = window.matchMedia(NARROW_VIEWPORT_QUERY);
-  mql.addEventListener("change", onChange);
-  return () => mql.removeEventListener("change", onChange);
+function subscribeTo(query: string) {
+  return (onChange: () => void): (() => void) => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
+    const mql = window.matchMedia(query);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  };
 }
 
-function readNarrow(): boolean {
+function readQuery(query: string): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia(NARROW_VIEWPORT_QUERY).matches;
+  return window.matchMedia(query).matches;
 }
 
-export function useNarrowViewport(): boolean {
-  return useSyncExternalStore(subscribeNarrow, readNarrow, () => false);
+/** `query` defaults to the 768px sidebar breakpoint; the bot's right panel passes its own (botPanelLayout.ts). */
+export function useNarrowViewport(query: string = NARROW_VIEWPORT_QUERY): boolean {
+  const subscribe = useMemo(() => subscribeTo(query), [query]);
+  return useSyncExternalStore(subscribe, () => readQuery(query), () => false);
 }
 
 export interface ResponsiveSidebarState {
@@ -46,8 +50,16 @@ export function useResponsiveSidebar(
   onToggleDesktop: () => void,
   /** Called when the window widens while the overlay is open (the bot's right panel stays open docked, P1-04.1). */
   onWidenFromOverlay?: () => void,
+  options?: {
+    /** Media query below which the overlay replaces the inline pane (default: the 768px sidebar breakpoint). */
+    readonly query?: string;
+    /** The overlay as a modal sheet (UX audit R13): focus moves into the element this selector finds, Tab stays inside
+     * it, and closing it returns focus to what had it before. */
+    readonly sheetSelector?: string;
+  },
 ): ResponsiveSidebarState {
-  const isNarrow = useNarrowViewport();
+  const isNarrow = useNarrowViewport(options?.query);
+  const sheetSelector = options?.sheetSelector ?? null;
   const [overlayOpen, setOverlayOpen] = useState(false);
   const crossing = useRef({ overlayOpen, onWidenFromOverlay });
   crossing.current = { overlayOpen, onWidenFromOverlay };
@@ -58,20 +70,46 @@ export function useResponsiveSidebar(
     setOverlayOpen(false);
   }, [isNarrow]);
 
-  // Dismiss open overlay drawer on Escape.
+  // Dismiss open overlay drawer on Escape. A modal sheet also takes focus, keeps Tab inside and gives focus back.
   useEffect(() => {
     if (!isNarrow || !overlayOpen) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Held once found: by the time the sheet closes its element no longer matches the selector.
+    let sheetEl: HTMLElement | null = null;
+    const sheet = () => (sheetEl ??= sheetSelector === null ? null : document.querySelector<HTMLElement>(sheetSelector));
+    const frame = sheetSelector === null ? 0 : requestAnimationFrame(() => {
+      const el = sheet();
+      if (el !== null && !el.contains(document.activeElement)) (focusablesIn(el)[0] ?? el).focus();
+    });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isImeComposingEvent(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
         setOverlayOpen(false);
+        return;
+      }
+      const el = event.key === "Tab" ? sheet() : null;
+      if (el === null) return;
+      const all = focusablesIn(el);
+      const active = document.activeElement;
+      const first = all[0] ?? el;
+      const last = all[all.length - 1] ?? el;
+      if (!el.contains(active) || (event.shiftKey ? active === first : active === last)) {
+        event.preventDefault();
+        (event.shiftKey && el.contains(active) ? last : first).focus();
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isNarrow, overlayOpen]);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKeyDown);
+      if (sheetSelector === null || opener === null || !opener.isConnected) return;
+      const active = document.activeElement;
+      const lost = active === null || active === document.body || active.getClientRects().length === 0;
+      if (lost || sheetEl?.contains(active) === true) opener.focus();
+    };
+  }, [isNarrow, overlayOpen, sheetSelector]);
 
   const toggle = useCallback(() => {
     if (isNarrow) setOverlayOpen((open) => !open);
@@ -99,4 +137,10 @@ export function useResponsiveSidebar(
     openOverlay,
     closeOverlay,
   };
+}
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function focusablesIn(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.getClientRects().length > 0 && !el.closest("[inert]"));
 }
