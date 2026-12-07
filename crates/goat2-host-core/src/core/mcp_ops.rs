@@ -10927,7 +10927,7 @@ impl McpHost for Host {
         crate::bot::decisions::escalate(self, caller, args).await
     }
 
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
     async fn authorize_control_write(
         &self,
         caller: &Caller,
@@ -10937,7 +10937,7 @@ impl McpHost for Host {
         Host::authorize_control_write(self, caller, path, target).await
     }
 
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
     async fn precheck_appearance_write(
         &self,
         _caller: &Caller,
@@ -10947,7 +10947,7 @@ impl McpHost for Host {
         crate::appearance::mcp::precheck(self, path, args)
     }
 
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
     async fn precheck_control_extended_write(
         &self,
         _caller: &Caller,
@@ -10957,7 +10957,7 @@ impl McpHost for Host {
         crate::mcp::control_extended::precheck_write(self, path, args)
     }
 
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
     async fn authorize_extra_write(
         &self,
         caller: &Caller,
@@ -14075,7 +14075,7 @@ mod fork_workspace_tests {
 /// Options inherit only on the same instance and model; each requested id replaces its
 /// inherited value, others stay, an empty list clears them; options the model's descriptors do
 /// not allow are refused as `invalid_request`.
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
 fn child_selection(
     host: &Host,
     parent: &goat2_contracts::ThreadCard,

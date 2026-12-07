@@ -48,7 +48,7 @@ pub enum EscalationVerdict {
     NeedsHumanApproval(EscalationRequest),
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: one pure verdict over both cards, both capability sets and both tool profiles
 pub fn evaluate_message_escalation(
     sender: &goat2_contracts::ThreadCard,
     recipient: &goat2_contracts::ThreadCard,
