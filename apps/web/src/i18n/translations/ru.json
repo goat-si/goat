@@ -7159,6 +7159,8 @@
   "dock.placeholder.chooseOption": "Выберите один из вариантов выше",
   "dock.placeholder.typeAnswer": "Введите ответ",
   "dock.placeholder.ownAnswer": "Введите свой ответ или оставьте поле пустым, чтобы использовать выбранный вариант",
+  "backgroundWork.title": "Фоновая работа",
+  "backgroundWork.started": "Запущено {time}",
   "backgroundWork.details": "Подробности",
   "backgroundWork.command": "Команда",
   "backgroundWork.waiting": "Ожидание",

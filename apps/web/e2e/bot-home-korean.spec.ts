@@ -35,3 +35,16 @@ test("bot home in English keeps its English words", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Details", exact: true })).toBeVisible();
   await expect(page.getByText("Yesterday", { exact: true }).first()).toBeVisible();
 });
+
+test("the background work dialog in Korean: its title", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date(2026, 10, 30, 15, 41, 0));
+  await chooseKorean(page);
+  await page.goto("/?fake=2R-1");
+  await page.getByRole("button", { name: "세부 정보" }).first().click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "백그라운드 작업" })).toBeVisible();
+  await expect(dialog.getByText("Background work")).toHaveCount(0);
+  await page.screenshot({ path: process.env.UX_SHOT_DIR ? process.env.UX_SHOT_DIR + "/bg-dialog-ko.png" : test.info().outputPath("bg-dialog-ko.png") });
+});
+
