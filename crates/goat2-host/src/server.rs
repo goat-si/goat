@@ -539,7 +539,7 @@ async fn start_inner(
     }
     if real_engine {
         opts.phone_engine = Some(std::sync::Arc::new(
-            crate::screen::phone_port::Goat2PhoneEngine::new_default(),
+            crate::screen::phone_port::Goat2PhoneEngine::for_host(&data_dir),
         ));
     }
     let host = Host::open_with_factories(opts, store, factories, stall)
