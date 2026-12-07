@@ -108,3 +108,15 @@ it("submits string, numeric and environment inputs", async () => {
   await page.getByRole("button", { name: "Confirm workflow run" }).click();
   expect(dispatch).toHaveBeenCalledWith(43, { note: "Release notes", count: "3", environment: "production" });
 });
+
+it("explains when some workflow definitions were omitted", async () => {
+  const load = async () => ({ runs: [], jobs: [], truncated: false });
+  const loadWorkflows = async () => ({ workflows: [{ id: 44, name: "Valid", inputs: [] }], truncated: true });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<WorkflowRuns load={load} loadWorkflows={loadWorkflows} dispatch={async () => true} />);
+  await page.getByText("Workflow runs", { exact: true }).click();
+  await page.getByRole("button", { name: "Run workflow" }).click();
+  await expect.element(page.getByText("Some workflows were omitted.")).toBeVisible();
+  await page.getByLabelText("Workflow").selectOptions("44");
+  await expect.element(page.getByRole("button", { name: "Run workflow" })).toBeEnabled();
+});

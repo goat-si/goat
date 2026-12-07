@@ -69,3 +69,38 @@ test("lost dispatch response is reported as an unknown outcome without retry", a
   assert.equal((replies.find((reply) => reply.id === 2)?.error as { code: string }).code, "result_unknown"); assert.equal(calls, 1);
   await server.close();
 });
+
+test("deeply nested flow and block YAML are refused before conversion", () => {
+  const flow = `on: workflow_dispatch\nother: ${"[".repeat(80)}x${"]".repeat(80)}\n`;
+  const block = `on: workflow_dispatch\nother:\n${Array.from({ length: 80 }, (_, i) => `${"  ".repeat(i + 1)}x:\n`).join("")}`;
+  assert.throws(() => parseDispatchWorkflow(flow));
+  assert.throws(() => parseDispatchWorkflow(block));
+  assert.throws(() => parseDispatchWorkflow(`on: workflow_dispatch\nother: ${"[".repeat(1500)}x${"]".repeat(1500)}`));
+  assert.throws(() => parseDispatchWorkflow(`on: workflow_dispatch\nother: [${Array.from({ length: 5000 }, () => "x").join(",")}]`));
+});
+
+test("invalid sibling workflows are omitted and the listing is marked incomplete", async () => {
+  const { listDispatchWorkflows, dispatchWorkflow } = await import("../src/drivers/github-workflow-dispatch.ts");
+  const sha = "a".repeat(40), calls: string[] = [];
+  const response = (value: unknown, status = 200) => ({ status, body: JSON.stringify(value), headers: {}, truncated: false, invalidUtf8: false });
+  const files: Record<string, string> = { "bad.yml": "on: [", "alias.yml": "a: &a [1]\non: {workflow_dispatch: {inputs: *a}}", "large.yml": "x".repeat(65537), "deep.yml": `on: workflow_dispatch\nother: ${"[".repeat(80)}x${"]".repeat(80)}`, "block.yml": `on: workflow_dispatch\nother:\n${Array.from({ length: 80 }, (_, i) => `${"  ".repeat(i + 1)}x:\n`).join("")}`, "good.yml": yaml };
+  const rest = async (method: string, path: string) => {
+    calls.push(`${method} ${path}`);
+    if (method === "POST") return response({}, 204);
+    if (path.includes("/git/ref/heads/")) return response({ object: { sha } });
+    if (path.includes("/actions/workflows?")) return response({ total_count: 6, workflows: Object.keys(files).map((name, i) => ({ id: i + 1, name, path: `.github/workflows/${name}`, state: "active" })) });
+    const name = Object.keys(files).find((key) => path.includes(key)); assert.ok(name);
+    return response({ encoding: "base64", content: Buffer.from(files[name]!).toString("base64") });
+  };
+  const input = { repository: "owner/repo", host: "github.com", headSha: sha, headBranch: "topic", headRepository: "owner/repo", workflowId: 6, inputs: { target: "staging" }, rest };
+  const result = await listDispatchWorkflows(input);
+  assert.equal(result.truncated, true); assert.deepEqual(result.workflows.map((item) => item.id), [6]);
+  assert.equal(await dispatchWorkflow(input), true); assert.equal(calls.filter((call) => call.startsWith("POST")).length, 1);
+});
+
+test("workflow listing propagates transport errors instead of treating them as invalid files", async () => {
+  const { listDispatchWorkflows } = await import("../src/drivers/github-workflow-dispatch.ts");
+  const { ForgeError } = await import("../src/protocol.ts");
+  const rest = async (_method: string, path: string) => { if (path.includes("/actions/workflows?")) return { status: 200, body: JSON.stringify({ total_count: 1, workflows: [{ id: 1, name: "Build", state: "active", path: ".github/workflows/a.yml" }] }), headers: {}, truncated: false, invalidUtf8: false }; throw new ForgeError("unavailable"); };
+  await assert.rejects(listDispatchWorkflows({ repository: "owner/repo", headSha: "a".repeat(40), rest }), { code: "unavailable" });
+});

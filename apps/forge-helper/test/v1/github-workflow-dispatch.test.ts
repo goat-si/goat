@@ -74,3 +74,21 @@ test("a workflow deleted at the PR head is skipped while other workflows remain 
     assert.deepEqual(result.workflows?.map((workflow) => workflow.id), [9]);
   } finally { await h.runtime.dispose(); }
 });
+
+test("a malformed sibling workflow is omitted but does not block dispatch", async () => {
+  const h = harness((request) => {
+    if (request.url.includes("/dispatches")) return { status: 204 };
+    if (request.url.includes("/git/ref/heads/")) return { body: { object: { sha: head } } };
+    if (request.url.includes("/actions/workflows?")) return { body: { total_count: 2, workflows: [{ id: 8, name: "Malformed", state: "active", path: ".github/workflows/bad.yml" }, { id: 9, name: "Deploy", state: "active", path: ".github/workflows/deploy.yml" }] } };
+    if (request.url.includes("/contents/")) return { body: { encoding: "base64", content: Buffer.from(request.url.includes("bad.yml") ? "on: [" : yaml).toString("base64") } };
+    if (request.url.includes("/actions/runs?")) return { body: { total_count: 0, workflow_runs: [] } };
+    return response(request, "Pull request 7", { state: "OPEN", headRefOid: head, headRepository: { nameWithOwner: "acme/web", viewerPermission: "WRITE" } });
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const listing = await adapter.getPullRequestWorkflowRuns!({ ...key, includeWorkflows: true }, credential("token"), signal());
+    assert.equal(listing.truncated, true); assert.deepEqual(listing.workflows?.map((flow) => flow.id), [9]);
+    await adapter.writePullRequest!("pr.run_action", key, { action: "dispatch-workflow", headSha: head, workflowId: 9, workflowInputs: { target: "staging" } }, credential("token"), signal());
+    assert.equal(h.requests.filter((request) => request.url.includes("/dispatches")).length, 1);
+  } finally { await h.runtime.dispose(); }
+});

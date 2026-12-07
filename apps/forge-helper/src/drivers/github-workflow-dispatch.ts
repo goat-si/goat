@@ -1,4 +1,4 @@
-import { parseDocument } from "yaml";
+import { isAlias, isMap, isPair, isSeq, parseDocument } from "yaml";
 import { ForgeError } from "../protocol.ts";
 
 export type WorkflowInputType = "string" | "boolean" | "choice" | "number" | "environment";
@@ -10,8 +10,25 @@ const short = (v: unknown, limit: number): v is string => typeof v === "string" 
 /** Parse GitHub's YAML 1.2 event key without expanding aliases or accepting duplicate keys. */
 export function parseDispatchWorkflow(source: string): WorkflowInput[] | null {
   if (Buffer.byteLength(source, "utf8") > 65536) return fail();
-  const doc = parseDocument(source, { version: "1.2", uniqueKeys: true, strict: true });
+  let doc: ReturnType<typeof parseDocument>;
+  try { doc = parseDocument(source, { version: "1.2", uniqueKeys: true, strict: true }); } catch { return fail(); }
   if (doc.errors.length || doc.warnings.length) return fail();
+  // Traverse iteratively before toJS: conversion is recursive and an untrusted
+  // workflow can otherwise exhaust the stack or expand a large node tree.
+  const stack: Array<{ node: unknown; depth: number }> = [{ node: doc.contents, depth: 0 }];
+  let nodes = 0;
+  while (stack.length) {
+    const current = stack.pop();
+    if (!current) return fail();
+    if (++nodes > 4096 || current.depth > 32 || isAlias(current.node)) return fail();
+    if (isPair(current.node)) {
+      if (nodes + stack.length + 2 > 4096) return fail();
+      stack.push({ node: current.node.key, depth: current.depth + 1 }, { node: current.node.value, depth: current.depth + 1 });
+    } else if (isMap(current.node) || isSeq(current.node)) {
+      if (nodes + stack.length + current.node.items.length > 4096) return fail();
+      for (const child of current.node.items) stack.push({ node: child, depth: current.depth + 1 });
+    }
+  }
   let data: unknown;
   try { data = doc.toJS({ maxAliasCount: 0 }); } catch { return fail(); }
   if (!object(data)) return fail();
@@ -71,30 +88,34 @@ export async function listDispatchWorkflows(input: { repository: string; headSha
   const result = json(await input.rest("GET", `repos/${repo}/actions/workflows?per_page=30`));
   if (!Array.isArray(result.workflows) || !Number.isSafeInteger(result.total_count) || (result.total_count as number) < 0) return fail();
   const workflows: DispatchWorkflow[] = [];
-  let used = 0, budgetExceeded = false;
+  let used = 0, incomplete = false;
   for (const item of result.workflows.slice(0, 30)) {
-    if (!object(item) || !Number.isSafeInteger(item.id) || (item.id as number) <= 0 || !short(item.name, 256) || !item.name || !short(item.path, 512)) return fail();
-    if (item.state !== "active" || !/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/iu.test(item.path)) continue;
+    if (!object(item) || !Number.isSafeInteger(item.id) || (item.id as number) <= 0 || !short(item.name, 256) || !item.name || !short(item.path, 512)) { incomplete = true; continue; }
+    if (item.state !== "active") continue;
+    if (!/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/iu.test(item.path)) { incomplete = true; continue; }
     const path = item.path.split("/").map(encodeURIComponent).join("/");
-    let file: Record<string, unknown>;
-    try { file = json(await input.rest("GET", `repos/${repo}/contents/${path}?ref=${encodeURIComponent(input.headSha)}`)); }
-    catch (error) { if (error instanceof ForgeError && error.code === "not_found") continue; throw error; }
-    if (file.encoding !== "base64" || typeof file.content !== "string" || file.content.length > 100000 || !/^[A-Za-z0-9+/=\r\n]*$/u.test(file.content)) return fail();
-    const encoded = file.content.replace(/[\r\n]/gu, "");
-    const bytes = Buffer.from(encoded, "base64");
-    if (bytes.toString("base64") !== encoded) return fail();
-    if (bytes.length > 65536) return fail();
-    let source: string;
-    try { source = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return fail(); }
-    const fields = parseDispatchWorkflow(source);
-    if (fields !== null) {
-      const workflow = { id: item.id as number, name: item.name, inputs: fields };
-      used += Buffer.byteLength(JSON.stringify(workflow), "utf8");
-      if (used > 120 * 1024) { budgetExceeded = true; break; }
-      workflows.push(workflow);
+    try {
+      const file = json(await input.rest("GET", `repos/${repo}/contents/${path}?ref=${encodeURIComponent(input.headSha)}`));
+      if (file.encoding !== "base64" || typeof file.content !== "string" || file.content.length > 100000 || !/^[A-Za-z0-9+/=\r\n]*$/u.test(file.content)) return fail();
+      const encoded = file.content.replace(/[\r\n]/gu, "");
+      const bytes = Buffer.from(encoded, "base64");
+      if (bytes.toString("base64") !== encoded || bytes.length > 65536) return fail();
+      let source: string;
+      try { source = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return fail(); }
+      const fields = parseDispatchWorkflow(source);
+      if (fields !== null) {
+        const workflow = { id: item.id as number, name: item.name, inputs: fields };
+        used += Buffer.byteLength(JSON.stringify(workflow), "utf8");
+        if (used > 120 * 1024) { incomplete = true; break; }
+        workflows.push(workflow);
+      }
+    } catch (error) {
+      if (error instanceof ForgeError && error.code === "not_found") continue;
+      if (error instanceof ForgeError && error.code === "bad_request") { incomplete = true; continue; }
+      throw error;
     }
   }
-  return { workflows, truncated: budgetExceeded || (result.total_count as number) > 30 || result.workflows.length > 30 };
+  return { workflows, truncated: incomplete || (result.total_count as number) > 30 || result.workflows.length > 30 };
 }
 export async function dispatchWorkflow(input: { repository: string; host: string; headSha: string; headBranch: string; headRepository: string; workflowId: number; inputs: Record<string, unknown>; rest: Rest }): Promise<boolean> {
   const repo = repositoryPath(input.repository);
