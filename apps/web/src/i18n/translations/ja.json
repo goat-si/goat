@@ -6499,6 +6499,7 @@
   "pullRequestPanel.commitsError": "コミットを読み込めませんでした: {error}",
   "pullRequestPanel.retryCommits": "コミットを再読み込み",
   "pullRequestPanel.retryReactions": "リアクションを再読み込み",
+  "pullRequestPanel.suggestedChange": "提案された変更",
   "pullRequestPanel.loadingTimeline": "タイムラインを読み込み中…",
   "pullRequestPanel.checkout": "チェックアウト",
   "pullRequestPanel.checkoutUnavailable": "このホストではプルリクエストをチェックアウトできません。",

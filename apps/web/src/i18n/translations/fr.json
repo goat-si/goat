@@ -6499,6 +6499,7 @@
   "pullRequestPanel.commitsError": "Impossible de charger les commits : {error}",
   "pullRequestPanel.retryCommits": "Réessayer les commits",
   "pullRequestPanel.retryReactions": "Réessayer les réactions",
+  "pullRequestPanel.suggestedChange": "Modification suggérée",
   "pullRequestPanel.loadingTimeline": "Chargement du fil…",
   "pullRequestPanel.checkout": "Extraire",
   "pullRequestPanel.checkoutUnavailable": "L’extraction de la demande de tirage est indisponible sur cet hôte.",

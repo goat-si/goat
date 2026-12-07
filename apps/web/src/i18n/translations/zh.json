@@ -6499,6 +6499,7 @@
   "pullRequestPanel.commitsError": "无法加载提交：{error}",
   "pullRequestPanel.retryCommits": "重试加载提交",
   "pullRequestPanel.retryReactions": "重试加载回应",
+  "pullRequestPanel.suggestedChange": "建议的更改",
   "pullRequestPanel.loadingTimeline": "正在加载时间线…",
   "pullRequestPanel.checkout": "检出",
   "pullRequestPanel.checkoutUnavailable": "此主机无法检出拉取请求。",

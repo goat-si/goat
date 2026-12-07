@@ -6499,6 +6499,7 @@
   "pullRequestPanel.commitsError": "Não foi possível carregar os commits: {error}",
   "pullRequestPanel.retryCommits": "Tentar carregar commits novamente",
   "pullRequestPanel.retryReactions": "Tentar carregar reações novamente",
+  "pullRequestPanel.suggestedChange": "Alteração sugerida",
   "pullRequestPanel.loadingTimeline": "Carregando linha do tempo…",
   "pullRequestPanel.checkout": "Fazer checkout",
   "pullRequestPanel.checkoutUnavailable": "O checkout da solicitação de pull não está disponível neste host.",

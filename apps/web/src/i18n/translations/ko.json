@@ -6499,6 +6499,7 @@
   "pullRequestPanel.commitsError": "커밋을 불러오지 못했습니다: {error}",
   "pullRequestPanel.retryCommits": "커밋 다시 시도",
   "pullRequestPanel.retryReactions": "반응 다시 시도",
+  "pullRequestPanel.suggestedChange": "제안된 변경",
   "pullRequestPanel.loadingTimeline": "타임라인을 불러오는 중…",
   "pullRequestPanel.checkout": "체크아웃",
   "pullRequestPanel.checkoutUnavailable": "이 호스트에서는 풀 리퀘스트를 체크아웃할 수 없습니다.",
