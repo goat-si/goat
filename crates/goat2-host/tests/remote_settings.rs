@@ -288,6 +288,8 @@ async fn host_status_advertises_remote_settings_capability() {
     })
     .await;
     assert_eq!(frame["remoteSettings"], true, "{frame}");
+    // Clients send provider setup for another machine only to a host that says it forwards it.
+    assert_eq!(frame["remoteProviderSetup"], true, "{frame}");
     mesh.close().await;
 }
 
@@ -1838,7 +1840,23 @@ async fn remote_provider_install_runs_on_target_and_progress_streams_home() {
         v["type"] == "command_result" && v["reqId"] == "inst-cancel"
     })
     .await;
-    assert!(cancelled["ok"].is_boolean(), "{cancelled}");
+    // The target answers exactly as it does for its own window (this fake driver has no cancel,
+    // as no shipping driver has today): the refusal comes from the target, not the home host.
+    let local = mesh
+        .b
+        .host
+        .command(ClientFrame::ProviderInstallCancel {
+            req_id: "r".into(),
+            client_request_id: "local-cancel".into(),
+            instance_id: "codex".into(),
+            operation_id: "op-1".into(),
+            machine: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(cancelled["ok"], false, "{cancelled}");
+    assert_eq!(cancelled["error"]["reason"], local.reason, "{cancelled}");
+    assert_eq!(cancelled["error"]["message"], local.message, "{cancelled}");
     mesh.close().await;
 }
 

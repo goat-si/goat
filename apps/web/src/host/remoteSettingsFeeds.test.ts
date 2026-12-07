@@ -44,7 +44,7 @@ class ManualTransport implements Transport {
   }
 }
 
-function makeHostStatusFrame(subId: string, remoteSettings: boolean): HostFrame {
+function makeHostStatusFrame(subId: string, remoteSettings: boolean, extra: Record<string, unknown> = {}): HostFrame {
   return {
     type: "host_status",
     subId,
@@ -52,6 +52,7 @@ function makeHostStatusFrame(subId: string, remoteSettings: boolean): HostFrame 
     disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
     admission: { running: 0, waiting: 0, maxRuns: null },
     remoteSettings,
+    ...extra,
   } as unknown as HostFrame;
 }
 
@@ -196,16 +197,23 @@ describe("HostClient remote settings & providers capability gating", () => {
     });
     expect(receivedLists.at(-1)).toHaveLength(2);
 
-    // Interactive auth/install/registry flows refuse cleanly without touching the wire.
+    // Interactive sign-in and registry flows refuse cleanly without touching the wire.
     await expect(port.call("providerAuth.start", { instanceId: "codex" })).rejects.toThrow(
-      /Open GOAT on Mac B/,
-    );
-    await expect(port.call("providerInstall.start", { instanceId: "codex" })).rejects.toThrow(
       /Open GOAT on Mac B/,
     );
     await expect(port.call("server.searchAcpRegistry", { query: "ki" })).rejects.toThrow(
       /Open GOAT on Mac B/,
     );
+    // Provider setup for Mac B needs host_status.remoteProviderSetup: this host (remoteSettings only) would drop the
+    // machine and install or sign out on itself, so the client refuses before sending.
+    const sentBefore = transport.sent.length;
+    await expect(port.call("providerInstall.start", { instanceId: "codex" })).rejects.toThrow(
+      /older GOAT 2.*Mac B/,
+    );
+    await expect(port.call("providerAuth.logout", { instanceId: "codex" })).rejects.toThrow(
+      /older GOAT 2.*Mac B/,
+    );
+    expect(transport.sent.slice(sentBefore).filter((f) => f.type.startsWith("provider_"))).toHaveLength(0);
 
     // Allowlisted setProviderInstance sends machine: MAC_B.
     const setPromise = port.call("goat2.setProviderInstance", {
@@ -246,6 +254,70 @@ describe("HostClient remote settings & providers capability gating", () => {
     await expect(refreshPromise).resolves.toMatchObject({ providers: macBEntries });
 
     stopList();
+    port.dispose();
+  });
+});
+
+describe("provider setup on another machine through a real HostClient", () => {
+  const openWithSetup = () => {
+    const { transport, client } = createClient();
+    const statusSubId = latestSubId(transport.sent, "subscribe_host_status") ?? "";
+    transport.emit(makeHostStatusFrame(statusSubId, true, { remoteProviderSetup: true }));
+    return { transport, client, port: hostProviderPort(client, MAC_B) };
+  };
+  const lastOf = (sent: readonly ClientFrame[], type: string) =>
+    [...sent].reverse().find((f) => f.type === type) as (ClientFrame & { reqId: string; clientRequestId: string }) | undefined;
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  it("sends install and sign-out with the machine and resolves with the target's state", async () => {
+    const { transport, port } = openWithSetup();
+    const install = port.call("providerInstall.start", { instanceId: "codex" });
+    const frame = lastOf(transport.sent, "provider_install_start");
+    expect(frame).toMatchObject({ type: "provider_install_start", instanceId: "codex", machine: MAC_B });
+    transport.emit({ type: "command_result", reqId: frame!.reqId, ok: true, value: { installState: { driver: "codex", operationId: "op-1", phase: "downloading", downloadedBytes: 0, totalBytes: null, version: null, installedVersion: null, canRemove: false, message: null } } } as HostFrame);
+    await expect(install).resolves.toMatchObject({ operationId: "op-1" });
+    port.dispose();
+  });
+
+  it("a sign-out whose answer timed out twice keeps its key; the target's answer releases it", async () => {
+    const { transport, client, port } = openWithSetup();
+    client.commandTimeoutMs = 5;
+    await expect(port.call("providerAuth.logout", { instanceId: "codex" })).rejects.toThrow();
+    const tries = transport.sent.filter((f) => f.type === "provider_auth_logout") as Array<{ clientRequestId: string }>;
+    expect(tries).toHaveLength(2);
+    expect(tries[1]!.clientRequestId).toBe(tries[0]!.clientRequestId);
+
+    client.commandTimeoutMs = 60_000;
+    const again = port.call("providerAuth.logout", { instanceId: "codex" });
+    const third = lastOf(transport.sent, "provider_auth_logout")!;
+    expect(third.clientRequestId).toBe(tries[0]!.clientRequestId);
+    transport.emit({ type: "command_result", reqId: third.reqId, ok: true, value: { authState: { instanceId: "codex", phase: "idle", flowId: null, authorizationUrl: null, expiresAt: null, message: null } } } as HostFrame);
+    await expect(again).resolves.toMatchObject({ phase: "idle" });
+
+    const fresh = port.call("providerAuth.logout", { instanceId: "codex" });
+    const fourth = lastOf(transport.sent, "provider_auth_logout")!;
+    expect(fourth.clientRequestId).not.toBe(tries[0]!.clientRequestId);
+    transport.emit({ type: "command_result", reqId: fourth.reqId, ok: true, value: {} } as HostFrame);
+    await fresh;
+    port.dispose();
+  });
+
+  it("an install cut off by a lost connection is asked again with the same key after reconnecting", async () => {
+    const { transport, port } = openWithSetup();
+    const first = port.call("providerInstall.start", { instanceId: "codex" });
+    const sentFirst = lastOf(transport.sent, "provider_install_start")!;
+    transport.setState("closed");
+    await flush();
+    transport.setState("open");
+    const statusSubId = latestSubId(transport.sent, "subscribe_host_status") ?? "";
+    transport.emit(makeHostStatusFrame(statusSubId, true, { remoteProviderSetup: true }));
+    await first.catch(() => undefined);
+    const retry = port.call("providerInstall.start", { instanceId: "codex" });
+    await flush();
+    const sentRetry = lastOf(transport.sent, "provider_install_start")!;
+    expect(sentRetry.clientRequestId).toBe(sentFirst.clientRequestId);
+    transport.emit({ type: "command_result", reqId: sentRetry.reqId, ok: true, value: { installState: { driver: "codex", operationId: "op-1", phase: "downloading", downloadedBytes: 0, totalBytes: null, version: null, installedVersion: null, canRemove: false, message: null } } } as HostFrame);
+    await expect(retry).resolves.toMatchObject({ operationId: "op-1" });
     port.dispose();
   });
 });

@@ -190,6 +190,20 @@ function remoteProviderMethodUnsupportedMessage(machine: MachineRef): string {
   return webT("providers.port.remoteOnly", { machine: label });
 }
 
+type CommandAnswer = Awaited<ReturnType<HostClient["providerCommand"]>>;
+/** No answer says whether it ran: a dropped link, a timeout or a lost connection after the command left. */
+const outcomeUnknown = (r: CommandAnswer) => !r.ok && r.error?.code === "unknown_outcome";
+/** Not an answer from the target either: the command may not have left this host. */
+const notAnswered = (r: CommandAnswer) => !r.ok && (r.error?.code === "unavailable" || r.error?.code === "timeout");
+/** Provider setup on another machine whose request key is kept while its outcome is unknown (one per action). */
+function setupActionKey(body: HostProviderCommandBody): string | null {
+  switch (body.type) {
+    case "provider_install_start": case "provider_auth_logout": return `${body.type}:${body.instanceId}`;
+    case "provider_install_cancel": return `${body.type}:${body.instanceId}:${body.operationId}`;
+    default: return null;
+  }
+}
+
 /**
  * One providers subscription for the port's life; subscribe and watch streams fan out from it, so no call leaves a
  * subscription behind. A refresh resolves with the list the host sent for it. The wire orders that: every
@@ -210,6 +224,9 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
   const listeners = new Set<(list: ServerProviderEntry[]) => void>();
   /** Rejecters of calls still awaiting their command_result, so dispose settles them at once. */
   const inFlight = new Set<(error: Error) => void>();
+  /** Request keys of setup actions on the target whose outcome is still unknown: asking again reuses the key, so the
+   * target's request dedupe answers what it already did instead of installing or signing out a second time. */
+  const unsettledKeys = new Map<string, string>();
   // Declared before any client watch: the client replays its cached list synchronously to a later port.
   let refusal: string | null = null;
   const refusedListeners = new Set<(message: string) => void>();
@@ -234,22 +251,36 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
     return () => { listeners.delete(listener); };
   };
   /** The command's result, or a rejection as soon as the port is disposed. */
-  const send = (body: HostProviderCommandBody) => new Promise<Awaited<ReturnType<HostClient["providerCommand"]>>>((resolve, reject) => {
+  const send = (body: HostProviderCommandBody) => new Promise<CommandAnswer>((resolve, reject) => {
     const abort = (error: Error) => { inFlight.delete(abort); reject(error); };
     inFlight.add(abort);
     const scopedBody = targetMachine
       ? ({ ...body, machine: targetMachine } as HostProviderCommandBody)
       : body;
-    // One key per call: when the link to another machine drops after the command left, the host answers
-    // unknown_outcome and the same key asked once more returns what the target already did (its request dedupe),
-    // so an install is never started twice by the retry.
-    const clientRequestId = newId();
-    const attempt = () => client.providerCommand(scopedBody, clientRequestId);
+    // On another machine an unknown outcome is asked once more with the same key (the target's request dedupe answers
+    // what it already did); a setup action still unknown after that keeps its key for the person's next try.
+    const actionKey = targetMachine ? setupActionKey(body) : null;
+    const clientRequestId = (actionKey ? unsettledKeys.get(actionKey) : undefined) ?? newId();
+    // Whether some attempt left the target's outcome unknown; only a definite answer (ok, or the target's own
+    // refusal) settles it. A retry that was not answered (no connection, a timeout) leaves it unknown.
+    let unknown = actionKey !== null && unsettledKeys.has(actionKey);
+    const attempt = () => client.providerCommand(scopedBody, clientRequestId).then((r) => {
+      if (outcomeUnknown(r)) unknown = true;
+      else if (!notAnswered(r)) unknown = false;
+      return r;
+    });
     const settled = targetMachine
-      ? attempt().then((r) => (!r.ok && r.error?.reason === "unknown_outcome" ? attempt() : r))
+      ? attempt().then((r) => (outcomeUnknown(r) ? attempt().catch(() => r) : r))
       : attempt();
     settled.then(
-      (r) => { if (!inFlight.delete(abort)) return; resolve(r); },
+      (r) => {
+        if (actionKey) {
+          if (unknown) unsettledKeys.set(actionKey, clientRequestId);
+          else unsettledKeys.delete(actionKey);
+        }
+        if (!inFlight.delete(abort)) return;
+        resolve(r);
+      },
       (e: unknown) => { if (!inFlight.delete(abort)) return; reject(e instanceof Error ? e : new Error(String(e))); },
     );
   });

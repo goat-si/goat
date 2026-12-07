@@ -411,6 +411,7 @@ impl<'a> PeerSecretFilter<'a> {
         error.message = self.redact_str(&error.message);
         if let Some(ref mut details) = error.details {
             crate::control::redact_host_value(self.host, details);
+            self.redact_value_strings(details);
         }
         error
     }

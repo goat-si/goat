@@ -38,6 +38,13 @@ provider and settings write (`crates/goat2-host-ws/src/ws/phone.rs`, provider in
 | **Provider install, reinstall (update/repair) and cancel** on a remote machine | Buttons show on Settings > Providers for the remote machine; each fails with "Interactive sign-in, install, and registry flows run directly on {machine}" | `apps/web/src/providers/hostProviderPort.ts` `REMOTE_ALLOWED_PROVIDER_METHODS` (refresh/set/delete only); `ProviderDetail.tsx` install/cancel/reinstall; frames `ProviderInstallStart`/`ProviderInstallCancel` carry no `machine` (`crates/goat2-contracts/src/subscribe.rs`) |
 | **Provider sign-out** on a remote machine | Same refusal | `ProviderDetail.tsx` `providerAuth.logout`; `ProviderAuthLogout` has no `machine` |
 | ACP registry search / prepare / URL-auth accept on a remote machine | Same refusal | `SearchAcpRegistry`, `PrepareAcpRegistryAgent`, `AcceptAcpRegistryUrlAuth` have no `machine` |
+
+Not a remote gap, a gap on every machine: no shipping driver installs, updates or repairs its CLI. Every real engine
+reports `setup.canInstall: false` and only the test engine implements `install_start`; none implements
+`install_cancel` (`crates/goat2-engine-api/src/lib.rs` defaults to Unsupported). GOAT 1 had real install
+operations (`apps/server/src/ws.ts:2347-2350` at origin/dev `905c3e48af`). This needs its own lane; slice 1 only makes the remote
+path forward exactly what the local one does, so the install controls (shown only when `canInstall`) work on a
+remote machine the day a driver supports them.
 | Provider sign-in by device code or a verification URL the person opens anywhere | Same refusal | `ProviderAuthStart`/`ProviderAuthCancel` have no `machine`; progress already rides `authFlow` in the remote feed |
 | MCP servers, global skills, storage cleanup on a remote machine | Local only | `UpsertMcpServer`, `RemoveMcpServer`, `RemoveGlobalSkill`, `RunStorageCleanup` (no `machine`) |
 | Settings pages pinned to this machine that hold per-machine host state (Projects, Routines, Permissions, Notifications) | Scope picker hidden | `SETTINGS_DEVICE_ONLY_PATHS` in `settingsScope.tsx` |
@@ -58,10 +65,11 @@ cross Pen 2" for sensitive variables; recorded as a follow-up for a sealed hando
 
 ## Phase A: chosen slice
 
-Slice 1: provider install, reinstall (update/repair), cancel and sign-out on a remote machine from the home window.
-It is self-contained (three frames, all non-secret), highest impact (a fresh machine's providers can be installed
-and an account signed out without walking to it), and the progress UI already works because the remote providers
-feed carries `install` and `authFlow`. Sign-in, registry and MCP/skills are later slices.
+Slice 1: provider sign-out on a remote machine from the home window, with provider install, reinstall and cancel
+forwarded the same way so remote matches local. Sign-out works with every shipping driver (Codex, Claude, ACP,
+SDK helpers implement `auth_logout`); install works only once a driver implements it (see above). It is
+self-contained (three frames, all non-secret) and the progress UI already works because the remote providers feed
+carries `install` and `authFlow`. Sign-in, registry and MCP/skills are later slices.
 
 Plan:
 
@@ -94,16 +102,34 @@ how each finding was handled:
 Also carried: `origin/goat2` `b27d10f419` does not compile `goat2-host-core` (one call of
 `preparation_failure_summary` in `mcp/remote_dispatch.rs` missed its new `reason` argument); fixed in its own commit.
 
+Terra xhigh code review round 1 (REQUEST-CHANGES on `18bf170b46`) and the fixes:
+
+- P1 a newer web app on an older home host: `ClientFrame` ignores unknown fields, so an older home would sign out
+  or install on itself. The home host now advertises `host_status.remoteProviderSetup`, and the client refuses the
+  three frames for another machine without it (`apps/web/src/host/client.ts` `REMOTE_PROVIDER_SETUP_COMMAND_TYPES`).
+- P1 install and cancel are unwired in every shipping driver: the claim is narrowed (above); the two-host cancel test
+  now asserts the target's own refusal, equal to a local cancel there.
+- P1 timeouts and lost connections (`code: unknown_outcome`, reason `no_answer` / `disconnected`): the port retries
+  on the code, and a setup action whose outcome is still unknown keeps its request key for the next try until the
+  target answers definitely; covered with a real `HostClient` (timeout twice, reconnect).
+- P2 `remoteSettingsFeeds.test.ts` still expected install to refuse: updated to the capability gate.
+- P2 error details: the target's short-secret filter now runs over error details too.
+
 ## Verification
 
 Red first: with the three allowlist entries and the capability check removed, the three new two-host tests and the
-allowlist unit test fail; the web port tests fail without the port change. Green on the branch:
+allowlist unit test fail; the web port tests fail without the port change; without the client's
+`remoteProviderSetup` gate the real-client test fails (the frame is sent to an older home host). Green on the branch:
 
-- `cargo test -p goat2-host --test remote_settings`: 13 passed (3 new: install on target with live progress home,
-  sign-out only on target with worker/voter/phone denied and phone policy, `remote_outdated` without the capability).
+- `cargo test -p goat2-host --test remote_settings`: 13 passed (3 new: install on target with live progress home and
+  cancel answered by the target, sign-out only on target with worker/voter/phone denied and phone policy,
+  `remote_outdated` without the capability; host status advertises `remoteProviderSetup`).
 - `cargo test -p goat2-host-peer --lib remote_settings`: 6 passed.
-- `cargo test -p goat2-contracts --test generated`: 6 passed (regenerated).
-- `vitest src/providers/`: 168 passed (3 new in `hostProviderPort.remote.test.ts`); `apps/web` typecheck ok.
+- `cargo test -p goat2-contracts`: all passed (TS and schema regenerated).
+- `vitest src/providers/ src/host/remoteSettingsFeeds.test.ts`: 174 passed (3 new in
+  `hostProviderPort.remote.test.ts`, 3 new real-client tests); `apps/web` typecheck ok.
+- `cargo clippy --tests -D warnings` on the five touched crates: ok, with `-A clippy::while_let_loop` for a
+  pre-existing lint in `goat2-host-memory` (outside this lane).
 - `check:i18n` ok (9 locales); `check-layers` ok; `check-discipline` 0 findings.
 - `check:ratchets`: `rust-file-lines-over-1000` 251/250 is pre-existing on the base; this branch adds no file over
   1000 lines.
