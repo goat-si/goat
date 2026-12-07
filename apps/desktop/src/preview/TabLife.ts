@@ -454,7 +454,7 @@ export const createTabLife = (deps: {
         if (!egressRegistry.has(wc.id)) egressRegistry.install(wc as never);
         const isAgentOrBackground = (): boolean => isAgentOrBackgroundFor(tabId, wc);
         const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts, {
-          openerTabId: tabId, isAgentOrBackground, isAgent: () => isAgentOwnedTab(tabId), getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}),
+          openerTabId: tabId, isAgentOrBackground, isAgent: () => isAgentOwnedTab(tabId), getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}), onAttachWebContents: (popupWc, meta) => jsDialogs.install(popupWc, { tabId: meta.tabId, isAgentOrBackground, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) }),
         });
         popups = popupLifecycle;
         popupLifecycles.set(tabId, popupLifecycle);
@@ -478,7 +478,7 @@ export const createTabLife = (deps: {
             if (!verdict.allowed) { port.log(`Blocked agent window.open egress. tabId=${tabId} reason=${verdict.reason}`); return { action: "deny" }; }
           }
           const action = previewWindowOpenAction(details);
-          if (action === "popup") return popupLifecycle.open(details);
+          if (action === "popup" || (action === "new-tab" && isAgentOwnedTab(tabId))) return popupLifecycle.open(details);
           if (action === "new-tab") { emitOpenLink({ tabId, url: details.url, background: details.disposition === "background-tab" || isAgentOrBackground() }); return { action: "deny" }; }
           return { action: "deny" };
         });
@@ -944,6 +944,7 @@ export const createTabLife = (deps: {
     const wc = tab.webContentsId != null ? port.fromId(tab.webContentsId) : null;
     if (wc && !wc.isDestroyed()) await control.applyColorScheme(tabId, wc);
   };
+  const dialogWcId = (tabId: string): number | null => { const id = store.get().get(tabId)?.webContentsId; if (id != null) return id; const p = popupRegistry.getPopup(tabId)?.webContents; return p && !p.isDestroyed() ? p.id : null; };
   return {
     createTab,
     closeTab,
@@ -973,10 +974,10 @@ export const createTabLife = (deps: {
     setZoomFactor: (tabId: string, zoomFactor: number) => applyZoom(tabId, () => normalizeZoomFactor(zoomFactor)),
     setAudioMuted,
     setColorScheme,
-    answerJavaScriptDialog: (tabId: string, answer: JavaScriptDialogAnswer): boolean => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.answer(id, answer) : false; },
-    hasOpenDialog: (tabId: string): boolean => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.hasOpen(id) : false; },
-    waitForDialogOpen: (tabId: string) => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.waitForOpen(id) : { promise: new Promise<never>(() => undefined), cancel: () => undefined }; },
-    observedDialog: (tabId: string) => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.observedDialog(id) : null; }, dialogState: (tabId: string) => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.getState(id) : null; },
+    answerJavaScriptDialog: (tabId: string, answer: JavaScriptDialogAnswer): boolean => { const id = dialogWcId(tabId); return id != null ? jsDialogs.answer(id, answer) : false; },
+    hasOpenDialog: (tabId: string): boolean => { const id = dialogWcId(tabId); return id != null ? jsDialogs.hasOpen(id) : false; },
+    waitForDialogOpen: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.waitForOpen(id) : { promise: new Promise<never>(() => undefined), cancel: () => undefined }; },
+    observedDialog: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.observedDialog(id) : null; }, dialogState: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.getState(id) : null; },
     openDevTools: async (tabId: string): Promise<void> => {
       const wc = requireWebContents(tabId);
       await control.resumeIfFrozen(wc);

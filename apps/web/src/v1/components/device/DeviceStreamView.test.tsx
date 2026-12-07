@@ -962,4 +962,26 @@ describe("DeviceStreamView & DevicePanel parity", () => {
       root.unmount();
     });
   });
+
+  it("emits cancel on pointercancel, lostpointercapture, and unmount cleanup instead of end", async () => {
+    const sess = makeSession();
+    mockState.session = sess;
+    const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 100));
+    await act(async () => root.render(createElement(AppAtomRegistryProvider, null, createElement(DeviceStreamView, { environmentId: ENV_ID, platform: "ios", deviceId: DEVICE_ID, hostId: HOST_ID, visible: true }))));
+    const screen = host.querySelector<HTMLElement>("[data-device-screen]");
+    expect(screen).not.toBeNull();
+    if (!screen) { rectSpy.mockRestore(); return; }
+    screen.setPointerCapture = vi.fn();
+    const ptr = (type: string, id: number, x: number, y: number) => { const e = new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }); Object.defineProperty(e, "pointerId", { value: id }); return e; };
+    await act(async () => { screen.dispatchEvent(ptr("pointerdown", 1, 20, 30)); screen.dispatchEvent(ptr("pointercancel", 1, 25, 35)); });
+    expect(sess.stream.sendTouch).toHaveBeenLastCalledWith("cancel", 0.25, 0.35);
+    await act(async () => { screen.dispatchEvent(ptr("pointerdown", 2, 40, 50)); screen.dispatchEvent(ptr("lostpointercapture", 2, 0, 0)); });
+    expect(sess.stream.sendTouch).toHaveBeenLastCalledWith("cancel", 0.4, 0.5);
+    await act(async () => { screen.dispatchEvent(ptr("pointerdown", 3, 60, 70)); });
+    await act(async () => root.unmount());
+    expect(sess.stream.sendTouch).toHaveBeenLastCalledWith("cancel", 0.6, 0.7);
+    expect(sess.stream.sendTouch.mock.calls.some(([phase]) => phase === "end")).toBe(false);
+    rectSpy.mockRestore();
+  });
 });

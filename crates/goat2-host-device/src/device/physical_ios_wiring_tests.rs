@@ -2410,3 +2410,245 @@ async fn physical_ios_stream_format_query_reaches_sidecar_and_bad_format_is_reje
     upstream_task.abort();
     f.finish().await;
 }
+
+/// R2-A Test #3a: input-ticket requires valid udid (400 if missing/invalid), is 45s single-use
+/// and UDID-scoped (second WS or different UDID -> 401), and device disable via both
+/// `POST /api/device/configure` and `DeviceService::configure` immediately revokes active WS
+/// and refuses unused tickets while keeping read-only wsTicket 403 on `/input` and `resume`.
+#[tokio::test]
+async fn input_ticket_requires_udid_is_single_use_scoped_and_revoked_on_device_disable() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    assert_eq!(
+        f.post(
+            &f.physical("control-mode"),
+            UI,
+            json!({"allowControl": true})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    const OTHER_UDID: &str = "00008140-001A2B3C4D5E6F7B";
+    assert_eq!(
+        f.post(
+            &format!(
+                "{}/api/device/physical-ios/{OTHER_UDID}/control-mode",
+                f.base
+            ),
+            UI,
+            json!({"allowControl": true})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    let input_ticket_url = format!("{}/api/device/physical-ios/input-ticket", f.base);
+
+    // 1. Missing body / missing udid / invalid udid -> 400 Bad Request.
+    let missing_body = f
+        .client
+        .post(&input_ticket_url)
+        .header("Origin", "goat2://app")
+        .bearer_auth(UI)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_body.status(), StatusCode::BAD_REQUEST);
+
+    let missing_udid = f
+        .client
+        .post(&input_ticket_url)
+        .header("Origin", "goat2://app")
+        .bearer_auth(UI)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_udid.status(), StatusCode::BAD_REQUEST);
+
+    let invalid_udid = f
+        .client
+        .post(&input_ticket_url)
+        .header("Origin", "goat2://app")
+        .bearer_auth(UI)
+        .json(&json!({"udid": "../bad-udid!"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid_udid.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Valid udid mints a 45s single-use UDID-scoped ticket.
+    let mint = |udid: &str| {
+        let client = f.client.clone();
+        let url = input_ticket_url.clone();
+        let udid = udid.to_owned();
+        async move {
+            let res = client
+                .post(&url)
+                .header("Origin", "goat2://app")
+                .bearer_auth(UI)
+                .json(&json!({"udid": udid}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let body: Value = res.json().await.unwrap();
+            assert_eq!(body["ok"], true);
+            assert_eq!(body["expiresInSecs"].as_u64(), Some(45));
+            body["ticket"].as_str().unwrap().to_owned()
+        }
+    };
+
+    let ticket1 = mint(UDID).await;
+
+    let connect_input = |udid: &str, query_param: &str, ticket: &str| {
+        let ws_url = format!(
+            "{}/api/device/physical-ios/{udid}/input?{query_param}={ticket}",
+            f.base.replacen("http://", "ws://", 1)
+        );
+        async move {
+            let mut req = ws_url.into_client_request().unwrap();
+            req.headers_mut()
+                .insert("Origin", "goat2://app".parse().unwrap());
+            tokio_tungstenite::connect_async(req).await
+        }
+    };
+
+    // 3. Minted ticket for UDID is REJECTED (401) on a different valid UDID (OTHER_UDID).
+    let wrong_udid_err = connect_input(OTHER_UDID, "inputTicket", &ticket1)
+        .await
+        .unwrap_err();
+    assert!(
+        wrong_udid_err.to_string().contains("401"),
+        "wrong UDID must fail closed with 401, got {wrong_udid_err}"
+    );
+
+    // 4. First WS upgrade on matching UDID succeeds; second WS upgrade with same ticket gets 401.
+    let (mut ws1, _) = connect_input(UDID, "inputTicket", &ticket1)
+        .await
+        .expect("first WS upgrade with UDID-bound inputTicket succeeds");
+    let reuse_err = connect_input(UDID, "inputTicket", &ticket1)
+        .await
+        .unwrap_err();
+    assert!(
+        reuse_err.to_string().contains("401"),
+        "reused single-use inputTicket must get 401, got {reuse_err}"
+    );
+
+    // 5. Read-only MediaTicket (wsTicket) stays 403 on /input WS and resume.
+    let media_res = f
+        .client
+        .post(format!("{}/api/device-hub/ticket", f.base))
+        .header("Origin", "goat2://app")
+        .bearer_auth(UI)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(media_res.status(), StatusCode::OK);
+    let media_ticket = media_res.json::<Value>().await.unwrap()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let media_ws_err = connect_input(UDID, "wsTicket", &media_ticket)
+        .await
+        .unwrap_err();
+    assert!(
+        media_ws_err.to_string().contains("403"),
+        "wsTicket must remain 403 on /input WS, got {media_ws_err}"
+    );
+    let media_resume = f
+        .client
+        .post(format!("{}?wsTicket={media_ticket}", f.physical("resume")))
+        .header("Origin", "goat2://app")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(media_resume.status(), StatusCode::FORBIDDEN);
+
+    // 6. Mint an unused ticket, then disable device support via POST /api/device/configure.
+    let unused_ticket_a = mint(UDID).await;
+    let disable_res = f
+        .client
+        .post(format!("{}/api/device/configure", f.base))
+        .bearer_auth(UI)
+        .json(&json!({"enabled": false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disable_res.status(), StatusCode::OK);
+
+    // Active WS admitted by ticket1 must close immediately on disable!
+    let closed1 = tokio::time::timeout(Duration::from_secs(2), ws1.next()).await;
+    assert!(
+        matches!(
+            closed1,
+            Ok(None) | Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_)))
+        ),
+        "post_configure(enabled: false) must tear down active inputTicket WS, got {closed1:?}"
+    );
+
+    // Re-enable device support + control mode; unused_ticket_a must STILL be refused (401).
+    enable_device_support(&f.service, true).await;
+    assert_eq!(
+        f.post(
+            &f.physical("control-mode"),
+            UI,
+            json!({"allowControl": true})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let revoked_unused_a = connect_input(UDID, "inputTicket", &unused_ticket_a)
+        .await
+        .unwrap_err();
+    assert!(
+        revoked_unused_a.to_string().contains("401"),
+        "unused inputTicket minted before post_configure(enabled: false) must be 401, got {revoked_unused_a}"
+    );
+
+    // 7. Also verify direct DeviceService::configure(enabled: false) revokes via media_revocation_watch.
+    let ticket2 = mint(UDID).await;
+    let unused_ticket_b = mint(UDID).await;
+    let (mut ws2, _) = connect_input(UDID, "inputTicket", &ticket2)
+        .await
+        .expect("fresh inputTicket connects after re-enable");
+    f.service
+        .configure(super::DeviceConfigureInput {
+            enabled: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let closed2 = tokio::time::timeout(Duration::from_secs(2), ws2.next()).await;
+    assert!(
+        matches!(
+            closed2,
+            Ok(None) | Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_)))
+        ),
+        "DeviceService disable must tear down active inputTicket WS, got {closed2:?}"
+    );
+    enable_device_support(&f.service, true).await;
+    assert_eq!(
+        f.post(
+            &f.physical("control-mode"),
+            UI,
+            json!({"allowControl": true})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let revoked_unused_b = connect_input(UDID, "inputTicket", &unused_ticket_b)
+        .await
+        .unwrap_err();
+    assert!(
+        revoked_unused_b.to_string().contains("401"),
+        "unused inputTicket minted before DeviceService disable must be 401, got {revoked_unused_b}"
+    );
+
+    f.finish().await;
+}

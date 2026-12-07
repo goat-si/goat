@@ -101,4 +101,63 @@ describe("physical device controls", () => {
     await act(async () => root.render(<DeviceOwnership {...props} />));
     expect(host.textContent).toContain("이 스레드에서 시작함");
   });
+  it("renders deterministic edge-gesture rail buttons only for physical iOS and dispatches the expected buttons", async () => {
+    const pressButton = vi.fn();
+    const renderRail = (platform: "ios" | "android", physical: boolean) =>
+      root.render(
+        <DeviceControlsRail
+          platform={platform}
+          physical={physical}
+          hostKind="local"
+          handle={{ pressButton, rotate: vi.fn(), inputConnected: true }}
+          view={view}
+          controls={controls}
+          screenshotPending={false}
+          onScreenshot={vi.fn()}
+          toolsOpen={false}
+          onTools={vi.fn()}
+          onClose={vi.fn()}
+          onPowerOff={vi.fn()}
+        />,
+      );
+
+    await act(async () => renderRail("ios", true));
+    for (const label of ["Home", "App switcher", "Control Center", "Notification Center"]) {
+      const btn = button(label);
+      expect(btn).toBeDefined();
+      await act(async () => {
+        btn?.click();
+      });
+    }
+    expect(pressButton.mock.calls.map((call) => call[0])).toEqual([
+      "home",
+      "appSwitcher",
+      "controlCenter",
+      "notificationCenter",
+    ]);
+
+    await loadWebLocale("ko");
+    await act(async () => {
+      setWebLocaleForTest("ko");
+      renderRail("ios", true);
+    });
+    expect(button("앱 전환기")).toBeDefined();
+    expect(button("제어 센터")).toBeDefined();
+    expect(button("알림 센터")).toBeDefined();
+
+    await act(async () => {
+      setWebLocaleForTest(null);
+      renderRail("ios", false);
+    });
+    expect(button("Home")).toBeDefined();
+    expect(button("App switcher")).toBeUndefined();
+    expect(button("Control Center")).toBeUndefined();
+    expect(button("Notification Center")).toBeUndefined();
+
+    await act(async () => renderRail("android", true));
+    expect(button("Home")).toBeDefined();
+    expect(button("App switcher")).toBeUndefined();
+    expect(button("Control Center")).toBeUndefined();
+    expect(button("Notification Center")).toBeUndefined();
+  });
 });

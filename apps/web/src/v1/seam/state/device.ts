@@ -626,6 +626,12 @@ function physicalMutation(udid: string, action: string, body: unknown, environme
   if (!udid.trim()) throw new Error("Device ID is required.");
   return deviceMutation<Record<string, never>>(`/api/device/physical-ios/${encodeURIComponent(udid)}/${action}`, body, environmentId);
 }
+export type PhysicalIosOrientation =
+  | "portrait"
+  | "portrait_upside_down"
+  | "landscape_left"
+  | "landscape_right";
+
 export type PhysicalIosInputCommand =
   | { readonly type: "tap"; readonly x: number; readonly y: number }
   | {
@@ -640,9 +646,31 @@ export type PhysicalIosInputCommand =
   | { readonly type: "keyPress"; readonly key: string; readonly modifiers: ReadonlyArray<string> }
   | { readonly type: "button"; readonly name: string };
 
+/** Mints a short-lived ticket for `/api/device/physical-ios/:udid/input` WebSocket sessions. */
+export async function devicePhysicalInputTicket(
+  udid: string,
+  signal?: AbortSignal,
+): Promise<DeviceHubTicketResponse> {
+  const trimmed = udid.trim();
+  if (!trimmed) throw new Error("Device ID is required.");
+  const payload = await deviceHttpRequest<DeviceHubTicketResponse>(
+    "/api/device/physical-ios/input-ticket",
+    {
+      body: { udid: trimmed },
+      method: "POST",
+      ...(signal ? { signal } : {}),
+    },
+  );
+  if (typeof payload.ticket !== "string" || payload.ticket.length === 0) {
+    throw new Error("Host returned an empty physical iOS input ticket.");
+  }
+  return payload;
+}
+
 export async function devicePhysicalAct(input: {
   readonly udid: string;
   readonly command: PhysicalIosInputCommand;
+  readonly orientation?: PhysicalIosOrientation;
 }): Promise<unknown> {
   if (!input.udid.trim()) throw new Error("Device ID is required.");
   return deviceHttpRequest<unknown>(
@@ -655,6 +683,7 @@ export async function devicePhysicalAct(input: {
         bannerGuard: true,
         observeAfter: false,
         settleBeforeObserve: false,
+        ...(input.orientation !== undefined ? { orientation: input.orientation } : {}),
       },
     },
   );

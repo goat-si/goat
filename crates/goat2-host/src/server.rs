@@ -632,6 +632,11 @@ async fn start_inner(
             crate::screen::browser_helper::BrowserHelperClient::new(browser_cfg),
         ));
     }
+    if real_engine {
+        opts.phone_engine = Some(std::sync::Arc::new(
+            crate::screen::phone_port::Goat2PhoneEngine::new_default(),
+        ));
+    }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
     if let Some(cfg) = goat2_host_core::push::config::PushRelayConfig::load(&data_dir) {

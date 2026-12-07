@@ -857,6 +857,13 @@ export function attachVerification(outcome: ScreenTabOutcome, verification: Brow
   };
 }
 
+/** Returns true when the tab already had an open JS dialog before an input action runs. */
+export async function hasPendingDialogBefore(port: AutomationPort, tabRef: AgentTabRef): Promise<boolean> {
+  if (typeof port.pendingDialog !== "function") return false;
+  const dialogBefore = await port.pendingDialog(tabRef);
+  return dialogBefore !== null && !isRefusal(dialogBefore);
+}
+
 /** Attaches a redacted pendingDialog onto a successful input outcome, confirming dialog_opened when newly opened. */
 export async function checkPendingDialogOutcome(
   port: AutomationPort,
@@ -873,4 +880,22 @@ export async function checkPendingDialogOutcome(
       : {};
   const withDialog: ScreenTabOutcome = { ...outcome, value: { ...baseVal, pendingDialog: openDialog } };
   return hadDialogBefore ? withDialog : attachVerification(withDialog, { verdict: "confirmed", evidence: ["observed:dialog_opened"] });
+}
+
+/** Finalizes an input op outcome with pending-dialog detection or post-action verification. */
+export async function finalizeDialogGuardedInputOutcome(input: {
+  readonly port: AutomationPort;
+  readonly tabRef: AgentTabRef;
+  readonly op: "click" | "type_text" | "press_key" | "set_value" | "drag";
+  readonly outcome: ScreenTabOutcome;
+  readonly hadDialogBefore: boolean;
+  readonly before: Awaited<ReturnType<typeof captureActionSnapshot>>;
+  readonly verifyOpts: Parameters<typeof captureActionSnapshot>[2];
+}): Promise<ScreenTabOutcome> {
+  if (input.outcome.kind !== "ok") return input.outcome;
+  const withDialog = await checkPendingDialogOutcome(input.port, input.tabRef, input.outcome, input.hadDialogBefore);
+  if (withDialog) return withDialog;
+  if (!input.before) return input.outcome;
+  const after = await captureActionSnapshot(input.port, input.tabRef, input.verifyOpts);
+  return attachVerification(input.outcome, classifyBrowserActionOutcome(input.op, input.before, after));
 }

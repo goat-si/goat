@@ -5,9 +5,13 @@
 //   inside the desktop process (sanitized, never exposing raw DragData to untrusted lease callers).
 import { REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPorts.ts";
-import type { AutomationReceipt, AutomationRefusal, CdpLease } from "./AutomationPort.ts";
+import { refusal, type AutomationReceipt, type AutomationRefusal, type CdpLease } from "./AutomationPort.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
-import { DEFAULT_OBSERVATION_LIMITS, type ObservationMasking } from "./Observation.ts";
+import type { Cookies } from "./pageSecrets.ts";
+import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import { scrubPopupObservationDraft } from "./AutomationPopupBridge.ts";
+import { DEFAULT_OBSERVATION_LIMITS, finalizeObservation, observationSlots, type Observation, type ObservationDraft, type ObservationLimits, type ObservationMasking } from "./Observation.ts";
+import type { Delivery } from "./DeliverySession.ts";
 
 export interface SanitizedDragData {
   readonly items: ReadonlyArray<{ readonly mimeType: string; readonly data: string; readonly title: string }>;
@@ -87,6 +91,55 @@ export function maskPendingDialogForThread(
   const admitted = sessions.admit(threadKey, [slot]);
   if ("kind" in admitted) return { type: raw.type, message: REDACTION_REPLACEMENT };
   return { type: raw.type, message: value };
+}
+
+/** B1b: Fast-path observe() while a JS dialog is open so renderer-blocking CDP snapshots never hang. */
+export async function observeOpenDialogFastPath(input: {
+  readonly ref: CdpLease["ref"];
+  readonly threadKey: string;
+  readonly surfaceGeneration: number;
+  readonly isPopup: boolean;
+  readonly fallbackUrl: string | null;
+  readonly state: DesktopPreviewTabState;
+  readonly dialog: { readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null;
+  readonly readCookies?: () => Promise<Cookies | null>;
+  readonly requestedLimits?: Partial<ObservationLimits>;
+  readonly sessions: ReturnType<typeof createDeliverySessions>;
+}): Promise<(Observation & { readonly delivery: Delivery }) | AutomationRefusal> {
+  if (typeof input.readCookies === "function") {
+    const cookies = await input.readCookies().catch(() => null);
+    if (cookies && cookies.length > 0 && !input.sessions.remember(input.threadKey, [], cookies)) {
+      return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
+    }
+  }
+  const masking = input.sessions.masking(input.threadKey);
+  if ("kind" in masking) return masking;
+  const limits = { ...DEFAULT_OBSERVATION_LIMITS };
+  for (const key of Object.keys(limits) as Array<keyof ObservationLimits>) {
+    const asked = input.requestedLimits?.[key];
+    if (typeof asked === "number" && Number.isFinite(asked) && asked >= 0) {
+      limits[key] = Math.min(limits[key], Math.floor(asked));
+    }
+  }
+  const nav = input.state.navStatus;
+  const url = "url" in nav && typeof nav.url === "string" ? nav.url : (input.fallbackUrl ?? "");
+  const title = "title" in nav && typeof nav.title === "string" ? nav.title : "";
+  let draft: ObservationDraft = {
+    ref: input.ref,
+    surfaceGeneration: input.surfaceGeneration,
+    url,
+    title,
+    frames: [{ frameId: "main", parentFrameId: null, url }],
+    elements: [],
+    ...(input.dialog !== null ? { dialog: input.dialog } : {}),
+  };
+  if (input.isPopup) {
+    draft = scrubPopupObservationDraft(draft);
+  }
+  const observation = finalizeObservation(draft, masking, limits);
+  const delivery = input.sessions.admit(input.threadKey, observationSlots(observation));
+  if ("kind" in delivery) return delivery;
+  return { ...observation, delivery };
 }
 
 export type DragInterceptState = {

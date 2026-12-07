@@ -27,10 +27,11 @@ import {
   attachVerification,
   captureActionSnapshot,
   checkCondition,
-  checkPendingDialogOutcome,
   classifyBrowserActionOutcome,
+  finalizeDialogGuardedInputOutcome,
   findByRoleSelector,
   findElementForTarget,
+  hasPendingDialogBefore,
   isRefusal,
   parseCondition,
   parseRoleSelector,
@@ -498,8 +499,7 @@ export async function serveExtendedTabOp(input: {
         preResolvedNode = resolved;
       }
       const verifyTarget = preResolvedNode ?? (target.kind === "ref" ? target.elementRef : undefined);
-      const dialogBefore = typeof port.pendingDialog === "function" ? await port.pendingDialog(tabRef) : null;
-      const hadDialogBefore = dialogBefore !== null && !isRefusal(dialogBefore);
+      const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
@@ -507,12 +507,7 @@ export async function serveExtendedTabOp(input: {
         if ("kind" in pt) return pt;
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
-      if (outcome.kind !== "ok") return outcome;
-      const withDialog = await checkPendingDialogOutcome(port, tabRef, outcome, hadDialogBefore);
-      if (withDialog) return withDialog;
-      if (!before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
-      return attachVerification(outcome, classifyBrowserActionOutcome("click", before, after));
+      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "click", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) });
     }
     case "hover": {
       const target = parseTarget(request["target"]);
@@ -547,7 +542,8 @@ export async function serveExtendedTabOp(input: {
       const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
       const verifyTarget = target?.kind === "ref" ? target.elementRef : undefined;
-      const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
+      const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
+      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
         if (target) {
@@ -559,9 +555,7 @@ export async function serveExtendedTabOp(input: {
         const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
-      if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
-      return attachVerification(outcome, classifyBrowserActionOutcome("type_text", before, after));
+      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) });
     }
     case "press_key": {
       const key = request["key"];
@@ -572,8 +566,7 @@ export async function serveExtendedTabOp(input: {
         return refused("params_not_allowed");
       }
       const targetNodeForVerify = target?.kind === "ref" ? target.elementRef.backendNodeId : undefined;
-      const dialogBefore = typeof port.pendingDialog === "function" ? await port.pendingDialog(tabRef) : null;
-      const hadDialogBefore = dialogBefore !== null && !isRefusal(dialogBefore);
+      const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
       const desc = keyDescriptor(key, modifiers);
       const steps = newSteps();
@@ -605,12 +598,7 @@ export async function serveExtendedTabOp(input: {
         if ("kind" in up) return up;
         return receiptToOutcome(down.receipt);
       });
-      if (outcome.kind !== "ok") return outcome;
-      const withDialog = await checkPendingDialogOutcome(port, tabRef, outcome, hadDialogBefore);
-      if (withDialog) return withDialog;
-      if (!before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
-      return attachVerification(outcome, classifyBrowserActionOutcome("press_key", before, after));
+      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "press_key", outcome, hadDialogBefore, before, verifyOpts: { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now } });
     }
     case "scroll": {
       const deltaX = request["deltaX"] ?? 0;
@@ -695,7 +683,8 @@ export async function serveExtendedTabOp(input: {
       const text = request["text"];
       if (!target || typeof text !== "string") return refused("params_not_allowed");
       const verifyTarget = target.kind === "ref" ? target.elementRef : undefined;
-      const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
+      const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
+      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
         const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "c0"), steps);
@@ -723,9 +712,7 @@ export async function serveExtendedTabOp(input: {
         const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
-      if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
-      return attachVerification(outcome, classifyBrowserActionOutcome("set_value", before, after));
+      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) });
     }
     case "drag": {
       const rawPath = request["path"];
@@ -742,7 +729,8 @@ export async function serveExtendedTabOp(input: {
       const from = explicitPath ? undefined : parseDragTarget(request["from"]);
       const to = explicitPath ? undefined : parseDragTarget(request["to"]);
       if (!explicitPath && (!from || !to)) return refused("params_not_allowed");
-      const before = await captureActionSnapshot(port, tabRef, { deadline, now });
+      const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
+      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, { deadline, now });
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
         let waypoints: Array<{ readonly x: number; readonly y: number }>;
@@ -776,9 +764,7 @@ export async function serveExtendedTabOp(input: {
           },
         });
       });
-      if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, { deadline, now });
-      return attachVerification(outcome, classifyBrowserActionOutcome("drag", before, after));
+      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "drag", outcome, hadDialogBefore, before, verifyOpts: { deadline, now } });
     }
     case "select_text": {
       const target = parseTarget(request["target"]);

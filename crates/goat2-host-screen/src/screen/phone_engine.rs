@@ -1,0 +1,865 @@
+//! Production Tier-1 [`PhoneEngine`] backed by [`Goat2PhoneAdapter`].
+
+use std::sync::{Arc, RwLock};
+
+use async_trait::async_trait;
+use goat2_contracts::ThreadId;
+use goat2_phone::{
+    ActionEffect, CommandReceipt, CommandTarget, CommandVerdict, ControlLockDenied, DigitizerEdge,
+    FillSecretMode, Goat2PhoneAdapter, LiveInputEvent, PhoneCommand, PhoneError as AdapterError,
+    SecretHandle, SnapshotId, SwipeMotion, SwipeRequest,
+};
+use serde_json::{Value, json};
+
+use super::{
+    DenyAllPhonePolicy, Effect, PhoneAccessDecision, PhoneAccessPolicy, PhoneBinding, PhoneCallCtx,
+    PhoneEngine, PhoneError, PhoneMethod, PhoneReadiness, PhoneReply, SafeRefusalCode,
+};
+
+/// Production Tier-1 [`PhoneEngine`] backed by [`Goat2PhoneAdapter`].
+pub struct Goat2PhoneEngine {
+    adapter: Arc<Goat2PhoneAdapter>,
+    access_policy: RwLock<Arc<dyn PhoneAccessPolicy>>,
+}
+
+impl std::fmt::Debug for Goat2PhoneEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Goat2PhoneEngine")
+            .field("adapter", &self.adapter)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Goat2PhoneEngine {
+    /// Constructs a production engine with default iOS, Simulator, Android, and Vision drivers.
+    ///
+    /// Initializes fail-closed with [`DenyAllPhonePolicy`] until the host attaches its live
+    /// [`PhoneAccessPolicy`] via [`Self::attach_access_policy`].
+    pub fn new_default() -> Self {
+        Self::new(Arc::new(Goat2PhoneAdapter::default()))
+    }
+
+    /// Constructs a phone engine wrapping an explicit [`Goat2PhoneAdapter`], fail-closed until
+    /// a [`PhoneAccessPolicy`] is attached.
+    pub fn new(adapter: Arc<Goat2PhoneAdapter>) -> Self {
+        Self::with_access_policy(adapter, Arc::new(DenyAllPhonePolicy))
+    }
+
+    /// Constructs a phone engine with an explicit [`Goat2PhoneAdapter`] and [`PhoneAccessPolicy`].
+    pub fn with_access_policy(
+        adapter: Arc<Goat2PhoneAdapter>,
+        policy: Arc<dyn PhoneAccessPolicy>,
+    ) -> Self {
+        Self {
+            adapter,
+            access_policy: RwLock::new(policy),
+        }
+    }
+
+    /// Replaces the active [`PhoneAccessPolicy`].
+    pub fn attach_access_policy(&self, policy: Arc<dyn PhoneAccessPolicy>) {
+        *self
+            .access_policy
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = policy;
+    }
+
+    fn access_policy(&self) -> Arc<dyn PhoneAccessPolicy> {
+        Arc::clone(&self.access_policy.read().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// Propagates a host-side device pause by revoking control and pausing `device_id`.
+    pub async fn sync_device_paused(&self, device_id: &str) {
+        let _ = self.adapter.revoke_control(device_id).await;
+        let _ = self.adapter.pause(device_id).await;
+    }
+
+    /// Propagates a host-side read-only / control-disabled toggle by revoking control.
+    pub async fn sync_device_control_disabled(&self, device_id: &str) {
+        let _ = self.adapter.revoke_control(device_id).await;
+    }
+
+    /// Propagates host device-support disable or shutdown by emergency-stopping all devices.
+    pub async fn sync_host_disabled_or_shutdown(&self) {
+        let _ = self.adapter.emergency_stop_all().await;
+    }
+
+    /// Returns the wrapped [`Goat2PhoneAdapter`].
+    pub fn adapter(&self) -> &Arc<Goat2PhoneAdapter> {
+        &self.adapter
+    }
+
+    async fn require_readiness(&self, thread: &ThreadId) -> Result<(), PhoneError> {
+        match self.access_policy().check_readiness(thread).await {
+            PhoneReadiness::Ready => Ok(()),
+            PhoneReadiness::NotReady { code, next_step } => {
+                Err(PhoneError::not_sent(code, next_step))
+            }
+        }
+    }
+
+    async fn require_mutation(&self, thread: &ThreadId, device_id: &str) -> Result<(), PhoneError> {
+        match self.access_policy().check_mutation(thread, device_id).await {
+            PhoneAccessDecision::Allowed => Ok(()),
+            PhoneAccessDecision::Denied { code, next_step } => {
+                Err(PhoneError::not_sent(code, next_step))
+            }
+        }
+    }
+
+    fn require_binding<'a>(&self, ctx: &'a PhoneCallCtx) -> Result<&'a PhoneBinding, PhoneError> {
+        ctx.binding.as_ref().ok_or_else(|| {
+            PhoneError::new(
+                "stale_reference",
+                "Phone target is not bound in this cell.",
+                Effect::NotSent,
+            )
+            .with_next_step("Call screen.phone() to bind a phone device first.")
+        })
+    }
+
+    fn check_privacy_curtain(&self, device_id: &str) -> Result<(), PhoneError> {
+        if self.adapter.privacy_curtain().is_active(device_id) {
+            return Err(privacy_curtain_error());
+        }
+        Ok(())
+    }
+
+    fn check_explicit_privacy_curtain(&self, device_id: &str) -> Result<(), PhoneError> {
+        let curtain = self.adapter.privacy_curtain();
+        if curtain.is_global_curtain() || curtain.active_hold_count(device_id) > 0 {
+            return Err(privacy_curtain_error());
+        }
+        Ok(())
+    }
+
+    fn command_target(binding: &PhoneBinding) -> CommandTarget {
+        match binding.control_epoch {
+            Some(epoch) => CommandTarget::with_epoch(&binding.device_id, epoch),
+            None => CommandTarget::new(&binding.device_id),
+        }
+    }
+
+    async fn handle_bind(&self, args: &Value) -> Result<PhoneReply, PhoneError> {
+        let requested = args
+            .get("deviceId")
+            .or_else(|| args.get("device_id"))
+            .or_else(|| args.get("target"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let device_id = match requested {
+            None | Some("auto") => match self.adapter.default_device_id().await {
+                Ok(id) => id,
+                Err(_) => {
+                    let _ = self.adapter.discover_devices().await;
+                    self.adapter
+                        .default_device_id()
+                        .await
+                        .map_err(|err| map_adapter_error(&err, Effect::NotSent))?
+                }
+            },
+            Some(explicit) => {
+                let mut found = self
+                    .adapter
+                    .list_devices()
+                    .await
+                    .into_iter()
+                    .any(|d| d.device_id == explicit);
+                if !found {
+                    let _ = self.adapter.discover_devices().await;
+                    found = self
+                        .adapter
+                        .list_devices()
+                        .await
+                        .into_iter()
+                        .any(|d| d.device_id == explicit);
+                }
+                if !found {
+                    return Err(PhoneError::new(
+                        "device_not_found",
+                        "Requested phone device is not connected.",
+                        Effect::NotSent,
+                    )
+                    .with_next_step("Connect or boot the phone device and retry screen.phone().")
+                    .with_raw_code(SafeRefusalCode::parse_or_unknown("device_not_found")));
+                }
+                explicit.to_owned()
+            }
+        };
+
+        let descriptor = self
+            .adapter
+            .list_devices()
+            .await
+            .into_iter()
+            .find(|d| d.device_id == device_id);
+        let control = self.adapter.lock_state(&device_id).await;
+        let binding = PhoneBinding {
+            device_id: device_id.clone(),
+            control_epoch: None,
+        };
+        Ok(PhoneReply {
+            value: json!({
+                "deviceId": device_id,
+                "binding": binding,
+                "device": descriptor,
+                "control": control,
+            }),
+            effect: Effect::NotSent,
+            image: None,
+        })
+    }
+
+    async fn handle_observe(
+        &self,
+        ctx: &PhoneCallCtx,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        self.check_explicit_privacy_curtain(&binding.device_id)?;
+        let receipt = self.adapter.observe(Self::command_target(binding)).await;
+        let mut reply = map_receipt(receipt, false)?;
+
+        if let Some(max_elements) = args
+            .get("maxElements")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            && let Some(elements) = reply
+                .value
+                .get_mut("elements")
+                .and_then(Value::as_array_mut)
+            && elements.len() > max_elements
+        {
+            elements.truncate(max_elements);
+            if let Some(obj) = reply.value.as_object_mut() {
+                obj.insert("elementsTruncated".into(), json!(true));
+            }
+        }
+
+        if let Some(mut target_ref) = ctx.target_ref.clone()
+            && let Some(obj) = target_ref.as_object_mut()
+        {
+            let next_gen = obj
+                .get("generation")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .saturating_add(1);
+            obj.insert("generation".into(), json!(next_gen));
+            if let Some(val_obj) = reply.value.as_object_mut() {
+                val_obj.insert("targetRef".into(), target_ref);
+            }
+        }
+        Ok(reply)
+    }
+
+    async fn handle_tap(
+        &self,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        self.check_privacy_curtain(&binding.device_id)?;
+        if let (Some(x), Some(y)) = (
+            args.get("x").and_then(Value::as_f64),
+            args.get("y").and_then(Value::as_f64),
+        ) {
+            if !x.is_finite() || !y.is_finite() {
+                return Err(invalid_arg("Tap coordinates must be finite numbers."));
+            }
+            let Some(epoch) = binding.control_epoch else {
+                return Err(PhoneError::new(
+                    "control_locked",
+                    "Phone is read-only; claim control before tapping coordinates.",
+                    Effect::NotSent,
+                )
+                .with_next_step("Call phone.claimControl() before mutating.")
+                .with_raw_code(SafeRefusalCode::parse_or_unknown("control_locked")));
+            };
+            let begin = self
+                .adapter
+                .send_live_input(
+                    &binding.device_id,
+                    epoch,
+                    LiveInputEvent::TouchBegin {
+                        contact_id: 0,
+                        x,
+                        y,
+                        edge: DigitizerEdge::None,
+                    },
+                )
+                .await
+                .map_err(|err| map_adapter_error(&err, Effect::NotSent))?;
+            match begin {
+                ActionEffect::Done => {}
+                ActionEffect::NotSent => {
+                    return Err(PhoneError::new(
+                        "phone_refused",
+                        "Phone touch begin was not sent.",
+                        Effect::NotSent,
+                    ));
+                }
+                ActionEffect::Unknown => return Err(unknown_phone_error("touch_begin_unknown")),
+            }
+            // TouchBegin already landed on the wire; any TouchEnd fault is conservatively Unknown.
+            let end = self
+                .adapter
+                .send_live_input(
+                    &binding.device_id,
+                    epoch,
+                    LiveInputEvent::TouchEnd {
+                        contact_id: 0,
+                        x,
+                        y,
+                    },
+                )
+                .await
+                .map_err(|err| map_adapter_error(&err, Effect::Unknown))?;
+            match end {
+                ActionEffect::Done => Ok(PhoneReply {
+                    value: json!({
+                        "method": "phone.tap",
+                        "verdict": "confirmed",
+                        "x": x,
+                        "y": y,
+                    }),
+                    effect: Effect::Started,
+                    image: None,
+                }),
+                ActionEffect::NotSent | ActionEffect::Unknown => {
+                    Err(unknown_phone_error("touch_end_unknown"))
+                }
+            }
+        } else {
+            let ref_id = parse_nonempty_str(args, "ref", "refId")?;
+            let snapshot_id = parse_optional_snapshot_id(args)?;
+            let receipt = self
+                .adapter
+                .act(
+                    Self::command_target(binding),
+                    PhoneCommand::Tap {
+                        ref_id,
+                        snapshot_id,
+                    },
+                )
+                .await;
+            map_receipt(receipt, true)
+        }
+    }
+
+    async fn handle_type(
+        &self,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        self.check_privacy_curtain(&binding.device_id)?;
+        let ref_id = parse_nonempty_str(args, "ref", "refId")?;
+        let text = args
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid_arg("phone.type requires a text string."))?
+            .to_owned();
+        let snapshot_id = parse_optional_snapshot_id(args)?;
+        let receipt = self
+            .adapter
+            .act(
+                Self::command_target(binding),
+                PhoneCommand::Fill {
+                    ref_id,
+                    text,
+                    snapshot_id,
+                },
+            )
+            .await;
+        map_receipt(receipt, true)
+    }
+
+    async fn handle_swipe(
+        &self,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        self.check_privacy_curtain(&binding.device_id)?;
+        let start_x = args
+            .get("startX")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| invalid_arg("swipe requires numeric startX."))?;
+        let start_y = args
+            .get("startY")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| invalid_arg("swipe requires numeric startY."))?;
+        let end_x = args
+            .get("endX")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| invalid_arg("swipe requires numeric endX."))?;
+        let end_y = args
+            .get("endY")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| invalid_arg("swipe requires numeric endY."))?;
+        let duration_ms = args
+            .get("durationMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(250);
+        let motion = match args.get("motion").and_then(Value::as_str) {
+            None | Some("flick") => SwipeMotion::Flick,
+            Some("place") => SwipeMotion::Place,
+            Some(_) => return Err(invalid_arg("swipe motion must be 'flick' or 'place'.")),
+        };
+        let edge = match args.get("edge").and_then(Value::as_str) {
+            None | Some("none") => DigitizerEdge::None,
+            Some("top") => DigitizerEdge::Top,
+            Some("bottom") => DigitizerEdge::Bottom,
+            Some("left") => DigitizerEdge::Left,
+            Some("right") => DigitizerEdge::Right,
+            Some(_) => {
+                return Err(invalid_arg(
+                    "swipe edge must be none, top, bottom, left, or right.",
+                ));
+            }
+        };
+        let receipt = self
+            .adapter
+            .swipe_with_options(
+                Self::command_target(binding),
+                SwipeRequest {
+                    start_x,
+                    start_y,
+                    end_x,
+                    end_y,
+                    duration_ms,
+                    motion,
+                    edge,
+                },
+            )
+            .await;
+        map_receipt(receipt, true)
+    }
+
+    async fn handle_press(
+        &self,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        self.check_privacy_curtain(&binding.device_id)?;
+        let button = parse_nonempty_str(args, "button", "key")?;
+        let receipt = self
+            .adapter
+            .act(
+                Self::command_target(binding),
+                PhoneCommand::Button { button },
+            )
+            .await;
+        map_receipt(receipt, true)
+    }
+
+    async fn handle_open_app(
+        &self,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        self.check_privacy_curtain(&binding.device_id)?;
+        let bundle_id = parse_nonempty_str(args, "bundleId", "bundle_id")?;
+        let receipt = self
+            .adapter
+            .act(
+                Self::command_target(binding),
+                PhoneCommand::OpenApp { bundle_id },
+            )
+            .await;
+        map_receipt(receipt, true)
+    }
+
+    async fn handle_fill_secret(
+        &self,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        self.check_explicit_privacy_curtain(&binding.device_id)?;
+        let raw_handle = parse_nonempty_str(args, "handle", "secretRef")?;
+        let handle = SecretHandle::new(raw_handle)
+            .map_err(|_| invalid_arg("Invalid secret handle format."))?;
+        let mode = match args.get("mode").and_then(Value::as_str) {
+            None | Some("keypad") => FillSecretMode::Keypad,
+            Some("ax_press") => FillSecretMode::AxPress,
+            Some("text") => FillSecretMode::Text,
+            Some(_) => {
+                return Err(invalid_arg(
+                    "fillSecret mode must be 'keypad', 'ax_press', or 'text'.",
+                ));
+            }
+        };
+        let snapshot_id = parse_optional_snapshot_id(args)?;
+        let receipt = self
+            .adapter
+            .act(
+                Self::command_target(binding),
+                PhoneCommand::FillSecret {
+                    handle,
+                    mode,
+                    snapshot_id,
+                },
+            )
+            .await;
+        map_receipt(receipt, true)
+    }
+
+    async fn handle_claim_control(
+        &self,
+        ctx: &PhoneCallCtx,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        match args {
+            Value::Null => {}
+            Value::Object(map) if map.is_empty() => {}
+            _ => {
+                return Err(invalid_arg(
+                    "phone.claimControl takes no arguments; owner and preempt are host-owned.",
+                ));
+            }
+        }
+        let owner = format!("screen-cell:{}", ctx.thread.as_str());
+        let lease = self
+            .adapter
+            .claim_control(&binding.device_id, owner)
+            .await
+            .map_err(map_lock_denied)?;
+        Ok(PhoneReply {
+            value: json!({
+                "deviceId": lease.device_id,
+                "owner": lease.owner,
+                "controlEpoch": lease.control_epoch,
+                "binding": PhoneBinding {
+                    device_id: binding.device_id.clone(),
+                    control_epoch: Some(lease.control_epoch),
+                },
+            }),
+            effect: Effect::Started,
+            image: None,
+        })
+    }
+
+    async fn handle_release_control(
+        &self,
+        ctx: &PhoneCallCtx,
+        binding: &PhoneBinding,
+    ) -> Result<PhoneReply, PhoneError> {
+        let owner = format!("screen-cell:{}", ctx.thread.as_str());
+        let new_epoch = self
+            .adapter
+            .release_control(
+                &binding.device_id,
+                Some(owner.as_str()),
+                binding.control_epoch,
+            )
+            .await
+            .map_err(map_lock_denied)?;
+        Ok(PhoneReply {
+            value: json!({
+                "deviceId": binding.device_id,
+                "released": true,
+                "controlEpoch": new_epoch,
+                "binding": PhoneBinding {
+                    device_id: binding.device_id.clone(),
+                    control_epoch: None,
+                },
+            }),
+            effect: Effect::Started,
+            image: None,
+        })
+    }
+}
+
+#[async_trait]
+impl PhoneEngine for Goat2PhoneEngine {
+    async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
+        self.access_policy().check_readiness(thread).await
+    }
+
+    async fn call(
+        &self,
+        ctx: PhoneCallCtx,
+        method: PhoneMethod,
+        args: Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        match method {
+            PhoneMethod::PhoneBind => {
+                self.require_readiness(&ctx.thread).await?;
+                self.handle_bind(&args).await
+            }
+            PhoneMethod::PhoneDescribe => {
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                let summary = self
+                    .adapter
+                    .describe_summary(Some(&binding.device_id))
+                    .await;
+                Ok(PhoneReply {
+                    value: summary,
+                    effect: Effect::NotSent,
+                    image: None,
+                })
+            }
+            PhoneMethod::PhoneObserve => {
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                self.handle_observe(&ctx, binding, &args).await
+            }
+            PhoneMethod::PhoneTap => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.handle_tap(binding, &args).await
+            }
+            PhoneMethod::PhoneType => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.handle_type(binding, &args).await
+            }
+            PhoneMethod::PhoneSwipe => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.handle_swipe(binding, &args).await
+            }
+            PhoneMethod::PhonePress => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.handle_press(binding, &args).await
+            }
+            PhoneMethod::PhoneOpenApp => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.handle_open_app(binding, &args).await
+            }
+            PhoneMethod::PhoneFillSecret => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.handle_fill_secret(binding, &args).await
+            }
+            PhoneMethod::PhoneClaimControl => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.handle_claim_control(&ctx, binding, &args).await
+            }
+            PhoneMethod::PhoneReleaseControl => {
+                let binding = self.require_binding(&ctx)?;
+                self.handle_release_control(&ctx, binding).await
+            }
+            PhoneMethod::PhoneEmergencyStop => {
+                let report = self.emergency_stop_all().await;
+                Ok(PhoneReply {
+                    value: report,
+                    effect: Effect::Started,
+                    image: None,
+                })
+            }
+        }
+    }
+
+    async fn emergency_stop_all(&self) -> Value {
+        let report = self.adapter.emergency_stop_all().await;
+        serde_json::to_value(report).unwrap_or_else(|_| json!({ "privacyCurtainActive": true }))
+    }
+
+    fn attach_access_policy(&self, policy: Arc<dyn PhoneAccessPolicy>) {
+        Goat2PhoneEngine::attach_access_policy(self, policy);
+    }
+
+    async fn pause_device(&self, device_id: &str) {
+        self.sync_device_paused(device_id).await;
+    }
+
+    async fn revoke_device_control(&self, device_id: &str) {
+        self.sync_device_control_disabled(device_id).await;
+    }
+}
+
+fn invalid_arg(message: &'static str) -> PhoneError {
+    PhoneError::new("invalid_argument", message, Effect::NotSent)
+}
+
+fn privacy_curtain_error() -> PhoneError {
+    let token = SafeRefusalCode::parse_or_unknown("privacy_curtain_active");
+    PhoneError::new(
+        "privacy_curtain_active",
+        "Privacy curtain is active; phone operation was refused before sending.",
+        Effect::NotSent,
+    )
+    .with_next_step("Wait for the privacy curtain to clear before observing or acting.")
+    .with_raw_code(token.clone())
+    .with_detail(token)
+}
+
+fn parse_nonempty_str(args: &Value, primary: &str, fallback: &str) -> Result<String, PhoneError> {
+    args.get(primary)
+        .or_else(|| args.get(fallback))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| invalid_arg("Required string argument is missing or empty."))
+}
+
+fn parse_optional_snapshot_id(args: &Value) -> Result<Option<SnapshotId>, PhoneError> {
+    match args.get("snapshotId").or_else(|| args.get("snapshot_id")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => SnapshotId::new(s.clone())
+            .map(Some)
+            .map_err(|_| invalid_arg("snapshotId must not be empty.")),
+        Some(_) => Err(invalid_arg("snapshotId must be a string.")),
+    }
+}
+
+fn unknown_phone_error(raw: &str) -> PhoneError {
+    let token = SafeRefusalCode::parse_or_unknown(raw);
+    PhoneError::new(
+        "unknown_outcome",
+        "Phone action outcome is unverifiable; physical input may have committed.",
+        Effect::Unknown,
+    )
+    .with_next_step("Observe the phone in a new cell and clear taint before retrying.")
+    .with_raw_code(token.clone())
+    .with_detail(token)
+}
+
+fn map_receipt(receipt: CommandReceipt, is_effecting: bool) -> Result<PhoneReply, PhoneError> {
+    match (receipt.verdict, receipt.effect) {
+        (CommandVerdict::Confirmed, ActionEffect::Done) => Ok(PhoneReply {
+            value: receipt.detail,
+            effect: if is_effecting {
+                Effect::Started
+            } else {
+                Effect::NotSent
+            },
+            image: None,
+        }),
+        (CommandVerdict::Unverifiable, _) | (_, ActionEffect::Unknown) => {
+            let raw = receipt.error_code.as_deref().unwrap_or("unknown_outcome");
+            Err(unknown_phone_error(raw))
+        }
+        (CommandVerdict::Refused, ActionEffect::NotSent)
+        | (CommandVerdict::Confirmed, ActionEffect::NotSent) => {
+            let raw_str = receipt.error_code.as_deref().unwrap_or("phone_refused");
+            let (code, message, next_step) = static_refusal_info(raw_str);
+            let token = SafeRefusalCode::parse_or_unknown(raw_str);
+            Err(PhoneError::new(code, message, Effect::NotSent)
+                .with_next_step(next_step)
+                .with_raw_code(token.clone())
+                .with_detail(token))
+        }
+        (CommandVerdict::Refused, ActionEffect::Done) => {
+            Err(unknown_phone_error("refused_after_done"))
+        }
+    }
+}
+
+fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str, &'static str) {
+    match raw_code {
+        "privacy_curtain_active" => (
+            "privacy_curtain_active",
+            "Privacy curtain is active; phone action was refused before sending.",
+            "Wait for the privacy curtain to clear.",
+        ),
+        "stale_control_epoch" => (
+            "stale_control_epoch",
+            "Phone control epoch is stale; another controller or pause preempted this lease.",
+            "Re-claim phone control before acting again.",
+        ),
+        "control_locked" | "missing_control_epoch" => (
+            "control_locked",
+            "Phone is read-only; claim control before mutating.",
+            "Call phone.claimControl() before mutating.",
+        ),
+        "control_paused" | "device_paused" => (
+            "control_paused",
+            "Phone is paused after human takeover or emergency stop.",
+            "Resume the device and re-claim control.",
+        ),
+        "emergency_stopped" => (
+            "emergency_stopped",
+            "Phone emergency stop is active.",
+            "Resume from emergency stop and re-claim control.",
+        ),
+        "tainted_session" => (
+            "tainted_session",
+            "Phone session is tainted after an unverifiable action.",
+            "Observe the phone and clear taint before acting.",
+        ),
+        "stale_snapshot" | "no_active_snapshot" | "element_not_found" | "stale_reference" => (
+            "stale_reference",
+            "Phone element or snapshot reference is stale.",
+            "Call phone.observe() to refresh element references.",
+        ),
+        "wait_auth_pending" => (
+            "wait_auth_pending",
+            "Human authentication handoff is pending on this phone.",
+            "Complete human authentication before acting.",
+        ),
+        "incoming_call_active" => (
+            "incoming_call_active",
+            "Incoming call overlay detected; phone action refused.",
+            "Wait until the incoming call ends.",
+        ),
+        "no_secure_target_detected" => (
+            "no_secure_target_detected",
+            "No secure field or keypad detected for secret fill.",
+            "Observe a secure field or lockscreen keypad first.",
+        ),
+        "device_not_found" => (
+            "device_not_found",
+            "Phone device was not found.",
+            "Verify the device is connected and re-bind.",
+        ),
+        "invalid_argument" => (
+            "invalid_argument",
+            "Invalid phone command argument.",
+            "Check argument types and ranges.",
+        ),
+        "policy_denied" => (
+            "policy_denied",
+            "Phone action denied by policy guard.",
+            "Check device policy constraints.",
+        ),
+        _ => (
+            "phone_refused",
+            "Phone command was refused before sending.",
+            "Observe the phone state and retry with a valid action.",
+        ),
+    }
+}
+
+fn map_lock_denied(denied: ControlLockDenied) -> PhoneError {
+    let raw = denied.error_code();
+    let (code, message, next_step) = static_refusal_info(raw);
+    let token = SafeRefusalCode::parse_or_unknown(raw);
+    PhoneError::new(code, message, Effect::NotSent)
+        .with_next_step(next_step)
+        .with_raw_code(token.clone())
+        .with_detail(token)
+}
+
+fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> PhoneError {
+    let raw = match err {
+        AdapterError::StaleControlEpoch { .. } => "stale_control_epoch",
+        AdapterError::ControlLocked(_) => "control_locked",
+        AdapterError::TaintedSession { .. } => "tainted_session",
+        AdapterError::StaleSnapshot { .. } => "stale_snapshot",
+        AdapterError::PolicyDenied { .. } => "policy_denied",
+        AdapterError::DeviceNotFound(_) => "device_not_found",
+        AdapterError::InvalidArgument(_) => "invalid_argument",
+        AdapterError::Transport(_) => return unknown_phone_error("transport_error"),
+        _ => "phone_refused",
+    };
+    let (code, message, next_step) = static_refusal_info(raw);
+    let token = SafeRefusalCode::parse_or_unknown(raw);
+    PhoneError::new(code, message, default_effect)
+        .with_next_step(next_step)
+        .with_raw_code(token.clone())
+        .with_detail(token)
+}

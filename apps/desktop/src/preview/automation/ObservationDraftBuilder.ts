@@ -353,7 +353,18 @@ export function buildObservationDraft(input: {
       if (tag === "INPUT" && inputType === "hidden") {
         // Never emitted, but a secret it holds still masks page echoes (review P1-2 on 3980533).
         const value = str(inputValues.get(node));
-        if (isMaskableSensitiveValue(value) && input.isSensitiveField({ type: a["type"] ?? null, autocomplete: a["autocomplete"] ?? null, name: a["name"] ?? null, id: a["id"] ?? null }))
+        if (
+          isMaskableSensitiveValue(value) &&
+          input.isSensitiveField({
+            type: a["type"] ?? null,
+            autocomplete: a["autocomplete"] ?? null,
+            name: a["name"] ?? null,
+            id: a["id"] ?? null,
+            ariaLabel: a["aria-label"] ?? null,
+            placeholder: a["placeholder"] ?? null,
+            title: a["title"] ?? null,
+          })
+        )
           sensitiveValues.push(value);
         skip[node] = 1;
         continue;
@@ -401,8 +412,20 @@ export function buildObservationDraft(input: {
       selectedOf.set(node, selected);
       if (tag === "INPUT" && NOT_TYPED_INPUTS.has(inputType)) continue;
       const textSecurity = styleOf(node, "-webkit-text-security");
+      const fieldBackendId = nodes.backendNodeId?.[node] ?? -1;
+      const fieldAx = axByFrameAndBackend.get(`${frameId}\u0000${fieldBackendId}`) ?? axByBackend.get(fieldBackendId);
+      const fieldAxName = typeof fieldAx?.name?.value === "string" ? fieldAx.name.value : null;
       const sensitive =
-        input.isSensitiveField({ type: a["type"] ?? null, autocomplete: a["autocomplete"] ?? null, name: a["name"] ?? null, id: a["id"] ?? null }) ||
+        input.isSensitiveField({
+          type: a["type"] ?? null,
+          autocomplete: a["autocomplete"] ?? null,
+          name: a["name"] ?? null,
+          id: a["id"] ?? null,
+          ariaLabel: a["aria-label"] ?? null,
+          placeholder: a["placeholder"] ?? null,
+          title: a["title"] ?? null,
+          label: fieldAxName,
+        }) ||
         (textSecurity !== "" && textSecurity !== "none");
       if (sensitive) {
         sensitiveField[node] = 1;
@@ -489,7 +512,10 @@ export function buildObservationDraft(input: {
           ...(kind === "checkbox" || kind === "radio" ? { checked: checked.has(node) } : {}),
           ...(selected.length > 0 ? { selected } : {}),
         };
-        const name = safeName(node, role, axName);
+        const name =
+          kind === "file"
+            ? safeName(node, role, field.filled ? "" : axName) || a["placeholder"]?.trim() || "Choose File"
+            : safeName(node, role, axName);
         const states = [...(a["disabled"] !== undefined ? ["disabled" as const] : []), ...(checked.has(node) ? ["checked" as const] : [])];
         push({
           frameId, backendNodeId, parentBackendNodeId, role, field,

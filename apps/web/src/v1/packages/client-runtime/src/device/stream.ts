@@ -121,9 +121,19 @@ export interface DeviceStreamTarget {
   readonly videoOnly?: boolean;
 }
 
-// volumeUp/volumeDown reach physical iOS devices (deviceStreamSession maps them to "volume-up"/"volume-down");
+// volumeUp/volumeDown/controlCenter/notificationCenter reach physical iOS devices
+// (deviceStreamSession maps them to "volume-up"/"volume-down"/"control-center"/"notification-center");
 // simulator and emulator streams ignore them.
-export type DeviceHardwareButton = "home" | "back" | "recents" | "power" | "appSwitcher" | "volumeUp" | "volumeDown";
+export type DeviceHardwareButton =
+  | "home"
+  | "back"
+  | "recents"
+  | "power"
+  | "appSwitcher"
+  | "volumeUp"
+  | "volumeDown"
+  | "controlCenter"
+  | "notificationCenter";
 
 const RETRY_DELAY_MS = 1_000;
 const FAST_RETRY_DELAY_MS = 100;
@@ -322,7 +332,7 @@ export interface DeviceStreamClient {
    */
   readonly setMjpegImage: (image: HTMLImageElement | null) => void;
   /** Normalized 0..1 coordinates in the displayed frame. */
-  readonly sendTouch: (phase: "begin" | "move" | "end", x: number, y: number) => void;
+  readonly sendTouch: (phase: "begin" | "move" | "end" | "cancel", x: number, y: number) => void;
   readonly sendKey: (event: KeyboardEvent, phase: "down" | "up") => void;
   /** Sends committed/pasted text (UTF-8 chunks on Android; HID ASCII or clipboard Cmd+V on iOS). */
   readonly sendText: (text: string) => void;
@@ -1829,6 +1839,11 @@ export function createDeviceStreamClient(
             if (latest) emitTouch("move", latest.x, latest.y);
           });
         }
+        return;
+      }
+      if (phase === "cancel") {
+        clearPendingTouchMove();
+        emitTouch("end", x, y);
         return;
       }
       if (phase === "end" && pendingTouchMove) {

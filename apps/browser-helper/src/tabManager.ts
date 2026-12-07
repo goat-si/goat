@@ -849,7 +849,7 @@ export class TabManager {
   }
   private async buildSummary(tab: ManagedTab): Promise<AgentTabSummary> {
     const rawUrl = tab.page.isClosed() ? tab.lastUrl : tab.page.url() || tab.lastUrl;
-    const rawTitle = tab.page.isClosed() ? tab.lastTitle : await tab.page.title().catch(() => tab.lastTitle);
+    const rawTitle = tab.page.isClosed() || tab.pendingDialog !== null ? tab.lastTitle : await tab.page.title().catch(() => tab.lastTitle);
     tab.lastUrl = rawUrl;
     tab.lastTitle = rawTitle;
     return {
@@ -965,6 +965,7 @@ export class TabManager {
       get kept() { return tab.kept; },
       get keptReason() { return tab.keptReason; },
       get pendingDialog() { return tab.pendingDialog; },
+      get lastTitle() { return tab.lastTitle; },
       get logs() { return tab.logs; },
       get droppedLogs() { return tab.droppedLogs; },
       touch() { tab.lastUsedAt = wallNow(); },

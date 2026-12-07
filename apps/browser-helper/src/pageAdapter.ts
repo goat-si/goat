@@ -102,6 +102,7 @@ export interface PageLike {
   ): Promise<{ readonly jpeg: Buffer; readonly width: number; readonly height: number }>;
   sendCdp?(method: string, params?: Readonly<Record<string, unknown>>): Promise<unknown>;
   probeEditableAtPoint?(x: number, y: number): Promise<boolean>;
+  collectCookies?(): Promise<ReadonlyArray<DynamicCookieEntry>>;
   collectDynamicSecrets?(): Promise<DynamicSecretsSnapshot>;
   evaluateExpression(
     expression: string,
@@ -798,6 +799,15 @@ function wrapPlaywrightPage(
       const expr = `(${EDITABLE_AT_POINT_SCRIPT})(${Math.round(x)}, ${Math.round(y)})`;
       const { value } = await runInIsolatedWorld(expr, true);
       return value === true;
+    },
+
+    async collectCookies() {
+      const currentUrl = page.url();
+      const urls = currentUrl && /^https?:/i.test(currentUrl) ? [currentUrl] : [];
+      const list = await context.cookies(urls).catch(() => []);
+      return list
+        .filter((c) => typeof c.name === "string" && typeof c.value === "string" && c.value.length > 0)
+        .map((c) => ({ name: c.name, value: c.value, httpOnly: c.httpOnly }));
     },
 
     async collectDynamicSecrets() {

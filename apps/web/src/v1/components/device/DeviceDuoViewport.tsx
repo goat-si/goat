@@ -77,7 +77,7 @@ export function DeviceDuoViewport(props: {
           });
           return { ...viewer, sources };
         }),
-      touch: (phase, point) => client.sendRawTouch(phase, point.x, point.y),
+      touch: (phase, point) => client.sendRawTouch(phase === "cancel" ? "end" : phase, point.x, point.y),
       viewerRef,
       interactionRef,
       onInputCancel,

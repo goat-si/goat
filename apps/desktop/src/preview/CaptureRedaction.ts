@@ -63,7 +63,16 @@ export const decideFrame = (
   show: collected.fields
     .filter(
       (field) =>
-        !isSensitiveField({ type: field.type, autocomplete: field.autocomplete, name: field.name, id: field.id }) &&
+        !isSensitiveField({
+          type: field.type,
+          autocomplete: field.autocomplete,
+          name: field.name,
+          id: field.id,
+          ariaLabel: field.ariaLabel ?? null,
+          placeholder: field.placeholder ?? null,
+          title: field.title ?? null,
+          label: field.label ?? null,
+        }) &&
         redactText(field.value) === field.value &&
         !matchesFilledSecret(field.value, options?.filledSecrets),
     )

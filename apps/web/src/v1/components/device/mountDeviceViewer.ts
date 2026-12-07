@@ -42,7 +42,7 @@ export function mountDeviceViewer<V extends MountableViewer>(
   options: {
     /** Resolves to the constructor, so a canvas unmounted while loading never builds a viewer. */
     readonly load: () => Promise<() => V>;
-    readonly touch: (phase: "begin" | "move" | "end", point: { x: number; y: number }) => void;
+    readonly touch: (phase: "begin" | "move" | "end" | "cancel", point: { x: number; y: number }) => void;
     readonly viewerRef: { current: V | null };
     readonly interactionRef: { current: PhoneInteraction | null };
     readonly onInputCancel: (cancel: (() => void) | null) => void;
@@ -68,7 +68,7 @@ export function mountDeviceViewer<V extends MountableViewer>(
   };
   const stopObserving = observeResize(host, resize);
   const blur = () => {
-    interactionRef.current?.end();
+    interactionRef.current?.cancel();
     trackpad?.cancel();
     if (viewerRef.current) options.cancelInput?.(viewerRef.current);
   };
@@ -107,7 +107,7 @@ export function mountDeviceViewer<V extends MountableViewer>(
     stopTrackpadEnd?.();
     trackpad?.dispose();
     mounted?.dispose?.();
-    interactionRef.current?.end();
+    interactionRef.current?.cancel();
     interactionRef.current = null;
     options.onInputCancel(null);
     options.onResetReady(null);

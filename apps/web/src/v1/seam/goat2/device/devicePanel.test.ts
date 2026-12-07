@@ -21,6 +21,7 @@ import {
   deviceAdbPair,
   deviceAdbConnect,
   deviceAdbDisconnect,
+  devicePhysicalInputTicket,
   devicePhysicalList,
   deviceClose,
   deviceConfigure,
@@ -201,6 +202,31 @@ describe("Device HTTP/SSE seam client and V1DeviceTab", () => {
     globalThis.fetch = vi.fn(async () => jsonResponse({ devices: [{ udid: 'a', name: 'Phone', product_type: 'iPhone', device_class: 'iPhone', ios_version: '18', transport: 'usb', paired_wifi: true, locked: false, paused: true, allow_control: false }] })) as typeof fetch;
     const devices = await devicePhysicalList();
     expect(devices[0]).toMatchObject({ udid: 'a', productType: 'iPhone', deviceClass: 'iPhone', iosVersion: '18', pairedWifi: true, allowControl: false });
+  });
+
+  it("validates udid and posts a UDID-bound JSON body for physical iOS input tickets", async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      return jsonResponse({ ticket: "in-ticket-1", expiresAtMs: 9_999_999_999, expiresInSecs: 60 });
+    }) as typeof fetch;
+
+    await expect(devicePhysicalInputTicket("   ")).rejects.toThrow("Device ID is required.");
+    expect(calls).toHaveLength(0);
+
+    const res = await devicePhysicalInputTicket("00008130-BOUND");
+    expect(res.ticket).toBe("in-ticket-1");
+    expect(calls).toEqual([
+      {
+        url: "http://127.0.0.1:49201/api/device/physical-ios/input-ticket",
+        method: "POST",
+        body: { udid: "00008130-BOUND" },
+      },
+    ]);
   });
 
   it("routes all device RPC helpers and ticket renewal to host HTTP endpoints", async () => {

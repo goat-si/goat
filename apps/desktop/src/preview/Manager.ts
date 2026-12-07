@@ -17,6 +17,7 @@ import { syntheticPopupTabState } from "./automation/AutomationPopupBridge.ts";
 import {
   collectChildFrameAxNodes,
   collectSafeInProcessFrameIds,
+  collectSafeInProcessFrameUrls,
   createOopifRouter,
   hasOutOfProcessFrames,
   type FlattenedDebugger,
@@ -47,11 +48,20 @@ import { createScreencast } from "./Screencast.ts";
 import { createTabLife, createTabStore, type OpenLinkListener, type StateListener } from "./TabLife.ts";
 
 /** Preserve observe's empty-cookie fallback while telling metadata consumers when it is incomplete. */
-export async function readObservationCookies(send: (method: string, params: Record<string, unknown>) => Promise<unknown>, url: string) {
-  const response = await send("Network.getCookies", { urls: [url] }).catch(() => null);
-  const raw = (response as { cookies?: Array<{ name: string; value: string }> } | null)?.cookies;
+export async function readObservationCookies(
+  send: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+  urlOrUrls: string | ReadonlyArray<string>,
+) {
+  const list = typeof urlOrUrls === "string" ? [urlOrUrls] : [...urlOrUrls];
+  const deduped = [...new Set(list.filter((u): u is string => typeof u === "string" && u.length > 0))];
+  const response = await send("Network.getCookies", { urls: deduped.length > 0 ? deduped : list }).catch(() => null);
+  const raw = (response as { cookies?: Array<{ name: string; value: string; httpOnly?: unknown }> } | null)?.cookies;
   return {
-    cookies: (raw ?? []).map(({ name, value }) => ({ name, value })),
+    cookies: (raw ?? []).map((cookie) => ({
+      name: cookie.name,
+      value: cookie.value,
+      ...(typeof cookie.httpOnly === "boolean" ? { httpOnly: cookie.httpOnly } : {}),
+    })),
     cookiesComplete: Array.isArray(raw) && raw.every((cookie) => typeof cookie?.name === "string" && typeof cookie?.value === "string"),
   };
 }
@@ -269,6 +279,23 @@ export const createPreviewManager = (
       hasOpenDialog: (tabId) => tabs.hasOpenDialog(tabId),
       waitForDialogOpen: (tabId) => tabs.waitForDialogOpen(tabId),
       observedDialog: (tabId) => tabs.observedDialog(tabId),
+      readCookies: async (tabId) => {
+        const webContentsId = store.get().get(tabId)?.webContentsId;
+        const wc = webContentsId != null ? port.fromId(webContentsId) : tabs.getPopup(tabId)?.webContents;
+        if (!wc || wc.isDestroyed()) return [];
+        const url = wc.getURL();
+        if (!/^https?:\/\//i.test(url)) return [];
+        try {
+          const list = await wc.session.cookies.get({ url });
+          return list.map((cookie) => ({
+            name: cookie.name,
+            value: cookie.value,
+            ...(typeof cookie.httpOnly === "boolean" ? { httpOnly: cookie.httpOnly } : {}),
+          }));
+        } catch {
+          return [];
+        }
+      },
       scrollByAt: async (tabId, scrollInput) => {
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return found;
@@ -363,18 +390,25 @@ export const createPreviewManager = (
           };
           const nodeCount = metrics.metrics?.find((metric) => metric.name === "Nodes")?.value ?? 0;
           if (nodeCount > MAX_OBSERVE_NODES) return "unavailable";
-          const [snapshot, ax, frames, cookies] = await Promise.all([
+          const topUrl = wc.getURL();
+          const [snapshot, ax, frames, topCookies] = await Promise.all([
             send("DOMSnapshot.captureSnapshot", { computedStyles: [...SNAPSHOT_STYLES] }),
             send("Accessibility.getFullAXTree"),
             send("Page.getFrameTree"),
-            readObservationCookies(send, wc.getURL()),
+            readObservationCookies(send, topUrl),
           ]);
           const frameTree = (frames as { frameTree?: FrameTreeNode } | null)?.frameTree;
           const rootFrameId = frameTree?.frame?.id;
           const mainAxNodes: AxNode[] = (((ax as { nodes?: ReadonlyArray<AxNode> } | null)?.nodes) ?? []).map((node) =>
             rootFrameId ? { ...node, frameId: rootFrameId } : node,
           );
-          const childAxNodes = await collectChildFrameAxNodes(send, snapshot as DomSnapshot, frameTree);
+          const extraFrameUrls = collectSafeInProcessFrameUrls(snapshot as DomSnapshot, frameTree).filter((u) => u !== topUrl);
+          const [childAxNodes, extraCookies] = await Promise.all([
+            collectChildFrameAxNodes(send, snapshot as DomSnapshot, frameTree),
+            extraFrameUrls.length > 0 ? readObservationCookies(send, extraFrameUrls) : Promise.resolve(null),
+          ]);
+          const mergedCookies = extraCookies ? [...topCookies.cookies, ...extraCookies.cookies] : topCookies.cookies;
+          const cookiesComplete = topCookies.cookiesComplete && (extraCookies ? extraCookies.cookiesComplete : true);
           oopifRouter.setInProcessFrames(tabId, collectSafeInProcessFrameIds(snapshot as DomSnapshot, frameTree));
           const hasOopifs = frameTree !== undefined && hasOutOfProcessFrames(snapshot as DomSnapshot, frameTree);
           if (!hasOopifs) oopifRouter.setTabRoutes(tabId, []);
@@ -384,8 +418,8 @@ export const createPreviewManager = (
             ax: [...mainAxNodes, ...childAxNodes],
             frameTree,
             title: wc.getTitle(),
-            cookies: cookies.cookies,
-            cookiesComplete: cookies.cookiesComplete,
+            cookies: mergedCookies,
+            cookiesComplete,
             metadataSourcesComplete: hasCompleteMetadataSources(snapshot, ax, frames, metrics),
             ...(hasOopifs && frameTree ? { stitchOopifs: oopifRouter.createOopifStitcher(tabId, flattened, frameTree) } : {}),
           } as Awaited<ReturnType<Parameters<typeof createAutomationPorts>[0]["tabs"]["observeSources"]>>;

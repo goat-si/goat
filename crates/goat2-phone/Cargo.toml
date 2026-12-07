@@ -1,0 +1,30 @@
+[package]
+name = "goat2-phone"
+version = "0.0.0"
+description = "GOAT 2 Layer-2 phone automation adapter wrapping lidge-jun/agent-iphone (CommandEngine, drivers, guards, vision, and 60Hz live input)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 2
+
+[dependencies]
+phone-android.workspace = true
+phone-daemon.workspace = true
+phone-guards.workspace = true
+phone-ios.workspace = true
+phone-protocol.workspace = true
+phone-sim.workspace = true
+phone-vision.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -13,7 +13,7 @@ use crate::http_guard::{HttpGuard, HttpGuardConfig};
 
 use super::*;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum BackendCall {
     ListDevices,
     ForegroundState(String),
@@ -30,6 +30,10 @@ enum BackendCall {
     SendInput {
         udid: String,
         kind: String,
+    },
+    SendLiveTouch {
+        udid: String,
+        event: PhysicalLiveTouchEvent,
     },
     LaunchApp {
         udid: String,
@@ -66,6 +70,10 @@ struct FakeState {
     stream_ws_release: Option<Arc<tokio::sync::Notify>>,
     stream_ws_in_flight: usize,
     stream_ws_max_concurrent: usize,
+    live_touch_hold_phase: Option<&'static str>,
+    live_touch_entered: Option<Arc<tokio::sync::Notify>>,
+    live_touch_release: Option<Arc<tokio::sync::Notify>>,
+    release_hid_notify: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Default for FakeState {
@@ -147,6 +155,10 @@ impl Default for FakeState {
             stream_ws_release: None,
             stream_ws_in_flight: 0,
             stream_ws_max_concurrent: 0,
+            live_touch_hold_phase: None,
+            live_touch_entered: None,
+            live_touch_release: None,
+            release_hid_notify: None,
         }
     }
 }
@@ -377,6 +389,34 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
         Ok(())
     }
 
+    async fn send_live_touch(
+        &self,
+        udid: &str,
+        event: PhysicalLiveTouchEvent,
+        _control_epoch: u64,
+        _orientation: Orientation,
+    ) -> Result<(), PhysicalIosError> {
+        let (entered, release) = {
+            let mut s = self.state.lock().unwrap();
+            s.calls.push(BackendCall::SendLiveTouch {
+                udid: udid.into(),
+                event: event.clone(),
+            });
+            let hold = s.live_touch_hold_phase == Some(event.phase());
+            (
+                hold.then(|| s.live_touch_entered.clone()).flatten(),
+                hold.then(|| s.live_touch_release.clone()).flatten(),
+            )
+        };
+        if let Some(n) = entered {
+            n.notify_one();
+        }
+        if let Some(n) = release {
+            n.notified().await;
+        }
+        Ok(())
+    }
+
     async fn launch_app(
         &self,
         udid: &str,
@@ -411,11 +451,14 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     }
 
     async fn release_hid(&self, udid: &str) -> Result<(), PhysicalIosError> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push(BackendCall::ReleaseHid(udid.into()));
+        let notify = {
+            let mut s = self.state.lock().unwrap();
+            s.calls.push(BackendCall::ReleaseHid(udid.into()));
+            s.release_hid_notify.clone()
+        };
+        if let Some(n) = notify {
+            n.notify_one();
+        }
         Ok(())
     }
 
@@ -3036,4 +3079,907 @@ async fn reclaim_pass_revalidates_keep_awake_for_an_idle_open_viewer() {
         !service.keep_awake_active(UDID),
         "the dropped keep-awake is noticed"
     );
+}
+
+#[test]
+fn physical_live_touch_validation_and_edge_button_normalization() {
+    assert_eq!(
+        normalize_hardware_button("app-switcher"),
+        Some("app-switcher")
+    );
+    assert_eq!(
+        normalize_hardware_button("AppSwitcher"),
+        Some("app-switcher")
+    );
+    assert_eq!(
+        normalize_hardware_button("control-center"),
+        Some("control-center")
+    );
+    assert_eq!(
+        normalize_hardware_button("ControlCenter"),
+        Some("control-center")
+    );
+    assert_eq!(
+        normalize_hardware_button("notification-center"),
+        Some("notification-center")
+    );
+    assert_eq!(
+        normalize_hardware_button("NotificationCenter"),
+        Some("notification-center")
+    );
+    for bad_xy in [
+        (f64::NAN, 0.5),
+        (0.5, f64::INFINITY),
+        (-0.01, 0.5),
+        (0.5, 1.01),
+    ] {
+        assert!(
+            PhysicalLiveTouchEvent::TouchBegin {
+                contact_id: 0,
+                x: bad_xy.0,
+                y: bad_xy.1,
+                orientation: None,
+                edge: None,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            PhysicalLiveTouchEvent::TouchMove {
+                contact_id: 0,
+                x: bad_xy.0,
+                y: bad_xy.1,
+                orientation: None,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            PhysicalLiveTouchEvent::TouchEnd {
+                contact_id: 0,
+                x: bad_xy.0,
+                y: bad_xy.1,
+                orientation: None,
+            }
+            .validate()
+            .is_err()
+        );
+    }
+    assert!(
+        PhysicalLiveTouchEvent::TouchBegin {
+            contact_id: 0,
+            x: 0.5,
+            y: 0.5,
+            orientation: None,
+            edge: Some("diagonal".into()),
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        PhysicalLiveTouchEvent::TouchBegin {
+            contact_id: 0,
+            x: 0.5,
+            y: 0.99,
+            orientation: None,
+            edge: Some("bottom".into()),
+        }
+        .validate()
+        .is_ok()
+    );
+    let resolved = resolve_action_command(
+        PhysicalInputCommand::Button {
+            name: "ControlCenter".into(),
+        },
+        None,
+        false,
+        &[],
+    )
+    .unwrap();
+    match resolved {
+        PhysicalInputCommand::Button { name } => assert_eq!(name, "control-center"),
+        other => panic!("unexpected command: {other:?}"),
+    }
+    assert!(
+        resolve_action_command(
+            PhysicalInputCommand::Button {
+                name: "UnknownButton".into(),
+            },
+            None,
+            false,
+            &[],
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn live_touch_checks_foreground_fresh_on_begin_and_never_polls_on_move_or_end() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::new(backend.clone());
+    service.set_control_mode(UDID, true).await.unwrap();
+    backend.clear_calls();
+
+    let t0 = Instant::now();
+    let agent_epoch = service.agent_revocation_epoch();
+
+    // First drag: touchBegin fetches foreground_state once; 5x touchMove + touchEnd do 0 fetches.
+    service
+        .send_live_touch_at_epoch(
+            UDID,
+            "operator",
+            PhysicalLiveTouchEvent::TouchBegin {
+                contact_id: 0,
+                x: 0.5,
+                y: 0.8,
+                orientation: None,
+                edge: None,
+            },
+            t0,
+            agent_epoch,
+            None,
+        )
+        .await
+        .unwrap();
+    for i in 1..=5 {
+        service
+            .send_live_touch_at_epoch(
+                UDID,
+                "operator",
+                PhysicalLiveTouchEvent::TouchMove {
+                    contact_id: 0,
+                    x: 0.5,
+                    y: 0.8 - (i as f64) * 0.05,
+                    orientation: None,
+                },
+                t0 + Duration::from_millis(16 * i),
+                agent_epoch,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    service
+        .send_live_touch_at_epoch(
+            UDID,
+            "operator",
+            PhysicalLiveTouchEvent::TouchEnd {
+                contact_id: 0,
+                x: 0.5,
+                y: 0.5,
+                orientation: None,
+            },
+            t0 + Duration::from_millis(96),
+            agent_epoch,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let fg_calls = |calls: &[BackendCall]| {
+        calls
+            .iter()
+            .filter(|c| matches!(c, BackendCall::ForegroundState(_)))
+            .count()
+    };
+    assert_eq!(fg_calls(&backend.calls()), 1);
+
+    // Second gesture: touchBegin performs a fresh foreground_state check; touchCancel does 0 fetches.
+    service
+        .send_live_touch_at_epoch(
+            UDID,
+            "operator",
+            PhysicalLiveTouchEvent::TouchBegin {
+                contact_id: 0,
+                x: 0.4,
+                y: 0.4,
+                orientation: None,
+                edge: None,
+            },
+            t0 + Duration::from_millis(120),
+            agent_epoch,
+            None,
+        )
+        .await
+        .unwrap();
+    service
+        .send_live_touch_at_epoch(
+            UDID,
+            "operator",
+            PhysicalLiveTouchEvent::TouchCancel { contact_id: 0 },
+            t0 + Duration::from_millis(136),
+            agent_epoch,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fg_calls(&backend.calls()), 2);
+
+    // Start a third gesture, then pause + resume clears active touches so stale move fails.
+    service
+        .send_live_touch_at_epoch(
+            UDID,
+            "operator",
+            PhysicalLiveTouchEvent::TouchBegin {
+                contact_id: 0,
+                x: 0.4,
+                y: 0.4,
+                orientation: None,
+                edge: None,
+            },
+            t0 + Duration::from_millis(150),
+            agent_epoch,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fg_calls(&backend.calls()), 3);
+
+    service.pause(UDID).await.unwrap();
+    service.resume(UDID).await.unwrap();
+    let stale_move = service
+        .send_live_touch_at_epoch(
+            UDID,
+            "operator",
+            PhysicalLiveTouchEvent::TouchMove {
+                contact_id: 0,
+                x: 0.4,
+                y: 0.3,
+                orientation: None,
+            },
+            t0 + Duration::from_millis(170),
+            agent_epoch,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(stale_move, PhysicalIosError::InvalidInput(_)));
+
+    // Locked / incoming call fail closed immediately on begin and refuse follow-up moves.
+    backend.set_foreground(ForegroundState {
+        bundle_id: Some("com.apple.springboard".into()),
+        locked: true,
+        incoming_call_detected: false,
+        top_banner_detected: false,
+    });
+    let locked_err = service
+        .send_live_touch_at_epoch(
+            UDID,
+            "operator",
+            PhysicalLiveTouchEvent::TouchBegin {
+                contact_id: 0,
+                x: 0.5,
+                y: 0.5,
+                orientation: None,
+                edge: None,
+            },
+            t0 + Duration::from_millis(180),
+            agent_epoch,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(locked_err, PhysicalIosError::DeviceLocked);
+    assert!(
+        service
+            .send_live_touch_at_epoch(
+                UDID,
+                "operator",
+                PhysicalLiveTouchEvent::TouchMove {
+                    contact_id: 0,
+                    x: 0.5,
+                    y: 0.4,
+                    orientation: None,
+                },
+                t0 + Duration::from_millis(196),
+                agent_epoch,
+                None,
+            )
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn input_ticket_authorizes_live_touch_ws_revokes_immediately_and_keeps_ws_ticket_403() {
+    let backend = FakePhysicalIosBackend::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let service = Arc::new(PhysicalIosService::new(backend.clone()));
+    let guard = HttpGuard::new(HttpGuardConfig::base(Some(port), true));
+    let media_tickets = MediaTicketStore::default();
+    let state = PhysicalIosProxyState::new(
+        service.clone(),
+        guard,
+        media_tickets.clone(),
+        OP_TOKEN.into(),
+        Some(AGENT_TOKEN.into()),
+    )
+    .expect("valid proxy credentials");
+    let input_tickets = state.input_tickets().clone();
+    let app = router(state);
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://127.0.0.1:{port}");
+    let http = test_http();
+
+    service.set_control_mode(UDID, true).await.unwrap();
+
+    // Agent token is REFUSED (403 operator_only) on POST /input-ticket.
+    let agent_res = http
+        .post(format!("{base}/api/device/physical-ios/input-ticket"))
+        .header("Origin", "goat2://app")
+        .bearer_auth(AGENT_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(agent_res.status(), StatusCode::FORBIDDEN);
+
+    // Operator without Origin is REFUSED (403).
+    let no_origin = http
+        .post(format!("{base}/api/device/physical-ios/input-ticket"))
+        .bearer_auth(OP_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_origin.status(), StatusCode::FORBIDDEN);
+
+    // Operator with allowed Origin mints a 45s single-use UDID-bound input ticket.
+    let minted_res = http
+        .post(format!("{base}/api/device/physical-ios/input-ticket"))
+        .header("Origin", "goat2://app")
+        .bearer_auth(OP_TOKEN)
+        .json(&json!({"udid": UDID}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(minted_res.status(), StatusCode::OK);
+    let body: Value = minted_res.json().await.unwrap();
+    assert_eq!(body["ok"], true);
+    let input_ticket = body["ticket"].as_str().unwrap().to_owned();
+    assert!(body["expiresAtMs"].as_u64().unwrap() > 0);
+    assert_eq!(body["expiresInSecs"].as_u64(), Some(45));
+
+    // MediaTicket (wsTicket) STILL gets 403 on /input WS, and 401 if presented as ?inputTicket.
+    let media_ticket = media_tickets.mint(Some("goat2://app".into())).unwrap();
+    let mut media_ws_req = format!(
+        "ws://127.0.0.1:{port}/api/device/physical-ios/{UDID}/input?wsTicket={}",
+        media_ticket.ticket
+    )
+    .into_client_request()
+    .unwrap();
+    media_ws_req
+        .headers_mut()
+        .insert("Origin", "goat2://app".parse().unwrap());
+    let media_err = tokio_tungstenite::connect_async(media_ws_req)
+        .await
+        .unwrap_err();
+    assert!(media_err.to_string().contains("403"));
+
+    let mut swapped_ws_req = format!(
+        "ws://127.0.0.1:{port}/api/device/physical-ios/{UDID}/input?inputTicket={}",
+        media_ticket.ticket
+    )
+    .into_client_request()
+    .unwrap();
+    swapped_ws_req
+        .headers_mut()
+        .insert("Origin", "goat2://app".parse().unwrap());
+    let swapped_err = tokio_tungstenite::connect_async(swapped_ws_req)
+        .await
+        .unwrap_err();
+    assert!(swapped_err.to_string().contains("401"));
+
+    // inputTicket cannot be used on non-/input routes like resume or devices.
+    let resume_res = http
+        .post(format!(
+            "{base}/api/device/physical-ios/{UDID}/resume?inputTicket={input_ticket}"
+        ))
+        .header("Origin", "goat2://app")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resume_res.status(), StatusCode::UNAUTHORIZED);
+
+    // Connect /input WS with inputTicket + allowed Origin and run live touchBegin -> 5x touchMove -> touchEnd.
+    let mut ws_req = format!(
+        "ws://127.0.0.1:{port}/api/device/physical-ios/{UDID}/input?inputTicket={input_ticket}"
+    )
+    .into_client_request()
+    .unwrap();
+    ws_req
+        .headers_mut()
+        .insert("Origin", "goat2://app".parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_req)
+        .await
+        .expect("inputTicket authorizes /input WS");
+
+    backend.clear_calls();
+    for frame in [
+        json!({"type": "touchBegin", "contactId": 0, "x": 0.5, "y": 0.7}),
+        json!({"type": "touchMove", "contactId": 0, "x": 0.5, "y": 0.65}),
+        json!({"type": "touchMove", "contactId": 0, "x": 0.5, "y": 0.60}),
+        json!({"type": "touchMove", "contactId": 0, "x": 0.5, "y": 0.55}),
+        json!({"type": "touchMove", "contactId": 0, "x": 0.5, "y": 0.50}),
+        json!({"type": "touchMove", "contactId": 0, "x": 0.5, "y": 0.45}),
+        json!({"type": "touchEnd", "contactId": 0, "x": 0.5, "y": 0.40}),
+    ] {
+        ws.send(TungMsg::Text(frame.to_string().into()))
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let TungMsg::Text(txt) = reply else {
+            panic!("expected text reply, got {reply:?}");
+        };
+        let parsed: Value = serde_json::from_str(&txt).unwrap();
+        assert_eq!(parsed["ok"], true, "frame {frame} failed: {parsed}");
+    }
+    let fg_count = backend
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, BackendCall::ForegroundState(_)))
+        .count();
+    assert_eq!(
+        fg_count, 1,
+        "default mode live touch must only call foreground_state on begin, never on move/end"
+    );
+
+    // Revoking the input ticket closes the open /input WS immediately.
+    assert!(input_tickets.revoke(&input_ticket));
+    let closed = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+    assert!(
+        matches!(
+            closed,
+            Ok(None) | Ok(Some(Ok(TungMsg::Close(_)))) | Ok(Some(Err(_)))
+        ),
+        "revoking inputTicket must close /input WS immediately, got {closed:?}"
+    );
+
+    server_task.abort();
+}
+
+/// R2-A Test #4a: TouchBegin ALWAYS performs a fresh foreground_state check so locking the
+/// device, receiving an incoming call, or entering a blocked bundle immediately after a gesture
+/// fails closed on the very next TouchBegin (zero 1500ms bypass window), while 5x TouchMove +
+/// TouchEnd in an active gesture make 0 foreground_state calls.
+#[tokio::test]
+async fn live_touch_rejects_immediately_on_lock_call_or_blocked_bundle_after_gesture() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::new(backend.clone());
+    service.set_control_mode(UDID, true).await.unwrap();
+    service.set_block_sensitive_apps(true);
+    backend.clear_calls();
+
+    let t0 = Instant::now();
+    let agent_epoch = service.agent_revocation_epoch();
+
+    // Gesture 1: 1 TouchBegin + 5 TouchMove + 1 TouchEnd -> exactly 1 foreground_state call.
+    service
+        .send_live_touch_at_epoch(
+            UDID,
+            "operator",
+            PhysicalLiveTouchEvent::TouchBegin {
+                contact_id: 0,
+                x: 0.5,
+                y: 0.8,
+                orientation: None,
+                edge: None,
+            },
+            t0,
+            agent_epoch,
+            None,
+        )
+        .await
+        .unwrap();
+    for i in 1..=5 {
+        service
+            .send_live_touch_at_epoch(
+                UDID,
+                "operator",
+                PhysicalLiveTouchEvent::TouchMove {
+                    contact_id: 0,
+                    x: 0.5,
+                    y: 0.8 - (i as f64) * 0.05,
+                    orientation: None,
+                },
+                t0 + Duration::from_millis(16 * i),
+                agent_epoch,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    service
+        .send_live_touch_at_epoch(
+            UDID,
+            "operator",
+            PhysicalLiveTouchEvent::TouchEnd {
+                contact_id: 0,
+                x: 0.5,
+                y: 0.5,
+                orientation: None,
+            },
+            t0 + Duration::from_millis(96),
+            agent_epoch,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let fg_count = || {
+        backend
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, BackendCall::ForegroundState(_)))
+            .count()
+    };
+    assert_eq!(
+        fg_count(),
+        1,
+        "1 TouchBegin + 5 TouchMove + 1 TouchEnd -> 1 fg check"
+    );
+
+    // Immediately (t0 + 110ms, well inside old 1500ms cache): lock device -> DeviceLocked!
+    backend.set_foreground(ForegroundState {
+        bundle_id: Some("com.apple.springboard".into()),
+        locked: true,
+        incoming_call_detected: false,
+        top_banner_detected: false,
+    });
+    let err_locked = service
+        .send_live_touch_at_epoch(
+            UDID,
+            "operator",
+            PhysicalLiveTouchEvent::TouchBegin {
+                contact_id: 0,
+                x: 0.5,
+                y: 0.5,
+                orientation: None,
+                edge: None,
+            },
+            t0 + Duration::from_millis(110),
+            agent_epoch,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_locked, PhysicalIosError::DeviceLocked);
+
+    // Immediately: incoming call -> IncomingCallActive!
+    backend.set_foreground(ForegroundState {
+        bundle_id: Some("com.apple.mobilesafari".into()),
+        locked: false,
+        incoming_call_detected: true,
+        top_banner_detected: false,
+    });
+    let err_call = service
+        .send_live_touch_at_epoch(
+            UDID,
+            "operator",
+            PhysicalLiveTouchEvent::TouchBegin {
+                contact_id: 0,
+                x: 0.5,
+                y: 0.5,
+                orientation: None,
+                edge: None,
+            },
+            t0 + Duration::from_millis(120),
+            agent_epoch,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_call, PhysicalIosError::IncomingCallActive);
+
+    // Immediately: blocked bundle -> BlockedBundle!
+    backend.set_foreground(ForegroundState {
+        bundle_id: Some("com.apple.Passbook".into()),
+        locked: false,
+        incoming_call_detected: false,
+        top_banner_detected: false,
+    });
+    let err_blocked = service
+        .send_live_touch_at_epoch(
+            UDID,
+            "operator",
+            PhysicalLiveTouchEvent::TouchBegin {
+                contact_id: 0,
+                x: 0.5,
+                y: 0.5,
+                orientation: None,
+                edge: None,
+            },
+            t0 + Duration::from_millis(130),
+            agent_epoch,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_blocked, PhysicalIosError::BlockedBundle);
+    assert_eq!(fg_count(), 4);
+}
+
+/// R2-A Test #5a: Cancelling an in-flight TouchBegin or disconnecting WS mid-drag / mid-TouchEnd
+/// triggers TouchCancel + release_hid cleanup for that conn_id without touching another
+/// connection's active contacts.
+#[tokio::test]
+async fn input_ws_cancel_in_flight_touch_begin_and_end_releases_hid_and_isolates_connections() {
+    let backend = FakePhysicalIosBackend::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let service = Arc::new(PhysicalIosService::new(backend.clone()));
+    let guard = HttpGuard::new(HttpGuardConfig::base(Some(port), true));
+    let media_tickets = MediaTicketStore::default();
+    let state = PhysicalIosProxyState::new(
+        service.clone(),
+        guard,
+        media_tickets,
+        OP_TOKEN.into(),
+        Some(AGENT_TOKEN.into()),
+    )
+    .expect("valid proxy credentials");
+    let input_tickets = state.input_tickets().clone();
+    let app = router(state);
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://127.0.0.1:{port}");
+    let http = test_http();
+    service.set_control_mode(UDID, true).await.unwrap();
+
+    let mint_input_ticket = || {
+        let http = http.clone();
+        let base = base.clone();
+        async move {
+            let res = http
+                .post(format!("{base}/api/device/physical-ios/input-ticket"))
+                .header("Origin", "goat2://app")
+                .bearer_auth(OP_TOKEN)
+                .json(&json!({"udid": UDID}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            res.json::<Value>().await.unwrap()["ticket"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let connect_ws = |ticket: String| async move {
+        let mut req = format!(
+            "ws://127.0.0.1:{port}/api/device/physical-ios/{UDID}/input?inputTicket={ticket}"
+        )
+        .into_client_request()
+        .unwrap();
+        req.headers_mut()
+            .insert("Origin", "goat2://app".parse().unwrap());
+        tokio_tungstenite::connect_async(req).await.unwrap().0
+    };
+
+    // Connection 2 holds active contactId 1 throughout Connection 1's cancellation.
+    let ticket2 = mint_input_ticket().await;
+    let mut ws2 = connect_ws(ticket2).await;
+    ws2.send(TungMsg::Text(
+        json!({"type": "touchBegin", "contactId": 1, "x": 0.2, "y": 0.2})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let ack2 = tokio::time::timeout(Duration::from_secs(2), ws2.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let TungMsg::Text(txt2) = ack2 else {
+        panic!("expected text ack for ws2");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&txt2).unwrap()["ok"], true);
+
+    // Case 1: Connection 1 sends TouchBegin(contactId 0) and is cancelled mid-await by ticket revoke.
+    let ticket1 = mint_input_ticket().await;
+    let mut ws1 = connect_ws(ticket1.clone()).await;
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let hid_released = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut s = backend.state.lock().unwrap();
+        s.calls.clear();
+        s.live_touch_hold_phase = Some("touchBegin");
+        s.live_touch_entered = Some(entered.clone());
+        s.live_touch_release = Some(release.clone());
+        s.release_hid_notify = Some(hid_released.clone());
+    }
+
+    ws1.send(TungMsg::Text(
+        json!({"type": "touchBegin", "contactId": 0, "x": 0.5, "y": 0.5})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .expect("TouchBegin entered backend.send_live_touch");
+
+    // Revoke ws1's input ticket while TouchBegin is blocked in backend.send_live_touch!
+    let hid_wait = hid_released.notified();
+    assert!(input_tickets.revoke(&ticket1));
+    tokio::time::timeout(Duration::from_secs(2), hid_wait)
+        .await
+        .expect("cancelled in-flight TouchBegin must trigger TouchCancel + release_hid");
+
+    {
+        let calls = backend.calls();
+        assert!(
+            calls.iter().any(|c| matches!(
+                c,
+                BackendCall::SendLiveTouch {
+                    event: PhysicalLiveTouchEvent::TouchCancel { contact_id: 0 },
+                    ..
+                }
+            )),
+            "cancelled in-flight TouchBegin must emit TouchCancel(0), calls={calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|c| matches!(
+                c,
+                BackendCall::SendLiveTouch {
+                    event: PhysicalLiveTouchEvent::TouchCancel { contact_id: 1 },
+                    ..
+                }
+            )),
+            "ws1 cleanup must NOT cancel ws2's contactId 1, calls={calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| matches!(c, BackendCall::ReleaseHid(u) if u == UDID)),
+            "cancelled in-flight TouchBegin must call release_hid"
+        );
+    }
+
+    // Clear hold hooks and prove ws2's contactId 1 is STILL active and can TouchMove + TouchEnd!
+    {
+        let mut s = backend.state.lock().unwrap();
+        s.live_touch_hold_phase = None;
+        s.live_touch_entered = None;
+        s.live_touch_release = None;
+        s.release_hid_notify = None;
+    }
+    for frame in [
+        json!({"type": "touchMove", "contactId": 1, "x": 0.25, "y": 0.25}),
+        json!({"type": "touchEnd", "contactId": 1, "x": 0.3, "y": 0.3}),
+    ] {
+        ws2.send(TungMsg::Text(frame.to_string().into()))
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(2), ws2.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let TungMsg::Text(txt) = reply else {
+            panic!("expected text reply for ws2");
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&txt).unwrap()["ok"],
+            true,
+            "ws2 contact 1 must remain active after ws1 cleanup"
+        );
+    }
+
+    // Case 2: Cancel an in-flight TouchEnd mid-await -> must emit TouchCancel + release_hid.
+    let ticket3 = mint_input_ticket().await;
+    let mut ws3 = connect_ws(ticket3.clone()).await;
+    ws3.send(TungMsg::Text(
+        json!({"type": "touchBegin", "contactId": 2, "x": 0.4, "y": 0.4})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(2), ws3.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let end_entered = Arc::new(tokio::sync::Notify::new());
+    let end_release = Arc::new(tokio::sync::Notify::new());
+    let end_hid_released = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut s = backend.state.lock().unwrap();
+        s.calls.clear();
+        s.live_touch_hold_phase = Some("touchEnd");
+        s.live_touch_entered = Some(end_entered.clone());
+        s.live_touch_release = Some(end_release.clone());
+        s.release_hid_notify = Some(end_hid_released.clone());
+    }
+    ws3.send(TungMsg::Text(
+        json!({"type": "touchEnd", "contactId": 2, "x": 0.4, "y": 0.4})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), end_entered.notified())
+        .await
+        .expect("TouchEnd entered backend.send_live_touch");
+    let end_hid_wait = end_hid_released.notified();
+    assert!(input_tickets.revoke(&ticket3));
+    tokio::time::timeout(Duration::from_secs(2), end_hid_wait)
+        .await
+        .expect("cancelled in-flight TouchEnd must trigger TouchCancel + release_hid");
+    let end_calls = backend.calls();
+    assert!(
+        end_calls.iter().any(|c| matches!(
+            c,
+            BackendCall::SendLiveTouch {
+                event: PhysicalLiveTouchEvent::TouchCancel { contact_id: 2 },
+                ..
+            }
+        )),
+        "cancelled in-flight TouchEnd must emit TouchCancel(2), calls={end_calls:?}"
+    );
+    assert!(
+        end_calls
+            .iter()
+            .any(|c| matches!(c, BackendCall::ReleaseHid(u) if u == UDID)),
+        "cancelled in-flight TouchEnd must call release_hid"
+    );
+
+    // Case 3: Abrupt WS disconnect mid-drag -> must emit TouchCancel + release_hid.
+    let drop_hid_released = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut s = backend.state.lock().unwrap();
+        s.calls.clear();
+        s.live_touch_hold_phase = None;
+        s.live_touch_entered = None;
+        s.live_touch_release = None;
+        s.release_hid_notify = Some(drop_hid_released.clone());
+    }
+    let ticket4 = mint_input_ticket().await;
+    let mut ws4 = connect_ws(ticket4).await;
+    ws4.send(TungMsg::Text(
+        json!({"type": "touchBegin", "contactId": 3, "x": 0.6, "y": 0.6})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(2), ws4.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let drop_hid_wait = drop_hid_released.notified();
+    drop(ws4);
+    tokio::time::timeout(Duration::from_secs(2), drop_hid_wait)
+        .await
+        .expect("abrupt WS disconnect mid-drag must trigger TouchCancel + release_hid");
+    let drop_calls = backend.calls();
+    assert!(
+        drop_calls.iter().any(|c| matches!(
+            c,
+            BackendCall::SendLiveTouch {
+                event: PhysicalLiveTouchEvent::TouchCancel { contact_id: 3 },
+                ..
+            }
+        )),
+        "abrupt WS disconnect mid-drag must emit TouchCancel(3), calls={drop_calls:?}"
+    );
+
+    drop(ws1);
+    drop(ws2);
+    drop(ws3);
+    server_task.abort();
 }

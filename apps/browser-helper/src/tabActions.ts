@@ -1,10 +1,5 @@
-import {
-  dispatchHumanInput,
-  executeLiveFrameCapture,
-  isHumanTakeoverActive,
-  releaseHumanControl,
-  takeHumanControl,
-} from "./liveControl.ts";
+import { checkBlockedEvaluateExpression } from "@goat2/secret-redaction";
+import { dispatchHumanInput, executeLiveFrameCapture, isHumanTakeoverActive, releaseHumanControl, takeHumanControl } from "./liveControl.ts";
 import { isAllowedNavigationUrl } from "./egressPolicy.ts";
 import { buildReadPage, createDynamicSecretRedactor, evaluateCondition, finalizeLogs, finalizeObservation, findByRoleSelector, lowerObservationLimits, mergeDynamicSecrets, parseCondition, parseRoleSelector, parseTarget, redactText, redactUnknownValue, redactUrl, type AgentTabRef, type AgentTabSummary, type DynamicSecretsSnapshot, type LogEntry, type Observation, type ObservedDialog, type ScreenTabCondition, type ScreenTabOutcome, type ScreenTabTarget, type TabNavPhase } from "./observation.ts";
 import type { ModifierKey, PageDialogHandle, PageLike } from "./pageAdapter.ts";
@@ -81,6 +76,7 @@ export interface LiveTabHandle {
   readonly kept: boolean;
   readonly keptReason: string | undefined;
   readonly pendingDialog: PageDialogHandle | null;
+  readonly lastTitle?: string;
   readonly logs: ReadonlyArray<LogEntry>;
   readonly droppedLogs: number;
   readonly allowLoopbackEgress?: boolean;
@@ -160,6 +156,13 @@ async function observeTab(
 ): Promise<Observation> {
   const limits = lowerObservationLimits(rawLimits);
   const dialog = pendingDialogView(tab.pendingDialog);
+  if (dialog !== undefined) {
+    const filled = tab.guards?.secretsForThread(tab.ref.threadId) ?? [];
+    const cookies = typeof tab.page.collectCookies === "function" ? await tab.page.collectCookies().catch(() => []) : [];
+    const dynamicRedactor = filled.length > 0 || cookies.length > 0 ? createDynamicSecretRedactor({ cookies, sensitiveValues: filled }) : undefined;
+    const url = tab.page.url();
+    return finalizeObservation({ ref: tab.ref, surfaceGeneration: tab.surfaceGeneration, url, title: tab.lastTitle ?? "", frames: [{ frameId: "main", parentFrameId: null, url }], elements: [], dialog }, limits, dynamicRedactor);
+  }
   const [draft, secrets] = await Promise.all([
     tab.page.collectObservationDraft({
       ref: tab.ref,
@@ -862,6 +865,7 @@ async function dispatchTabOpCore(
       if (typeof expression !== "string" || expression.length === 0 || expression.length > MAX_TEXT_CHARS) {
         return refused("params_not_allowed");
       }
+      if (checkBlockedEvaluateExpression(expression).blocked) return refused("redaction_refused");
       if (expired()) return refused("expired");
       const loaderId = await readMainFrameLoaderId(tab.page);
       const currentOrigin = originOfUrl(tab.page.url());

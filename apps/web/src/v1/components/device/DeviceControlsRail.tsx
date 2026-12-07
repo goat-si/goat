@@ -1,10 +1,12 @@
 import { useWebT } from "~/seam/goat2/device/webI18n";
 import type { DeviceHostSummary, DevicePlatform } from "@goat/contracts";
 import {
+  BellIcon as Bell,
   CameraIcon as Camera,
   ChevronLeftIcon as ChevronLeft,
   HomeIcon as Home,
   KeyboardIcon as Keyboard,
+  LayersIcon as Layers,
   BoxIcon as Box,
   MaximizeIcon as Maximize,
   EllipsisIcon as MoreHorizontal,
@@ -78,6 +80,34 @@ export function DeviceControlsRail(props: {
         >
           <Home />
         </RailButton>
+        {props.physical && props.platform === "ios" ? (
+          <>
+            <RailButton
+              tooltipSide={popupSide}
+              label={t("deviceUi.appSwitcher")}
+              disabled={inputDisabled}
+              onClick={() => handle?.pressButton("appSwitcher")}
+            >
+              <Layers />
+            </RailButton>
+            <RailButton
+              tooltipSide={popupSide}
+              label={t("deviceUi.controlCenter")}
+              disabled={inputDisabled}
+              onClick={() => handle?.pressButton("controlCenter")}
+            >
+              <SlidersHorizontal />
+            </RailButton>
+            <RailButton
+              tooltipSide={popupSide}
+              label={t("deviceUi.notificationCenter")}
+              disabled={inputDisabled}
+              onClick={() => handle?.pressButton("notificationCenter")}
+            >
+              <Bell />
+            </RailButton>
+          </>
+        ) : null}
         {props.platform === "android" ? (
           <>
             <RailButton

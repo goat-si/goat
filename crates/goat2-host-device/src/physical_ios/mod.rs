@@ -1,6 +1,12 @@
 //! Physical iOS service and protocol primitives.
 pub mod hevc;
 pub mod idle;
+#[cfg(feature = "native-rust-ios")]
+pub mod native_backend;
+#[cfg(feature = "native-rust-ios")]
+mod native_backend_map;
+#[cfg(all(test, feature = "native-rust-ios"))]
+mod native_backend_tests;
 pub mod phone_use;
 pub mod protocol;
 pub mod sidecar;
@@ -9,10 +15,30 @@ pub mod stream_proxy;
 mod tests;
 pub use hevc::*;
 pub use idle::*;
+#[cfg(feature = "native-rust-ios")]
+pub use native_backend::NativeRustIosBackend;
 pub use phone_use::*;
 pub use protocol::*;
 pub use sidecar::*;
 pub use stream_proxy::*;
+
+/// Returns `true` ONLY when compiled with `--features native-rust-ios` AND
+/// `GOAT2_NATIVE_RUST_IOS=1` is set in the runtime environment. Default is OFF.
+pub fn native_rust_ios_enabled() -> bool {
+    #[cfg(feature = "native-rust-ios")]
+    {
+        native_rust_ios_flag_enabled(std::env::var("GOAT2_NATIVE_RUST_IOS").ok().as_deref())
+    }
+    #[cfg(not(feature = "native-rust-ios"))]
+    {
+        false
+    }
+}
+
+#[cfg(feature = "native-rust-ios")]
+pub(crate) fn native_rust_ios_flag_enabled(value: Option<&str>) -> bool {
+    value == Some("1")
+}
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
@@ -177,6 +203,32 @@ pub trait PhysicalIosBackend: Send + Sync {
         control_epoch: u64,
         orientation: Orientation,
     ) -> Result<(), PhysicalIosError>;
+    /// Low-latency 60Hz interactive touch phase (`touchBegin`/`touchMove`/`touchEnd`/`touchCancel`).
+    ///
+    /// Legacy backends that do not override live touch synthesize a tap on `TouchEnd` and
+    /// release HID on `TouchCancel`.
+    async fn send_live_touch(
+        &self,
+        udid: &str,
+        event: PhysicalLiveTouchEvent,
+        control_epoch: u64,
+        orientation: Orientation,
+    ) -> Result<(), PhysicalIosError> {
+        match event {
+            PhysicalLiveTouchEvent::TouchBegin { .. }
+            | PhysicalLiveTouchEvent::TouchMove { .. } => Ok(()),
+            PhysicalLiveTouchEvent::TouchEnd { x, y, .. } => {
+                self.send_input(
+                    udid,
+                    PhysicalInputCommand::Tap { x, y },
+                    control_epoch,
+                    orientation,
+                )
+                .await
+            }
+            PhysicalLiveTouchEvent::TouchCancel { .. } => self.release_hid(udid).await,
+        }
+    }
     async fn launch_app(
         &self,
         udid: &str,
@@ -218,6 +270,19 @@ pub struct DevicePolicy {
     pub allow_control: bool,
     pub paused: bool,
 }
+struct LiveTouchAuth<'a> {
+    owner: &'a str,
+    conn_id: u64,
+    start_agent_epoch: u64,
+    control_lease_id: Option<&'a str>,
+}
+#[derive(Debug, Clone)]
+struct ActiveLiveTouch {
+    conn_id: u64,
+    owner: String,
+    control_epoch: u64,
+    orientation: Orientation,
+}
 pub struct PhysicalIosService {
     backend: Arc<dyn PhysicalIosBackend>,
     policies: StdMutex<HashMap<String, DevicePolicy>>,
@@ -227,6 +292,7 @@ pub struct PhysicalIosService {
     idle: IdleReclaimer,
     leases: StdMutex<ControlLockTable>,
     observations: StdMutex<HashMap<String, ObserveResult>>,
+    active_live_touches: StdMutex<HashMap<(String, u8), ActiveLiveTouch>>,
     extra_blocked: Vec<String>,
     block_sensitive_apps: AtomicBool,
     revocation_tx: watch::Sender<u64>,
@@ -257,6 +323,7 @@ impl PhysicalIosService {
             idle: IdleReclaimer::new(config),
             leases: StdMutex::new(ControlLockTable::default()),
             observations: StdMutex::new(HashMap::new()),
+            active_live_touches: StdMutex::new(HashMap::new()),
             extra_blocked,
             block_sensitive_apps: AtomicBool::new(false),
             revocation_tx,
@@ -306,6 +373,15 @@ impl PhysicalIosService {
     fn revoke(&self) {
         self.revocation_tx.send_modify(|n| *n = n.wrapping_add(1));
     }
+    fn clear_active_live_touches_for_device(&self, id: &str) {
+        self.active_live_touches
+            .lock()
+            .unwrap()
+            .retain(|(udid, _), _| udid != id);
+    }
+    fn clear_all_active_live_touches(&self) {
+        self.active_live_touches.lock().unwrap().clear();
+    }
     pub(crate) fn revoke_sessions(&self) {
         self.revoke();
     }
@@ -316,6 +392,7 @@ impl PhysicalIosService {
         let fenced: Vec<(String, u64)> = {
             let mut leases = self.leases.lock().unwrap();
             self.agent_revocation_epoch.fetch_add(1, Ordering::AcqRel);
+            self.clear_all_active_live_touches();
             self.revoke();
             let mut ids = std::collections::BTreeSet::new();
             ids.extend(self.policies.lock().unwrap().keys().cloned());
@@ -360,6 +437,7 @@ impl PhysicalIosService {
     }
     pub fn set_block_sensitive_apps(&self, enabled: bool) {
         self.block_sensitive_apps.store(enabled, Ordering::Release);
+        self.clear_all_active_live_touches();
         self.backend.set_block_sensitive_apps(enabled);
     }
     pub fn device_policy(&self, id: &str) -> DevicePolicy {
@@ -770,6 +848,361 @@ impl PhysicalIosService {
             observation,
         })
     }
+    pub async fn send_live_touch(
+        &self,
+        id: &str,
+        owner: &str,
+        event: PhysicalLiveTouchEvent,
+    ) -> Result<(), PhysicalIosError> {
+        let start_agent_epoch = self.agent_revocation_epoch.load(Ordering::Acquire);
+        self.send_live_touch_for_connection_at_epoch(
+            id,
+            LiveTouchAuth {
+                owner,
+                conn_id: 0,
+                start_agent_epoch,
+                control_lease_id: None,
+            },
+            event,
+            Instant::now(),
+        )
+        .await
+    }
+    pub(crate) async fn send_live_touch_with_agent_epoch(
+        &self,
+        id: &str,
+        owner: &str,
+        event: PhysicalLiveTouchEvent,
+        agent_epoch: u64,
+        control_lease_id: Option<&str>,
+        conn_id: u64,
+    ) -> Result<(), PhysicalIosError> {
+        self.send_live_touch_for_connection_at_epoch(
+            id,
+            LiveTouchAuth {
+                owner,
+                conn_id,
+                start_agent_epoch: agent_epoch,
+                control_lease_id,
+            },
+            event,
+            Instant::now(),
+        )
+        .await
+    }
+    #[cfg(test)]
+    pub(crate) async fn send_live_touch_at_epoch(
+        &self,
+        id: &str,
+        owner: &str,
+        event: PhysicalLiveTouchEvent,
+        now: Instant,
+        start_agent_epoch: u64,
+        control_lease_id: Option<&str>,
+    ) -> Result<(), PhysicalIosError> {
+        self.send_live_touch_for_connection_at_epoch(
+            id,
+            LiveTouchAuth {
+                owner,
+                conn_id: 0,
+                start_agent_epoch,
+                control_lease_id,
+            },
+            event,
+            now,
+        )
+        .await
+    }
+    async fn send_live_touch_for_connection_at_epoch(
+        &self,
+        id: &str,
+        auth: LiveTouchAuth<'_>,
+        event: PhysicalLiveTouchEvent,
+        now: Instant,
+    ) -> Result<(), PhysicalIosError> {
+        let LiveTouchAuth {
+            owner,
+            conn_id,
+            start_agent_epoch,
+            control_lease_id,
+        } = auth;
+        self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
+        event.validate()?;
+        let _activity = self.activity_gate.read().await;
+        let id = validate_udid(id)?;
+        let start_epoch = self.control_epoch(&id);
+        self.ensure(&id, true)?;
+        self.has_device_activity.store(true, Ordering::Release);
+        self.idle.record_activity_at(&id, now);
+        let lock = self.lock(&id);
+        let _guard = lock.lock().await;
+        self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
+        if self.control_epoch(&id) != start_epoch {
+            return Err(if self.device_policy(&id).paused {
+                PhysicalIosError::DevicePaused
+            } else {
+                PhysicalIosError::ControlDisabled
+            });
+        }
+        self.ensure(&id, true)?;
+        self.leases
+            .lock()
+            .unwrap()
+            .verify_holder_at(&id, owner, control_lease_id, now)?;
+
+        let contact_id = event.contact_id();
+        match &event {
+            PhysicalLiveTouchEvent::TouchBegin { orientation, .. } => {
+                if let Some(existing) = self
+                    .active_live_touches
+                    .lock()
+                    .unwrap()
+                    .get(&(id.clone(), contact_id))
+                    && (existing.conn_id != conn_id || existing.owner != owner)
+                {
+                    return Err(PhysicalIosError::ControlLockHeld);
+                }
+                let effective_orientation = orientation
+                    .or_else(|| {
+                        self.observations
+                            .lock()
+                            .unwrap()
+                            .get(&id)
+                            .map(|o| o.geometry.orientation)
+                    })
+                    .unwrap_or(Orientation::Portrait);
+                // Always perform a fresh foreground check at TouchBegin (zero stale bypass window),
+                // while TouchMove/TouchEnd/TouchCancel remain strictly O(1) with zero AX/foreground calls.
+                let fg = self.backend.foreground_state(&id).await?;
+                self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
+                if self.control_epoch(&id) != start_epoch {
+                    return Err(if self.device_policy(&id).paused {
+                        PhysicalIosError::DevicePaused
+                    } else {
+                        PhysicalIosError::ControlDisabled
+                    });
+                }
+                self.ensure(&id, true)?;
+                self.leases
+                    .lock()
+                    .unwrap()
+                    .verify_holder_at(&id, owner, control_lease_id, now)?;
+                if fg.locked {
+                    self.clear_active_live_touches_for_device(&id);
+                    return Err(PhysicalIosError::DeviceLocked);
+                }
+                if fg.incoming_call_detected {
+                    self.clear_active_live_touches_for_device(&id);
+                    return Err(PhysicalIosError::IncomingCallActive);
+                }
+                if self.block_sensitive_apps()
+                    && let Some(bundle) = fg.bundle_id.as_deref()
+                    && is_bundle_blocked(bundle, &self.extra_blocked)
+                {
+                    self.clear_active_live_touches_for_device(&id);
+                    return Err(PhysicalIosError::BlockedBundle);
+                }
+                // Cancel-safe: record the active contact BEFORE awaiting send_live_touch so a
+                // mid-await cancellation on revocation/disconnect still sees and cancels it.
+                self.active_live_touches.lock().unwrap().insert(
+                    (id.clone(), contact_id),
+                    ActiveLiveTouch {
+                        conn_id,
+                        owner: owner.to_owned(),
+                        control_epoch: start_epoch,
+                        orientation: effective_orientation,
+                    },
+                );
+                if let Err(err) = self
+                    .backend
+                    .send_live_touch(&id, event, start_epoch, effective_orientation)
+                    .await
+                {
+                    let mut active = self.active_live_touches.lock().unwrap();
+                    if active
+                        .get(&(id.clone(), contact_id))
+                        .is_some_and(|e| e.conn_id == conn_id && e.control_epoch == start_epoch)
+                    {
+                        active.remove(&(id.clone(), contact_id));
+                    }
+                    return Err(err);
+                }
+                self.idle.record_activity_at(&id, now);
+                Ok(())
+            }
+            PhysicalLiveTouchEvent::TouchMove { orientation, .. } => {
+                // O(1) policy + epoch + active-touch validation only: ZERO foreground_state()/AX calls.
+                let active = self
+                    .active_live_touches
+                    .lock()
+                    .unwrap()
+                    .get(&(id.clone(), contact_id))
+                    .cloned();
+                let Some(active) = active else {
+                    return Err(PhysicalIosError::InvalidInput(
+                        "no active touch for contact".into(),
+                    ));
+                };
+                if active.control_epoch != start_epoch {
+                    self.active_live_touches
+                        .lock()
+                        .unwrap()
+                        .remove(&(id.clone(), contact_id));
+                    return Err(if self.device_policy(&id).paused {
+                        PhysicalIosError::DevicePaused
+                    } else {
+                        PhysicalIosError::ControlDisabled
+                    });
+                }
+                if active.owner != owner || active.conn_id != conn_id {
+                    return Err(PhysicalIosError::ControlLockHeld);
+                }
+                let effective_orientation = orientation.unwrap_or(active.orientation);
+                self.backend
+                    .send_live_touch(&id, event, start_epoch, effective_orientation)
+                    .await?;
+                self.idle.record_activity_at(&id, now);
+                Ok(())
+            }
+            PhysicalLiveTouchEvent::TouchEnd { orientation, .. } => {
+                // O(1) policy + epoch + active-touch validation only: ZERO foreground_state()/AX calls.
+                // Cancel-safe: look up WITHOUT removing before awaiting send_live_touch so a mid-await
+                // cancellation still leaves the contact tracked for WS-exit TouchCancel + release_hid.
+                let active = self
+                    .active_live_touches
+                    .lock()
+                    .unwrap()
+                    .get(&(id.clone(), contact_id))
+                    .cloned();
+                let Some(active) = active else {
+                    return Err(PhysicalIosError::InvalidInput(
+                        "no active touch for contact".into(),
+                    ));
+                };
+                if active.control_epoch != start_epoch {
+                    self.active_live_touches
+                        .lock()
+                        .unwrap()
+                        .remove(&(id.clone(), contact_id));
+                    return Err(if self.device_policy(&id).paused {
+                        PhysicalIosError::DevicePaused
+                    } else {
+                        PhysicalIosError::ControlDisabled
+                    });
+                }
+                if active.owner != owner || active.conn_id != conn_id {
+                    return Err(PhysicalIosError::ControlLockHeld);
+                }
+                let effective_orientation = orientation.unwrap_or(active.orientation);
+                self.backend
+                    .send_live_touch(&id, event, start_epoch, effective_orientation)
+                    .await?;
+                {
+                    let mut touches = self.active_live_touches.lock().unwrap();
+                    if touches
+                        .get(&(id.clone(), contact_id))
+                        .is_some_and(|e| e.conn_id == conn_id && e.control_epoch == start_epoch)
+                    {
+                        touches.remove(&(id.clone(), contact_id));
+                    }
+                }
+                self.idle.record_activity_at(&id, now);
+                Ok(())
+            }
+            PhysicalLiveTouchEvent::TouchCancel { .. } => {
+                // O(1) policy + epoch + active-touch validation only: ZERO foreground_state()/AX calls.
+                // Cancel-safe: remove ONLY AFTER send_live_touch completes.
+                let active = self
+                    .active_live_touches
+                    .lock()
+                    .unwrap()
+                    .get(&(id.clone(), contact_id))
+                    .cloned();
+                let Some(active) = active else {
+                    return Err(PhysicalIosError::InvalidInput(
+                        "no active touch for contact".into(),
+                    ));
+                };
+                if active.control_epoch != start_epoch {
+                    self.active_live_touches
+                        .lock()
+                        .unwrap()
+                        .remove(&(id.clone(), contact_id));
+                    return Err(if self.device_policy(&id).paused {
+                        PhysicalIosError::DevicePaused
+                    } else {
+                        PhysicalIosError::ControlDisabled
+                    });
+                }
+                if active.owner != owner || active.conn_id != conn_id {
+                    return Err(PhysicalIosError::ControlLockHeld);
+                }
+                self.backend
+                    .send_live_touch(&id, event, start_epoch, active.orientation)
+                    .await?;
+                {
+                    let mut touches = self.active_live_touches.lock().unwrap();
+                    if touches
+                        .get(&(id.clone(), contact_id))
+                        .is_some_and(|e| e.conn_id == conn_id && e.control_epoch == start_epoch)
+                    {
+                        touches.remove(&(id.clone(), contact_id));
+                    }
+                }
+                self.idle.record_activity_at(&id, now);
+                Ok(())
+            }
+        }
+    }
+    pub(crate) async fn cancel_active_live_touches_for_connection(
+        &self,
+        id: &str,
+        conn_id: u64,
+        abnormal_exit: bool,
+    ) {
+        let Ok(id) = validate_udid(id) else {
+            return;
+        };
+        let lock = self.lock(&id);
+        let _guard = lock.lock().await;
+        let to_cancel: Vec<(u8, u64, Orientation)> = {
+            let mut active = self.active_live_touches.lock().unwrap();
+            let keys: Vec<(String, u8)> = active
+                .iter()
+                .filter(|((udid, _), entry)| udid == &id && entry.conn_id == conn_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|k| {
+                    active
+                        .remove(&k)
+                        .map(|entry| (k.1, entry.control_epoch, entry.orientation))
+                })
+                .collect()
+        };
+        if to_cancel.is_empty() || self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let mut any_cancel_failed = false;
+        for (contact_id, epoch, orientation) in to_cancel {
+            if self
+                .backend
+                .send_live_touch(
+                    &id,
+                    PhysicalLiveTouchEvent::TouchCancel { contact_id },
+                    epoch,
+                    orientation,
+                )
+                .await
+                .is_err()
+            {
+                any_cancel_failed = true;
+            }
+        }
+        if abnormal_exit || any_cancel_failed {
+            let _ = self.backend.release_hid(&id).await;
+        }
+    }
     pub async fn send_input(
         &self,
         id: &str,
@@ -818,6 +1251,7 @@ impl PhysicalIosService {
             .or_default()
             .paused = true;
         let epoch = self.bump_control_epoch(&id);
+        self.clear_active_live_touches_for_device(&id);
         self.leases.lock().unwrap().revoke_udid(&id);
         self.revoke();
         let _activity = self.activity_gate.read().await;
@@ -852,6 +1286,7 @@ impl PhysicalIosService {
             .entry(id.clone())
             .or_default()
             .paused = false;
+        self.clear_active_live_touches_for_device(&id);
         self.idle.set_paused(&id, false);
         Ok(())
     }
@@ -866,10 +1301,12 @@ impl PhysicalIosService {
                 .or_default()
                 .allow_control = false;
             let epoch = self.bump_control_epoch(&id);
+            self.clear_active_live_touches_for_device(&id);
             self.leases.lock().unwrap().revoke_udid(&id);
             self.revoke();
             Some(epoch)
         } else {
+            self.clear_active_live_touches_for_device(&id);
             None
         };
         let _activity = self.activity_gate.read().await;
@@ -1017,6 +1454,7 @@ impl PhysicalIosService {
     }
     pub async fn shutdown(&self) -> IdleStepReport {
         self.shutting_down.store(true, Ordering::Release);
+        self.clear_all_active_live_touches();
         self.backend.seal_shutdown();
         self.revoke();
         *self.last_list_activity.lock().unwrap() = None;
