@@ -4631,4 +4631,13 @@ Forge lanes port working code from T3 Code (https://github.com/pingdotgg/t3code,
 | `LICENSES/Orca-MIT.txt` | Orca `LICENSE` @ `1ff2ea4ccf43` | Verbatim. |
 | `crates/goat2-host-forge/src/forge/cli_credentials.rs` | GOAT 1 `packages/source-control-github/src/server/GitHubCredentials.ts:154-175,204-234` @ `98ff572b9c2`; T3 `packages/source-control-github/src/server/gitHubAuthStatus.ts:36-82` @ `1516df5c74da` | Adapted per-host `gh auth token --user` and status JSON fields; GOAT 2 rejects an unavailable choice instead of falling back to the active account and supports older gh text output. |
 | `crates/goat2-host-forge/src/forge/cli_credentials.rs` | Orca `src/main/github/accounts/gh-account-token.ts:94-117` @ `1ff2ea4ccf43` | Adapted the host-bound unavailable-account failure to GOAT 2's credential resolution. |
+| `crates/goat2-host-core/src/core/pr_watch.rs` | T3 Code `apps/server/src/orchestration-v2/pullRequestWatch.ts:269-284,453-458` @ `1516df5c74da` | Adapt removal event cursor, baseline, merged suppression and wake wording to Rust. |
 | `crates/goat2-host-forge/src/forge/host.rs` | Orca `src/main/source-control/hosted-review-creation-provider.ts:42-70` @ `1ff2ea4ccf43` | Adapted host-scoped GitLab login selection (gitlab.com or the configured host only); the forge helper verifies the glab binary, token and account. |
+## Forge Gitea / Forgejo reads (lane L4, 2026-12-07)
+
+Source: Orca (github.com/stablyai/orca, MIT, Copyright (c) 2026 Lovecast Inc.) at `1ff2ea4ccf43f98b46b00b5da7a50f66c0c9da1e`.
+
+| GOAT 2 path | Source path:lines @ pinned SHA | Treatment |
+|---|---|---|
+| `apps/forge-helper/src/drivers/gitea-branch.ts` | `src/main/gitea/client.ts:91-108,196-246`, `src/main/gitea/pull-request-head-ownership.ts:16-37` @ `1ff2ea4ccf4` | Adapted: head-filtered lookup, unfiltered fallback scan (5 x 50 bounds) and branch / fork matching; reads go through the helper's admitted Forgejo API call, follow `link` pages, keep only same-repository heads and report a capped scan as truncated. Orca copyright header kept. |
+| `crates/goat2-host-forge/src/forge/gitea_credentials.rs` | `src/main/gitea/auth-config.ts:79-95` @ `1ff2ea4ccf4` | Adapted idea: an environment token applies only to the server URL configured beside it. tea config, account verification and the Rust source are new. |
