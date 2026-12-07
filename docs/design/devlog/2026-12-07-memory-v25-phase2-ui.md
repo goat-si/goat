@@ -101,3 +101,14 @@ across all packages (only apps/web and apps/mobile changed); web browser-project
   (`hostMemoryReader.test.ts`). P2 web: badge colours use tokens without hex fallbacks.
 - Verification after the fixes: web memory vitest 14 files / 82 tests, mobile 3 files / 10 tests, web and mobile tsc
   clean, check:i18n clean, ratchets only the base `rust-file-lines-over-1000` +1.
+
+## Code review round 2 (final, Terra xhigh, same thread): REQUEST_CHANGES -> fixed
+
+- P1: list preservation stopped at top-level items, and nested ordered lists lost their `start`, so editing
+  `- Parent` above `5. Fifth / 6. Sixth` saved `1. Fifth / 2. Sixth`. Fix: the source map keeps a tree of list items
+  (`buildSourceList`: head line, nested lists); an edited item keeps its own marker/number, its head line when only
+  nested items changed, and merges its nested lists the same way (`mergeList` / `serializeMergedItem`); nested
+  `<ol start>` is parsed. Test "keeps nested lists ... when a parent or a nested item is edited" fails on the round-1
+  codec and passes now. Create-race guard confirmed correct by the reviewer.
+- No third review round (owner rule: at most two). Verification after the fix: web memory vitest 14 files / 83 tests,
+  web tsc clean, ratchets only the base `rust-file-lines-over-1000` +1.

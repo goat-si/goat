@@ -124,6 +124,23 @@ describe("memoryMarkdownCodec", () => {
     editor.destroy();
   });
 
+  it("keeps nested lists (their numbers and markers) when a parent or a nested item is edited", () => {
+    const source = ["- Parent", "  5. Fifth", "  6. Sixth", "    * deep one", "- Sibling", ""].join("\n");
+    const editor = loadEditor(source);
+    const map = createMarkdownSourceMap(source, editor.getJSON());
+    typeAfter(editor, "Parent", " edited");
+    expect(serializeEditorMarkdown(editor.getJSON(), map)).toBe(source.replace("- Parent", "- Parent edited"));
+    typeAfter(editor, "Sixth", "!");
+    expect(serializeEditorMarkdown(editor.getJSON(), map)).toBe(
+      source.replace("- Parent", "- Parent edited").replace("6. Sixth", "6. Sixth!"),
+    );
+    typeAfter(editor, "deep one", "!");
+    expect(serializeEditorMarkdown(editor.getJSON(), map)).toBe(
+      source.replace("- Parent", "- Parent edited").replace("6. Sixth", "6. Sixth!").replace("deep one", "deep one!"),
+    );
+    editor.destroy();
+  });
+
   it("keeps the source of untouched blocks when a block is added or removed (CRLF, deletions)", () => {
     const crlf = HOST_PAGE.replaceAll("\n", "\r\n");
     const editor = loadEditor(crlf);

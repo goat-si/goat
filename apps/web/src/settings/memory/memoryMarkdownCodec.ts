@@ -52,8 +52,6 @@ interface SourceBlock {
   readonly html: string;
   readonly start: number;
   readonly end: number;
-  /** For a list: the first source line of each top-level item. */
-  readonly itemStarts?: readonly number[];
 }
 
 const LIST_ITEM = /^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/;
@@ -141,7 +139,6 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
     if (LIST_ITEM.test(line)) {
       const stack: ListFrame[] = [];
       const out: string[] = [];
-      const itemStarts: number[] = [];
       while (i < lines.length) {
         const current = lines[i] ?? "";
         const m = LIST_ITEM.exec(current);
@@ -151,7 +148,6 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
         const root = stack[0];
         // A switch between bullet and number at the top level starts a new top-level block.
         if (root && indent <= root.indent && root.kind !== kind) break;
-        if (!root || indent <= root.indent) itemStarts.push(i);
         const content = m[4] ?? "";
 
         while (true) {
@@ -162,19 +158,19 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
         }
 
         const top = stack.at(-1);
+        const startNumber = kind === "ol" ? Number(m[3] ?? "1") : 1;
+        const startAttr = Number.isSafeInteger(startNumber) && startNumber !== 1 ? ` start="${startNumber}"` : "";
         if (!top) {
           stack.push({ kind, indent });
-          const startNumber = kind === "ol" ? Number(m[3] ?? "1") : 1;
-          const startAttr = Number.isSafeInteger(startNumber) && startNumber !== 1 ? ` start="${startNumber}"` : "";
           out.push(`<${kind}${startAttr}><li><p>${renderInlineMarkdownToHtml(content)}</p>`);
         } else if (indent > top.indent) {
           stack.push({ kind, indent });
-          out.push(`<${kind}><li><p>${renderInlineMarkdownToHtml(content)}</p>`);
+          out.push(`<${kind}${startAttr}><li><p>${renderInlineMarkdownToHtml(content)}</p>`);
         } else if (top.kind !== kind) {
           stack.pop();
           out.push(`</li></${top.kind}>`);
           stack.push({ kind, indent });
-          out.push(`<${kind}><li><p>${renderInlineMarkdownToHtml(content)}</p>`);
+          out.push(`<${kind}${startAttr}><li><p>${renderInlineMarkdownToHtml(content)}</p>`);
         } else {
           out.push(`</li><li><p>${renderInlineMarkdownToHtml(content)}</p>`);
         }
@@ -184,7 +180,7 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
         const closed = stack.pop();
         if (closed) out.push(`</li></${closed.kind}>`);
       }
-      blocks.push({ html: out.join(""), start, end: i - 1, itemStarts });
+      blocks.push({ html: out.join(""), start, end: i - 1 });
       continue;
     }
 
@@ -363,8 +359,30 @@ interface SourceMapBlock {
   /** What the editor would write for the block as loaded. */
   readonly canonical: string;
   readonly nodeType: string;
-  /** For a list whose items line up with the editor's: each top-level item's source and comparison form. */
-  readonly items: readonly SourceMapBlock[] | null;
+  /** For a list whose items line up with the editor's: its items' source, nested lists included. */
+  readonly list: SourceList | null;
+}
+
+/** One list item as it appears in the file, next to the comparison forms of its editor node. */
+interface SourceItem {
+  /** The item's lines, nested items included. */
+  readonly raw: string;
+  /** The item's first line (marker, number and indentation as written). */
+  readonly head: string;
+  /** The item's own text as the editor writes it (no marker, no nested lists). */
+  readonly headText: string;
+  /** The whole item as the editor writes it with a "- " marker (numbers ignored). */
+  readonly canonical: string;
+  /** Its nested lists, in order; empty when they did not line up with the editor's. */
+  readonly children: readonly (SourceList | null)[];
+}
+
+interface SourceList {
+  readonly items: readonly SourceItem[];
+  /** Leading whitespace of the list's items. */
+  readonly indent: string;
+  /** Bullet character of the list's first item ("-" for ordered lists). */
+  readonly marker: string;
 }
 
 const LIST_TYPES: ReadonlySet<string> = new Set(["bulletList", "orderedList"]);
@@ -372,6 +390,70 @@ const LIST_TYPES: ReadonlySet<string> = new Set(["bulletList", "orderedList"]);
 /** A list item in a form that ignores its number, so renumbering does not count as an edit. */
 function itemComparisonForm(item: JSONContent): string {
   return serializeListItem(item, "- ", "");
+}
+
+function leadingIndent(line: string): number {
+  return /^\s*/.exec(line)?.[0].length ?? 0;
+}
+
+function firstParagraphText(item: JSONContent): string {
+  const first = item.content?.[0];
+  return first?.type === "paragraph" ? serializeInline(first.content) : "";
+}
+
+/**
+ * Builds the source tree of the list in lines[from..to] (every line is a list item line, as the
+ * parser only lets item lines into a list block) next to its editor node. Returns null when the
+ * items do not line up one to one, so the caller writes that list in canonical form.
+ */
+function buildSourceList(lines: readonly string[], from: number, to: number, node: JSONContent): SourceList | null {
+  const levelIndent = leadingIndent(lines[from] ?? "");
+  const starts: number[] = [];
+  for (let index = from; index <= to; index++) {
+    if (leadingIndent(lines[index] ?? "") <= levelIndent) starts.push(index);
+  }
+  const itemNodes = node.content ?? [];
+  if (starts.length === 0 || starts.length !== itemNodes.length) return null;
+  const items = starts.map((start, idx): SourceItem => {
+    const end = (starts[idx + 1] ?? to + 1) - 1;
+    const itemNode = itemNodes[idx] ?? {};
+    const childNodes = (itemNode.content ?? []).filter((child) => LIST_TYPES.has(child.type ?? ""));
+    const childRanges = splitChildLists(lines, start + 1, end);
+    const children =
+      childRanges.length === childNodes.length
+        ? childRanges.map((range, childIdx) => buildSourceList(lines, range.from, range.to, childNodes[childIdx] ?? {}))
+        : [];
+    return {
+      raw: lines.slice(start, end + 1).join("\n"),
+      head: lines[start] ?? "",
+      headText: firstParagraphText(itemNode),
+      canonical: itemComparisonForm(itemNode),
+      children,
+    };
+  });
+  const first = lines[from] ?? "";
+  return {
+    items,
+    indent: /^\s*/.exec(first)?.[0] ?? "",
+    marker: /^\s*([-*+])\s/.exec(first)?.[1] ?? "-",
+  };
+}
+
+/** Splits an item's nested lines into its nested lists (a bullet/number switch starts a new one). */
+function splitChildLists(lines: readonly string[], from: number, to: number): { from: number; to: number }[] {
+  if (from > to) return [];
+  const levelIndent = leadingIndent(lines[from] ?? "");
+  const ranges: { from: number; to: number }[] = [];
+  let kind: "ul" | "ol" | null = null;
+  for (let index = from; index <= to; index++) {
+    const line = lines[index] ?? "";
+    const m = LIST_ITEM.exec(line);
+    if (!m || leadingIndent(line) > levelIndent) continue;
+    const lineKind = m[2] ? "ul" : "ol";
+    if (kind !== lineKind) ranges.push({ from: index, to: index });
+    kind = lineKind;
+  }
+  return ranges.map((range, idx) => ({ from: range.from, to: (ranges[idx + 1]?.from ?? to + 1) - 1 }));
 }
 
 /** What the editor needs to write unchanged blocks of a file back exactly as they were. */
@@ -406,18 +488,8 @@ export function createMarkdownSourceMap(original: string, initialDoc: JSONConten
   const blocks = parsed.map((block, idx): SourceMapBlock => {
     const node = nodes[idx] ?? {};
     const nodeType = node.type ?? "";
-    const itemNodes = node.content ?? [];
-    const starts = block.itemStarts ?? [];
-    const items =
-      LIST_TYPES.has(nodeType) && starts.length > 0 && starts.length === itemNodes.length
-        ? starts.map((from, itemIdx) => ({
-            raw: joinLines(from, (starts[itemIdx + 1] ?? block.end + 1) - 1),
-            canonical: itemComparisonForm(itemNodes[itemIdx] ?? {}),
-            nodeType: "listItem",
-            items: null,
-          }))
-        : null;
-    return { raw: joinLines(block.start, block.end), canonical: serializeBlock(node), nodeType, items };
+    const list = LIST_TYPES.has(nodeType) ? buildSourceList(lines, block.start, block.end, node) : null;
+    return { raw: joinLines(block.start, block.end), canonical: serializeBlock(node), nodeType, list };
   });
   const gaps = parsed.slice(1).map((block, idx) => {
     const previousEnd = parsed[idx]?.end ?? 0;
@@ -516,10 +588,10 @@ export function serializeEditorMarkdown(doc: JSONContent, map: MarkdownSourceMap
     const nextSource = matches.slice(idx + 1).find((value) => value !== null) ?? blocks.length;
     for (let candidate = previousSource + 1; candidate < nextSource; candidate++) {
       const block = blocks[candidate];
-      if (used.has(candidate) || !block || block.nodeType !== node.type || block.items === null) continue;
+      if (used.has(candidate) || !block || block.nodeType !== node.type || block.list === null) continue;
       used.add(candidate);
       sourceIndex[idx] = candidate;
-      pieces[idx] = mergeListItems(block.items, node);
+      pieces[idx] = mergeList(node, block.list, "");
       break;
     }
   }
@@ -544,21 +616,61 @@ export function serializeEditorMarkdown(doc: JSONContent, map: MarkdownSourceMap
   return map.bom ? `\uFEFF${out}` : out;
 }
 
-/** An edited list: unchanged items keep their exact source, changed and new items are written fresh. */
-function mergeListItems(sourceItems: readonly SourceMapBlock[], node: JSONContent): string {
+/**
+ * An edited list: unchanged items keep their exact source (nested lines included); an edited item
+ * keeps its own marker or number and its head line when only nested items changed, and its nested
+ * lists are merged the same way. Items with no source counterpart are written fresh.
+ */
+function mergeList(node: JSONContent, source: SourceList | null, indent: string): string {
+  if (source === null) return serializeBlock(node, indent);
   const items = node.content ?? [];
-  const itemMatches = alignBlocks(
-    sourceItems.map((item) => item.canonical),
+  const matches = alignBlocks(
+    source.items.map((item) => item.canonical),
     items.map(itemComparisonForm),
   );
   const ordered = node.type === "orderedList";
   const start = typeof node.attrs?.start === "number" ? node.attrs.start : 1;
-  const marker = /^\s*([-*+])\s/.exec(sourceItems[0]?.raw ?? "")?.[1] ?? "-";
+  const sourceIndex = [...matches];
+  const used = new Set(matches.filter((match): match is number => match !== null));
   return items
     .map((item, idx) => {
-      const match = itemMatches[idx] ?? null;
-      if (match !== null) return sourceItems[match]?.raw ?? "";
-      return serializeListItem(item, ordered ? `${start + idx}. ` : `${marker} `, "");
+      const match = matches[idx] ?? null;
+      if (match !== null) return source.items[match]?.raw ?? "";
+      // Pair with the unused source item between the same matched neighbours, if any.
+      const previous = sourceIndex.slice(0, idx).findLast((value) => value !== null) ?? -1;
+      const following = matches.slice(idx + 1).find((value) => value !== null) ?? source.items.length;
+      let paired: SourceItem | null = null;
+      for (let candidate = previous + 1; candidate < following; candidate++) {
+        if (used.has(candidate)) continue;
+        used.add(candidate);
+        sourceIndex[idx] = candidate;
+        paired = source.items[candidate] ?? null;
+        break;
+      }
+      const prefix = ordered ? `${start + idx}. ` : `${source.marker} `;
+      return serializeMergedItem(item, paired, prefix, source.indent || indent);
     })
     .join("\n");
+}
+
+function serializeMergedItem(item: JSONContent, source: SourceItem | null, prefix: string, indent: string): string {
+  if (source === null) return serializeListItem(item, prefix, indent);
+  const sourcePrefix = /^\s*(?:[-*+]|\d+\.)\s+/.exec(source.head)?.[0] ?? `${indent}${prefix}`;
+  const lines: string[] = [];
+  let listIndex = 0;
+  (item.content ?? []).forEach((child, idx) => {
+    if (idx === 0 && child.type === "paragraph") {
+      const text = serializeInline(child.content);
+      lines.push(text === source.headText ? source.head : `${sourcePrefix}${text}`);
+    } else if (LIST_TYPES.has(child.type ?? "")) {
+      const nested = source.children[listIndex] ?? null;
+      listIndex += 1;
+      lines.push(mergeList(child, nested, `${indent}  `));
+    } else if (child.type === "paragraph") {
+      lines.push(`${indent}  ${serializeInline(child.content)}`);
+    } else {
+      lines.push(serializeBlock(child, `${indent}  `));
+    }
+  });
+  return lines.join("\n");
 }
