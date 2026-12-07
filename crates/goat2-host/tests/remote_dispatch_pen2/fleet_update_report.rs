@@ -232,7 +232,8 @@ async fn a_slow_windows_member_answers_with_its_server_at_once_and_its_runtimes_
         "{first:?}"
     );
 
-    // peer-b's runtime probe ends; the next check asks it again and shows its runtimes.
+    // peer-b's runtime probe ends; the next check asks it again and shows its runtimes (each ask
+    // waits on peer-b's answer, which paces this bounded wait).
     owner.finished.store(true, Ordering::SeqCst);
     owner.finish.notify_waiters();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -245,7 +246,6 @@ async fn a_slow_windows_member_answers_with_its_server_at_once_and_its_runtimes_
             Instant::now() < deadline,
             "peer-b never answered in full: {next:?}"
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
     };
     let codex = full
         .runtimes

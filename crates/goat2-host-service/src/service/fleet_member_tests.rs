@@ -126,6 +126,7 @@ impl MemberReader for Reader {
             }
         };
         if matches!(next, MemberReport::NoAnswer { .. }) {
+            // discipline-allow: test-fixed-sleep latency injection: a member that never answers within the asker's wait; nothing is read after it
             tokio::time::sleep(wait).await;
         }
         next
@@ -445,8 +446,16 @@ async fn a_report_for_another_machine_leaves_the_checked_rows_applies_read() {
     let updater = FleetUpdater::with_config(Arc::new(Here), config());
     let checked = updater.check(true, None).await;
     assert_eq!(checked.runtimes.len(), 1);
-    // A later check would carry a later checkedAt (RFC 3339, whole seconds).
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    // Wait (bounded) until a later check would carry a later checkedAt (RFC 3339, whole seconds),
+    // so a report that replaced the snapshot could not compare equal to it.
+    let waited = std::time::Instant::now();
+    while crate::util::now_rfc3339() == checked.checked_at {
+        assert!(
+            waited.elapsed() < Duration::from_secs(5),
+            "the clock never moved on"
+        );
+        tokio::task::yield_now().await;
+    }
     let report = updater.member_report(true).await;
     assert_eq!(report.runtimes.len(), 1, "{report:?}");
     assert_eq!(updater.last_check(), Some(checked));
