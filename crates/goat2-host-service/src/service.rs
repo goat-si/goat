@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 pub mod auto_update;
 pub mod env;
 pub mod fleet_latest;
+pub mod fleet_member;
 pub mod fleet_updater;
 pub mod launchd;
 pub mod opencodex_child_sync;

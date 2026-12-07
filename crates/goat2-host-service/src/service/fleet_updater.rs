@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::fleet_update::{
-    FleetApplyItemResult, FleetApplyItemStatus, FleetHostError, FleetRuntimeKind,
-    FleetRuntimeUpdateEntry, FleetServerKind, FleetServerUpdateEntry, FleetUpdateApplyResult,
-    FleetUpdateCheckResult, OpenCodexChildSyncOutcome, OpenCodexHostSyncFailure, OpenCodexRole,
-    OpenCodexSyncResult,
+    FleetApplyItemResult, FleetApplyItemStatus, FleetHostError, FleetHostErrorReasonKnown,
+    FleetRuntimeKind, FleetRuntimeUpdateEntry, FleetServerKind, FleetServerUpdateEntry,
+    FleetUpdateApplyResult, FleetUpdateCheckResult, OpenCodexChildSyncOutcome,
+    OpenCodexHostSyncFailure, OpenCodexRole, OpenCodexSyncResult,
 };
 use tokio::process::Command;
 use tokio::sync::{Notify, Semaphore};
@@ -56,6 +56,14 @@ pub struct FleetUpdaterConfig {
     pub apply_timeout: Duration,
     /// Per-host timeout for `sync_opencodex`.
     pub sync_timeout: Duration,
+    /// How long this machine waits for a Pen member's own update report (#4264); below
+    /// `per_host_timeout` so a slow member gets its own reason instead of a bare timeout.
+    pub member_wait: Duration,
+    /// How long the SSH probe of a Pen member may take beside its report; below `per_host_timeout`.
+    pub member_ssh_budget: Duration,
+    /// As a Pen member asked for its report: how long it takes to answer with what it already knows
+    /// (its runtime probe keeps running and the next ask gets it).
+    pub report_within: Duration,
 }
 
 impl Default for FleetUpdaterConfig {
@@ -66,6 +74,9 @@ impl Default for FleetUpdaterConfig {
             check_soft_budget: Duration::from_secs(15),
             apply_timeout: Duration::from_secs(300),
             sync_timeout: Duration::from_secs(30),
+            member_wait: Duration::from_secs(20),
+            member_ssh_budget: Duration::from_secs(24),
+            report_within: Duration::from_secs(5),
         }
     }
 }
@@ -211,24 +222,50 @@ struct CachedFleetSnapshot {
 }
 
 #[derive(Clone)]
-enum TargetProbeOutcome {
+pub(super) enum TargetProbeOutcome {
     Completed {
         target: FleetTarget,
         servers: Vec<FleetServerUpdateEntry>,
         runtimes: Vec<FleetRuntimeUpdateEntry>,
         errors: Vec<FleetHostError>,
+        /// The machine answered with what it knew and is still checking the rest: the check keeps
+        /// going (`checking_more`) and the next one asks it again.
+        partial: bool,
     },
     TimedOut {
         target: FleetTarget,
     },
-    Error {
+    /// No answer in time, with the reason the machine gave or the route it is on (#4264).
+    Slow {
         target: FleetTarget,
-        error: String,
+        error: FleetHostError,
     },
+    Error {
+        error: FleetHostError,
+    },
+}
+
+impl TargetProbeOutcome {
+    fn is_partial(&self) -> bool {
+        matches!(self, Self::Completed { partial: true, .. })
+    }
+
+    fn error(target: FleetTarget, error: String) -> Self {
+        let host = target.host.clone();
+        Self::Error {
+            error: FleetHostError {
+                host,
+                error,
+                reason: None,
+            },
+        }
+    }
 }
 
 struct CachedProbe {
     outcome: Option<TargetProbeOutcome>,
+    /// The partial answer a refresh replaces, shown until the refresh ends.
+    stale: Option<TargetProbeOutcome>,
     last_access: tokio::time::Instant,
 }
 
@@ -250,6 +287,8 @@ pub struct FleetUpdater {
     discoveries: DiscoveryCache,
     /// Reaches Children over Pen for the fenced sync (P1-03.1); unset, every Child is deferred as not fenced.
     child_syncer: std::sync::OnceLock<Arc<dyn super::opencodex_child_sync::ChildSyncer>>,
+    /// Asks Pen members for their own update report (#4264); unset, members are probed over SSH only.
+    member_reader: std::sync::OnceLock<Arc<dyn super::fleet_member::MemberReader>>,
     /// One `opencodex_sync` at a time (it runs outside the host's command lock).
     sync_flight: tokio::sync::Mutex<()>,
     /// One fenced Child sync at a time on this machine; a second request meanwhile is deferred as busy.
@@ -276,6 +315,7 @@ impl FleetUpdater {
             probe_semaphore,
             discoveries: Arc::new(Mutex::new(HashMap::new())),
             child_syncer: std::sync::OnceLock::new(),
+            member_reader: std::sync::OnceLock::new(),
             sync_flight: tokio::sync::Mutex::new(()),
             child_flight: Arc::new(tokio::sync::Mutex::new(())),
         }
@@ -284,6 +324,11 @@ impl FleetUpdater {
     /// Lets `opencodex_sync` ask Children over Pen for a fenced sync (P1-03.1). The first call wins.
     pub fn set_child_syncer(&self, syncer: Arc<dyn super::opencodex_child_sync::ChildSyncer>) {
         let _ = self.child_syncer.set(syncer);
+    }
+
+    /// Lets checks ask Pen members for their own update report (#4264). The first call wins.
+    pub fn set_member_reader(&self, reader: Arc<dyn super::fleet_member::MemberReader>) {
+        let _ = self.member_reader.set(reader);
     }
 
     /// This machine as an OpenCodex Child, asked by its Home: runs the bound sync while `hold` keeps new work out, and
@@ -433,6 +478,45 @@ impl FleetUpdater {
         hosts: Option<Vec<String>>,
         force: bool,
     ) -> FleetUpdateCheckResult {
+        self.check_within(
+            include_runtimes,
+            hosts,
+            force,
+            self.config.check_soft_budget,
+        )
+        .await
+    }
+
+    /// This machine's own update report for a Pen member that asked (#4264): the full check of
+    /// this machine when it ends within [FleetUpdaterConfig::report_within], else what it already
+    /// knows (its server rows) with `checking_more` while the runtime probe keeps running for the
+    /// next ask.
+    pub async fn member_report(&self, include_runtimes: bool) -> FleetUpdateCheckResult {
+        let within = self.config.report_within;
+        let here = || Some(vec!["local".to_owned()]);
+        if !include_runtimes {
+            return self.check_within(false, here(), false, within).await;
+        }
+        let (full, servers) = tokio::join!(
+            self.check_within(true, here(), false, within),
+            self.check_within(false, here(), false, within)
+        );
+        if !full.checking_more {
+            return full;
+        }
+        FleetUpdateCheckResult {
+            checking_more: true,
+            ..servers
+        }
+    }
+
+    async fn check_within(
+        &self,
+        include_runtimes: bool,
+        hosts: Option<Vec<String>>,
+        force: bool,
+        soft_budget: Duration,
+    ) -> FleetUpdateCheckResult {
         let filter_slice = hosts.as_deref().filter(|h| !h.is_empty());
         let discovered = match self.discover_shared(filter_slice).await {
             Ok(found) => found,
@@ -446,6 +530,7 @@ impl FleetUpdater {
                     errors: vec![FleetHostError {
                         host: "fleet".to_owned(),
                         error,
+                        reason: None,
                     }],
                     auto_update: Vec::new(),
                 };
@@ -454,7 +539,7 @@ impl FleetUpdater {
         let targets = filter_targets(deduplicate_targets(discovered), filter_slice);
 
         let checked_at = crate::util::now_rfc3339();
-        let soft_deadline = tokio::time::Instant::now() + self.config.check_soft_budget;
+        let soft_deadline = tokio::time::Instant::now() + soft_budget;
 
         // A check owns the probes, not the request waiting for them. Subsequent polls reuse
         // both in-flight probes and recent results; a targeted retry replaces a timed-out probe.
@@ -477,17 +562,26 @@ impl FleetUpdater {
                     && probes
                         .get(&key)
                         .is_some_and(|probe| probe.outcome.is_some());
-                if probes.contains_key(&key) && !refresh {
+                // A machine that answered with part of its report is asked again on every check
+                // until it answers in full (#4264); its part stays shown meanwhile.
+                let stale = probes
+                    .get(&key)
+                    .and_then(|probe| probe.outcome.clone())
+                    .filter(TargetProbeOutcome::is_partial);
+                if probes.contains_key(&key) && !refresh && stale.is_none() {
                     continue;
                 }
                 probes.insert(
                     key.clone(),
                     CachedProbe {
                         outcome: None,
+                        stale,
                         last_access: tokio::time::Instant::now(),
                     },
                 );
                 let backend = Arc::clone(&self.backend);
+                let reader = self.member_reader.get().cloned();
+                let timing = super::fleet_member::MemberTiming::of(&self.config);
                 let sem = Arc::clone(&self.probe_semaphore);
                 let probe_cache = Arc::clone(&self.probes);
                 let changed = Arc::clone(&self.probe_changed);
@@ -499,23 +593,31 @@ impl FleetUpdater {
                         match sem.acquire_owned().await {
                             Ok(_permit) => match tokio::time::timeout(
                                 per_host_timeout,
-                                probe_single_target(backend.as_ref(), &target, include_runtimes),
+                                probe_target(
+                                    backend.as_ref(),
+                                    reader.as_deref(),
+                                    &target,
+                                    include_runtimes,
+                                    timing,
+                                ),
                             )
                             .await
                             {
                                 Ok(outcome) => outcome,
                                 Err(_) => TargetProbeOutcome::TimedOut { target },
                             },
-                            Err(_) => TargetProbeOutcome::Error {
+                            Err(_) => TargetProbeOutcome::error(
                                 target,
-                                error: "fleet probe concurrency limiter closed".to_string(),
-                            },
+                                "fleet probe concurrency limiter closed".to_string(),
+                            ),
                         }
                     })
                     .await
-                    .unwrap_or_else(|error| TargetProbeOutcome::Error {
-                        target: failed_target,
-                        error: format!("fleet probe task failed: {error}"),
+                    .unwrap_or_else(|error| {
+                        TargetProbeOutcome::error(
+                            failed_target,
+                            format!("fleet probe task failed: {error}"),
+                        )
                     });
                     if let Some(probe) = probe_cache
                         .lock()
@@ -523,6 +625,7 @@ impl FleetUpdater {
                         .get_mut(&key)
                     {
                         probe.outcome = Some(outcome);
+                        probe.stale = None;
                         probe.last_access = tokio::time::Instant::now();
                     }
                     changed.notify_waiters();
@@ -563,7 +666,24 @@ impl FleetUpdater {
                 continue;
             }
         };
-        let checking_more = outcomes.iter().any(Option::is_none);
+        // A machine still being asked again shows the part it answered before.
+        let outcomes: Vec<_> = {
+            let probes = self.probes.lock().unwrap_or_else(|e| e.into_inner());
+            outcomes
+                .into_iter()
+                .zip(&targets)
+                .map(|(outcome, target)| {
+                    outcome.or_else(|| {
+                        probes
+                            .get(&(target.clone(), include_runtimes))
+                            .and_then(|probe| probe.stale.clone())
+                    })
+                })
+                .collect()
+        };
+        let checking_more = outcomes
+            .iter()
+            .any(|outcome| outcome.as_ref().is_none_or(TargetProbeOutcome::is_partial));
         for outcome in outcomes.into_iter().flatten() {
             match outcome {
                 TargetProbeOutcome::Completed {
@@ -571,6 +691,7 @@ impl FleetUpdater {
                     servers,
                     runtimes: target_runtimes,
                     errors: target_errors,
+                    partial: _,
                 } => {
                     for entry in &servers {
                         server_targets.insert(entry.id.clone(), target.clone());
@@ -591,12 +712,14 @@ impl FleetUpdater {
                             target.machine_label,
                             self.config.per_host_timeout.as_secs_f64()
                         ),
+                        reason: Some(FleetHostErrorReasonKnown::NoAnswer.into()),
                     });
                 }
-                TargetProbeOutcome::Error { target, error } => errors.push(FleetHostError {
-                    host: target.host,
-                    error,
-                }),
+                TargetProbeOutcome::Slow { target, error } => {
+                    timed_out_hosts.push(target.host);
+                    errors.push(error);
+                }
+                TargetProbeOutcome::Error { error, .. } => errors.push(error),
             }
         }
 
@@ -1487,7 +1610,25 @@ async fn execute_runtime_apply_with_timeout(
     }
 }
 
-async fn probe_single_target(
+/// One machine's check: a Pen member through its own report when this host can ask it (#4264),
+/// anything else (this machine, an SSH host) through the backend's probes.
+async fn probe_target(
+    backend: &dyn FleetBackend,
+    reader: Option<&dyn super::fleet_member::MemberReader>,
+    target: &FleetTarget,
+    include_runtimes: bool,
+    timing: super::fleet_member::MemberTiming,
+) -> TargetProbeOutcome {
+    match reader {
+        Some(reader) if !target.is_local => {
+            super::fleet_member::probe_member(backend, reader, target, include_runtimes, timing)
+                .await
+        }
+        _ => probe_single_target(backend, target, include_runtimes).await,
+    }
+}
+
+pub(super) async fn probe_single_target(
     backend: &dyn FleetBackend,
     target: &FleetTarget,
     include_runtimes: bool,
@@ -1509,7 +1650,9 @@ async fn probe_single_target(
                 errors: vec![FleetHostError {
                     host: target.host.clone(),
                     error: err.clone(),
+                    reason: None,
                 }],
+                partial: false,
             };
         }
         match server_res {
@@ -1521,6 +1664,7 @@ async fn probe_single_target(
             Err(err) => errors.push(FleetHostError {
                 host: target.host.clone(),
                 error: err,
+                reason: None,
             }),
         }
         match runtime_res {
@@ -1532,6 +1676,7 @@ async fn probe_single_target(
             Err(err) => errors.push(FleetHostError {
                 host: target.host.clone(),
                 error: err,
+                reason: None,
             }),
         }
     } else {
@@ -1544,6 +1689,7 @@ async fn probe_single_target(
             Err(err) => errors.push(FleetHostError {
                 host: target.host.clone(),
                 error: err,
+                reason: None,
             }),
         }
     }
@@ -1553,6 +1699,7 @@ async fn probe_single_target(
         servers,
         runtimes,
         errors,
+        partial: false,
     }
 }
 
@@ -1606,7 +1753,7 @@ fn build_runtime_entry(
     }
 }
 
-fn server_entry_id(target: &FleetTarget, kind: FleetServerKind) -> String {
+pub(super) fn server_entry_id(target: &FleetTarget, kind: FleetServerKind) -> String {
     let prefix = if target.is_local {
         "local"
     } else {

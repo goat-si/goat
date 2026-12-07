@@ -129,6 +129,10 @@ pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
 /// Peer runs a fenced, link-bound OpenCodex Child sync for its Home (`opencodex_child_sync` on `/mesh/rpc`, P1-03.1):
 /// it closes admission of new work, checks that none runs, and runs `ocx sync --expect-link` under that hold.
 pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
+/// Peer answers `fleet_update_report` on `/mesh/rpc` (#4264): its own update check of itself (server, desktop app
+/// and runtimes), answered within a few seconds with what it already knows while a slow runtime probe keeps running.
+/// A machine asks this instead of probing the peer over SSH, which a Windows peer cannot answer.
+pub const MESH_CAP_FLEET_UPDATE_REPORT: &str = "fleet.update_report/1";
 /// Peer reads `botWorkKind` on a `launch_thread` RPC and records it on the new thread's card
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
@@ -148,7 +152,7 @@ pub const MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE: &str = "remote_dispatch.brain_fe
 /// [crate::rpc::PeerRpcBody::AgentAttachmentPrepare], `AgentAttachmentOffer`, `AgentAttachmentChunk`,
 /// and `grant` + `attachments` on `SendThread` / `LaunchThread`.
 pub const MESH_CAP_REMOTE_ATTACHMENTS: &str = "remote_dispatch.attachments/1";
-pub const MESH_CAPABILITIES: [&str; 48 + cfg!(unix) as usize] = [
+pub const MESH_CAPABILITIES: [&str; 49 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -199,6 +203,7 @@ pub const MESH_CAPABILITIES: [&str; 48 + cfg!(unix) as usize] = [
     MESH_CAP_UI_REMOTE_SETTINGS,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
+    MESH_CAP_FLEET_UPDATE_REPORT,
     MESH_CAP_REMOTE_ATTACHMENTS,
 ];
 

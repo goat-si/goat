@@ -5246,6 +5246,17 @@
         },
         "host": {
           "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FleetHostErrorReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why, when the host knows (#4264): clients word it in the person's language and keep\n`error` (English, with the details) as the fallback. Absent from hosts before it."
         }
       },
       "required": [
@@ -5253,6 +5264,24 @@
         "error"
       ],
       "type": "object"
+    },
+    "FleetHostErrorReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "host_too_old",
+            "relay_slow",
+            "no_answer",
+            "still_checking",
+            "unreachable",
+            "update_on_machine"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "FleetMachine": {
       "properties": {

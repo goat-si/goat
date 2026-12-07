@@ -196,6 +196,15 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             ),
         ),
         (
+            "fleet_update_report",
+            PeerRpcRequest::new(
+                "req-fleet-report",
+                PeerRpcBody::FleetUpdateReport {
+                    include_runtimes: true,
+                },
+            ),
+        ),
+        (
             "ui_attachment_offer",
             PeerRpcRequest::new(
                 "req-att-offer",

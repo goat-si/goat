@@ -224,6 +224,7 @@ export type * from "./FleetApplyItemStatus.ts";
 export type * from "./FleetAutoUpdateOutcome.ts";
 export type * from "./FleetAutoUpdateState.ts";
 export type * from "./FleetHostError.ts";
+export type * from "./FleetHostErrorReason.ts";
 export type * from "./FleetMachine.ts";
 export type * from "./FleetMachineAutoUpdate.ts";
 export type * from "./FleetMachineSummary.ts";
