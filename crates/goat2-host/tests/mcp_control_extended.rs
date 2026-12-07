@@ -676,9 +676,9 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(person_only["status"], "ok");
-    assert_eq!(person_only["value"]["total"], 20);
+    assert_eq!(person_only["value"]["total"], 21);
     assert_eq!(person_only["value"]["agentWritableCount"], 0);
-    assert_eq!(person_only["value"]["personOnlyCount"], 20);
+    assert_eq!(person_only["value"]["personOnlyCount"], 21);
 
     // Filter by explicit keys
     let subset = goat_call(
