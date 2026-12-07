@@ -788,7 +788,7 @@ test("P1-2 & P1-3: evaluate refreshes fresh secrets on never-observed tab, masks
   const evaluated = await serveRequest(
     port,
     reqId(301),
-    { op: "evaluate", tabRef: open.tabRef!, expression: "({ cookie: document.cookie })" },
+    { op: "evaluate", tabRef: open.tabRef!, expression: "readPageState()" },
     60_000,
     () => 0,
   );

@@ -262,6 +262,11 @@ export interface PreviewPopupLifecycleOptions {
     },
   ) => ManagedPopupHost;
   readonly nextPopupTabId?: () => string;
+  /** Optional lifecycle hook invoked when a managed popup WebContents attaches (e.g. jsDialogs.install). */
+  readonly onAttachWebContents?: (
+    contents: Electron.WebContents,
+    meta: { readonly tabId: string; readonly openerTabId: string },
+  ) => (() => void) | void;
 }
 
 interface PendingPopupRequest {
@@ -404,6 +409,7 @@ export const createPreviewPopupLifecycle = (
       failClosedOnDnsError: options?.egress?.failClosedOnDnsError ?? true,
       ...(options?.onEgressBlocked ? { onBlocked: options.onEgressBlocked } : {}),
     });
+    const disposeAttached = options?.onAttachWebContents?.(contents, { tabId, openerTabId });
     let currentUrl = request.url;
     const onPopupNavigate = (_event?: Electron.Event, navigatedUrl?: string) => {
       let nextUrl = typeof navigatedUrl === "string" && navigatedUrl.length > 0 ? navigatedUrl : "";
@@ -439,6 +445,11 @@ export const createPreviewPopupLifecycle = (
       }
     };
     const detach = () => {
+      try {
+        disposeAttached?.();
+      } catch {
+        // Ignore attached hook teardown errors on destroyed popup WebContents.
+      }
       try {
         disposeEgress();
       } catch {

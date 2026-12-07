@@ -1,7 +1,7 @@
 // Sandboxed preload injected into every embedded browser <webview> guest (enforced in main.ts via
 // will-attach-webview). Channel names are inlined because a sandboxed preload may require only
 // electron; preview/guestPreload.test.ts verifies they match GuestProtocol.ts.
-const { ipcRenderer } = require("electron") as typeof import("electron");
+const { contextBridge, ipcRenderer, webFrame } = require("electron") as typeof import("electron");
 
 const HUMAN_INPUT_CHANNEL = "preview:human-input";
 const POINTER_DOWN_HOST_CHANNEL = "preview:pointer-down";
@@ -17,6 +17,45 @@ const ELEMENT_PICKED_CHANNEL = "preview:element-picked";
 const ANNOTATION_CAPTURED_CHANNEL = "preview:annotation-captured";
 const ANNOTATION_THEME_CHANNEL = "preview:annotation-theme";
 const ANNOTATION_SEND_ENABLED_CHANNEL = "preview:annotation-send-enabled";
+const PREVIEW_SYNC_PROMPT_CHANNEL = "preview:sync-prompt";
+
+// Restore synchronous window.prompt() in guest <webview> (Electron overwrites it to throw).
+const installSyncPromptBridge = (): void => {
+  if (typeof contextBridge?.exposeInMainWorld !== "function" || typeof ipcRenderer?.sendSync !== "function") return;
+  const promptBridge = (message?: unknown, defaultText?: unknown): string | null => {
+    const res: unknown = ipcRenderer.sendSync(PREVIEW_SYNC_PROMPT_CHANNEL, {
+      message: message === undefined ? "" : String(message),
+      defaultPromptText: defaultText === undefined ? "" : String(defaultText),
+    });
+    return typeof res === "string" ? res : null;
+  };
+  const expose = (): void => {
+    try {
+      contextBridge.exposeInMainWorld("prompt", promptBridge);
+    } catch {
+      // Ignore if contextIsolation is disabled or prompt cannot be bound.
+    }
+  };
+  if (typeof webFrame?.executeJavaScript === "function") {
+    try {
+      const deleted = webFrame.executeJavaScript("try { delete window.prompt; } catch {}");
+      try {
+        contextBridge.exposeInMainWorld("prompt", promptBridge);
+        return;
+      } catch {
+        // Retry once executeJavaScript completes if delete ran asynchronously.
+      }
+      if (deleted && typeof (deleted as Promise<unknown>).then === "function") {
+        void (deleted as Promise<unknown>).then(expose, expose);
+      }
+      return;
+    } catch {
+      // Fall through to direct expose.
+    }
+  }
+  expose();
+};
+installSyncPromptBridge();
 
 const COMPOSITION_KEEPALIVE_MS = 250;
 
@@ -232,7 +271,18 @@ ipcRenderer.on(RECORDING_CURSOR_CHANNEL, (_event, active: unknown) => {
 // cannot distort it and cancellation leaves zero DOM artifacts.
 const MAX_GUEST_HTML_CHARS = 4000;
 const SENSITIVE_FIELD_RE =
-  /(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|auth|credential|ssn|credit|card|cvv|cvc|otp|pin|cc-(?:number|csc|exp))/iu;
+  /(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|auth|credential|ssn|credit|card|cvv|cvc|otp|pin|cc-(?:number|csc|exp)|비밀\s*번호|인증\s*번호|주민\s*(?:등록\s*)?번호|카드\s*번호|계좌\s*번호|보안\s*카드|보안\s*문자|보안\s*코드|간편\s*비밀\s*번호|결제\s*비밀\s*번호|유효\s*기간|생년\s*월일|암호|패스워드|密码|验证码|身份证|银行卡|パスワード|暗証番号|パスコード)/iu;
+const NON_SENSITIVE_GUEST_INPUT_TYPES = new Set([
+  "checkbox",
+  "radio",
+  "button",
+  "submit",
+  "reset",
+  "image",
+  "range",
+  "color",
+  "file",
+]);
 const KEY_STYLE_PROPS = [
   "display",
   "position",
@@ -273,11 +323,14 @@ const isSensitiveGuestInput = (el: Element): boolean => {
   if (tag !== "input" && tag !== "textarea") return false;
   const type = (el.getAttribute("type") ?? "").toLowerCase();
   if (type === "password" || type === "hidden") return true;
+  if (tag === "input" && NON_SENSITIVE_GUEST_INPUT_TYPES.has(type)) return false;
   const check = [
     el.getAttribute("name") ?? "",
     el.getAttribute("id") ?? "",
     el.getAttribute("autocomplete") ?? "",
     el.getAttribute("aria-label") ?? "",
+    el.getAttribute("placeholder") ?? "",
+    el.getAttribute("title") ?? "",
   ].join(" ");
   return SENSITIVE_FIELD_RE.test(check);
 };

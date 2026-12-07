@@ -9,12 +9,13 @@ import type { DomElementProbe, DomFetchError, DomFetchOk, DomFillOutcome } from 
 import { createDocIdentityReader, createSecretFence, filterDraftElements } from "./AutomationSecretFence.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
+import type { Cookies } from "./pageSecrets.ts";
 import { createDeliverySessions } from "./DeliverySession.ts";
 import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalizeObservation, HTTP_METHODS, LOG_BUFFER, logsSlots, MASK_LOOKAHEAD, observationSlots, type LogEntry, type LogKind, type ObservationDraft, type ObservationLimits } from "./Observation.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
-import { maskPendingDialogForThread, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
+import { maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { createAutomationPopupActions, scrubPopupObservationDraft } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
@@ -45,7 +46,7 @@ export interface ObserveSources {
   readonly ax: ReadonlyArray<AxNode>;
   readonly frameTree: FrameTreeNode;
   readonly title: string;
-  readonly cookies: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+  readonly cookies: Cookies;
   /** Explicit completeness evidence required for automatic owner metadata. */
   readonly cookiesComplete?: boolean;
   readonly metadataSourcesComplete?: boolean;
@@ -53,13 +54,14 @@ export interface ObserveSources {
   readonly stitchOopifs?: (baseDraft: ObservationDraft) => Promise<{
     readonly draft: ObservationDraft;
     readonly sensitiveValues: ReadonlyArray<string>;
+    readonly cookies?: Cookies;
   }>;
 }
 
 /** The Manager surface the port needs (runtime tab ids). */
 export interface AutomationTabSource {
   observeSources(runtimeTabId: string): Promise<ObserveSources | "devtools_open" | "unavailable" | null>;
-  /** The tab's debugger session, "devtools_open" while DevTools holds it, or null without a live guest. */
+  readCookies?(runtimeTabId: string): Promise<Cookies | null>;
   cdp(runtimeTabId: string): Promise<AutomationCdpSession | "devtools_open" | "unavailable" | null>;
   state(runtimeTabId: string): DesktopPreviewTabState | null;
   subscribe(listener: (runtimeTabId: string, state: DesktopPreviewTabState) => void): () => void;
@@ -788,7 +790,10 @@ export function createAutomationPorts(deps: {
               const raw = inputOpts !== null && deps.tabs.withAgentInputInjection ? await deps.tabs.withAgentInputInjection(ref.tabId, runSend, inputOpts) : await runSend();
               const result = projectCdpResult(method, raw) ?? {};
               return { result, receipt: threadLedger().settle(requestId as string, { kind: "dispatched", requestId: requestId as string, ref, at: now() }) };
-            } catch {
+            } catch (error) {
+              if (method === "Page.handleJavaScriptDialog" && /No dialog is showing/i.test(error instanceof Error ? error.message : String(error))) {
+                return threadLedger().settle(requestId as string, refusal("unavailable", "No JavaScript dialog is currently open.")) as AutomationRefusal;
+              }
               collabGuards.latchUnknownEffect(ref.tabId, requestId as string, method, now());
               return { result: {}, receipt: threadLedger().settle(requestId as string, { kind: "unknown", requestId: requestId as string, ref, at: now(), reason: "lost_channel" }) };
             }
@@ -809,6 +814,11 @@ export function createAutomationPorts(deps: {
       async observe(ref, options) {
         const checked = live(ref);
         if ("kind" in checked) return checked;
+        if (deps.tabs.hasOpenDialog?.(ref.tabId) === true) {
+          const readCookies = deps.tabs.readCookies;
+          const fast = await observeOpenDialogFastPath({ ref, threadKey, surfaceGeneration: checked.tab.surfaceGeneration, isPopup: checked.tab.isPopup === true, fallbackUrl: checked.tab.url, state: checked.state, dialog: deps.tabs.observedDialog?.(ref.tabId) ?? null, ...(readCookies ? { readCookies: () => readCookies(ref.tabId) } : {}), ...(options?.limits ? { requestedLimits: options.limits } : {}), sessions });
+          if (!("kind" in fast)) collabGuards.markObserved(ref.tabId); return fast;
+        }
         let scopeNodeId: number | null | undefined;
         if (options?.scope !== undefined) {
           if (!deps.tabs.querySelector) {
@@ -832,7 +842,8 @@ export function createAutomationPorts(deps: {
         const stitched = typeof sources.stitchOopifs === "function" ? await sources.stitchOopifs(initialDraft) : null;
         let draft = stitched ? stitched.draft : initialDraft;
         const sensitiveValues = stitched && stitched.sensitiveValues.length > 0 ? [...baseSensitiveValues, ...stitched.sensitiveValues] : baseSensitiveValues;
-        if (!sessions.remember(threadKey, sensitiveValues, sources.cookies))
+        const allCookies = stitched?.cookies && stitched.cookies.length > 0 ? [...sources.cookies, ...stitched.cookies] : sources.cookies;
+        if (!sessions.remember(threadKey, sensitiveValues, allCookies))
           return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
         const masking = sessions.masking(threadKey);
         if ("kind" in masking) return masking;

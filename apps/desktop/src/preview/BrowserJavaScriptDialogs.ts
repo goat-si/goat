@@ -7,6 +7,8 @@
 // - `confirm`, `prompt`, and `beforeunload` are held for `tab.dialog({ accept, promptText })`.
 // - `beforeunload` is auto-accepted on tab close so tabs never hang teardown.
 
+import { PREVIEW_SYNC_PROMPT_CHANNEL } from "./GuestProtocol.ts";
+
 export type JavaScriptDialogType = "alert" | "confirm" | "prompt" | "beforeunload";
 
 export interface JavaScriptDialogRecord {
@@ -52,6 +54,7 @@ interface InstalledDialogHandler {
 }
 
 const MAX_DIALOG_HISTORY = 16;
+const MAX_SYNC_PROMPT_CHARS = 65_536;
 
 function normalizeDialogType(raw: unknown): JavaScriptDialogType {
   if (raw === "confirm" || raw === "prompt" || raw === "beforeunload" || raw === "alert") {
@@ -166,15 +169,15 @@ export function createBrowserJavaScriptDialogs(deps?: {
       activeOptions?.onPersonDialog ?? deps?.onPersonDialog;
 
     const events = guest as unknown as Partial<NodeJS.EventEmitter>;
+    const guestIpc = (guest as unknown as {
+      readonly ipc?: Partial<Pick<Electron.IpcMain, "on" | "off" | "removeListener">>;
+    }).ipc;
     // Remove Electron's default OS modal sheet handler so guest dialogs never block the parent BrowserWindow.
     if (typeof events.removeAllListeners === "function") {
       events.removeAllListeners("-run-dialog");
     }
 
-    const onRunDialog = (...args: unknown[]): void => {
-      const parsed = extractRunDialogArgs(args);
-      if (!parsed) return;
-      const { info, callback } = parsed;
+    const runDialog = (info: RunDialogInfo, callback: RunDialogCallback): void => {
       // One open dialog per guest: dismiss a second concurrent frame dialog cleanly.
       if (openDialogs.has(guestId)) {
         try {
@@ -244,16 +247,61 @@ export function createBrowserJavaScriptDialogs(deps?: {
       }
     };
 
-    const onCancelDialogs = (): void => {
-      const open = openDialogs.get(guestId);
-      if (!open) return;
-      open.settled = true;
-      openDialogs.delete(guestId);
+    const onRunDialog = (...args: unknown[]): void => {
+      const parsed = extractRunDialogArgs(args);
+      if (!parsed) return;
+      runDialog(parsed.info, parsed.callback);
+    };
+
+    const onSyncPrompt = (event: Electron.IpcMainEvent, rawPayload: unknown): void => {
+      const payload =
+        typeof rawPayload === "object" && rawPayload !== null
+          ? (rawPayload as Record<string, unknown>)
+          : {};
+      const message =
+        typeof payload["message"] === "string"
+          ? payload["message"].slice(0, MAX_SYNC_PROMPT_CHARS)
+          : "";
+      const defaultPromptText =
+        typeof payload["defaultPromptText"] === "string"
+          ? payload["defaultPromptText"].slice(0, MAX_SYNC_PROMPT_CHARS)
+          : "";
+      const rawSenderOrigin = (event as { readonly senderFrame?: { readonly origin?: unknown } | null })?.senderFrame
+        ?.origin;
+      const senderOrigin =
+        typeof rawSenderOrigin === "string" && rawSenderOrigin.length > 0 ? rawSenderOrigin : undefined;
+      let replied = false;
+      const reply: RunDialogCallback = (accepted, userInput) => {
+        if (replied) return;
+        replied = true;
+        try {
+          event.returnValue = accepted ? userInput : null;
+        } catch {
+          // Ignore returnValue assignment errors if the guest already tore down.
+        }
+      };
+      runDialog(
+        {
+          dialogType: "prompt",
+          messageText: message,
+          defaultPromptText,
+          ...(senderOrigin !== undefined ? { frame: { origin: senderOrigin } } : {}),
+        },
+        reply,
+      );
+    };
+
+    const cancelActiveDialog = (): void => {
+      if (!settleOpen(guestId, false, "")) return;
       try {
         deps?.onDialogsCancelled?.(guestId);
       } catch {
         // Observer errors must never break dialog cancellation cleanup.
       }
+    };
+
+    const onCancelDialogs = (): void => {
+      cancelActiveDialog();
     };
 
     const onWillPreventUnload = (event: Electron.Event): void => {
@@ -268,6 +316,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
     ): void => {
       if (event?.isMainFrame && !event.isSameDocument) {
         recentAlerts.delete(guestId);
+        cancelActiveDialog();
       }
     };
 
@@ -289,6 +338,11 @@ export function createBrowserJavaScriptDialogs(deps?: {
       try {
         events.off?.("-run-dialog", onRunDialog);
         events.off?.("-cancel-dialogs", onCancelDialogs);
+        if (typeof guestIpc?.off === "function") {
+          guestIpc.off(PREVIEW_SYNC_PROMPT_CHANNEL, onSyncPrompt as never);
+        } else {
+          guestIpc?.removeListener?.(PREVIEW_SYNC_PROMPT_CHANNEL, onSyncPrompt as never);
+        }
         guest.off("will-prevent-unload", onWillPreventUnload);
         guest.off("did-start-navigation", onDidStartNavigation);
         guest.off("destroyed", onDestroyed);
@@ -303,6 +357,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
 
     events.on?.("-run-dialog", onRunDialog);
     events.on?.("-cancel-dialogs", onCancelDialogs);
+    guestIpc?.on?.(PREVIEW_SYNC_PROMPT_CHANNEL, onSyncPrompt as never);
     guest.on("will-prevent-unload", onWillPreventUnload);
     guest.on("did-start-navigation", onDidStartNavigation);
     guest.once("destroyed", onDestroyed);

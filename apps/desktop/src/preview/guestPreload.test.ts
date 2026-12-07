@@ -17,6 +17,9 @@ interface RecordedIpcMessage {
 interface PreloadHarness {
   readonly sent: RecordedIpcMessage[];
   readonly sentToHost: RecordedIpcMessage[];
+  readonly sendSyncCalls: RecordedIpcMessage[];
+  readonly executedScripts: string[];
+  readonly exposedMainWorld: Map<string, unknown>;
   readonly dispatchIpc: (channel: string, ...args: unknown[]) => void;
   readonly dispatchWindow: (type: string, event: Record<string, unknown>) => void;
   readonly emitPaint: (name: string) => void;
@@ -148,7 +151,11 @@ function makeFakeElement(tag: string, attrs: Record<string, string> = {}, rect =
   return el;
 }
 
-function loadGuestPreload(options?: { readonly hoverTarget?: FakeDomElement; readonly paintEntries?: ReadonlyArray<{ name: string }> }): PreloadHarness {
+function loadGuestPreload(options?: {
+  readonly hoverTarget?: FakeDomElement;
+  readonly paintEntries?: ReadonlyArray<{ name: string }>;
+  readonly onSendSync?: (channel: string, payload: unknown) => unknown;
+}): PreloadHarness {
   const source = readFileSync(new URL("./guestPreload.cts", import.meta.url), "utf8");
   const transpiled = ts.transpileModule(source, {
     compilerOptions: {
@@ -159,6 +166,9 @@ function loadGuestPreload(options?: { readonly hoverTarget?: FakeDomElement; rea
 
   const sent: RecordedIpcMessage[] = [];
   const sentToHost: RecordedIpcMessage[] = [];
+  const sendSyncCalls: RecordedIpcMessage[] = [];
+  const executedScripts: string[] = [];
+  const exposedMainWorld = new Map<string, unknown>();
   const ipcListeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const windowListeners = new Map<string, Array<(event: Record<string, unknown>) => void>>();
   let nextTimerId = 1;
@@ -172,10 +182,26 @@ function loadGuestPreload(options?: { readonly hoverTarget?: FakeDomElement; rea
   }
 
   const electronMock = {
+    contextBridge: {
+      exposeInMainWorld: (key: string, api: unknown) => {
+        exposedMainWorld.set(key, api);
+      },
+    },
+    webFrame: {
+      executeJavaScript: (code: string) => {
+        executedScripts.push(code);
+        return Promise.resolve(undefined);
+      },
+    },
     ipcRenderer: {
       send: (channel: string, payload?: unknown) => {
         // Clone across VM realm boundaries just as Electron IPC structured-clones messages.
         sent.push({ channel, payload: structuredClone(payload) });
+      },
+      sendSync: (channel: string, payload?: unknown) => {
+        const cloned = structuredClone(payload);
+        sendSyncCalls.push({ channel, payload: cloned });
+        return options?.onSendSync ? options.onSendSync(channel, cloned) : null;
       },
       sendToHost: (channel: string, payload?: unknown) => {
         sentToHost.push({ channel, payload: structuredClone(payload) });
@@ -257,6 +283,9 @@ function loadGuestPreload(options?: { readonly hoverTarget?: FakeDomElement; rea
   return {
     sent,
     sentToHost,
+    sendSyncCalls,
+    executedScripts,
+    exposedMainWorld,
     emitPaint: (name) => paintCallback?.({ getEntries: () => [{ name }] }),
     dispatchIpc: (channel, ...args) => {
       for (const listener of ipcListeners.get(channel) ?? []) {
@@ -327,6 +356,7 @@ describe("guestPreload", () => {
       "HUMAN_INPUT_CHANNEL",
       "PAGE_UNHANDLED_SHORTCUT_CHANNEL",
       "POINTER_DOWN_HOST_CHANNEL",
+      "PREVIEW_SYNC_PROMPT_CHANNEL",
       "RECORDING_CURSOR_CHANNEL",
       "RECORDING_INPUT_CHANNEL",
       "REQUEST_PAINT_CHANNEL",
@@ -679,5 +709,64 @@ describe("guestPreload", () => {
     assert.equal(harness.overlayHosts().length, 1);
     harness.dispatchIpc(GuestProtocol.CANCEL_PICK_CHANNEL);
     assert.equal(harness.overlayHosts().length, 0);
+  });
+
+  it("B1a: deletes Electron's throwing window.prompt and exposes sync IPC prompt via contextBridge", () => {
+    let nextReply: unknown = "alice";
+    const harness = loadGuestPreload({
+      onSendSync: () => nextReply,
+    });
+    assert.ok(
+      harness.executedScripts.some((script) => script.includes("delete window.prompt")),
+      "should delete Electron's throwing window.prompt via webFrame.executeJavaScript",
+    );
+    const exposedPrompt = harness.exposedMainWorld.get("prompt");
+    assert.equal(typeof exposedPrompt, "function");
+    const promptFn = exposedPrompt as (message?: unknown, defaultText?: unknown) => string | null;
+
+    assert.equal(promptFn("Enter name", "bob"), "alice");
+    assert.deepEqual(harness.sendSyncCalls.at(-1), {
+      channel: (GuestProtocol as Record<string, string>)["PREVIEW_SYNC_PROMPT_CHANNEL"],
+      payload: { message: "Enter name", defaultPromptText: "bob" },
+    });
+
+    nextReply = null;
+    assert.equal(promptFn(undefined, undefined), null);
+    assert.deepEqual(harness.sendSyncCalls.at(-1), {
+      channel: (GuestProtocol as Record<string, string>)["PREVIEW_SYNC_PROMPT_CHANNEL"],
+      payload: { message: "", defaultPromptText: "" },
+    });
+  });
+
+  it("P0 #2 (BD-203): scrubs Korean sensitive inputs (placeholder/aria-label/title) in picker HTML while preserving checkboxes", () => {
+    const form = makeFakeElement("form", { id: "kr-form" });
+    const pw = makeFakeElement("input", { type: "text", placeholder: "비밀번호 입력", value: "kor-pw-123" });
+    const otp = makeFakeElement("input", { type: "text", "aria-label": "인증번호", value: "654321" });
+    const chk = makeFakeElement("input", { type: "checkbox", "aria-label": "비밀번호 저장", value: "remember-on" });
+    form.append(pw, otp, chk);
+    const harness = loadGuestPreload({ hoverTarget: form });
+
+    harness.dispatchIpc(GuestProtocol.START_PICK_CHANNEL, { theme: "light", sendEnabled: false });
+    harness.dispatchWindow("click", {
+      isTrusted: true,
+      clientX: 40,
+      clientY: 50,
+      target: form,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+      stopImmediatePropagation: () => undefined,
+    });
+    const host = harness.overlayHosts()[0]!;
+    const pop = host.shadowRoot!.children.find((child) => child.className === "pop")!;
+    const row = pop.children.find((child) => child.className === "pop-row")!;
+    const attachBtn = row.children.find((child) => child.textContent === "Attach")!;
+    attachBtn.dispatch("click", { isTrusted: true });
+
+    const picked = harness.sent.find((msg) => msg.channel === GuestProtocol.ELEMENT_PICKED_CHANNEL);
+    assert.ok(picked);
+    const html = (picked.payload as { element: { htmlPreview: string } }).element.htmlPreview;
+    assert.ok(!html.includes("kor-pw-123"), "Korean placeholder password must be scrubbed");
+    assert.ok(!html.includes("654321"), "Korean aria-label OTP must be scrubbed");
+    assert.ok(html.includes("remember-on"), "checkbox must not be scrubbed");
   });
 });

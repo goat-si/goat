@@ -162,7 +162,7 @@ ${REGISTRY_PRELUDE}
       var type = (el.getAttribute("type") || "text").toLowerCase();
       if (type === "checkbox") return "checkbox";
       if (type === "radio") return "radio";
-      if (type === "button" || type === "submit" || type === "reset") return "button";
+      if (type === "button" || type === "submit" || type === "reset" || type === "file") return "button";
       if (type === "search") return "searchbox";
       if (type === "range") return "slider";
       if (type === "number") return "spinbutton";
@@ -404,6 +404,7 @@ ${REGISTRY_PRELUDE}
           entry.sensitive = true;
         } else {
           var fieldLabel = labelForInput(current);
+          if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
           if (fieldLabel) entry.name = fieldLabel;
         }
       } else {

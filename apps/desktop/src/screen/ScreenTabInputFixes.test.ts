@@ -263,6 +263,7 @@ test("BD-209: AutomationPorts surfaces masked ObservedDialog from intercepted -r
         const wcId = store.get().get(id)?.webContentsId;
         return wcId != null ? dialogs.observedDialog(wcId) : null;
       },
+      readCookies: async () => [{ name: "sid", value: "top-secret-token-987654", httpOnly: true }],
       navigate: async () => undefined,
       goBack: async () => undefined,
       goForward: async () => undefined,

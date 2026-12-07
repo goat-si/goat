@@ -22,5 +22,6 @@ export const RECORDING_CONTROLLER_CHANNEL = "preview:recording-controller";
 export const THUMB_PRESS_CHANNEL = "preview:thumb-press";
 export const PASSKEY_CREATE_CHANNEL = "preview:passkey-create";
 export const PASSKEY_GET_CHANNEL = "preview:passkey-get";
+export const PREVIEW_SYNC_PROMPT_CHANNEL = "preview:sync-prompt";
 export const PASSKEY_BRIDGE_ARGUMENT = "--t3code-preview-passkey-bridge";
 export const PRIMARY_PASTE_DISABLED_ARGUMENT = "--goat-preview-primary-paste-disabled";

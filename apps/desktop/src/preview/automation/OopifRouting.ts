@@ -15,6 +15,7 @@ import {
   type DomSnapshot,
   type FrameTreeNode,
 } from "./ObservationDraftBuilder.ts";
+import type { Cookie } from "./pageSecrets.ts";
 
 const MAX_INPROC_CHILD_AX_FRAMES = 32;
 
@@ -209,6 +210,33 @@ export function collectSafeInProcessFrameIds(
     }
   }
   return safe;
+}
+
+/**
+ * Collects concrete http(s) URLs of all safe non-sensitive in-process frames (top + safe child frames)
+ * so observeSources can include cross-origin in-process frame cookies in dynamic masking (BD-201).
+ */
+export function collectSafeInProcessFrameUrls(
+  snapshot: DomSnapshot | undefined,
+  frameTree: FrameTreeNode | undefined,
+): string[] {
+  const urls = new Set<string>();
+  const treeMap = flattenFrameTree(frameTree);
+  const snapUrls = snapshotFrameUrlMap(snapshot);
+  const rootId = frameTree?.frame?.id ?? snapshot?.strings?.[snapshot?.documents?.[0]?.frameId ?? -1];
+  const rootUrl = frameTree?.frame?.url || (typeof rootId === "string" ? (snapUrls.get(rootId) ?? "") : "");
+  const topOrigin = originOfUrl(rootUrl);
+  if (/^https?:\/\//i.test(rootUrl)) urls.add(rootUrl);
+  const cache = new Map<string, string | null>();
+  for (const [frameId, snapUrl] of snapUrls.entries()) {
+    if (frameId === rootId) continue;
+    if (resolveSafeTreeFrameOrigin(frameId, rootId, topOrigin, treeMap, snapUrls, cache, new Set()) === null) {
+      continue;
+    }
+    const candidate = /^https?:\/\//i.test(snapUrl) ? snapUrl : (treeMap.get(frameId)?.url ?? "");
+    if (/^https?:\/\//i.test(candidate)) urls.add(candidate);
+  }
+  return [...urls];
 }
 
 /**
@@ -466,6 +494,7 @@ export function createOopifRouter() {
   ): ((baseDraft: ObservationDraft) => Promise<{
     readonly draft: ObservationDraft;
     readonly sensitiveValues: ReadonlyArray<string>;
+    readonly cookies: ReadonlyArray<Cookie>;
   }>) => {
     const treeMap = flattenFrameTree(frameTree);
     const rootId = frameTree?.frame?.id;
@@ -501,6 +530,23 @@ export function createOopifRouter() {
       const ownerNodeByFrame = new Map<string, number>();
       const collectedRoutes: OopifFrameRoute[] = [];
       const collectedSensitiveValues: string[] = [];
+      const collectedCookies: Cookie[] = [];
+      const seenCookieKeys = new Set<string>();
+      const pushCookies = (raw: unknown): void => {
+        const list = (raw as { cookies?: Array<{ name?: unknown; value?: unknown; httpOnly?: unknown }> } | null)?.cookies;
+        if (!Array.isArray(list)) return;
+        for (const c of list) {
+          if (typeof c?.name !== "string" || typeof c?.value !== "string") continue;
+          const key = `${c.name}\u0000${c.value}\u0000${c.httpOnly === true ? "1" : c.httpOnly === false ? "0" : ""}`;
+          if (seenCookieKeys.has(key)) continue;
+          seenCookieKeys.add(key);
+          collectedCookies.push({
+            name: c.name,
+            value: c.value,
+            ...(typeof c.httpOnly === "boolean" ? { httpOnly: c.httpOnly } : {}),
+          });
+        }
+      };
 
       debuggerOf.on("message", onMessage);
       try {
@@ -569,13 +615,28 @@ export function createOopifRouter() {
             const childSend = (method: string, params: Record<string, unknown> = {}) =>
               debuggerOf.sendCommand(method, params, target.sessionId);
             try {
-              const [childSnap, childAx, childFrames] = await Promise.all([
+              const cookieUrls = /^https?:\/\//i.test(target.url) ? [target.url] : [];
+              const [childSnap, childAx, childFrames, childCookieRes] = await Promise.all([
                 childSend("DOMSnapshot.captureSnapshot", { computedStyles: [...SNAPSHOT_STYLES] }),
                 childSend("Accessibility.getFullAXTree"),
                 childSend("Page.getFrameTree").catch(() => ({
                   frameTree: { frame: { id: target.frameId, parentId: target.parentFrameId ?? undefined, url: target.url } },
                 })),
+                cookieUrls.length > 0
+                  ? childSend("Network.getCookies", { urls: cookieUrls }).catch(() => null)
+                  : Promise.resolve(null),
               ]);
+              if (cookieUrls.length > 0) {
+                const childHasCookies = Array.isArray((childCookieRes as { cookies?: unknown } | null)?.cookies);
+                if (childHasCookies) {
+                  pushCookies(childCookieRes);
+                } else {
+                  const fallbackRes = await debuggerOf
+                    .sendCommand("Network.getCookies", { urls: cookieUrls })
+                    .catch(() => null);
+                  pushCookies(fallbackRes);
+                }
+              }
               const childFrameTree = (childFrames as { frameTree?: FrameTreeNode })?.frameTree ?? {
                 frame: { id: target.frameId, ...(target.parentFrameId ? { parentId: target.parentFrameId } : {}), url: target.url },
               };
@@ -615,7 +676,7 @@ export function createOopifRouter() {
           },
         });
         setTabRoutes(tabId, collectedRoutes);
-        return { draft: stitched, sensitiveValues: collectedSensitiveValues };
+        return { draft: stitched, sensitiveValues: collectedSensitiveValues, cookies: collectedCookies };
       } finally {
         debuggerOf.off("message", onMessage);
       }

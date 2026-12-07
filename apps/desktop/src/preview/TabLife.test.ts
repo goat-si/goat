@@ -502,14 +502,18 @@ it("BR-DIALOG-01 & BR-POPUP-01: person-owned tabs preserve will-prevent-unload &
   assert.equal(agentPreventWhileExplicit.mock.callCount(), 0, "explicit takeover must preserve will-prevent-unload");
   explicitTakeovers.delete("tab-agent");
 
-  // B-P2: Agent/background _blank / new-tab opens MUST emit background: true (never steal right-panel focus).
+  // B2 (BD-210): Agent _blank / new-tab opens adopt into hidden ManagedPopupRegistry (never steal focus and visible to listTabs()),
+  // while person tabs keep routing _blank links through open-link events.
   const openLinks: Array<{ tabId: string; url: string; background: boolean }> = [];
   life.subscribeOpenLinks((ev) => openLinks.push(ev));
-  agentWindowOpenHandler({
+  const agentBlankResult = agentWindowOpenHandler({
     url: "https://docs.example.com/guide",
     disposition: "foreground-tab",
-  });
-  assert.equal(openLinks.at(-1)?.background, true, "agent tab _blank link must open in background");
+  }) as { action: string; overrideBrowserWindowOptions?: { show?: boolean; focusable?: boolean } };
+  assert.equal(agentBlankResult.action, "allow", "agent tab _blank link must adopt via managed popup lifecycle");
+  assert.equal(agentBlankResult.overrideBrowserWindowOptions?.show, false, "agent tab _blank popup must remain hidden");
+  assert.equal(agentBlankResult.overrideBrowserWindowOptions?.focusable, false, "agent tab _blank popup must not steal focus");
+  assert.equal(openLinks.length, 0, "agent tab _blank link must not bypass ManagedPopupRegistry via open-link");
 
   // B-P1-8: prepareWebview BEFORE registerWebview must not leave person tabs stuck as agentOrBackground=true.
   const preppedGuest = makeListenedWebContents(103);

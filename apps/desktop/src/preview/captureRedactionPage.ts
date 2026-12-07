@@ -20,6 +20,10 @@ export interface CollectedField {
   readonly autocomplete: string | null;
   readonly name: string | null;
   readonly id: string | null;
+  readonly ariaLabel?: string | null;
+  readonly placeholder?: string | null;
+  readonly title?: string | null;
+  readonly label?: string | null;
   readonly value: string;
 }
 
@@ -186,7 +190,7 @@ export function captureRedactionPage(showAttribute: string, maskAttribute: strin
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: [maskAttribute, "value", "type", "autocomplete", "name", "id", "multiple", "size"],
+    attributeFilter: [maskAttribute, "value", "type", "autocomplete", "name", "id", "aria-label", "placeholder", "title", "multiple", "size"],
   };
   const onInput = (event: Event) => {
     const target = event.composedPath()[0];
@@ -227,12 +231,32 @@ export function captureRedactionPage(showAttribute: string, maskAttribute: strin
     for (const [name, value] of properties) element.style.setProperty(name, value, "important");
   };
   const all = (selector: string): Element[] => [...roots].flatMap((root) => [...root.querySelectorAll(selector)]);
+  const labelTextOf = (element: Element): string | null => {
+    const parts: string[] = [];
+    const labels = (element as HTMLInputElement).labels;
+    if (labels && labels.length > 0) {
+      for (const lbl of Array.from(labels)) {
+        const t = (lbl.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (t) parts.push(t);
+      }
+    }
+    const parentLabel = typeof element.closest === "function" ? element.closest("label") : null;
+    if (parentLabel) {
+      const t = (parentLabel.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (t && !parts.includes(t)) parts.push(t);
+    }
+    return parts.length > 0 ? parts.join(" ") : null;
+  };
   const fieldSnapshot = (element: Element): string =>
     [
       isField(element) ? element.type : "",
       element.getAttribute("autocomplete") ?? "",
       element.getAttribute("name") ?? "",
       element.id,
+      element.getAttribute("aria-label") ?? "",
+      element.getAttribute("placeholder") ?? "",
+      element.getAttribute("title") ?? "",
+      labelTextOf(element) ?? "",
       valueOf(element),
     ].join("\u0000");
   const textsUnder = (element: Element): string[] => {
@@ -302,6 +326,10 @@ export function captureRedactionPage(showAttribute: string, maskAttribute: strin
           autocomplete: element.getAttribute("autocomplete"),
           name: element.getAttribute("name"),
           id: element.id || null,
+          ariaLabel: element.getAttribute("aria-label"),
+          placeholder: element.getAttribute("placeholder"),
+          title: element.getAttribute("title"),
+          label: labelTextOf(element),
           value,
         });
         liveFields.push(element);
@@ -383,6 +411,10 @@ export function captureRedactionPage(showAttribute: string, maskAttribute: strin
           autocomplete: element.getAttribute("autocomplete"),
           name: element.getAttribute("name"),
           id: element.id || null,
+          ariaLabel: element.getAttribute("aria-label"),
+          placeholder: element.getAttribute("placeholder"),
+          title: element.getAttribute("title"),
+          label: labelTextOf(element),
           value: fieldValues[index] ?? "",
         })),
         texts: collected,
