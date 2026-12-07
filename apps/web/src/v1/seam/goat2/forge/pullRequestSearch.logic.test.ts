@@ -15,5 +15,7 @@ describe("parsePullRequestSearchText", () => {
     expect(searchRelationForInvolvement("all")).toBe("involved");
     expect(searchRelationForInvolvement("reviewing")).toBe("review-requested");
     expect(searchRelationForInvolvement("authored")).toBe("authored");
+    expect(searchRelationForInvolvement("all", true)).toBe("all");
+    expect(searchRelationForInvolvement("reviewing", true)).toBe("review-requested");
   });
 });

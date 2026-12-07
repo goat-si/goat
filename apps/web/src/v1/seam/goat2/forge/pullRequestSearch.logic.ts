@@ -39,9 +39,12 @@ export function parsePullRequestSearchText(text: string): ParsedPullRequestSearc
   };
 }
 
-/** The involvement control in GitHub scope: All means everything involving the viewer, never all of GitHub. */
-export function searchRelationForInvolvement(involvement: PullRequestInvolvement): PullRequestSearchRelation {
+/**
+ * The involvement control in GitHub scope. All means every pull request in the named repositories or
+ * organizations, and without them everything involving the viewer, never all of GitHub.
+ */
+export function searchRelationForInvolvement(involvement: PullRequestInvolvement, scoped = false): PullRequestSearchRelation {
   if (involvement === "reviewing") return "review-requested";
   if (involvement === "authored") return "authored";
-  return "involved";
+  return scoped ? "all" : "involved";
 }
