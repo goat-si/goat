@@ -1,4 +1,5 @@
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { isPersonAway, type PresencePort } from "./updatePresence.ts";
 import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
 import { createPublicKey } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -126,6 +127,11 @@ export interface CreateDesktopUpdaterBackendOptions<
   readonly autoDownload?: boolean;
   readonly checkTimeoutMs?: number;
   readonly idleInstallDelayMs?: number;
+  /**
+   * How long the person has been away (main.ts: powerMonitor.getSystemIdleTime). An automatic install quits only once
+   * they have been away AUTO_RESTART_AWAY_SECONDS, checked again right before the swap helper takes over.
+   */
+  readonly presence?: PresencePort;
   readonly log?: (line: string) => void;
 }
 
@@ -515,11 +521,21 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     onBeforeQuitAndInstall: () => {
       quittingForUpdate = true;
     },
-    installUpdate: async (downloadedFile, info) => {
+    installUpdate: async (downloadedFile, info, request) => {
       if (!releaseKeyResolution.ok) {
         quittingForUpdate = false;
         throw releasePublicKeyError(releaseKeyResolution);
       }
+      // An automatic install (never one the person asked for) gives way when the person is back at the computer:
+      // before staging, and again after it, right before the irreversible helper handoff and quit.
+      const automatic = request.automatic === true;
+      const personAway = (): boolean => !automatic || isPersonAway(options.presence);
+      const deferred = (): "deferred" => {
+        quittingForUpdate = false;
+        options.log?.(`updates: the automatic install of ${info.version} waits: this computer is in use`);
+        return "deferred";
+      };
+      if (!personAway()) return deferred();
       try {
         // macOS .dmg/.zip and Linux AppImage/tarball replace the running app in place: everything is staged and
         // checked before quitting, and a detached helper swaps and relaunches after this process exits.
@@ -535,15 +551,19 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
             ...(channelBundleId !== undefined ? { expectedBundleId: channelBundleId } : {}),
             ...(options.hostProcessId !== undefined ? { hostProcessId: options.hostProcessId() } : {}),
             env,
+            ...(automatic ? { relaunchInBackground: true, beforeHandoff: personAway } : {}),
           },
           inPlaceUpdateDeps,
         );
-        if (applied.kind === "helper-spawned") {
+        if (applied.kind === "deferred") {
+          return deferred();
+        } else if (applied.kind === "helper-spawned") {
           options.log?.(
             `updates: staged verified desktop update ${info.version} (${applied.method}); the helper replaces ${applied.targetPath} after quit and relaunches it (log: ${applied.logPath})`,
           );
         } else {
           // Real installers (Windows .exe/.msi/.msix, macOS .pkg, Linux .deb/.rpm) install themselves.
+          if (!personAway()) return deferred();
           const openError = await options.openVerifiedArtifact(downloadedFile);
           if (typeof openError === "string" && openError.trim().length > 0) {
             throw new UpdateDiagnostic("updateDiagnostic77", { v1: String(openError.trim()) });
@@ -557,6 +577,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       if (!installingOnQuit) {
         options.quitApp();
       }
+      return undefined;
     },
   });
 
@@ -579,6 +600,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ...(options.idleInstallDelayMs !== undefined
       ? { idleInstallDelayMs: options.idleInstallDelayMs }
       : {}),
+    ...(options.presence !== undefined ? { presence: options.presence } : {}),
   });
 
   const ipc = installDesktopUpdaterIpc({

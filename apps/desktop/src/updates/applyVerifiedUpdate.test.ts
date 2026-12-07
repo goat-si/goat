@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -12,6 +12,7 @@ import {
   type InPlaceUpdateRequest,
 } from "./applyVerifiedUpdate.ts";
 import { FAKE_WINDOWS_HELPER_PID, makeFakeInPlaceDeps, type FakeInPlaceOptions } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
+import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -23,7 +24,8 @@ const HOSTILE_DIR = "Apps (x) $(touch PWNED) `id` ;'\"";
 const APP_NAME = "GOAT 2 (Nightly).app";
 
 async function tempRoot(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "goat2-apply-update-"));
+  // Resolved: on macOS tmpdir() is under /var, a link to /private/var, and the code under test resolves paths.
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "goat2-apply-update-")));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -142,7 +144,7 @@ describe("applyVerifiedUpdateInPlace: macOS", () => {
     assert.equal(spawned.file, "/bin/sh");
     assert.equal(spawned.args[0], "-c");
     assert.equal(spawned.args[1], SWAP_HELPER_SCRIPT, "the script is a constant; no path is interpolated into it");
-    const [, , argv0, pid, target, staged, newTmp, backup, staging, log, kind, relaunch, wait, keep] = spawned.args;
+    const [, , argv0, pid, target, staged, newTmp, backup, staging, log, kind, relaunch, wait, keep, activation] = spawned.args;
     assert.equal(argv0, "goat2-update-helper");
     assert.equal(pid, "4242");
     assert.equal(target, f.target);
@@ -156,7 +158,24 @@ describe("applyVerifiedUpdateInPlace: macOS", () => {
     assert.equal(relaunch, f.target);
     assert.equal(wait, "0", "the helper waits as long as the app lives");
     assert.equal(keep, "delete");
+    assert.equal(activation, "foreground", "an install the person started relaunches as before");
     for (const arg of spawned.args.slice(3).filter((v) => v.includes("/"))) assert.equal(SWAP_HELPER_SCRIPT.includes(arg), false);
+  });
+
+  it("a handoff the person interrupts starts no helper and removes its staging folder", async () => {
+    const f = await macFixture();
+    const deps = makeFakeInPlaceDeps();
+    let asked = 0;
+    const result = await applyVerifiedUpdateInPlace(
+      { ...f.request, relaunchInBackground: true, beforeHandoff: () => { asked += 1; return false; } },
+      deps,
+    );
+    assert.deepEqual(result, { kind: "deferred" });
+    assert.equal(asked, 1, "asked once, after staging");
+    assert.ok(deps.calls.some((c) => c.file === "hdiutil" && c.args[0] === "detach"), "staged before asking");
+    assert.equal(deps.spawns.length, 0);
+    assert.deepEqual(await stagingDirs(f.updatesDir), []);
+    assert.equal(await readFile(join(f.target, "Contents", "MacOS", "GOAT 2"), "utf8"), "old-binary");
   });
 
   it("stages a .zip with ditto -xk", async () => {
@@ -440,6 +459,24 @@ describe("swap helper script (real /bin/sh)", () => {
     assert.equal(await exists(join(f.root, "PWNED")), false);
     assert.equal(await exists(join(process.cwd(), "PWNED")), false);
     assert.match(await readFile(log, "utf8"), /update installed; relaunching/);
+  });
+
+  it("macOS end to end, automatic install: relaunches in the background with the one-shot flag", async () => {
+    const f = await macFixture();
+    const stub = await stubBin(f.root);
+    const app = await dummyApp();
+    const fakes = makeFakeInPlaceDeps();
+    const result = await applyVerifiedUpdateInPlace(
+      { ...f.request, processId: app.pid!, relaunchInBackground: true, beforeHandoff: () => true, env: { PATH: stub.dir + ":/usr/bin:/bin" } },
+      { execFile: fakes.execFile, spawnDetached: createNodeInPlaceUpdateDeps().spawnDetached },
+    );
+    assert.equal(result.kind, "helper-spawned");
+    const log = join(f.updatesDir, "install-helper.log");
+    await waitFor(async () => (await readFile(log, "utf8").catch(() => "")).includes("waiting for pid"), "helper start");
+    app.kill("SIGTERM");
+    await waitFor(() => exists(stub.openLog), "relaunch");
+    assert.deepEqual((await readFile(stub.openLog, "utf8")).split("\n").filter(Boolean), ["-n", "-g", f.target, "--args", BACKGROUND_RELAUNCH_FLAG]);
+    assert.equal(await readFile(join(f.target, "Contents", "MacOS", "GOAT 2"), "utf8"), "new-binary");
   });
 
   it("Linux AppImage end to end: swaps the file and execs the new AppImage", async () => {

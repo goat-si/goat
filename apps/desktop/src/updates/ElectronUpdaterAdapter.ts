@@ -38,6 +38,8 @@ export {
 } from "./updateIntegrity.ts";
 import type {
   DownloadedUpdateInfo,
+  QuitAndInstallOutcome,
+  QuitAndInstallRequest,
   UpdateInfo,
   UpdaterEvent,
   UpdaterListener,
@@ -117,7 +119,8 @@ export interface ElectronUpdaterAdapterOptions {
   readonly installUpdate?: (
     downloadedFile: string,
     info: DownloadedUpdateInfo,
-  ) => void | Promise<void>;
+    request: QuitAndInstallRequest,
+  ) => QuitAndInstallOutcome | Promise<QuitAndInstallOutcome>;
 }
 
 interface PendingOffer {
@@ -878,7 +881,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     }
   }
 
-  async quitAndInstall(): Promise<void> {
+  async quitAndInstall(request: QuitAndInstallRequest = {}): Promise<QuitAndInstallOutcome> {
     if (this.installInFlight) {
       throw new UpdateDiagnostic("updateDiagnostic40");
     }
@@ -939,7 +942,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         if (this.options.onBeforeQuitAndInstall !== undefined) {
           await this.options.onBeforeQuitAndInstall(downloaded.file, downloaded.info);
         }
-        await this.options.installUpdate(downloaded.file, downloaded.info);
+        return await this.options.installUpdate(downloaded.file, downloaded.info, request);
       } else if (this.options.nativeAutoUpdater !== undefined) {
         if (this.options.verifyDownloadedArtifact !== undefined) {
           await this.options.verifyDownloadedArtifact(downloaded.file, downloaded.info);

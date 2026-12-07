@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -18,13 +18,15 @@ import {
 import type { UpdaterIpcEvent } from "./DesktopUpdaterIpc.ts";
 import type { DesktopUpdateState } from "./updateMachine.ts";
 import { SWAP_HELPER_SCRIPT } from "./applyVerifiedUpdate.ts";
+import { AUTO_RESTART_AWAY_SECONDS } from "./updatePresence.ts";
 import { makeFakeInPlaceDeps } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
 import { FakeIpcMain, makeIdleWork, makeSignedFixture } from "../test-fixtures/updaterBackendTestkit.ts";
 
 const tempDirs: string[] = [];
 
 async function makeTempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "goat2-updater-backend-"));
+  // Resolved: on macOS tmpdir() is under /var, a link to /private/var, and the code under test resolves paths.
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "goat2-updater-backend-")));
   tempDirs.push(dir);
   return dir;
 }
@@ -356,6 +358,73 @@ describe("createDesktopUpdaterBackend", () => {
     assert.equal(work.disposed, true);
     assert.equal(ipcMain.handlers.size, 0);
   });
+
+  it("an automatic install gives way to a person who comes back while it stages: no helper, no quit", async () => {
+    const dir = await makeTempDir();
+    const appDir = join(dir, "GOAT 2.app");
+    const macOsDir = join(appDir, "Contents", "MacOS");
+    await mkdir(macOsDir, { recursive: true });
+    await writeFile(join(appDir, "Contents", "Info.plist"), "<plist>1.0.0</plist>");
+    const execPath = join(macOsDir, "GOAT 2");
+    await writeFile(execPath, "binary-1.0.0");
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const fixture = makeSignedFixture(Buffer.from("signed-macos-dmg-release-payload"), {
+      version: "1.2.0",
+      fileName: "goat2-1.2.0-arm64.dmg",
+      signWith: privateKey,
+    });
+    // The backend asks before staging and again right before the handoff. First attempt: away, then back at the
+    // computer by the time staging is done. Second attempt: away both times.
+    const awayAnswers = [AUTO_RESTART_AWAY_SECONDS, 0, AUTO_RESTART_AWAY_SECONDS, AUTO_RESTART_AWAY_SECONDS];
+    let quitCalls = 0;
+    const inPlace = makeFakeInPlaceDeps({ appName: "GOAT 2.app" });
+    const backend = createDesktopUpdaterBackend({
+      inPlaceUpdateDeps: inPlace,
+      processId: 4242,
+      appVersion: "1.0.0",
+      isPackaged: false,
+      isDevChannel: false,
+      userDataDir: join(dir, "userData"),
+      execPath,
+      platform: "darwin",
+      arch: "arm64",
+      env: {
+        GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
+        GOAT2_RELEASE_PUBLIC_KEY: publicKey.export({ type: "spki", format: "pem" }).toString(),
+      },
+      fetch: fixture.fetch,
+      runningWork: makeIdleWork(),
+      ipcMain: new FakeIpcMain(),
+      isTrustedInvoke: () => true,
+      getBroadcastTargets: () => [],
+      askInstall: async () => "now",
+      openVerifiedArtifact: async () => "",
+      quitApp: () => {
+        quitCalls += 1;
+      },
+      autoDownload: false,
+      presence: { awaySeconds: () => awayAnswers.shift() ?? 0 },
+    });
+    try {
+      await backend.adapter.checkForUpdates();
+      await backend.adapter.downloadUpdate();
+      const outcome = await backend.adapter.quitAndInstall({ automatic: true });
+      assert.equal(outcome, "deferred");
+      assert.ok(inPlace.calls.some((c) => c.file === "hdiutil" && c.args[0] === "attach"), "it staged first");
+      assert.equal(inPlace.spawns.length, 0, "no helper was started");
+      assert.equal(quitCalls, 0);
+      assert.equal(backend.isQuittingForUpdate(), false);
+      // Away again: the next automatic attempt hands off and relaunches in the background.
+      const next = await backend.adapter.quitAndInstall({ automatic: true });
+      assert.equal(next, undefined);
+      assert.equal(inPlace.spawns.length, 1);
+      assert.equal(inPlace.spawns[0]!.args.at(-1), "background");
+      assert.equal(quitCalls, 1);
+    } finally {
+      backend.dispose();
+    }
+  });
+
 
   it("verifies via GOAT2_RELEASE_PUBLIC_KEY_PATH and runs installOnQuit without recursive quitApp", async () => {
     const dir = await makeTempDir();
