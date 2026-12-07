@@ -4594,3 +4594,9 @@ Written new: GOAT 1 has no per-client reply inbox (checked at `916b5ccc1b2`). `c
 the watch and `thread.replies_inbox` in `crates/goat2-host-core/src/core/mcp_ops.rs`, `ThreadReplyDelivery` /
 `ThreadRepliesInbox` in `crates/goat2-contracts/src/thread_reply.rs` and the registry entry reuse S1's reply wait; the
 caller key follows GOAT 2's `attachment.pending_list` (the caller identity from the token).
+
+## UX audit fixes (`goat2_ux_bug_audit`, 2026-12-07)
+
+| GOAT 2 path | v1 source | Treatment |
+|---|---|---|
+| `apps/web/src/v1/components/chat/TimelineWorkGroupRows.tsx`, `apps/web/src/v1/components/chat/WorkLog.tsx`, `apps/web/src/v1/seam/goat2/timeline/webI18n.ts` | `apps/web/src/components/chat/TimelineWorkGroupRows.tsx:344-365,415-428`, `apps/web/src/components/chat/WorkLog.tsx:81` @ `98ff572b9c` (origin/dev) | Adapted: the Working / Compacting / Setting up worktree line reads GOAT 2's catalogs (GOAT 1 hard-coded English), and the line and tool activity text drop GOAT 1's 85% opacity, which measured 3.69:1 Light and 4.26:1 Dark against WCAG AA 4.5:1. |
