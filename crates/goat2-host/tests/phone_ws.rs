@@ -2048,6 +2048,7 @@ async fn phone_orchestration_read_allows_live_vcs_subscriptions_and_refresh_upst
             create_workspace_root_if_missing: None,
             default_model_selection: None,
             scripts: None,
+            machine: None,
         },
     )
     .await

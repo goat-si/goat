@@ -37,7 +37,9 @@ import {
   writeWorkspaceFile,
 } from "../goat2/files/hostFiles.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
-import { readLocalHostProjects, setGoat2HostProjects } from "../goat2/newThreadDraft";
+import { addRemoteNewThreadProject, readLocalHostProjects, readNewThreadDraft, setGoat2HostProjects } from "../goat2/newThreadDraft";
+import { projectTitles, setMachineProjects } from "../goat2/newThreadMachines";
+import { addProjectMachineFor } from "../goat2/palette/addProjectTarget";
 import { currentPalettePort, recordCreatedProjectAlias } from "../goat2/palette/palettePort";
 import { timelineHostAtom } from "../goat2/timeline/hostItems.ts";
 
@@ -160,23 +162,35 @@ export const projectEnvironment = {
       readonly createWorkspaceRootIfMissing?: boolean;
       readonly defaultModelSelection?: unknown;
     }>) => {
-      if (target.environmentId !== GOAT2_ENVIRONMENT_ID) {
+      // Lane RP: the New chat's other machine adds the project on its own host.
+      const machine = addProjectMachineFor(target.environmentId);
+      if (target.environmentId !== GOAT2_ENVIRONMENT_ID && machine === null) {
         return AsyncResult.failure(Cause.fail(new Error("Unknown environment.")));
       }
       const port = currentPalettePort();
       if (!port) {
         return AsyncResult.failure(Cause.fail(new Error("Host connection is not available.")));
       }
-      const unavailable = port.projectsUnavailable();
+      const unavailable = machine === null ? port.projectsUnavailable() : null;
       if (unavailable !== null) {
         return AsyncResult.failure(Cause.fail(new Error(`Projects are not available yet: ${unavailable}`)));
       }
       try {
-        const opened = await port.openProjectFolder(target.input.workspaceRoot, target.input.createWorkspaceRootIfMissing ? { createIfMissing: true, title: target.input.title } : undefined);
+        const options = target.input.createWorkspaceRootIfMissing ? { createIfMissing: true, title: target.input.title } : undefined;
+        const opened = machine === null
+          ? await port.openProjectFolder(target.input.workspaceRoot, options)
+          : await port.openProjectFolder(target.input.workspaceRoot, options, machine);
         if ("error" in opened) {
           return AsyncResult.failure(Cause.fail(new Error(opened.error)));
         }
         recordCreatedProjectAlias(target.input.projectId, opened);
+        if (machine !== null) {
+          // The draft on that machine lists the new project at once, as does the Run on picker's project line.
+          addRemoteNewThreadProject(machine, opened.project);
+          const projects = readNewThreadDraft().hostProjects.filter((p) => !p.archivedAt && !p.deletedAt);
+          setMachineProjects(machine.nodeId, { status: "ready", at: Date.now(), titles: projectTitles(projects), projects });
+          return AsyncResult.success(undefined);
+        }
         const local = readLocalHostProjects();
         if (!local.projects.some((project) => project.id === opened.project.id)) {
           setGoat2HostProjects([...local.projects, opened.project], local.unavailable);

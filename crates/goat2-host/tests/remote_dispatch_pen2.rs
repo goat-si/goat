@@ -5365,6 +5365,7 @@ async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository(
             create_workspace_root_if_missing: Some(false),
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .unwrap()

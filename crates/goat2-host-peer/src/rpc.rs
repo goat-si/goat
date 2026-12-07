@@ -108,6 +108,14 @@ pub enum PeerRpcBody {
         #[serde(deserialize_with = "crate::ws::remote_settings::deserialize_ui_settings")]
         frame: Box<goat2_contracts::ClientFrame>,
     },
+    /// A person's Add project on this machine from another machine's UI
+    /// ([crate::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT], lane RP): `browse_directory`,
+    /// `open_project_folder` or `create_project` without `machine`. Closed allowlist; requires
+    /// [crate::peer::PeerCapability::ControlThreads].
+    UiProjects {
+        #[serde(deserialize_with = "crate::ws::remote_projects::deserialize_ui_projects")]
+        frame: Box<goat2_contracts::ClientFrame>,
+    },
     /// Target-side partial patch of an existing provider instance (`enabled` and/or `codeMode`),
     /// preserving authoritative `driver`, `acpAgentId`, `displayName`, secrets, and other config
     /// keys on the target host without round-tripping sanitized snapshots. Requires
@@ -474,6 +482,7 @@ impl PeerRpcBody {
             | Self::UiThreadControl { .. }
             | Self::UiThreadPanel { .. }
             | Self::UiSettings { .. }
+            | Self::UiProjects { .. }
             | Self::UiPatchProviderInstance { .. }
             | Self::OpencodexChildSync { .. }
             | Self::UiAttachmentOffer { .. }

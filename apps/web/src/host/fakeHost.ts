@@ -9,7 +9,7 @@ import {
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { StorageCleanupReport, StorageCleanupRun } from "./wire.ts";
 import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInventory.ts";
-import type { BotWorkRow, ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
+import type { BotWorkRow, ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError, DirectoryBrowse } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
@@ -92,6 +92,8 @@ export interface FakeWorld {
   remoteRefs?: Record<string, Record<string, FakeRepo>>;
   /** Remote get_machine_new_thread_options by peer nodeId (lane N7). */
   machineOptions?: Record<string, MachineNewThreadOptions>;
+  /** Lane RP: browse_directory with `machine` (that machine's folders by partialPath). */
+  machineBrowse?: Record<string, Record<string, DirectoryBrowse>>;
   /** W4-3 global skills directory shown by rescan_global_skills in demo/tests. */
   globalSkillsDir?: string;
   /** W4-3 initial global skills served by rescan_global_skills / remove_global_skill. */
@@ -1688,6 +1690,39 @@ export class FakeHost implements Transport {
 
   private ok(value: CommandValue = {}): Omit<CommandResult, "reqId"> { return { type: "command_result", ok: true, value }; }
 
+  /** Lane RP: what the real host answers before it relays Add project to another machine of the fleet. */
+  private remoteAddProjectRefusal(nodeId: string, name: string): Omit<CommandResult, "reqId"> | null {
+    const options = this.world.machineOptions?.[nodeId];
+    const label = name.trim() || nodeId;
+    if (!options) return { type: "command_result", ok: false, error: { code: "unavailable", reason: "remote_unreachable", message: label + " is offline or unreachable", retryable: true } };
+    if (!options.addProject) return { type: "command_result", ok: false, error: { code: "failed_precondition", reason: "remote_outdated", message: label + " runs an older GOAT 2 that cannot add projects from another machine; update it from Fleet", retryable: false } };
+    return null;
+  }
+
+  /** Lane RP: open_project_folder / create_project on another machine: the project joins that machine's options. */
+  private remoteProjectCommand(frame: Extract<ClientFrame, { type: "create_project" | "open_project_folder" }>, machine: MachineRef, now: string): Omit<CommandResult, "reqId"> {
+    const refused = this.remoteAddProjectRefusal(machine.nodeId, machine.name);
+    const machineOptions = this.world.machineOptions;
+    const options = machineOptions?.[machine.nodeId];
+    if (refused || !machineOptions || !options) return refused ?? this.fail("not_available", "This machine is not in the demo.");
+    const projects = [...options.projects];
+    const home = this.world.machineBrowse?.[machine.nodeId]?.["~/"]?.parentPath;
+    const expand = (root: string) => (root.startsWith("~/") && home ? home + "/" + root.slice(2) : root);
+    const newId = () => { let id: string; do id = "prj-" + machine.nodeId + "-" + ++projectCounter; while (projects.some((p) => p.id === id)); return id; };
+    // That machine's folders are the ones its browse listing knows; open_project_folder of another is the real host's
+    // workspace_root_not_found (the palette then offers Create & Add).
+    const folders = new Set(Object.values(this.world.machineBrowse?.[machine.nodeId] ?? {}).flatMap((l) => [l.parentPath, ...l.entries.map((e) => e.fullPath)]));
+    if (frame.type === "open_project_folder" && !folders.has(expand(frame.workspaceRoot).replace(/\/+$/, ""))) {
+      return { type: "command_result", ok: false, error: { code: "not_found", reason: "workspace_root_not_found", message: "Workspace folder not found.", retryable: false } };
+    }
+    const outcome = frame.type === "create_project"
+      ? createProject(projects, { ...frame, ...(frame.workspaceRoot !== undefined ? { workspaceRoot: expand(frame.workspaceRoot) } : {}) }, now, newId)
+      : openProjectFolder(projects, { ...frame, workspaceRoot: expand(frame.workspaceRoot) }, now, newId);
+    if (!("value" in outcome)) return { type: "command_result", ok: false, error: outcome.error };
+    machineOptions[machine.nodeId] = { ...options, projects };
+    return this.ok(outcome.value);
+  }
+
   /** delete_thread's removal: pending starts and timers of the thread go with it, card subscribers get card_removed. */
   private removeThread(threadId: string) {
     const pending = this.starts.get(threadId);
@@ -1701,6 +1736,7 @@ export class FakeHost implements Transport {
 
   /** C5-15 project commands; a change sends the projects feed again, as goat2-host's projects module does. */
   private projectCommand(frame: Extract<ClientFrame, { type: "create_project" | "update_project" | "delete_project" | "open_project_folder" }>, now: string): Omit<CommandResult, "reqId"> {
+    if ((frame.type === "create_project" || frame.type === "open_project_folder") && frame.machine) return this.remoteProjectCommand(frame, frame.machine, now);
     if (this.world.projectsRefused !== undefined) return this.fail("not_available", "Projects are not available yet.");
     const projects = (this.world.projects ??= []);
     const newId = () => { let id: string; do id = `prj-demo-${++projectCounter}`; while (projects.some((p) => p.id === id)); return id; };
@@ -2330,6 +2366,13 @@ export class FakeHost implements Transport {
         this.emitPhones();
         return this.ok();
       case "browse_directory": {
+        if (frame.machine) {
+          const refused = this.remoteAddProjectRefusal(frame.machine.nodeId, frame.machine.name);
+          if (refused) return refused;
+          const listing = this.world.machineBrowse?.[frame.machine.nodeId]?.[frame.partialPath];
+          if (listing) return this.ok({ directoryBrowse: listing });
+          return { type: "command_result", ok: false, error: { code: "not_found", reason: "path_missing", message: "The folder does not exist.", retryable: false } };
+        }
         const error = this.browseErrors[frame.partialPath];
         if (error) return { type: "command_result", ok: false, error };
         const directoryBrowse = this.browseDirectories[frame.partialPath];
