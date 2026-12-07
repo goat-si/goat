@@ -54,5 +54,16 @@ on their tag-only environments; `publish` cannot run (dry run, environment and i
   Leg times: Windows x64 32 min (cross-build queued 10 min behind full CI), Linux arm64 27 min.
 - Observed, dry run 47769345283 (`b91c2ecc8a4d`, includes #4136): the Windows x64 cross-build embeds the
   `goat2-host` manifest ("embedded application manifest present"), with the same imports.
+  Leg times with lidge otherwise idle: Windows x64 20.8 min (54 before), Linux arm64 18.5 min (26 before); the
+  cross-builds took 13m18s (Windows x64) and about 13 min (Linux arm64) of cargo while sharing lidge with each other and
+  the Linux x64 leg. That left the native Windows arm64 leg (42 min in this run) as the critical path; #4170 moved
+  its Rust build into `host_xbuild` as well.
+- Landed: squash `b4640172b98` (#4161), identical to the reviewed head for the workflow, `docs/RELEASE.md` and this
+  entry. Review: gpt-6.1-terra xhigh, round 2 APPROVE (P2 fix-forward: the 60-min wait starts after preparation, so
+  it does not reserve packaging time against the job start; measured preparation 4 min and packaging 5 min).
+- Observed, PR #4161: `Fast Rust check` fails because cargo cannot fetch the git dependency `lidge-jun/agent-iphone`
+  (private; `goat2-phone` from `271364186cf`), the same failure as the `goat2` pushes since 07:08 UTC. It is independent
+  of this change and will also stop Rust builds of any later `goat2` SHA in CI and releases until that dependency is
+  reachable.
 - NOT RUN: a dry run of the `LIDGE_RUNNERS=off` path after this change (its steps are the unchanged native ones,
   re-enabled by `HOST_PREBUILT=false`); a tag-triggered dry run (tags are not pushed from this lane).
