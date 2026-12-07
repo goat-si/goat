@@ -2268,5 +2268,8 @@
   "0b648faed7ce7f29": "Connecté via {via}",
   "ce74703192803c21": "Connecté via {via} ({offline} hors ligne)",
   "7f598566d781f81f": "Passer à {name}",
-  "8392259b2d126add": "Impossible d'envoyer l'action à l'appareil. Réessayez."
+  "8392259b2d126add": "Impossible d'envoyer l'action à l'appareil. Réessayez.",
+  "1d4aadeb4a77268c": "Observé le {date}",
+  "44cd09a6a4a1cba2": "Remplacé le {date}",
+  "754384019b640542": "Source : {source}"
 }

@@ -260,3 +260,100 @@ describe("HostMemoryBrowser", () => {
     expect(isHostMemoryUnavailableError(new Error("Host busy"))).toBe(false);
   });
 });
+
+describe("HostMemoryBrowser readable labels and reader", () => {
+  beforeEach(() => {
+    mocks.loadSnapshot.mockReset();
+    mocks.readFile.mockReset();
+  });
+
+  it("leads rows with the host title and hides frontmatter and fact comments in the reader", async () => {
+    mocks.loadSnapshot.mockResolvedValue(
+      AsyncResult.success({
+        available: true,
+        status: null,
+        files: [
+          {
+            path: "threads/thr_bade9072c41e.md",
+            kind: "thread",
+            bytes: 300,
+            revision: "rev-1",
+            updatedAt: "2026-12-06T12:00:00.000Z",
+            synced: false,
+            virtualMerged: false,
+            hasConflict: false,
+            title: "Release checklist review",
+          },
+          {
+            path: "threads/untitled.md",
+            kind: "thread",
+            bytes: 10,
+            revision: "rev-2",
+            updatedAt: "2026-12-06T12:00:00.000Z",
+            synced: false,
+            virtualMerged: false,
+            hasConflict: false,
+          },
+        ],
+      }),
+    );
+    mocks.readFile.mockResolvedValue(
+      AsyncResult.success({
+        path: "threads/thr_bade9072c41e.md",
+        kind: "thread",
+        content: [
+          "---",
+          "id: 01JE9X2K8M4P7Q9R1S3T5V7W09",
+          "title: Release checklist review",
+          "---",
+          "",
+          "# Release checklist review",
+          "",
+          "## Current",
+          "<!-- fact:release.ci observed:2026-12-06 src:user -->",
+          "- Run fast CI on the exact PR head.",
+          "",
+          "## History",
+          "<!-- fact:release.ci observed:2026-11-20 superseded:2026-12-06 src:user -->",
+          "- [2026-11-20] Waited for full CI.",
+          "",
+          "```sh",
+          "<!-- literal in code -->",
+          "```",
+        ].join("\n"),
+        revision: "rev-1",
+        bytes: 300,
+        updatedAt: "2026-12-06T12:00:00.000Z",
+        synced: false,
+        virtualMerged: false,
+        conflicts: [],
+      }),
+    );
+
+    const { host, unmount } = await renderBrowser();
+    await act(async () => {
+      (host.querySelector('button[aria-label="threads"]') as HTMLButtonElement).click();
+    });
+    expect(host.textContent).toContain("Release checklist review");
+    expect(host.textContent).toContain("thr_bade9072c41e.md");
+    expect(host.querySelector('button[aria-label="threads/untitled.md"]')?.textContent).toContain("untitled.md");
+
+    await act(async () => {
+      (
+        host.querySelector(
+          'button[aria-label="Release checklist review, threads/thr_bade9072c41e.md"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+    const title = host.querySelector('[data-testid="host-memory-reader-title"]');
+    expect(title?.textContent).toBe("Release checklist reviewthreads/thr_bade9072c41e.md");
+    const body = host.querySelector('[data-testid="host-memory-reader-body"]')?.textContent ?? "";
+    expect(body).not.toContain("fact:");
+    expect(body).not.toContain("01JE9X2K8M4P7Q9R1S3T5V7W09");
+    expect(body).not.toContain("Release checklist review");
+    expect(body).toContain("• Run fast CI on the exact PR head.2026-12-06user");
+    expect(body).toContain("• [2026-11-20] Waited for full CI.2026-11-20Replaced 2026-12-06user");
+    expect(body).toContain("<!-- literal in code -->");
+    unmount();
+  });
+});

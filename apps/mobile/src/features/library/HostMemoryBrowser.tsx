@@ -18,6 +18,7 @@ import {
   type HostMemoryFileEntry,
   type HostMemoryStatusSnapshot,
 } from "./hostMemoryClient";
+import { prepareHostMemoryReadView, type HostMemoryFactMeta } from "./hostMemoryReader";
 
 export interface HostMemoryBrowserProps {
   readonly environmentId: EnvironmentId;
@@ -41,9 +42,52 @@ type BrowserState =
 
 type ReaderState =
   | { readonly phase: "idle" }
-  | { readonly phase: "loading"; readonly path: string }
-  | { readonly phase: "error"; readonly path: string; readonly message: string }
-  | { readonly phase: "ready"; readonly document: HostMemoryFileDocument };
+  | { readonly phase: "loading"; readonly path: string; readonly title: string | null }
+  | {
+      readonly phase: "error";
+      readonly path: string;
+      readonly title: string | null;
+      readonly message: string;
+    }
+  | {
+      readonly phase: "ready";
+      readonly document: HostMemoryFileDocument;
+      readonly title: string | null;
+    };
+
+function FactBadges({ meta }: { readonly meta: HostMemoryFactMeta }) {
+  const gt = useSafeGT();
+  const badges = [
+    meta.observed !== null
+      ? { key: "observed", text: meta.observed, label: gt("Observed {date}", { date: meta.observed }) }
+      : null,
+    meta.superseded !== null
+      ? {
+          key: "superseded",
+          text: gt("Replaced {date}", { date: meta.superseded }),
+          label: gt("Replaced {date}", { date: meta.superseded }),
+        }
+      : null,
+    meta.source !== null
+      ? { key: "source", text: meta.source, label: gt("Source: {source}", { source: meta.source }) }
+      : null,
+  ].filter((badge) => badge !== null);
+  return (
+    <View className="flex-row flex-wrap gap-1.5 pl-3.5">
+      {badges.map((badge) => (
+        <View
+          key={badge.key}
+          accessibilityLabel={badge.label}
+          className="rounded-full border border-border bg-grouped-card px-2 py-0.5"
+        >
+          <Text tabular numberOfLines={1} className="text-[11px] text-foreground-muted">
+            {badge.text}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}
 
 function extractFailureMessage(cause: Cause.Cause<unknown>, fallback: string): string {
   const err = Cause.squash(cause);
@@ -109,20 +153,21 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
   }, [props.environmentId, props.connected, props.supported, load]);
 
   const openFile = useCallback(
-    async (path: string) => {
+    async (path: string, title: string | null) => {
       const seq = ++readSeqRef.current;
-      setReader({ phase: "loading", path });
+      setReader({ phase: "loading", path, title });
       const result = await readFileRef.current({
         environmentId: props.environmentId,
         input: { path },
       });
       if (readSeqRef.current !== seq) return;
       if (AsyncResult.isSuccess(result)) {
-        setReader({ phase: "ready", document: result.value });
+        setReader({ phase: "ready", document: result.value, title });
       } else if (AsyncResult.isFailure(result)) {
         setReader({
           phase: "error",
           path,
+          title,
           message: extractFailureMessage(result.cause, fallbackRef.current.openErrorFallback),
         });
       }
@@ -242,6 +287,10 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
   }
 
   if (reader.phase !== "idle") {
+    const readerPath = reader.phase === "ready" ? reader.document.path : reader.path;
+    const readView =
+      reader.phase === "ready" ? prepareHostMemoryReadView(reader.document.content) : null;
+    const readerTitle = reader.title ?? readView?.title ?? null;
     return (
       <View
         testID="host-memory-reader"
@@ -257,10 +306,22 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
             <SymbolView name="chevron.left" size={14} tintColorClassName="accent-icon" />
             <Text className="font-goat-medium text-sm text-foreground">{gt("Memory")}</Text>
           </Pressable>
-          <Text numberOfLines={1} className="min-w-0 flex-1 text-right text-xs text-foreground-muted">
-            {reader.phase === "ready" ? reader.document.path : reader.path}
-          </Text>
+          {readerTitle === null ? (
+            <Text numberOfLines={1} className="min-w-0 flex-1 text-right text-xs text-foreground-muted">
+              {readerPath}
+            </Text>
+          ) : null}
         </View>
+        {readerTitle !== null ? (
+          <View testID="host-memory-reader-title" className="gap-0.5">
+            <Text className="font-goat-semibold text-[17px] leading-[22px] text-foreground">
+              {readerTitle}
+            </Text>
+            <Text numberOfLines={1} className="text-xs text-foreground-muted">
+              {readerPath}
+            </Text>
+          </View>
+        ) : null}
         {reader.phase === "loading" ? (
           <View className="flex-row items-center gap-2 py-6">
             <AppActivityIndicator size="small" />
@@ -272,7 +333,7 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt("Retry opening memory file")}
-              onPress={() => void openFile(reader.path)}
+              onPress={() => void openFile(reader.path, reader.title)}
               className="min-h-[40px] self-start rounded-full bg-primary px-4 py-2 active:opacity-80"
             >
               <Text className="font-goat-semibold text-sm text-primary-foreground">
@@ -285,11 +346,35 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
             <Text className="text-xs text-foreground-muted">
               {formatMemoryBytes(reader.document.bytes)}
             </Text>
-            <Text selectable className="text-sm leading-[20px] text-foreground">
-              {reader.document.content.trim().length > 0
-                ? reader.document.content
-                : gt("This memory file is empty.")}
-            </Text>
+            {readView === null || readView.lines.length === 0 ? (
+              <Text className="text-sm leading-[20px] text-foreground-muted">
+                {gt("This memory file is empty.")}
+              </Text>
+            ) : (
+              <View testID="host-memory-reader-body" className="gap-1">
+                {readView.lines.map((line) =>
+                  line.kind === "heading" ? (
+                    <Text key={line.key} selectable className="mt-1.5 font-goat-semibold text-[15px] text-foreground">
+                      {line.text}
+                    </Text>
+                  ) : (
+                    <View key={line.key} className="gap-1">
+                      <Text
+                        selectable
+                        className={
+                          line.kind === "code"
+                            ? "font-mono text-xs leading-[18px] text-foreground"
+                            : "text-sm leading-[20px] text-foreground"
+                        }
+                      >
+                        {line.text}
+                      </Text>
+                      {line.meta !== null ? <FactBadges meta={line.meta} /> : null}
+                    </View>
+                  ),
+                )}
+              </View>
+            )}
           </View>
         )}
       </View>
@@ -377,8 +462,8 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
               <Pressable
                 key={`file:${row.entry.path}`}
                 accessibilityRole="button"
-                accessibilityLabel={row.entry.path}
-                onPress={() => void openFile(row.entry.path)}
+                accessibilityLabel={row.secondaryLabel === null ? row.entry.path : `${row.displayName}, ${row.entry.path}`}
+                onPress={() => void openFile(row.entry.path, row.secondaryLabel === null ? null : row.displayName)}
                 className="min-h-[54px] flex-row items-center gap-3.5 border-b border-border py-2.5 active:bg-row-hover"
               >
                 <SymbolView name="doc.text" size={18} tintColorClassName="accent-icon" />
@@ -386,6 +471,11 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
                   <Text numberOfLines={1} className="font-goat-medium text-[16px] text-foreground">
                     {row.displayName}
                   </Text>
+                  {row.secondaryLabel !== null ? (
+                    <Text numberOfLines={1} className="text-[12px] text-foreground-muted">
+                      {row.secondaryLabel}
+                    </Text>
+                  ) : null}
                   <Text tabular numberOfLines={1} className="text-[12px] text-foreground-muted">
                     {formatMemoryBytes(row.entry.bytes)}
                     {row.entry.hasConflict ? ` · ${gt("Conflict")}` : ""}

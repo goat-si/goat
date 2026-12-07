@@ -2268,5 +2268,8 @@
   "0b648faed7ce7f29": "Connected via {via}",
   "ce74703192803c21": "Connected via {via} ({offline} offline)",
   "7f598566d781f81f": "Switch to {name}",
-  "8392259b2d126add": "Could not send device action. Try again."
+  "8392259b2d126add": "Could not send device action. Try again.",
+  "1d4aadeb4a77268c": "Observed {date}",
+  "44cd09a6a4a1cba2": "Replaced {date}",
+  "754384019b640542": "Source: {source}"
 }
