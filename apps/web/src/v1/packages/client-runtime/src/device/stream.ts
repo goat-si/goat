@@ -527,6 +527,7 @@ export function createDeviceStreamClient(
   let awaitingKeyframe = true;
   let androidKeyframeRequested = false;
   let screen: DeviceScreenSize | null = null;
+  let lastFrameLandscape: boolean | null = null;
   let firstFrame = false;
   let configuring = false;
   let mjpeg = false;
@@ -689,6 +690,28 @@ export function createDeviceStreamClient(
     if (platform === "android" && (screen?.width !== width || screen.height !== height)) {
       screen = { width, height, orientation: width > height ? "landscape_left" : "portrait" };
       events.onScreen(screen);
+    } else if (platform === "ios" && width > 0 && height > 0) {
+      const frameLandscape = width > height;
+      const frameFlipped = lastFrameLandscape !== null && lastFrameLandscape !== frameLandscape;
+      if (
+        !screen?.supportsHingeAngle &&
+        (screen === null || (frameFlipped && (screen.width > screen.height) !== frameLandscape))
+      ) {
+        screen = {
+          ...(screen ?? {}),
+          width,
+          height,
+          orientation: frameLandscape
+            ? screen?.orientation === "landscape_right"
+              ? "landscape_right"
+              : "landscape_left"
+            : screen?.orientation === "portrait_upside_down"
+              ? "portrait_upside_down"
+              : "portrait",
+        };
+        events.onScreen(screen);
+      }
+      lastFrameLandscape = frameLandscape;
     }
     if (!sink.present(source, width, height)) {
       fail("Could not display the device stream. Reconnect to try again.");
@@ -1681,6 +1704,7 @@ export function createDeviceStreamClient(
     fastIosRetry = false;
     iosInputAdmitted = false;
     iosInputUnavailable = false;
+    lastFrameLandscape = null;
     connecting();
     if (platform === "ios") {
       if (!target.videoOnly) void connectIosInput();
@@ -1706,6 +1730,7 @@ export function createDeviceStreamClient(
     videoGeneration++;
     duoControl.clear();
     rotationCursor = null;
+    lastFrameLandscape = null;
     for (const panel of panelClients) panel.stop();
     panelClients = [];
     panelSinks = null;

@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod adapter;
+mod adapter_helpers;
 mod engine;
 mod guards;
 pub mod pin;
@@ -20,7 +21,7 @@ mod tests;
 
 pub use adapter::{
     DeviceDiscoveryReport, Goat2PhoneAdapter, Goat2PhoneConfig, Goat2PhoneRuntime,
-    PlatformDiscoveryError, SwipeRequest,
+    PlatformDiscoveryError, SwipeRequest, select_preferred_device_id,
 };
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
@@ -47,8 +48,8 @@ pub use protocol::{
 pub use provision::{
     ANDROID_DEX_ENV, AUTO_INSTALL_ENV, DEV_BIN_ENV, LEGACY_DEV_BIN_ENV, ProvisionError,
     ProvisionOps, ProvisionRequest, ProvisionSource, ProvisionedSidecar, SystemProvisionOps,
-    TargetPlatform, auto_install_enabled_from_env, cache_dir_for, is_packaged_host,
-    provision_sidecar, provision_sidecar_with_ops,
+    TargetPlatform, auto_install_enabled_from_env, auto_install_override_from_env, cache_dir_for,
+    is_packaged_host, provision_sidecar, provision_sidecar_with_ops,
 };
 pub use sidecar::{
     MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle, SidecarConfig, SidecarTransport, UdsError,

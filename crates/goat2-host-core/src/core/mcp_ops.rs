@@ -3663,6 +3663,17 @@ impl Host {
             }
             availability.push(app_availability);
         }
+        if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
+            let phone_availability = match phone_engine.readiness(&caller.thread_id).await {
+                crate::screen::phone_port::PhoneReadiness::Ready => {
+                    json!({"kind": "phone", "available": true})
+                }
+                crate::screen::phone_port::PhoneReadiness::NotReady { code, .. } => {
+                    json!({"kind": "phone", "available": false, "reason": code})
+                }
+            };
+            availability.push(phone_availability);
+        }
         let mut value = json!({"runId":caller.run_id, "turnId":turn_id, "cellId":cell_id,
             "status":status, "console":frame["console"], "availability":availability, "possiblyLandedCallIds":possibly_landed});
         if let Some(result) = frame.get("value") {
@@ -13546,6 +13557,110 @@ mod handoff_tests {
         );
         relay.detach(desktop.seq);
         assert!(!host.host_status().unwrap().screen_relay_ready);
+    }
+
+    #[tokio::test]
+    async fn screen_run_availability_reports_phone_readiness_when_phone_engine_configured() {
+        crate::screen::test_support::ensure_helper();
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let mut opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "tok".into(),
+            dir.path().display().to_string(),
+        );
+        let phone_engine = Arc::new(crate::screen::phone_port::Goat2PhoneEngine::new_default());
+        opts.phone_engine = Some(phone_engine.clone());
+        let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(opts, store, fake, stall).unwrap();
+
+        let card = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Phone availability test".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: goat2_contracts::EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5.3-codex".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: dir.path().display().to_string(),
+                    interaction_mode: None,
+                },
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+        let run_id = RunId::new("run-phone-avail-1");
+        host.runtime_update(&card.id, |rt| {
+            rt.kind = Some(ThreadKind::User);
+            rt.active_run = Some(run_id.clone());
+            rt.session_alive = true;
+            rt.process_generation = 1;
+        });
+        let caller = Caller {
+            process_generation: 1,
+            thread_id: card.id.clone(),
+            run_id,
+            kind: ThreadKind::User,
+        };
+
+        // Fail-closed by default (DenyAllPhonePolicy) -> available: false with reason.
+        let SurfaceResult::Ok { value, .. } = host
+            .screen_run(
+                &caller,
+                serde_json::from_value(serde_json::json!({"code": "return 1"})).unwrap(),
+                true,
+            )
+            .await
+        else {
+            panic!("expected screen_run ok");
+        };
+        let avail = value["availability"]
+            .as_array()
+            .expect("availability array");
+        let phone = avail
+            .iter()
+            .find(|e| e["kind"] == "phone")
+            .expect("phone availability entry must be present");
+        assert_eq!(phone["available"], serde_json::json!(false));
+        assert!(phone["reason"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // Attach AllowAllPhonePolicy -> available: true.
+        phone_engine.attach_access_policy(Arc::new(crate::screen::phone_port::AllowAllPhonePolicy));
+        let SurfaceResult::Ok { value, .. } = host
+            .screen_run(
+                &caller,
+                serde_json::from_value(serde_json::json!({"code": "return 2"})).unwrap(),
+                true,
+            )
+            .await
+        else {
+            panic!("expected screen_run ok");
+        };
+        let avail = value["availability"]
+            .as_array()
+            .expect("availability array");
+        let phone = avail
+            .iter()
+            .find(|e| e["kind"] == "phone")
+            .expect("phone availability entry must be present");
+        assert_eq!(
+            phone,
+            &serde_json::json!({"kind": "phone", "available": true})
+        );
+        host.shutdown().await;
     }
 
     /// W2-C S2-20 + S2-26: `screen_run` preserves rich cell receipts (`partial`, `journal`,

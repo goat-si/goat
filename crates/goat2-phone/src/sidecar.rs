@@ -26,8 +26,9 @@ use crate::protocol::{
     PhoneError,
 };
 use crate::provision::{
-    ProvisionRequest, TargetPlatform, auto_install_enabled_from_env, dev_bin_override_from_env,
-    dev_dex_override_from_env, provision_sidecar,
+    ProvisionRequest, TargetPlatform, auto_install_enabled_from_env,
+    auto_install_override_from_env, dev_bin_override_from_env, dev_dex_override_from_env,
+    provision_sidecar,
 };
 
 /// Hard maximum byte size of a single NDJSON UDS RPC line (`8 MiB`).
@@ -112,6 +113,18 @@ impl Default for SidecarConfig {
 }
 
 impl SidecarConfig {
+    /// Builds a host-rooted configuration backed by `<data_dir>/tools/agent-iphone/...`.
+    ///
+    /// Enables SHA-256-verified HTTPS auto-install by default when no bundled binary exists,
+    /// while honoring explicit `GOAT2_PHONE_AUTO_INSTALL=0` opt-out.
+    pub fn for_data_dir(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: Some(data_dir.into()),
+            auto_install: auto_install_override_from_env().unwrap_or(true),
+            ..Self::default()
+        }
+    }
+
     /// Attaches directly to an already-listening UDS socket without spawning a child binary.
     pub fn attach_socket(socket_path: impl Into<PathBuf>) -> Self {
         Self {
@@ -193,6 +206,16 @@ impl SidecarTransport {
 
     pub fn is_attached_socket(&self) -> bool {
         self.config.attach_existing_socket && self.config.socket_path.is_some()
+    }
+
+    /// Returns `true` when a lazily spawned sidecar child process is currently alive.
+    pub async fn has_running_child(&self) -> bool {
+        let mut guard = self.spawned.lock().await;
+        if let Some(existing) = guard.as_mut() {
+            matches!(existing.child.try_wait(), Ok(None))
+        } else {
+            false
+        }
     }
 
     /// Gracefully stops any lazily spawned `agent-iphone` sidecar child and reaps it cleanly.
