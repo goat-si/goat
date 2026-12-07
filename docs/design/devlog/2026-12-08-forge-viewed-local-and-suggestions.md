@@ -16,7 +16,7 @@ NOT RUN for GH-08: Rust checks (web-only slice).
 
 ## GH-11b
 
-Initial baseline `e6b631af672be477e88d16f1116f60072dfb4147`; rebased on `e2769af4fadbf86faa89385a31b9f4fdebc2de20`. GitHub review comments now carry optional original hunk and line-range fields through the helper, contract and host. The timeline and inline Code review card show the original right-side range only when the hunk is complete and internally consistent; missing, partial or malformed data keeps replacement-only rendering. Older payloads without the optional fields are accepted. Remote peers opt in through an advertised capability: old requesters receive their original closed-schema shape, and upgraded peers receive hunk fields. Multiple suggestion blocks retain replacement-only rendering because a single range cannot safely identify each block.
+Initial baseline `e6b631af672be477e88d16f1116f60072dfb4147`; later rebased on `c435080791c95802c01d89f7289ade132f7eab1d`. GitHub review comments now carry optional original hunk and line-range fields through the helper, contract and host. The timeline and inline Code review card show the original right-side range only when the hunk is complete and internally consistent; missing, partial or malformed data keeps replacement-only rendering. Older payloads without the optional fields are accepted. Remote peers opt in through an advertised capability: old requesters receive their original closed-schema shape, and upgraded peers receive hunk fields. Multiple suggestion blocks retain replacement-only rendering because a single range cannot safely identify each block.
 
 Observed: browser cases mounting the timeline and inline review card failed on the baseline and passed after implementation; later cases mounted the full detail screen for both tabs. Focused Timeline, Code and suggestion browser suites passed 22 tests. The helper's GitHub fake transport suite passed 50 tests, including paged and outdated comments with missing, partial and malformed hunk data. Hunk parser unit tests passed 2 tests. Contract generation passed 6 tests; the roundtrip suite passed 44 tests, including old and new comment payloads. `python3 scripts/v1-lift.py --check` passed with zero problems.
 
@@ -26,6 +26,6 @@ Observed: browser cases mounting the timeline and inline review card failed on t
 
 On the rebased code, the peer RPC compatibility test and host-core legacy-response test each passed. The host-handler WebSocket test and host/core cargo check passed on the prior integration base; the full workspace typecheck, ratchets, formatting and lift check passed after the rebase.
 
-The first clippy run failed on a collapsible conditional in peer fallback; it was corrected.
+The first clippy run failed on a collapsible conditional in peer fallback; it was corrected, and clippy passed across the six touched crates on the prior base. The latest base updated the lift inventory format; regeneration and `--check` passed.
 
-NOT RUN: clippy rerun and final host/core cargo check on the newer base; independent review of contract and peer changes; post-merge other-OS host run.
+NOT RUN: clippy and final host/core cargo check on the latest base; independent review of contract and peer changes; post-merge other-OS host run.

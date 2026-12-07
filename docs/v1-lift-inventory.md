@@ -3436,6 +3436,7 @@ Lifted files: 1443. Bridges: 225. Externals: 56.
 | apps/web/src/components/pullRequest/PullRequestReviewAnnotation.tsx | ./PullRequestEditButton | LIFT | apps/web/src/components/pullRequest/PullRequestEditButton.tsx |
 | apps/web/src/components/pullRequest/PullRequestReviewAnnotation.tsx | ./PullRequestMarkdownTextarea | BRIDGE | apps/web/src/components/pullRequest/PullRequestMarkdownTextarea.tsx |
 | apps/web/src/components/pullRequest/PullRequestReviewAnnotation.tsx | ./PullRequestMarkdown | LIFT | apps/web/src/components/pullRequest/PullRequestMarkdown.tsx |
+| apps/web/src/components/pullRequest/PullRequestReviewAnnotation.tsx | ../../seam/goat2/forge/suggestionOriginal | SEAM | apps/web/src/v1/seam/goat2/forge/suggestionOriginal.ts |
 | apps/web/src/components/pullRequest/PullRequestReviewAnnotation.tsx | ./PullRequestReactions | LIFT | apps/web/src/components/pullRequest/PullRequestReactions.tsx |
 | apps/web/src/components/pullRequest/PullRequestReviewAnnotation.tsx | ./PullRequestMoreReplies | LIFT | apps/web/src/components/pullRequest/PullRequestMoreReplies.tsx |
 | apps/web/src/components/pullRequest/PullRequestReviewForm.tsx | react | EXTERNAL | react |
@@ -3463,6 +3464,8 @@ Lifted files: 1443. Bridges: 225. Externals: 56.
 | apps/web/src/components/pullRequest/PullRequestTimelineTab.tsx | ../ui/collapsible | LIFT | apps/web/src/components/ui/collapsible.tsx |
 | apps/web/src/components/pullRequest/PullRequestTimelineTab.tsx | ../ui/tooltip | LIFT | apps/web/src/components/ui/tooltip.tsx |
 | apps/web/src/components/pullRequest/PullRequestTimelineTab.tsx | ./PullRequestMarkdown | LIFT | apps/web/src/components/pullRequest/PullRequestMarkdown.tsx |
+| apps/web/src/components/pullRequest/PullRequestTimelineTab.tsx | ../../seam/goat2/forge/suggestionOriginal | SEAM | apps/web/src/v1/seam/goat2/forge/suggestionOriginal.ts |
+| apps/web/src/components/pullRequest/PullRequestTimelineTab.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/pullRequest/PullRequestTimelineTab.tsx | ../RelativeTime | LIFT | apps/web/src/components/RelativeTime.tsx |
 | apps/web/src/components/pullRequest/PullRequestTimelineTab.tsx | ../../seam/goat2/environment | SEAM | apps/web/src/v1/seam/goat2/environment.ts |
 | apps/web/src/components/pullRequest/PullRequestTimelineTab.tsx | ../../seam/goat2/safeHttpUrl | SEAM | apps/web/src/v1/seam/goat2/safeHttpUrl.ts |
