@@ -430,10 +430,12 @@ impl<'a> PeerSecretFilter<'a> {
     }
 }
 
-/// Executes one authenticated peer `UiSettings` frame locally on this host.
+/// Executes one authenticated peer `UiSettings` frame locally on this host. `peer_node_id` is the
+/// Pen-proved sender; it scopes the request keys of the Skills & MCP writes.
 pub(crate) async fn execute_peer_settings_frame(
     host: &Host,
     mut frame: Box<ClientFrame>,
+    peer_node_id: &str,
 ) -> Result<Value, CommandError> {
     if settings_machine(&frame).is_some() {
         return Err(command_error(
@@ -446,6 +448,28 @@ pub(crate) async fn execute_peer_settings_frame(
             Reason::InvalidRequest,
             "unsupported remote settings frame",
         ));
+    }
+    // Settings > Skills & MCP writes keep their request key per sending machine, as provider steps
+    // do: another machine, or this machine's own window, never replays or collides with them.
+    if let ClientFrame::UpsertMcpServer {
+        client_request_id, ..
+    }
+    | ClientFrame::RemoveMcpServer {
+        client_request_id, ..
+    }
+    | ClientFrame::RemoveGlobalSkill {
+        client_request_id, ..
+    } = &mut *frame
+    {
+        if client_request_id.trim().is_empty() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "clientRequestId is required",
+            ));
+        }
+        let salt = peer_key_salt(&host.inner.opts.data_dir).map_err(|e| *e)?;
+        *client_request_id =
+            peer_scoped_provider_request_id(&salt, peer_node_id, client_request_id);
     }
 
     let filter = PeerSecretFilter::new(host);
@@ -523,6 +547,24 @@ pub(crate) async fn execute_peer_settings_frame(
             ClientFrame::ProviderInstallStart { .. }
             | ClientFrame::ProviderInstallCancel { .. }
             | ClientFrame::ProviderAuthLogout { .. } => {
+                let value = Box::pin(WsHost::command(host, *frame)).await?;
+                let mut value_json = serde_json::to_value(value)
+                    .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+                crate::control::redact_host_value(host, &mut value_json);
+                filter.redact_value_strings(&mut value_json);
+                Ok(value_json)
+            }
+            // Settings > Skills & MCP on this machine for a person on another one: its own MCP
+            // servers (secret values are write-only: the reply names variables, never values) and
+            // its own global skills (no thread, no folder: the deserializer refuses both).
+            ClientFrame::UpsertMcpServer { .. }
+            | ClientFrame::RemoveMcpServer { .. }
+            | ClientFrame::RemoveGlobalSkill { .. }
+            | ClientFrame::RescanGlobalSkills {
+                thread_id: None,
+                cwd: None,
+                ..
+            } => {
                 let value = Box::pin(WsHost::command(host, *frame)).await?;
                 let mut value_json = serde_json::to_value(value)
                     .map_err(|e| command_error(Reason::Internal, e.to_string()))?;

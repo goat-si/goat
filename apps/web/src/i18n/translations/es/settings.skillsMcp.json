@@ -65,8 +65,6 @@
   "settings.skillsMcp.manageServersTitle": "Administrar servidores",
   "settings.skillsMcp.mcpInjectionNote": "Las configuraciones y secretos de servidores MCP externos (guardados en el almacén de secretos del host accesible solo para el propietario, 0600, nunca escritos en settings.json) se validan y guardan en este host, pero el host conectado no habilita ahora la inyección de servidores MCP externos en las sesiones de agente nuevas.",
   "settings.skillsMcp.mcpTitle": "Servidores MCP",
-  "settings.skillsMcp.remoteServers": "Los servidores MCP externos y sus secretos se configuran directamente en {host}.",
-  "settings.skillsMcp.remoteSkills": "La carpeta global de habilidades se administra directamente en {host}.",
   "settings.skillsMcp.removeServerDescription": "Esto elimina la configuración del servidor y borra de este host sus variables de entorno o cabeceras guardadas.",
   "settings.skillsMcp.removeServerTitle": "¿Quitar {name}?",
   "settings.skillsMcp.removeSkillDescription": "Esto elimina la carpeta de la habilidad de este host. Si es una carpeta enlazada, se desvincula y su destino se conserva.",

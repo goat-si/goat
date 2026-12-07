@@ -27562,6 +27562,10 @@
           "description": "This host reads the skills of a thread on another machine from that machine\n(`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.\nClients send `machine` on it only when this is true. Omitted when false.",
           "type": "boolean"
         },
+        "remoteSkillsMcp": {
+          "description": "This host runs Settings > Skills & MCP on another Pen-linked machine: `upsert_mcp_server`,\n`remove_mcp_server`, `remove_global_skill` and a `rescan_global_skills` with `machine`\nand no `threadId` (that machine's own global skills) go to the named peer. Clients send\n`machine` on those frames only when this is true. Omitted when false (older hosts drop\nthe unknown `machine` and would change their own servers and skills).",
+          "type": "boolean"
+        },
         "remoteThreadCommands": {
           "description": "This host forwards the thread commands that name another machine (change_thread, queue edits,\nretry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)\nto that machine. A host before this field ignores `machine` on the open frames and would act\non a same-id local thread, so clients send `machine` only when this is true. Omitted when false.",
           "type": "boolean"

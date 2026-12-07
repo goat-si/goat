@@ -1224,6 +1224,13 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
 
         // settings:write (matches GOAT 1 GLOBAL_SKILLS_WS_METHODS.globalRescan -> settings:write
         // and owner-paired dev import / dismiss; apps/server/src/auth/RpcAuthorization.ts:157)
+        // Another machine's own skills (no thread) stay desktop-only: a phone reaches every
+        // machine itself and never pivots through a host to another.
+        ClientFrame::RescanGlobalSkills {
+            machine: Some(_),
+            thread_id: None,
+            ..
+        } => PhoneFramePolicy::LocalUiOnly,
         ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::ImportFromDev { .. }
         | ClientFrame::DismissDevImportOffer { .. } => PhoneFramePolicy::Scope("settings:write"),

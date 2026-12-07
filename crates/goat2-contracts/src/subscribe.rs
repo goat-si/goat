@@ -1806,6 +1806,17 @@ pub enum ClientFrame {
         client_request_id: String,
         name: String,
         server: crate::skills_mcp::McpServerInput,
+        /// Run this on another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is
+        /// true): that machine changes its own MCP servers and global skills; this host only relays
+        /// the frame.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Remove an external MCP server and delete all of its stored secrets from `FileSecretStore`.
     RemoveMcpServer {
@@ -1816,6 +1827,17 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         name: String,
+        /// Run this on another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is
+        /// true): that machine changes its own MCP servers and global skills; this host only relays
+        /// the frame.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Rescan skills across workspace (when `threadId` or `cwd` is provided), `<dataDir>/skills`,
     /// and user-global skill roots (`~/.gemini/config/skills`, `~/.codex/skills`, `~/.claude/skills`,
@@ -1879,6 +1901,17 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         name: String,
+        /// Run this on another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is
+        /// true): that machine changes its own MCP servers and global skills; this host only relays
+        /// the frame.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// The person's answer to a `secret` request (docs/structure/71 I-3). The value is never logged,
     /// stored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking
@@ -9527,6 +9560,14 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_provider_flows: bool,
+        /// This host runs Settings > Skills & MCP on another Pen-linked machine: `upsert_mcp_server`,
+        /// `remove_mcp_server`, `remove_global_skill` and a `rescan_global_skills` with `machine`
+        /// and no `threadId` (that machine's own global skills) go to the named peer. Clients send
+        /// `machine` on those frames only when this is true. Omitted when false (older hosts drop
+        /// the unknown `machine` and would change their own servers and skills).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_skills_mcp: bool,
         /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
         /// `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
         /// `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted

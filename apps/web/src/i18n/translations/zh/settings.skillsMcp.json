@@ -65,8 +65,6 @@
   "settings.skillsMcp.manageServersTitle": "管理服务器",
   "settings.skillsMcp.mcpInjectionNote": "外部 MCP 服务器配置和密钥（存放在仅所有者可访问的主机密钥库中，权限 0600，绝不写入 settings.json）已在此主机上验证并保存，但当前连接的主机尚未启用将外部 MCP 服务器注入新智能体会话。",
   "settings.skillsMcp.mcpTitle": "MCP 服务器",
-  "settings.skillsMcp.remoteServers": "外部 MCP 服务器及其密钥直接在 {host} 上配置。",
-  "settings.skillsMcp.remoteSkills": "全局技能文件夹直接在 {host} 上管理。",
   "settings.skillsMcp.removeServerDescription": "这会移除该服务器配置，并从此主机删除其存储的环境变量或请求头。",
   "settings.skillsMcp.removeServerTitle": "移除 {name}？",
   "settings.skillsMcp.removeSkillDescription": "这会从此主机删除该技能文件夹。若是链接的文件夹，则只解除链接，目标保持不变。",

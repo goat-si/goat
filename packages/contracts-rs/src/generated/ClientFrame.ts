@@ -367,7 +367,19 @@ providerOrder?: Array<string>,
 /**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
-machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput, } | { "type": "remove_mcp_server", reqId: string, clientRequestId: string, name: string, } | { "type": "rescan_global_skills", reqId: string, clientRequestId: string,
+machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
+/**
+ * Run this on another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is
+ * true): that machine changes its own MCP servers and global skills; this host only relays
+ * the frame.
+ */
+machine?: MachineRef, } | { "type": "remove_mcp_server", reqId: string, clientRequestId: string, name: string,
+/**
+ * Run this on another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is
+ * true): that machine changes its own MCP servers and global skills; this host only relays
+ * the frame.
+ */
+machine?: MachineRef, } | { "type": "rescan_global_skills", reqId: string, clientRequestId: string,
 /**
  * Optional active thread whose workspace (`cwd`) skill roots are included ahead of global
  * skill roots. Absent-only.
@@ -388,7 +400,13 @@ cwd?: string,
  * When `true`, also append named built-in skills (`goat-discipline`, `goat-docs`) at
  * lowest precedence after disk roots. Absent-only.
  */
-includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, clientRequestId: string, name: string, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId,
+includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, clientRequestId: string, name: string,
+/**
+ * Run this on another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is
+ * true): that machine changes its own MCP servers and global skills; this host only relays
+ * the frame.
+ */
+machine?: MachineRef, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host sends the answer to that
  * machine only, over the direct peer link, before any cache (host status

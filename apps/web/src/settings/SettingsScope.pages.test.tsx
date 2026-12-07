@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ClientFrame,
   FleetSnapshot,
+  GlobalSkillsInventory,
   HostFrame,
   HostSettings,
   MachineRef,
@@ -34,227 +35,9 @@ import {
 } from "./settingsScope.tsx";
 import { registerSettingsScopeToast } from "./settingsScopeToast.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import { MAC_A, MAC_B, MultiMachineSettingsTransport, TWO_MACHINE_FLEET } from "./settingsScope.test-utils.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
-
-const MAC_A: MachineRef = { nodeId: "node-mac-a", name: "Mac A" };
-const MAC_B: MachineRef = { nodeId: "node-mac-b", name: "Mac B" };
-
-const TWO_MACHINE_FLEET: FleetSnapshot = {
-  machines: [
-    {
-      status: { machine: MAC_A, state: "online", path: null, directRoute: null, lastSeenAt: null },
-      cached: false,
-    },
-    {
-      status: {
-        machine: MAC_B,
-        state: "online",
-        path: "direct",
-        directRoute: null,
-        lastSeenAt: "2026-12-04T00:00:00.000Z",
-      },
-      cached: false,
-    },
-  ],
-};
-
-class MultiMachineSettingsTransport implements Transport {
-  state: ConnectionState = "open";
-  readonly sent: ClientFrame[] = [];
-  private stateListeners = new Set<(state: ConnectionState) => void>();
-  private frameListeners = new Set<(frame: HostFrame) => void>();
-  private localSettings: HostSettings;
-  private remoteSettingsData: HostSettings;
-  private remoteSettingsCap: boolean;
-  private failRemoteWriteMessage: string | null;
-  private localSubId: string | null = null;
-  private remoteSubId: string | null = null;
-  pendingReplies = 0;
-
-  protected scheduleReply(fn: () => void): void {
-    this.pendingReplies += 1;
-    queueMicrotask(() => {
-      try {
-        fn();
-      } finally {
-        this.pendingReplies -= 1;
-      }
-    });
-  }
-
-  constructor(opts: {
-    localSettings?: Partial<HostSettings>;
-    remoteSettingsData?: Partial<HostSettings>;
-    remoteSettingsCap?: boolean;
-    failRemoteWriteMessage?: string | null;
-  } = {}) {
-    this.localSettings = { ...DEFAULT_HOST_SETTINGS, ...(opts.localSettings ?? {}) };
-    this.remoteSettingsData = { ...DEFAULT_HOST_SETTINGS, ...(opts.remoteSettingsData ?? {}) };
-    this.remoteSettingsCap = opts.remoteSettingsCap ?? true;
-    this.failRemoteWriteMessage = opts.failRemoteWriteMessage ?? null;
-  }
-
-  send(frame: ClientFrame): void {
-    this.sent.push(frame);
-    if (frame.type === "subscribe_host_status") {
-      this.scheduleReply(() =>
-        this.emit({
-          type: "host_status",
-          subId: frame.subId,
-          pressure: { level: "ok", since: "2026-12-04T00:00:00.000Z", reasons: [] },
-          disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
-          admission: { running: 0, waiting: 0, maxRuns: null },
-          remoteSettings: this.remoteSettingsCap,
-          keepAwakeWhileAgentsWork: true,
-        } as unknown as HostFrame),
-      );
-      return;
-    }
-    if (frame.type === "subscribe_fleet") {
-      this.scheduleReply(() =>
-        this.emit({ type: "fleet", subId: frame.subId, snapshot: TWO_MACHINE_FLEET }),
-      );
-      return;
-    }
-    if (frame.type === "subscribe_settings") {
-      if (frame.machine?.nodeId === MAC_B.nodeId) {
-        this.remoteSubId = frame.subId;
-        this.scheduleReply(() =>
-          this.emit({
-            type: "settings",
-            subId: frame.subId,
-            settings: this.remoteSettingsData,
-            externalMcpInjectionEnabled: true,
-          }),
-        );
-      } else {
-        this.localSubId = frame.subId;
-        this.scheduleReply(() =>
-          this.emit({
-            type: "settings",
-            subId: frame.subId,
-            settings: this.localSettings,
-            externalMcpInjectionEnabled: true,
-          }),
-        );
-      }
-      return;
-    }
-    if (frame.type === "update_settings") {
-      const targetRemote = frame.machine?.nodeId === MAC_B.nodeId;
-      if (targetRemote && this.failRemoteWriteMessage) {
-        this.scheduleReply(() =>
-          this.emit({
-            type: "command_result",
-            reqId: frame.reqId,
-            ok: false,
-            error: {
-              code: "unavailable",
-              reason: "remote_unreachable",
-              message: this.failRemoteWriteMessage ?? "Mac B refused",
-              retryable: true,
-            },
-          }),
-        );
-        return;
-      }
-      const { type: _type, reqId, clientRequestId: _cid, machine: _m, ...patch } = frame;
-      if (targetRemote) {
-        this.remoteSettingsData = {
-          ...this.remoteSettingsData,
-          ...(patch as Partial<HostSettings>),
-          ...(patch.storageCleanup
-            ? {
-                storageCleanup: {
-                  ...this.remoteSettingsData.storageCleanup,
-                  ...(patch.storageCleanup as Partial<HostSettings["storageCleanup"]>),
-                },
-              }
-            : {}),
-        };
-      } else {
-        this.localSettings = {
-          ...this.localSettings,
-          ...(patch as Partial<HostSettings>),
-          ...(patch.storageCleanup
-            ? {
-                storageCleanup: {
-                  ...this.localSettings.storageCleanup,
-                  ...(patch.storageCleanup as Partial<HostSettings["storageCleanup"]>),
-                },
-              }
-            : {}),
-        };
-      }
-      const subId = targetRemote ? this.remoteSubId : this.localSubId;
-      const nextSettings = targetRemote ? this.remoteSettingsData : this.localSettings;
-      this.scheduleReply(() => {
-        if (subId) {
-          this.emit({
-            type: "settings",
-            subId,
-            settings: nextSettings,
-            externalMcpInjectionEnabled: true,
-          });
-        }
-        this.emit({ type: "command_result", reqId, ok: true, value: {} });
-      });
-      return;
-    }
-    if (frame.type === "forge_providers") {
-      this.scheduleReply(() =>
-        this.emit({
-          type: "command_result",
-          reqId: frame.reqId,
-          ok: true,
-          value: { forgeProviders: [] },
-        }),
-      );
-      return;
-    }
-    if (frame.type === "subscribe_storage_cleanup" || frame.type === "subscribe_memory") {
-      this.scheduleReply(() =>
-        this.emit({
-          type: "error",
-          subId: frame.subId,
-          code: "not_available",
-          message: "Not available in test",
-        }),
-      );
-      return;
-    }
-    if (frame.type === "rescan_global_skills") {
-      this.scheduleReply(() =>
-        this.emit({
-          type: "command_result",
-          reqId: frame.reqId,
-          ok: true,
-          value: { globalSkills: { globalSkillsDir: "/tmp/skills", skills: [] } },
-        }),
-      );
-    }
-  }
-
-  onFrame(cb: (frame: HostFrame) => void): () => void {
-    this.frameListeners.add(cb);
-    return () => {
-      this.frameListeners.delete(cb);
-    };
-  }
-  onState(cb: (state: ConnectionState) => void): () => void {
-    this.stateListeners.add(cb);
-    return () => {
-      this.stateListeners.delete(cb);
-    };
-  }
-  close(): void {
-    this.state = "closed";
-  }
-  emit(frame: HostFrame): void {
-    for (const cb of [...this.frameListeners]) cb(frame);
-  }
-}
 
 const cleanups: Array<() => void> = [];
 let originalMatchMedia: typeof window.matchMedia;
@@ -592,13 +375,16 @@ describe("Settings machine scope across all host-backed pages", () => {
     });
   });
 
-  it("Skills & MCP: switching to Mac B edits agent tools settings on Mac B and shows remote-only notices for local MCP/skills folders", async () => {
+  it("Skills & MCP: switching to Mac B edits agent tools, MCP servers and global skills on Mac B itself", async () => {
     const { container, transport } = mountScopedPage({
       pathname: "/settings/integrations",
       initialScopeMachine: MAC_B.nodeId,
       transportOpts: {
         localSettings: { enableAgentThemeWrites: false },
-        remoteSettingsData: { enableAgentThemeWrites: true },
+        remoteSettingsData: {
+          enableAgentThemeWrites: true,
+          mcpServers: { "mac-b-tools": { transport: "stdio", enabled: true, command: "npx", args: ["mac-b-mcp"], env: {} } },
+        },
       },
       children: (
         <V1Boundary>
@@ -609,8 +395,13 @@ describe("Settings machine scope across all host-backed pages", () => {
 
     // SkillsMcpSettingsScreen is React.lazy in @v1/surfaces; wait for lazy mount + remote scope + live Mac B settings.
     const themeSwitch = await waitForUi(() => {
-      expect(container.querySelector("[data-mcp-remote-only]")).not.toBeNull();
-      expect(container.querySelector("[data-global-skills-remote-only]")).not.toBeNull();
+      expect(container.textContent).not.toContain("directly on");
+      // Mac B's own MCP servers and skills are listed and editable here.
+      expect(container.textContent).toContain("mac-b-tools");
+      expect(container.textContent).toContain("goat:mac-b-skill");
+      expect(
+        transport.sent.some((f) => f.type === "rescan_global_skills" && f.machine?.nodeId === MAC_B.nodeId && f.threadId === undefined),
+      ).toBe(true);
       const sw = container.querySelector<HTMLButtonElement>('#agent-tools [role="switch"]');
       expect(sw?.getAttribute("aria-checked")).toBe("true");
       return sw;
@@ -629,6 +420,19 @@ describe("Settings machine scope across all host-backed pages", () => {
         ),
       ).toBe(true);
     });
+
+    // Turning Mac B's MCP server off writes it on Mac B (upsert_mcp_server with machine).
+    const serverSwitch = container.querySelector<HTMLButtonElement>('[aria-label="Enable mac-b-tools"]')
+      ?? [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find((el) => el.getAttribute("aria-label")?.includes("mac-b-tools"));
+    expect(serverSwitch).toBeTruthy();
+    act(() => {
+      serverSwitch?.click();
+    });
+    await waitForUi(() => {
+      const upsert = transport.sent.find((f) => f.type === "upsert_mcp_server");
+      expect(upsert).toMatchObject({ type: "upsert_mcp_server", name: "mac-b-tools", machine: MAC_B });
+    });
+    expect(transport.sent.some((f) => (f.type === "upsert_mcp_server" || f.type === "remove_mcp_server") && !f.machine)).toBe(false);
   });
 
   it("renders the remote Memory and Source Control views from the ko catalog", async () => {

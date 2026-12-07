@@ -6251,6 +6251,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this on another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is\ntrue): that machine changes its own MCP servers and global skills; this host only relays\nthe frame."
+        },
         "name": {
           "type": "string"
         },
@@ -6283,6 +6287,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this on another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is\ntrue): that machine changes its own MCP servers and global skills; this host only relays\nthe frame."
         },
         "name": {
           "type": "string"
@@ -6355,6 +6363,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this on another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is\ntrue): that machine changes its own MCP servers and global skills; this host only relays\nthe frame."
         },
         "name": {
           "type": "string"

@@ -18,6 +18,7 @@ import {
   syncGlobalSkillsSettingsFromHost,
   useGlobalSkillsFeed,
 } from "./globalSkillsFeed.ts";
+import { useRemoteGlobalSkills } from "./remoteGlobalSkills.ts";
 import { useHostSettingsFeed } from "./hostSettingsFeed.ts";
 
 export type SkillsMcpSettingsField =
@@ -76,6 +77,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     externalMcpInjectionEnabled,
     isRemoteScope,
     targetLabel,
+    remoteMachine,
     scopeGeneration,
     savePatch,
   } = useHostSettingsFeed({
@@ -97,6 +99,10 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
   const scopeGenRef = useRef(scopeGeneration);
   scopeGenRef.current = scopeGeneration;
   const skillsFeed = useGlobalSkillsFeed(isRemoteScope ? null : client);
+  // Another machine's own skills, read and changed there (Settings scoped to it).
+  const remoteSkills = useRemoteGlobalSkills(client, isRemoteScope ? remoteMachine : null, status === "live");
+  const remoteMachineRef = useRef(remoteMachine);
+  remoteMachineRef.current = remoteMachine;
   const mountedClientRef = useRef<HostClient | null>(client);
   mountedClientRef.current = client;
 
@@ -106,12 +112,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
       setDisconnectedSkillsError(error);
       return { ok: false, error };
     }
-    if (isRemoteScopeRef.current) {
-      return {
-        ok: false,
-        error: `Global skills are managed directly on ${targetLabel}.`,
-      };
-    }
+    if (isRemoteScopeRef.current) return remoteSkills.rescan();
     setDisconnectedSkillsError(null);
     return rescanGlobalSkillsFeed(client, { force: true });
   };
@@ -133,12 +134,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
       setDisconnectedSkillsError(error);
       return { ok: false, error };
     }
-    if (isRemoteScopeRef.current) {
-      return {
-        ok: false,
-        error: `Global skills are managed directly on ${targetLabel}.`,
-      };
-    }
+    if (isRemoteScopeRef.current) return remoteSkills.remove(name);
     setDisconnectedSkillsError(null);
     return removeGlobalSkillFromFeed(client, name);
   };
@@ -241,14 +237,10 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     if (!client) {
       return { ok: false, error: "Not connected to the GOAT host." };
     }
-    if (isRemoteScopeRef.current) {
-      return {
-        ok: false,
-        error: `MCP servers are configured directly on ${targetLabel}.`,
-      };
-    }
+    const target = isRemoteScopeRef.current ? remoteMachineRef.current : null;
+    if (isRemoteScopeRef.current && !target) return { ok: false, error: `${targetLabel} is not available.` };
     const startGen = scopeGenRef.current;
-    const result = await client.upsertMcpServer(name, server);
+    const result = await client.upsertMcpServer(name, server, undefined, target);
     if (!result.ok) {
       return {
         ok: false,
@@ -279,14 +271,10 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     if (!client) {
       return { ok: false, error: "Not connected to the GOAT host." };
     }
-    if (isRemoteScopeRef.current) {
-      return {
-        ok: false,
-        error: `MCP servers are configured directly on ${targetLabel}.`,
-      };
-    }
+    const target = isRemoteScopeRef.current ? remoteMachineRef.current : null;
+    if (isRemoteScopeRef.current && !target) return { ok: false, error: `${targetLabel} is not available.` };
     const startGen = scopeGenRef.current;
-    const result = await client.removeMcpServer(name);
+    const result = await client.removeMcpServer(name, undefined, target);
     if (!result.ok) {
       return {
         ok: false,
@@ -318,9 +306,9 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     externalMcpInjectionEnabled,
     saving,
     errors,
-    skillsInventory: !isRemoteScope && status === "live" ? skillsFeed.inventory : null,
-    skillsLoading: !isRemoteScope && client ? skillsFeed.loading : false,
-    skillsError: !isRemoteScope && client ? skillsFeed.error : disconnectedSkillsError,
+    skillsInventory: status !== "live" ? null : isRemoteScope ? remoteSkills.inventory : skillsFeed.inventory,
+    skillsLoading: !client ? false : isRemoteScope ? remoteSkills.loading : skillsFeed.loading,
+    skillsError: !client ? disconnectedSkillsError : isRemoteScope ? remoteSkills.error : skillsFeed.error,
     saveSettings,
     upsertMcpServer,
     removeMcpServer,

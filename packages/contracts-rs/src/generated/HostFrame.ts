@@ -195,6 +195,14 @@ remoteProviderSetup?: boolean,
  */
 remoteProviderFlows?: boolean,
 /**
+ * This host runs Settings > Skills & MCP on another Pen-linked machine: `upsert_mcp_server`,
+ * `remove_mcp_server`, `remove_global_skill` and a `rescan_global_skills` with `machine`
+ * and no `threadId` (that machine's own global skills) go to the named peer. Clients send
+ * `machine` on those frames only when this is true. Omitted when false (older hosts drop
+ * the unknown `machine` and would change their own servers and skills).
+ */
+remoteSkillsMcp?: boolean,
+/**
  * This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
  * `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
  * `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted

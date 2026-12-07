@@ -65,8 +65,6 @@
   "settings.skillsMcp.manageServersTitle": "サーバーを管理",
   "settings.skillsMcp.mcpInjectionNote": "外部 MCP サーバーの設定とシークレット（所有者のみがアクセスできるホストのシークレットストア（0600）に保存され、settings.json には書き込まれません）は、このホストで検証して保存されますが、接続中のホストでは新しいエージェントセッションへの外部 MCP サーバーの注入が有効になっていません。",
   "settings.skillsMcp.mcpTitle": "MCP サーバー",
-  "settings.skillsMcp.remoteServers": "外部 MCP サーバーとシークレットは {host} で直接設定します。",
-  "settings.skillsMcp.remoteSkills": "グローバルスキルフォルダーは {host} で直接管理します。",
   "settings.skillsMcp.removeServerDescription": "サーバーの設定を削除し、保存されている環境変数やヘッダーもこのホストから削除します。",
   "settings.skillsMcp.removeServerTitle": "{name} を削除しますか？",
   "settings.skillsMcp.removeSkillDescription": "このホストからスキルフォルダーを削除します。リンクされたフォルダーの場合はリンクのみが解除され、リンク先は残ります。",

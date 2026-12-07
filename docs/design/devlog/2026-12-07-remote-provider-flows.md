@@ -35,3 +35,12 @@ Rebased on origin/goat2 after #4334 (install, cancel and sign-out for another ma
 - Screenshots (Settings > Providers scoped to Mac B, rendered in Chromium by a scratch vitest browser test, not committed): branch `goat2_remote_provider_flows_evidence`, folder `remote-provider-flows/`.
 
 NOT RUN: a live two-machine install and sign-in against real vendor CLIs (no second mesh machine from this VM); real vendor installers (tests never run them); Windows; the macOS desktop app; full workspace `cargo test`.
+
+## PR 2: Settings > Skills & MCP on another machine (branch goat2_remote_settings_skills_mcp, stacked on #4352)
+
+Before: with Settings scoped to another machine, Skills & MCP showed "External MCP servers and their secrets are configured directly on {host}." and "Global skills folder management runs directly on {host}." instead of the lists.
+
+- Wire: `machine` on `upsert_mcp_server`, `remove_mcp_server`, `remove_global_skill`; `rescan_global_skills` with `machine` and no `threadId` now means that machine's own skills (with a thread it still rides the remote panels). `host_status.remoteSkillsMcp`; mesh capability `ui_remote_settings.skills_mcp/1`.
+- Host: the four frames join the closed `UiSettings` allowlist (`ManageSettings`, like provider settings); the deserializer refuses a rescan naming a thread or folder and never quotes a frame (MCP env and headers carry secrets); the owner scopes the write keys per sending machine (the PR 1 salted digest) and redacts replies; an owner without the capability gets `remote_outdated` before anything is sent; phones keep the machine-level rescan `LocalUiOnly`.
+- Web: `skillsMcpHost.ts` sends MCP writes with the selected machine and reads its skills through `remoteGlobalSkills.ts` (kept apart from this machine's composer skills feed); the two notices and their i18n keys are gone.
+- Tests: `remote_skills_and_mcp_change_the_owner_only` (server lands only in Mac B's settings, secret never echoed or written on Mac A, B's own skills folder listed, a skill removed on B, a rescan naming a folder refused, server removed on B) and `an_owner_without_skills_and_mcp_is_refused_before_anything_is_sent`; peer unit test for the allowlist; the Skills & MCP screen test now drives Mac B's servers and skills and fails on the base web code.

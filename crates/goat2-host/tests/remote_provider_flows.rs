@@ -1,5 +1,5 @@
 //! Two-host integration tests for provider steps run on another machine (install, sign-in,
-//! sign-out, ACP registry) over authenticated Pen 2 peer RPC (`/mesh/rpc`,
+//! sign-out, ACP registry) and Settings > Skills & MCP over authenticated Pen 2 peer RPC (`/mesh/rpc`,
 //! `PeerRpcBody::UiProviderFlow`, `ui_remote_panels.provider_flows/1`).
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
@@ -716,4 +716,180 @@ async fn a_direct_host_command_naming_another_machine_is_refused() {
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(mesh.a.fake.auth_starts(), 0);
     mesh.close().await;
+}
+
+/// Settings > Skills & MCP scoped to Mac B: an MCP server added from Mac A's window lands in Mac B's
+/// settings only (its secret value is never echoed), Mac B's own global skills are listed and one is
+/// removed on Mac B, and a peer can never name one of Mac B's folders for a rescan.
+#[tokio::test]
+async fn remote_skills_and_mcp_change_the_owner_only() {
+    let mesh = Mesh::new().await;
+    let mut ws = mesh.connect().await;
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "upsert_mcp_server", "reqId": "mcp-1", "clientRequestId": "k-mcp-1",
+            "name": "mac-b-tools",
+            "server": { "transport": "stdio", "enabled": true, "command": "npx", "args": ["mac-b-mcp"],
+                "env": { "TOKEN": { "kind": "value", "value": SECRET } } },
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let saved = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "mcp-1"
+    })
+    .await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert!(!saved.to_string().contains(SECRET), "never echoed: {saved}");
+    let on_b = WsHost::watch_settings(&mesh.b.host)
+        .unwrap()
+        .borrow()
+        .mcp_servers
+        .clone();
+    assert!(on_b.contains_key("mac-b-tools"), "{on_b:?}");
+    let on_a = WsHost::watch_settings(&mesh.a.host)
+        .unwrap()
+        .borrow()
+        .mcp_servers
+        .clone();
+    assert!(
+        !on_a.contains_key("mac-b-tools"),
+        "nothing changes on Mac A"
+    );
+    let mut leaked = Vec::new();
+    files_containing(mesh.a._dir.path(), SECRET, &mut leaked);
+    assert!(
+        leaked.is_empty(),
+        "the server's secret is never written on Mac A: {leaked:?}"
+    );
+
+    // Mac B's own skills: the first rescan names B's skills folder; a skill made there is listed.
+    send_json(
+        &mut ws,
+        json!({"type": "rescan_global_skills", "reqId": "sk-1", "clientRequestId": "k-sk-1", "machine": remote_machine()}),
+    )
+    .await;
+    let first = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "sk-1"
+    })
+    .await;
+    assert_eq!(first["ok"], true, "{first}");
+    let dir = std::path::PathBuf::from(
+        first["value"]["globalSkills"]["globalSkillsDir"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(
+        dir.starts_with(mesh.b._dir.path()),
+        "Mac B's own folder: {}",
+        dir.display()
+    );
+    std::fs::create_dir_all(dir.join("mac-b-skill")).unwrap();
+    std::fs::write(
+        dir.join("mac-b-skill/SKILL.md"),
+        "---\nname: mac-b-skill\ndescription: Only on Mac B\n---\nUse it.\n",
+    )
+    .unwrap();
+    send_json(
+        &mut ws,
+        json!({"type": "rescan_global_skills", "reqId": "sk-2", "clientRequestId": "k-sk-2", "machine": remote_machine()}),
+    )
+    .await;
+    let listed = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "sk-2"
+    })
+    .await;
+    let names: Vec<String> = listed["value"]["globalSkills"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["name"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        names.iter().any(|n| n.ends_with("mac-b-skill")),
+        "{names:?}"
+    );
+    let skill_name = names
+        .iter()
+        .find(|n| n.ends_with("mac-b-skill"))
+        .unwrap()
+        .clone();
+
+    send_json(
+        &mut ws,
+        json!({"type": "remove_global_skill", "reqId": "sk-3", "clientRequestId": "k-sk-3", "name": skill_name, "machine": remote_machine()}),
+    )
+    .await;
+    let removed = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "sk-3"
+    })
+    .await;
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert!(!dir.join("mac-b-skill").exists(), "removed on Mac B");
+
+    // A rescan naming a folder is refused: a peer never reads one of Mac B's folders.
+    send_json(
+        &mut ws,
+        json!({"type": "rescan_global_skills", "reqId": "sk-4", "clientRequestId": "k-sk-4", "cwd": "/etc", "machine": remote_machine()}),
+    )
+    .await;
+    let refused = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "sk-4"
+    })
+    .await;
+    assert_eq!(refused["ok"], false, "{refused}");
+
+    send_json(
+        &mut ws,
+        json!({"type": "remove_mcp_server", "reqId": "mcp-2", "clientRequestId": "k-mcp-2", "name": "mac-b-tools", "machine": remote_machine()}),
+    )
+    .await;
+    let gone = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "mcp-2"
+    })
+    .await;
+    assert_eq!(gone["ok"], true, "{gone}");
+    assert!(
+        !WsHost::watch_settings(&mesh.b.host)
+            .unwrap()
+            .borrow()
+            .mcp_servers
+            .contains_key("mac-b-tools")
+    );
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn an_owner_without_skills_and_mcp_is_refused_before_anything_is_sent() {
+    let a = open_test_host("device-a", "Mac A").await;
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    a.host.set_peer_dialer(Arc::new(SettingsOnlyPeerDialer {
+        requests: requests.clone(),
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
+    let app = router(Arc::new(a.host.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "upsert_mcp_server", "reqId": "old-mcp", "clientRequestId": "k-old-mcp",
+            "name": "x", "server": { "transport": "stdio", "enabled": true, "command": "npx", "args": [],
+                "env": { "TOKEN": { "kind": "value", "value": SECRET } } },
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let res = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "old-mcp"
+    })
+    .await;
+    assert_eq!(res["error"]["reason"], "remote_outdated", "{res}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+    a.host.shutdown().await;
+    server.abort();
 }

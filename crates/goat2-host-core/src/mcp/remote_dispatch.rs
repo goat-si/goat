@@ -1702,6 +1702,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_add_project: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP].
     supports_ui_remote_provider_setup: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP].
+    supports_ui_remote_skills_mcp: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS].
     supports_ui_remote_provider_flows: bool,
     supports_ui_mark_read: bool,
@@ -2056,6 +2058,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP),
+        supports_ui_remote_skills_mcp: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP),
         supports_ui_remote_provider_flows: hello
             .hello
             .capabilities
@@ -7059,7 +7066,9 @@ async fn handle_peer_rpc_ui_settings(
         );
     }
     let reply = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
-        host, frame,
+        host,
+        frame,
+        &peer.node_id,
     ))
     .await;
     match serde_json::to_value(reply) {
@@ -9635,7 +9644,13 @@ pub(crate) async fn ui_remote_settings(
         return Box::pin(ui_remote_provider_flow(host, machine, frame)).await;
     }
     let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
-    let provider_setup = goat2_host_peer::remote_settings::is_provider_setup_frame(&frame);
+    let surface = if goat2_host_peer::remote_settings::is_provider_setup_frame(&frame) {
+        RemoteMachineSurface::ProviderSetup
+    } else if goat2_host_peer::remote_settings::is_skills_mcp_frame(&frame) {
+        RemoteMachineSurface::SkillsMcp
+    } else {
+        RemoteMachineSurface::Settings
+    };
     if !crate::ws::remote_settings::clear_settings_machine(&mut frame) {
         return Err(crate::api::command_error(
             crate::api::Reason::InvalidRequest,
@@ -9649,7 +9664,7 @@ pub(crate) async fn ui_remote_settings(
             frame: Box::new(frame),
         },
         mutating,
-        provider_setup,
+        surface,
     )
     .await
 }
@@ -9797,7 +9812,7 @@ pub(crate) async fn ui_remote_patch_provider_instance(
             code_mode,
         },
         true,
-        false,
+        RemoteMachineSurface::Settings,
     )
     .await
 }
@@ -9807,20 +9822,9 @@ async fn ui_remote_settings_rpc(
     machine: &MachineRef,
     body: PeerRpcBody,
     mutating: bool,
-    provider_setup: bool,
+    surface: RemoteMachineSurface,
 ) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
-    ui_remote_machine_rpc(
-        host,
-        machine,
-        body,
-        mutating,
-        if provider_setup {
-            RemoteMachineSurface::ProviderSetup
-        } else {
-            RemoteMachineSurface::Settings
-        },
-    )
-    .await
+    ui_remote_machine_rpc(host, machine, body, mutating, surface).await
 }
 
 /// Route a machine-scoped provider step (`provider_install_*`, `provider_auth_*`, the ACP
@@ -9859,6 +9863,8 @@ enum RemoteMachineSurface {
     Settings,
     /// Install, cancel and sign-out (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP]).
     ProviderSetup,
+    /// Settings > Skills & MCP (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP]).
+    SkillsMcp,
     ProviderFlows,
 }
 
@@ -9868,6 +9874,9 @@ impl RemoteMachineSurface {
             Self::Settings | Self::ProviderSetup => {
                 format!("{label} runs an older GOAT 2; update it to change its settings")
             }
+            Self::SkillsMcp => format!(
+                "{label} runs an older GOAT 2; update it to manage its MCP servers and skills from this machine"
+            ),
             Self::ProviderFlows => format!(
                 "{label} runs an older GOAT 2; update it to install or sign in to providers there from this machine"
             ),
@@ -9879,6 +9888,9 @@ impl RemoteMachineSurface {
             Self::Settings => client.supports_ui_remote_settings,
             Self::ProviderSetup => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_provider_setup
+            }
+            Self::SkillsMcp => {
+                client.supports_ui_remote_settings && client.supports_ui_remote_skills_mcp
             }
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
         }

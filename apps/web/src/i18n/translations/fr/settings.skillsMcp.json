@@ -65,8 +65,6 @@
   "settings.skillsMcp.manageServersTitle": "Gérer les serveurs",
   "settings.skillsMcp.mcpInjectionNote": "Les configurations et secrets des serveurs MCP externes (stockés dans le coffre de secrets de l’hôte réservé au propriétaire, 0600, jamais écrits dans settings.json) sont validés et enregistrés sur cet hôte, mais l’hôte connecté n’active pas actuellement l’injection de serveurs MCP externes dans les nouvelles sessions d’agent.",
   "settings.skillsMcp.mcpTitle": "Serveurs MCP",
-  "settings.skillsMcp.remoteServers": "Les serveurs MCP externes et leurs secrets sont configurés directement sur {host}.",
-  "settings.skillsMcp.remoteSkills": "Le dossier global des compétences est géré directement sur {host}.",
   "settings.skillsMcp.removeServerDescription": "Cette action supprime la configuration du serveur et efface de cet hôte ses variables d’environnement ou en-têtes stockés.",
   "settings.skillsMcp.removeServerTitle": "Supprimer {name} ?",
   "settings.skillsMcp.removeSkillDescription": "Cette action supprime le dossier de la compétence de cet hôte. Un dossier lié est délié et sa cible est conservée.",

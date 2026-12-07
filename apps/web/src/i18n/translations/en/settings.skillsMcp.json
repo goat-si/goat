@@ -65,8 +65,6 @@
   "settings.skillsMcp.manageServersTitle": "Manage servers",
   "settings.skillsMcp.mcpInjectionNote": "External MCP server configurations and secrets (stored in the owner-only host secret store, 0600, never written to settings.json) are validated and saved on this host, but the connected host does not currently enable external MCP server injection into new agent sessions.",
   "settings.skillsMcp.mcpTitle": "MCP servers",
-  "settings.skillsMcp.remoteServers": "External MCP servers and their secrets are configured directly on {host}.",
-  "settings.skillsMcp.remoteSkills": "Global skills folder management runs directly on {host}.",
   "settings.skillsMcp.removeServerDescription": "This removes the server configuration and deletes its stored environment variables or headers from this host.",
   "settings.skillsMcp.removeServerTitle": "Remove {name}?",
   "settings.skillsMcp.removeSkillDescription": "This deletes the skill folder from this host. A linked folder is unlinked and its target stays.",

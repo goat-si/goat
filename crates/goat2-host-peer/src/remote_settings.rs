@@ -16,6 +16,12 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "provider_install_start",
     "provider_install_cancel",
     "provider_auth_logout",
+    // Settings > Skills & MCP on the target (MESH_CAP_UI_REMOTE_SKILLS_MCP): its own external MCP
+    // servers (secret values are write-only, never echoed) and its own global skills.
+    "upsert_mcp_server",
+    "remove_mcp_server",
+    "remove_global_skill",
+    "rescan_global_skills",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -41,7 +47,17 @@ pub fn deserialize_ui_settings<'de, D: serde::Deserializer<'de>>(
             "peer settings frame must not carry machine",
         ));
     }
-    let frame: ClientFrame = serde_json::from_value(value).map_err(D::Error::custom)?;
+    // A machine's own skills only: a peer never names one of this machine's threads or folders.
+    if kind == "rescan_global_skills"
+        && (object.contains_key("threadId") || object.contains_key("cwd"))
+    {
+        return Err(D::Error::custom(
+            "peer skills rescan must not name a thread or folder",
+        ));
+    }
+    // A refusal never quotes the frame: an MCP server's environment and headers carry secrets.
+    let frame: ClientFrame =
+        serde_json::from_value(value).map_err(|_| D::Error::custom("invalid UI settings frame"))?;
     Ok(Box::new(frame))
 }
 
@@ -56,7 +72,16 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::RefreshProviders { machine, .. }
         | ClientFrame::ProviderInstallStart { machine, .. }
         | ClientFrame::ProviderInstallCancel { machine, .. }
-        | ClientFrame::ProviderAuthLogout { machine, .. } => machine.as_ref(),
+        | ClientFrame::ProviderAuthLogout { machine, .. }
+        | ClientFrame::UpsertMcpServer { machine, .. }
+        | ClientFrame::RemoveMcpServer { machine, .. }
+        | ClientFrame::RemoveGlobalSkill { machine, .. } => machine.as_ref(),
+        // A machine's own skills (no thread): a thread's skills ride the remote panels.
+        ClientFrame::RescanGlobalSkills {
+            machine,
+            thread_id: None,
+            ..
+        } => machine.as_ref(),
         _ => None,
     }
 }
@@ -73,12 +98,35 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::RefreshProviders { machine, .. }
         | ClientFrame::ProviderInstallStart { machine, .. }
         | ClientFrame::ProviderInstallCancel { machine, .. }
-        | ClientFrame::ProviderAuthLogout { machine, .. } => {
+        | ClientFrame::ProviderAuthLogout { machine, .. }
+        | ClientFrame::UpsertMcpServer { machine, .. }
+        | ClientFrame::RemoveMcpServer { machine, .. }
+        | ClientFrame::RemoveGlobalSkill { machine, .. }
+        | ClientFrame::RescanGlobalSkills {
+            machine,
+            thread_id: None,
+            ..
+        } => {
             *machine = None;
             true
         }
         _ => false,
     }
+}
+
+/// True for the Settings > Skills & MCP frames that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP] accepts in `UiSettings`.
+pub fn is_skills_mcp_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::UpsertMcpServer { .. }
+            | ClientFrame::RemoveMcpServer { .. }
+            | ClientFrame::RemoveGlobalSkill { .. }
+            | ClientFrame::RescanGlobalSkills {
+                thread_id: None,
+                ..
+            }
+    )
 }
 
 /// True for the provider setup frames (install, cancel, sign-out) that only a peer advertising
@@ -105,6 +153,9 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ProviderInstallStart { .. }
             | ClientFrame::ProviderInstallCancel { .. }
             | ClientFrame::ProviderAuthLogout { .. }
+            | ClientFrame::UpsertMcpServer { .. }
+            | ClientFrame::RemoveMcpServer { .. }
+            | ClientFrame::RemoveGlobalSkill { .. }
     )
 }
 

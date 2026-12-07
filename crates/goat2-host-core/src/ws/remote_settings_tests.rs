@@ -103,6 +103,7 @@ async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets()
     WsHost::command(
         &host,
         ClientFrame::UpsertMcpServer {
+            machine: None,
             req_id: "m1".into(),
             client_request_id: "m1".into(),
             name: "stdio-srv".into(),
@@ -128,6 +129,7 @@ async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets()
     WsHost::command(
         &host,
         ClientFrame::UpsertMcpServer {
+            machine: None,
             req_id: "m2".into(),
             client_request_id: "m2".into(),
             name: "http-srv".into(),
@@ -143,6 +145,7 @@ async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets()
     WsHost::command(
         &host,
         ClientFrame::UpsertMcpServer {
+            machine: None,
             req_id: "m3".into(),
             client_request_id: "m3".into(),
             name: SHORT_SECRET.into(),
@@ -163,6 +166,7 @@ async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets()
             sub_id: "raw-peer".into(),
             machine: None,
         }),
+        "node-a",
     )
     .await
     .unwrap();

@@ -65,8 +65,6 @@
   "settings.skillsMcp.manageServersTitle": "서버 관리",
   "settings.skillsMcp.mcpInjectionNote": "외부 MCP 서버 설정과 시크릿(소유자 전용 호스트 시크릿 저장소 0600에 보관되며 settings.json에는 쓰지 않음)은 이 호스트에 검증 및 저장되지만, 현재 연결된 호스트에서는 새 에이전트 세션으로의 외부 MCP 주입이 꺼져 있어요.",
   "settings.skillsMcp.mcpTitle": "MCP 서버",
-  "settings.skillsMcp.remoteServers": "외부 MCP 서버와 시크릿은 {host}에서 직접 설정해요.",
-  "settings.skillsMcp.remoteSkills": "전역 스킬 폴더는 {host}에서 직접 관리해요.",
   "settings.skillsMcp.removeServerDescription": "서버 설정과 이 호스트에 저장된 환경 변수 또는 헤더 시크릿을 삭제해요.",
   "settings.skillsMcp.removeServerTitle": "{name} 서버를 제거할까요?",
   "settings.skillsMcp.removeSkillDescription": "이 호스트에서 스킬 폴더를 삭제해요. 심볼릭 링크는 연결만 해제되고 원본 대상은 유지돼요.",

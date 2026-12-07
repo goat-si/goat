@@ -290,3 +290,31 @@ fn provider_steps_need_control_threads_and_are_denied_to_workers_voters_and_phon
         );
     }
 }
+
+#[test]
+fn skills_and_mcp_ride_ui_settings_for_the_machine_itself_only() {
+    for raw in [
+        json!({ "type": "upsert_mcp_server", "reqId": "r1", "clientRequestId": "c1", "name": "x",
+            "server": { "transport": "stdio", "enabled": true, "command": "npx", "args": [], "env": {} } }),
+        json!({ "type": "remove_mcp_server", "reqId": "r2", "clientRequestId": "c2", "name": "x" }),
+        json!({ "type": "remove_global_skill", "reqId": "r3", "clientRequestId": "c3", "name": "goat:x" }),
+        json!({ "type": "rescan_global_skills", "reqId": "r4", "clientRequestId": "c4" }),
+    ] {
+        let parsed: SettingsEnvelope = serde_json::from_value(json!({ "frame": raw.clone() }))
+            .unwrap_or_else(|e| panic!("{raw}: {e}"));
+        assert!(is_skills_mcp_frame(&parsed.frame), "{raw}");
+    }
+    // A peer never names one of this machine's threads or folders for a rescan.
+    for raw in [
+        json!({ "type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c", "cwd": "/etc" }),
+        json!({ "type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c", "threadId": "thr_1" }),
+    ] {
+        assert!(serde_json::from_value::<SettingsEnvelope>(json!({ "frame": raw })).is_err());
+    }
+    // A refusal never quotes an MCP server's secret.
+    let secret = "sk-mcp-never-quoted-77";
+    let bad = json!({ "frame": { "type": "upsert_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "x",
+        "server": { "transport": "stdio", "enabled": true, "command": "npx", "args": [], "env": { "T": secret } } } });
+    let error = serde_json::from_value::<SettingsEnvelope>(bad).unwrap_err();
+    assert!(!error.to_string().contains(secret), "{error}");
+}

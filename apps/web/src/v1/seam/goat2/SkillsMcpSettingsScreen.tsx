@@ -266,13 +266,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
 
   return (
     <SettingsSection id="mcp-servers" title={t("settings.skillsMcp.mcpTitle")}>
-      {host.isRemoteScope ? (
-        <SettingsRow
-          title={t("settings.skillsMcp.mcpTitle")}
-          description={t("settings.skillsMcp.remoteServers", { host: host.targetLabel })}
-          data-mcp-remote-only=""
-        />
-      ) : (
+      {(
         <>
           {isLive && !host.externalMcpInjectionEnabled ? (
             <HostInjectionNotice>{t("settings.skillsMcp.mcpInjectionNote")}</HostInjectionNotice>
@@ -725,13 +719,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
 
   return (
     <SettingsSection id="global-skills" title={t("settings.skillsMcp.globalSkillsTitle")}>
-      {host.isRemoteScope ? (
-        <SettingsRow
-          title={t("settings.skillsMcp.globalSkillsTitle")}
-          description={t("settings.skillsMcp.remoteSkills", { host: host.targetLabel })}
-          data-global-skills-remote-only=""
-        />
-      ) : !isLive ? (
+      {!isLive ? (
         <SettingsRow
           title={t("settings.skillsMcp.globalSkillsTitle")}
           description={

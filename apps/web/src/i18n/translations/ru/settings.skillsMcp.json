@@ -65,8 +65,6 @@
   "settings.skillsMcp.manageServersTitle": "Управление серверами",
   "settings.skillsMcp.mcpInjectionNote": "Конфигурации внешних серверов MCP и секреты (хранятся в секретном хранилище хоста только для владельца, 0600, и никогда не записываются в settings.json) проверяются и сохраняются на этом хосте, но подключённый хост сейчас не включает внедрение внешних серверов MCP в новые сеансы агентов.",
   "settings.skillsMcp.mcpTitle": "Серверы MCP",
-  "settings.skillsMcp.remoteServers": "Внешние MCP-серверы и их секреты настраиваются непосредственно на {host}.",
-  "settings.skillsMcp.remoteSkills": "Глобальная папка навыков управляется непосредственно на {host}.",
   "settings.skillsMcp.removeServerDescription": "Это удалит конфигурацию сервера и сохранённые на этом хосте переменные окружения или заголовки.",
   "settings.skillsMcp.removeServerTitle": "Удалить {name}?",
   "settings.skillsMcp.removeSkillDescription": "Это удалит папку навыка с этого хоста. Если папка подключена ссылкой, ссылка удаляется, а исходная папка остаётся.",
