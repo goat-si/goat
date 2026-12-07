@@ -287,6 +287,9 @@ impl GrokSlotStore {
             create_private_dir(&dir)?;
         }
         self.verify_ancestors_no_symlink(slot, instance_id, true)?;
+        // What the slot home already holds (Grok's auth.json from before owner-only ACLs on
+        // Windows, R-FP-5) is made this user's alone too; every launch and sign-in passes here.
+        goat2_engine_api::private_fs::secure_existing_tree(&dir)?;
         Ok(dir)
     }
 
@@ -610,24 +613,14 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
             "Grok auth slot directory must be a real directory, not a symlink",
         ));
     }
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir)?;
+    // Owner-only on every platform (0700; the owner-only DACL on Windows, R-FP-5); a junction is
+    // refused there before any change.
+    goat2_engine_api::private_fs::create_private_dir_all(dir)?;
     let meta = std::fs::symlink_metadata(dir)?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err(std::io::Error::other(
             "Grok auth slot directory must be a real directory, not a symlink",
         ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }
@@ -639,19 +632,7 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     ));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
+    let mut file = goat2_engine_api::private_fs::create_private_file(&tmp)?;
     if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = std::fs::remove_file(&tmp);
@@ -952,3 +933,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "grok_slots_acl_tests.rs"]
+mod acl_tests;

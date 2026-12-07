@@ -20,9 +20,7 @@ use goat2_contracts::{
 use serde::{Deserialize, Serialize};
 
 use super::requests::Clock;
-use super::store::{
-    FileSecretStore, SecretStore, StoreError, replace_file, set_mode, write_exclusive,
-};
+use super::store::{FileSecretStore, SecretStore, StoreError, replace_file, write_exclusive};
 
 /// Metadata index filename inside `<data_dir>/secrets`.
 const INDEX_FILENAME: &str = "managed-secrets.json";
@@ -393,7 +391,7 @@ fn map_store_err(err: StoreError) -> VaultError {
 }
 
 fn tighten_if_present(path: &Path) {
-    match set_mode(path, 0o600) {
+    match goat2_engine_api::private_fs::restrict_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             tracing::warn!("managed secrets metadata index permissions could not be tightened");
         }
@@ -402,8 +400,7 @@ fn tighten_if_present(path: &Path) {
 }
 
 fn write_index_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    set_mode(dir, 0o700)?;
+    goat2_engine_api::private_fs::create_private_dir_all(dir)?;
     let tmp = dir.join(format!("{INDEX_FILENAME}.{}.tmp", uuid::Uuid::new_v4()));
     let write_res = write_exclusive(&tmp, bytes, true).and_then(|()| replace_file(&tmp, path));
     if let Err(err) = write_res {
@@ -666,5 +663,27 @@ mod tests {
             mode(&secrets_dir.join(format!("{}.bin", value_key(&created.id)))),
             0o600
         );
+    }
+
+    /// R-FP-5: the same on every platform, through the DACL on Windows.
+    #[test]
+    fn vault_files_are_private_on_every_platform() {
+        use goat2_engine_api::private_fs::is_private;
+        let dir = tempfile::tempdir().unwrap();
+        let (clock, _) = fixed_clock(1_764_637_200_000);
+        let secrets_dir = dir.path().join("secrets");
+        let vault = ManagedSecretsVault::open(&secrets_dir, clock).unwrap();
+        let created = vault
+            .create(CreateManagedSecretInput {
+                name: "OWNER_ONLY_KEY".into(),
+                scope: SecretScope::Global,
+                domain: None,
+                description: None,
+                value: SecretPlaintext::new(CANARY_INITIAL),
+            })
+            .unwrap();
+        assert!(is_private(&secrets_dir).unwrap());
+        assert!(is_private(&secrets_dir.join(INDEX_FILENAME)).unwrap());
+        assert!(is_private(&secrets_dir.join(format!("{}.bin", value_key(&created.id)))).unwrap());
     }
 }

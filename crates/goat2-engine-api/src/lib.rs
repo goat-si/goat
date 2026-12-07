@@ -10,7 +10,10 @@
 pub mod brain_deadline;
 pub mod fs_gate;
 pub mod node_inspector;
+#[cfg(windows)]
+pub mod owner_acl;
 pub mod path_env;
+pub mod private_fs;
 pub mod process;
 pub mod spawn_guard;
 pub mod time;
