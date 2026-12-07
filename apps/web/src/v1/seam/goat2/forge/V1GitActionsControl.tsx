@@ -503,8 +503,9 @@ function LocalGitActionsControl({
     if (!gitCwd || quickAction.disabled || draftWriteBlocked) return;
     if (quickAction.kind === "run_pull") return handlePull();
     if (quickAction.kind === "run_action" && quickAction.action) {
-      if (quickAction.action === "create_pr") { setActiveDialog("create_pr"); return; }
-      if ((!gitTextGeneration && (quickAction.action === "commit" || quickAction.action === "commit_push")) || quickAction.action === "commit_push_pr") {
+      const canChoosePr = !scopeMachine && port.supportsPrBaseSelection?.() === true;
+      if (quickAction.action === "create_pr" && (!gitTextGeneration || canChoosePr)) { setActiveDialog("create_pr"); return; }
+      if ((!gitTextGeneration && (quickAction.action === "commit" || quickAction.action === "commit_push" || quickAction.action === "commit_push_pr")) || (quickAction.action === "commit_push_pr" && canChoosePr)) {
         setDialogCommitAction(quickAction.action);
         setActiveDialog("commit");
         return;

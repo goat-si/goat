@@ -48,6 +48,10 @@ existing PRs by head repository. Ambiguous push URLs and incompatible head repos
 closed. The fake-`gh` fork test failed before Git URL rewriting was honored and passed after the
 change, including a distinct push URL and two forks with the same branch name.
 
+The existing old-host quick-action unit test failed when the dialog was made unconditional. The
+action now opens the dialog only when the picker is available or manual text is needed; the full
+forge UI unit file then passed 15 tests, and the base-picker browser file passed four.
+
 The temporary Playwright spec passed and captured `gh16-base-picker.png` using the Vite demo
 host. Its create dialog was mounted with an in-memory forge fixture after opening a demo PR;
 it is a UI rendering proof, not a live Git integration test.
