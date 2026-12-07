@@ -6,7 +6,7 @@ import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupRun, StorageCleanupSettingsPatch } from "./wire.ts";
-import type { MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
+import type { ForgeGithubAppAction, MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
@@ -4781,6 +4781,19 @@ export class HostClient {
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "forge_providers", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  /** GitHub App device sign-in on the connected host (forge lane L2); every action answers the status. */
+  forgeGithubApp(
+    action: ForgeGithubAppAction,
+    host?: string,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command(
+      { type: "forge_github_app", action, ...(host === undefined ? {} : { host }) },
+      clientRequestId,
+      { readOnly: action === "status" },
+    );
   }
 
   /** Subscribes to live agent_cursor frames without causing HostSnapshot re-renders. */

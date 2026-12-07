@@ -2115,6 +2115,14 @@ export class FakeHost implements Transport {
         if (!timeline) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
         return this.ok({ pullRequestTimeline: timeline });
       }
+      case "forge_github_app":
+        return this.ok({
+          forgeGithubApp: {
+            configured: false,
+            unavailableReason: "GitHub App sign-in is not available in this demo.",
+            hosts: [],
+          },
+        });
       case "forge_providers":
       case "thread_pull_request":
       case "pull_request_run_action":

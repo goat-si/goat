@@ -4631,3 +4631,13 @@ Forge lanes port working code from T3 Code (https://github.com/pingdotgg/t3code,
 | `LICENSES/Orca-MIT.txt` | Orca `LICENSE` @ `1ff2ea4ccf43` | Verbatim. |
 | `crates/goat2-host-core/src/core/pr_watch.rs` | T3 Code `apps/server/src/orchestration-v2/pullRequestWatch.ts:269-284,453-458` @ `1516df5c74da` | Adapt removal event cursor, baseline, merged suppression and wake wording to Rust. |
 | `crates/goat2-host-forge/src/forge/host.rs` | Orca `src/main/source-control/hosted-review-creation-provider.ts:42-70` @ `1ff2ea4ccf43` | Adapted host-scoped GitLab login selection (gitlab.com or the configured host only); the forge helper verifies the glab binary, token and account. |
+## Forge lane L2: GitHub App device sign-in (`goat2_forge_github_app_signin`, 2026-12-07)
+
+T3 Code (github.com/pingdotgg/t3code, MIT, Copyright (c) 2026 T3 Tools Inc.) @ `1516df5c74d`; LICENSES/T3-Code-MIT.txt.
+
+| GOAT 2 path | Source path:lines @ pin | Treatment |
+|---|---|---|
+| `crates/goat2-host-forge/src/forge/github_app.rs` | `packages/source-control-github/src/server/GitHubAppSignIn.ts:30-36,154-306,378-465` @ `1516df5c74d` | Ported to Rust (header keeps T3's copyright): session shape, refresh ahead of expiry with a compare on the stored session, serving a still-valid token when a refresh fails, start/replace/cancel. GOAT 2 adds: the token is a stored forge credential with a GET /user account check before it is stored, an AES-256-GCM sealed refresh token, generation-fenced commits and sign-outs, a background refresher and host allowlist checks. |
+| `crates/goat2-host-forge/src/forge/github_app_config.rs` | `GitHubAppSignIn.ts:30-63,88-97` @ `1516df5c74d` | Adapted: token grant and device-code answers parsed as T3 does; GOAT 2 adds bounds on every lifetime and interval, an exact verification-page origin and `github-app.json` / build-time configuration in place of T3's feature flag. |
+| `crates/goat2-host-forge/src/forge/github_app_tasks.rs` | `GitHubAppSignIn.ts:308-376` @ `1516df5c74d` | Ported: the device-code poll (pending, slow_down, expired, denied); GOAT 2 shows only GitHub's error code, never `error_description`. The refresher loop is new. |
+| `crates/goat2-contracts/src/forge_github_app.rs`, `apps/web/src/settings/GithubAppSignInCard.tsx` | `GitHubAppSignIn.ts:92-110` (service shape) @ `1516df5c74d` | Adapted: one Settings frame with status/start/cancel/signOut and a status answer in place of T3's start/wait/cancel service; the card is new GOAT 2 UI. |

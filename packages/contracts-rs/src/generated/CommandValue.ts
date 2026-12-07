@@ -20,6 +20,7 @@ import type { DevImportReport } from "./DevImportReport.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
 import type { FleetUpdateApplyResult } from "./FleetUpdateApplyResult.ts";
 import type { FleetUpdateCheckResult } from "./FleetUpdateCheckResult.ts";
+import type { ForgeGithubAppStatus } from "./ForgeGithubAppStatus.ts";
 import type { ForgeProviderStatus } from "./ForgeProviderStatus.ts";
 import type { GitActionResult } from "./GitActionResult.ts";
 import type { GitCheckoutBranchResult } from "./GitCheckoutBranchResult.ts";
@@ -223,7 +224,11 @@ gitDeleteBranch?: GitDeleteBranchResult,
 /**
  * Result of `forge_providers` (P3-G). Absent-only; null is invalid.
  */
-forgeProviders?: Array<ForgeProviderStatus>, pullRequestList?: PullRequestListResult,
+forgeProviders?: Array<ForgeProviderStatus>,
+/**
+ * Result of `forge_github_app` (forge lane L2). Absent-only; null is invalid.
+ */
+forgeGithubApp?: ForgeGithubAppStatus, pullRequestList?: PullRequestListResult,
 /**
  * Result of `pull_request_get` (P3-G). Absent-only; null is invalid.
  */

@@ -1122,6 +1122,14 @@ export const client_frame__fleet_update_check = {
   "type": "fleet_update_check"
 } satisfies ClientFrame;
 
+export const client_frame__forge_github_app = {
+  "action": "start",
+  "clientRequestId": "c",
+  "host": "github.com",
+  "reqId": "r",
+  "type": "forge_github_app"
+} satisfies ClientFrame;
+
 export const client_frame__forge_providers = {
   "clientRequestId": "c",
   "cwd": "/work/repo",

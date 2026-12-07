@@ -8,6 +8,7 @@ import { useWebT } from "../i18n/index.ts";
 import { SETTINGS_SOURCE_CONTROL_PATH } from "./SettingsMode.tsx";
 import { useScopedHostSettingsFeed } from "./scopedHostSettings.ts";
 import { SettingsScopeSentence } from "./settingsScope.tsx";
+import { GithubAppSignInCard } from "./GithubAppSignInCard.tsx";
 import {
   CARD_STYLE,
   CardHeader,
@@ -302,6 +303,8 @@ export function SourceControlSettingsMain() {
             </div>
           )}
         </section>
+
+        <GithubAppSignInCard isRemoteScope={isRemoteScope} targetLabel={targetLabel} />
 
         {/* Live Host Worktree Defaults */}
         <section aria-label={webT("settings.sourceControl.worktreesTitle")} style={CARD_STYLE}>

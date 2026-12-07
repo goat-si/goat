@@ -2230,6 +2230,10 @@
           "$ref": "#/$defs/FleetUpdateCheckResult",
           "description": "Result of `fleet_update_check`."
         },
+        "forgeGithubApp": {
+          "$ref": "#/$defs/ForgeGithubAppStatus",
+          "description": "Result of `forge_github_app` (forge lane L2). Absent-only; null is invalid."
+        },
         "forgeProviders": {
           "description": "Result of `forge_providers` (P3-G). Absent-only; null is invalid.",
           "items": {
@@ -5981,6 +5985,126 @@
           "type": "string"
         }
       ]
+    },
+    "ForgeGithubAppHostStatus": {
+      "properties": {
+        "accessExpiresAt": {
+          "description": "Unix milliseconds; absent for a token that does not expire.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "account": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "lastResult": {
+          "$ref": "#/$defs/ForgeGithubAppResult"
+        },
+        "prompt": {
+          "$ref": "#/$defs/ForgeGithubAppPrompt"
+        },
+        "state": {
+          "$ref": "#/$defs/ForgeGithubAppState"
+        }
+      },
+      "required": [
+        "host",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ForgeGithubAppOutcome": {
+      "description": "How the last sign-in attempt or session on a host ended.",
+      "enum": [
+        "signedIn",
+        "signedOut",
+        "expired",
+        "denied",
+        "cancelled",
+        "replaced",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "ForgeGithubAppPrompt": {
+      "description": "The code the user enters on GitHub. `verificationUri` is always https on the host's own origin.",
+      "properties": {
+        "expiresAt": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "userCode": {
+          "type": "string"
+        },
+        "verificationUri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "userCode",
+        "verificationUri",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "ForgeGithubAppResult": {
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ForgeGithubAppOutcome"
+        }
+      },
+      "required": [
+        "outcome",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ForgeGithubAppState": {
+      "enum": [
+        "signedOut",
+        "pending",
+        "signedIn"
+      ],
+      "type": "string"
+    },
+    "ForgeGithubAppStatus": {
+      "description": "Answer to every `forge_github_app` action: the sign-in state of every allowed host.",
+      "properties": {
+        "appName": {
+          "type": "string"
+        },
+        "configured": {
+          "description": "False when no GitHub App is configured on this host; the Settings card then shows only\n`unavailableReason`.",
+          "type": "boolean"
+        },
+        "hosts": {
+          "items": {
+            "$ref": "#/$defs/ForgeGithubAppHostStatus"
+          },
+          "type": "array"
+        },
+        "installUrl": {
+          "type": "string"
+        },
+        "unavailableReason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "configured",
+        "hosts"
+      ],
+      "type": "object"
     },
     "ForgeProviderStatus": {
       "properties": {
