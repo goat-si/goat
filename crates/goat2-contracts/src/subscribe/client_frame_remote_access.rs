@@ -1,0 +1,448 @@
+//! `ClientFrame` variants, part 9 of 10: scheduled tasks, SSH, tailnet, code join, identity, fleet update and dev import. Each part appends its variants and passes
+//! them on; the last part calls `client_frame_enum!` in `subscribe.rs`, which declares the enum.
+
+macro_rules! client_frame_remote_access {
+    ($($variants:tt)*) => {
+        client_frame_pull_request_writes! {
+            $($variants)*
+            /// List scheduled tasks on this host, optionally filtered by `projectId`.
+            #[serde(deserialize_with = "closed_list_scheduled_tasks")]
+            #[schemars(extend("additionalProperties" = false))]
+            ListScheduledTasks {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 256))]
+                project_id: Option<String>,
+            },
+            /// Create a persistent scheduled task on this host.
+            #[serde(deserialize_with = "closed_create_scheduled_task")]
+            #[schemars(extend("additionalProperties" = false))]
+            CreateScheduledTask {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 256))]
+                project_id: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 200))]
+                title: Option<String>,
+                #[schemars(length(min = 1, max = 120_000))]
+                prompt: String,
+                schedule: crate::ScheduledTaskSchedule,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                notification_policy: Option<crate::ScheduledTaskNotificationPolicy>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                enabled: Option<bool>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 256))]
+                bound_thread_id: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                fresh_session: Option<bool>,
+            },
+            /// Partially update an existing scheduled task on this host.
+            #[serde(deserialize_with = "closed_update_scheduled_task")]
+            #[schemars(extend("additionalProperties" = false))]
+            UpdateScheduledTask {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                scheduled_task_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 200))]
+                title: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 120_000))]
+                prompt: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                schedule: Option<crate::ScheduledTaskSchedule>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                notification_policy: Option<crate::ScheduledTaskNotificationPolicy>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                enabled: Option<bool>,
+                #[serde(
+                    default,
+                    deserialize_with = "crate::serde_util::present_nullable",
+                    skip_serializing_if = "Option::is_none"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::serde_util::Nullable<String>")]
+                bound_thread_id: Option<Option<String>>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                fresh_session: Option<bool>,
+            },
+            /// Permanently delete a scheduled task on this host.
+            #[serde(deserialize_with = "closed_delete_scheduled_task")]
+            #[schemars(extend("additionalProperties" = false))]
+            DeleteScheduledTask {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                scheduled_task_id: String,
+            },
+            /// Trigger an immediate manual run of a scheduled task on this host.
+            #[serde(deserialize_with = "closed_run_scheduled_task")]
+            #[schemars(extend("additionalProperties" = false))]
+            RunScheduledTask {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                scheduled_task_id: String,
+            },
+            /// Auto-bootstrap or upgrade a remote headless `goat2-host` server over key-only SSH and
+            /// diagnose its provider CLIs.
+            #[serde(deserialize_with = "closed_ssh_host_prepare")]
+            #[schemars(extend("additionalProperties" = false))]
+            SshHostPrepare {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                host: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 1024))]
+                archive: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 1024))]
+                binary: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 64, max = 64))]
+                sha256: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 1024))]
+                base_url: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 128))]
+                version: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 512))]
+                data_dir: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 512))]
+                join_code: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(range(min = 1, max = 65535))]
+                port: Option<u16>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                force_upgrade: Option<bool>,
+            },
+            /// The SSH hosts a person can pick in Add a machine: literal `Host` names from `~/.ssh/config` and the files it
+            /// includes (Pen's aliases among them), GOAT's own aliases and `known_hosts` entries no config names. Names
+            /// only: never a host name, user, port or identity file. Local UI socket only.
+            #[serde(deserialize_with = "closed_ssh_hosts_list")]
+            #[schemars(extend("additionalProperties" = false))]
+            SshHostsList {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+            },
+            /// Connect a machine over SSH (Add a machine): check the host and its key, install GOAT there and join it to
+            /// this fleet. `target` is a ssh alias or an address (`user@host`, `host:port`, `[v6]:port`); `user` and
+            /// `port` are for an address only. A key nobody approved answers `needs_trust` with its fingerprint and a
+            /// single-use `trustToken` the host bound to the resolved endpoint and that key; the person connects again
+            /// with the same target and the token, and the host pins the key only when it re-resolves the same endpoint
+            /// and re-collects the same key. Each call takes a fresh `clientRequestId`. Local UI socket only.
+            #[serde(deserialize_with = "closed_ssh_connect")]
+            #[schemars(extend("additionalProperties" = false))]
+            SshConnect {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(
+                    length(min = 1, max = 256),
+                    regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
+                )]
+                target: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(
+                    with = "String",
+                    length(min = 1, max = 64),
+                    regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
+                )]
+                user: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "u16", range(min = 1, max = 65535))]
+                port: Option<u16>,
+                /// The `trustToken` of the `needs_trust` result whose key the person approved.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(
+                    with = "String",
+                    length(min = 16, max = 128),
+                    regex(pattern = r"^[A-Za-z0-9_-]+$")
+                )]
+                trust_token: Option<String>,
+            },
+            /// Forget an SSH host GOAT added for an address: remove its alias and pinned key (`~/.ssh/goat2-hosts`). The
+            /// machine stays in the fleet until it is forgotten there. Local UI socket only.
+            #[serde(deserialize_with = "closed_ssh_forget")]
+            #[schemars(extend("additionalProperties" = false))]
+            SshForget {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(
+                    length(min = 1, max = 256),
+                    regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
+                )]
+                alias: String,
+            },
+            /// The online devices on this machine's tailnet that are not in this fleet yet, each with whether GOAT 2 answers
+            /// there (Add a machine, first run J2). Never replayed: a repeat reads Tailscale and asks the devices again. Local
+            /// UI socket only.
+            #[serde(deserialize_with = "closed_tailnet_peers_list")]
+            #[schemars(extend("additionalProperties" = false))]
+            TailnetPeersList {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+            },
+            /// Join the fleet of the GOAT machine at a tailnet or LAN address with a six-digit code (first run J2 -> J3, Pen
+            /// v1.10 Code join): this machine's Pen reaches that machine's directly, both show the same code, and the answer
+            /// carries it. The join waits until `code_join_finish`. Refused when this machine is in a fleet with others.
+            /// Never replayed. Local UI socket only.
+            #[serde(deserialize_with = "closed_code_join_start")]
+            #[schemars(extend("additionalProperties" = false))]
+            CodeJoinStart {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// The other machine's address, as `tailnet_peers_list` gives it (an IP literal).
+                #[schemars(length(min = 2, max = 45), regex(pattern = r"^[0-9A-Fa-f:.]+$"))]
+                address: String,
+                /// This machine's name in the joined fleet; absent keeps its Pen name.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(
+                    with = "String",
+                    length(min = 1, max = 32),
+                    regex(pattern = r"^[a-z0-9][a-z0-9._-]*$")
+                )]
+                name: Option<String>,
+            },
+            /// End a code join this machine started: `confirm` true when its person saw the same code on both screens
+            /// (then waits until the other machine's person accepts, at most 10 minutes), false when the codes differ or the
+            /// person cancels. Never replayed. Local UI socket only.
+            #[serde(deserialize_with = "closed_code_join_finish")]
+            #[schemars(extend("additionalProperties" = false))]
+            CodeJoinFinish {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 16, max = 16), regex(pattern = r"^[A-Za-z0-9_-]{16}$"))]
+                join_id: String,
+                confirm: bool,
+            },
+            /// Keep connections on this network open while an Add a machine dialog is open (docs/design/pen-lan-off.md rule 4
+            /// B), so a new machine can join with a code: the dialog takes lease `leaseId` when it opens and renews it every
+            /// minute, and ends it with `release` when it closes; a lease not renewed ends after 10 minutes. Refused on Windows
+            /// (relay only) and on a host without `host_status.lanConnections`. The answer carries `lanConnections`. Never
+            /// replayed. Local UI socket only.
+            #[serde(deserialize_with = "closed_lan_lease")]
+            #[schemars(extend("additionalProperties" = false))]
+            LanLease {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 64), regex(pattern = r"^[A-Za-z0-9_-]{1,64}$"))]
+                lease_id: String,
+                release: bool,
+            },
+            /// Accept or decline a machine waiting in `host_status.codeJoins` (the Home's dock, J4). Accepting admits it
+            /// once its own person confirmed the code too. Local UI socket only.
+            #[serde(deserialize_with = "closed_code_join_answer")]
+            #[schemars(extend("additionalProperties" = false))]
+            CodeJoinAnswer {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 16, max = 16), regex(pattern = r"^[A-Za-z0-9_-]{16}$"))]
+                id: String,
+                accept: bool,
+            },
+            /// Read this machine's owner name, machine name and how it reaches its other machines (first run, account
+            /// menu). Never replayed: a repeat reads Pen and Tailscale again. Local UI socket only.
+            #[serde(deserialize_with = "closed_identity_read")]
+            #[schemars(extend("additionalProperties" = false))]
+            IdentityRead {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+            },
+            /// Confirm or change the owner name (Pen's signed, mesh-wide owner record) and this machine's name (its Pen
+            /// name), and mark both confirmed on this machine. An absent field keeps its value. Local UI socket only.
+            #[serde(deserialize_with = "closed_identity_set")]
+            #[schemars(extend("additionalProperties" = false))]
+            IdentitySet {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 64))]
+                owner_name: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(
+                    length(min = 1, max = 32),
+                    regex(pattern = r"^[a-z0-9][a-z0-9._-]{0,31}$")
+                )]
+                machine_name: Option<String>,
+            },
+            /// Check local and remote fleet machines for `goat2-host`, provider CLI, and OpenCodex updates.
+            #[serde(deserialize_with = "closed_fleet_update_check")]
+            #[schemars(extend("additionalProperties" = false))]
+            FleetUpdateCheck {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                include_runtimes: Option<bool>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                force: Option<bool>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                hosts: Option<Vec<String>>,
+            },
+            /// Apply selected server and runtime updates across the fleet (OpenCodex Home before Children).
+            #[serde(deserialize_with = "closed_fleet_update_apply")]
+            #[schemars(extend("additionalProperties" = false))]
+            FleetUpdateApply {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default)]
+                server_ids: Vec<String>,
+                #[serde(default)]
+                runtime_ids: Vec<String>,
+            },
+            /// Sync OpenCodex's current models into Codex config on the Home machine and each Child.
+            #[serde(deserialize_with = "closed_opencodex_sync")]
+            #[schemars(extend("additionalProperties" = false))]
+            OpencodexSync {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                hosts: Option<Vec<String>>,
+            },
+            /// Owner session (local UI or owner-paired Pen device; v1 `AuthStandardClientScopes` ->
+            /// `settings:write`, plus `providers:manage` for provider-instance writes; refused for MCP
+            /// agents and below-owner trust levels): import non-secret settings, provider instances,
+            /// re-registered projects, and approved setup scripts from a local GOAT 2 (Dev) data dir
+            /// without touching the source or overwriting existing files.
+            #[serde(deserialize_with = "closed_import_from_dev")]
+            #[schemars(extend("additionalProperties" = false))]
+            ImportFromDev {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+            },
+            /// Owner session (local UI or owner-paired Pen device; v1 `AuthStandardClientScopes` ->
+            /// `settings:write`; refused for MCP agents and below-owner trust levels): dismiss the
+            /// one-time first-run offer to import settings from GOAT 2 (Dev).
+            #[serde(deserialize_with = "closed_dismiss_dev_import_offer")]
+            #[schemars(extend("additionalProperties" = false))]
+            DismissDevImportOffer {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+            },
+        }
+    };
+}
