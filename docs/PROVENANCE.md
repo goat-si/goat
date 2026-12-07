@@ -4735,3 +4735,9 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 |---|---|---|
 | `apps/forge-helper/src/drivers/github.ts`, `apps/forge-helper/v1/packages/source-control-github/src/server/GitHubPullRequestApi.ts`, `gitHubPullRequestSearch.ts` | T3 Code `packages/source-control-github/src/server/GitHubPullRequestApi.ts:941-983` @ `1516df5c74da` | Adapted review, status and label qualifiers for the repository list, adding pending status for GOAT 2's existing option. GOAT validates labels, binds filters to the cursor and marks provider-applied fields so truncated summaries are not filtered a second time. |
 | `apps/web/src/v1/seam/goat2/forge/pullRequestsScreen.logic.ts`, `V1PullRequestsToolbar.tsx` | GOAT 1 `apps/web/src/components/pullRequest/pullRequestList.logic.ts:289-300`, `PullRequestListFilters.tsx:381-425` @ `905c3e48af9660a6eaddc6e3dd01a7f448db3cf0` | Adapted the case-insensitive label match and filter controls to GOAT 2's existing list; label names are entered one per line rather than using the v1 multi-label picker. |
+
+## GitHub conditional REST reads (GH-37)
+
+| GOAT 2 path | Source | Treatment |
+|---|---|---|
+| `apps/forge-helper/src/drivers/github-conditional-cache.ts`, `github.ts`, `apps/forge-helper/v1/packages/source-control-github/src/server/GitHubPullRequestApi.ts` | GOAT 1 `packages/source-control-github/src/server/GitHubPullRequestApi.ts:971-1013` @ `98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84`; T3 Code same path `:1371-1412` @ `1516df5c74da` (MIT, Copyright (c) 2026 T3 Tools Inc.) | Adapt the conditional validator and cached body pattern to PR-specific invalidation, bounded bytes and entry count, account and credential isolation, and redirect refusal. Request, quota and backoff policy remain shared. |

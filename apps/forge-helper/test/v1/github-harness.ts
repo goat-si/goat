@@ -25,8 +25,8 @@ export const node = (title = "Pull request 7") => ({
   headRefName: "feature", baseRefName: "main", author: null, latestReviews: { nodes: [] }, commits: { nodes: [] },
 });
 
-type Incoming = { url: string; authorization: string | undefined; query: string; method: string; body: unknown; variables: Record<string, unknown> | undefined };
-type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | { wait: Promise<void>; body: unknown } | "hang";
+type Incoming = { url: string; authorization: string | undefined; ifNoneMatch: string | undefined; query: string; method: string; body: unknown; variables: Record<string, unknown> | undefined };
+type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | { wait: Promise<void>; status?: number; headers?: Record<string, string>; body?: unknown } | "hang";
 export function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const requests: Incoming[] = [];
   const noReplay: boolean[] = [];
@@ -40,17 +40,17 @@ export function harness(answer: (request: Incoming) => Reply, missingGh = false)
     let variables: Record<string, unknown> | undefined;
     let payload: unknown = undefined;
     if (body) { const parsed = JSON.parse(body); payload = parsed; query = parsed.query ?? ""; variables = parsed.variables; }
-    const incoming = { url: url.href, authorization: request.headers.authorization, query, method: request.method, body: payload, variables };
+    const incoming = { url: url.href, authorization: request.headers.authorization, ifNoneMatch: request.headers["if-none-match"], query, method: request.method, body: payload, variables };
     requests.push(incoming);
     const reply = answer(incoming);
     if (reply === "hang") {
       started?.();
       return Effect.callback((_) => Effect.sync(() => { interrupted = true; }));
     }
-    if ("wait" in reply) return Effect.promise(() => reply.wait).pipe(Effect.map(() => HttpClientResponse.fromWeb(request, new Response(JSON.stringify(reply.body), {
-      status: 200, headers: { "content-type": "application/json" },
+    if ("wait" in reply) return Effect.promise(() => reply.wait).pipe(Effect.map(() => HttpClientResponse.fromWeb(request, new Response(reply.status === 304 ? null : JSON.stringify(reply.body ?? {}), {
+      status: reply.status ?? 200, headers: { "content-type": "application/json", ...reply.headers },
     }))));
-    return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(JSON.stringify(reply.body ?? {}), {
+    return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(reply.status === 304 ? null : JSON.stringify(reply.body ?? {}), {
       status: reply.status ?? 200, headers: { "content-type": "application/json", ...reply.headers },
     })));
   });
