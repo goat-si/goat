@@ -571,7 +571,7 @@ pub(crate) async fn plan_facts(
     // Step 1 (lane WC R5): every rule that needs no git, in candidate order. A worktree a rule
     // reaches waits for step 2 with its reason, or with the default-branch check it still needs.
     enum Slot<'a> {
-        Done(Decision),
+        Done(Box<Decision>),
         Pending(PendingCheck<'a>),
     }
     let mut slots: Vec<Slot> = Vec::with_capacity(candidates.len());
@@ -583,12 +583,12 @@ pub(crate) async fn plan_facts(
             .collect();
         let owner = owners.first().map(|c| (*c).clone());
         let keep = |why: &str| {
-            Slot::Done(Decision {
+            Slot::Done(Box::new(Decision {
                 facts: facts.clone(),
                 owner: owner.clone(),
                 remove: None,
                 keep: why.to_string(),
-            })
+            }))
         };
         if owners.len() > 1 {
             slots.push(keep(&format!("shared by {} threads", owners.len())));
@@ -745,7 +745,7 @@ pub(crate) async fn plan_facts(
     slots
         .into_iter()
         .filter_map(|slot| match slot {
-            Slot::Done(d) => Some(d),
+            Slot::Done(d) => Some(*d),
             Slot::Pending(_) => checked.next(),
         })
         .collect()

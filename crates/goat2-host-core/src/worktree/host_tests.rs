@@ -2890,6 +2890,7 @@ mod removal_tests {
                 ran.elapsed() < std::time::Duration::from_secs(600),
                 "the run did not end"
             );
+            // discipline-allow: test-fixed-sleep polls a by-hand measurement for its run's end; no deadline is under test
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         let run_time = ran.elapsed();
