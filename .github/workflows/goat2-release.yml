@@ -707,13 +707,15 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "26.12.1"
-          cache: pnpm
+          # Tag-scoped caches cannot be reused by later releases.
+          cache: ${{ github.ref == 'refs/heads/goat2' && 'pnpm' || '' }}
 
       # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
       - name: Setup Go (Pen 2)
         uses: actions/setup-go@v5
         with:
           go-version-file: pen/go.mod
+          cache: ${{ github.ref == 'refs/heads/goat2' }}
           cache-dependency-path: pen/go.sum
 
       - name: Ensure NSIS makensis on Windows
