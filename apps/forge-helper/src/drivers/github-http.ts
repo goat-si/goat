@@ -20,6 +20,24 @@ const refused = () => new HttpClientError.HttpClientError({ reason: new HttpClie
 const replayable = (request: HttpClientRequest.HttpClientRequest) => request.body._tag === "Empty" || request.body._tag === "Uint8Array" ||
   (request.body._tag === "Raw" && (typeof request.body.body === "string" || request.body.body instanceof Uint8Array || request.body.body instanceof ArrayBuffer));
 
+/** Per-fiber capture for the status probe; no other response metadata leaves the transport. */
+export const GitHubScopeCapture = Context.Reference<{ readonly url: string; readonly capture: (scopes: string | null) => void } | null>(
+  "@goat2/forge-helper/GitHubScopeCapture", { defaultValue: () => null },
+);
+
+function captureScopes(client: HttpClient.HttpClient): HttpClient.HttpClient {
+  return HttpClient.make((request, url) => Effect.withFiber((fiber) => {
+    const capture = Context.get(fiber.context, GitHubScopeCapture);
+    return client.execute(request).pipe(Effect.map((response) => {
+      if (capture && request.method === "GET" && url.href === capture.url && response.status >= 200 && response.status < 300) {
+        const scope = response.headers["x-oauth-scopes"];
+        capture.capture(scope !== undefined && scope.length <= 4096 ? scope : null);
+      }
+      return response;
+    }));
+  }));
+}
+
 export const noReplayGitHubHttpLayer = Layer.effect(
   HttpClient.HttpClient,
   Effect.gen(function* () {
@@ -40,13 +58,13 @@ export const noReplayGitHubHttpLayer = Layer.effect(
         Effect.map((output) => output.stdout.trim()),
         Effect.orElseSucceed(() => ""),
       );
-    if (socketPath === "") return fallback;
+    if (socketPath === "") return captureScopes(fallback);
 
     const agent = yield* NodeHttpClient.makeAgent({ socketPath, keepAlive: false });
     const client = yield* NodeHttpClient.makeNodeHttp.pipe(
       Effect.provideService(NodeHttpClient.HttpAgent, agent),
     );
-    return HttpClient.make((initialRequest, initialUrl) =>
+    return captureScopes(HttpClient.make((initialRequest, initialUrl) =>
       Effect.withFiber((fiber) => Effect.gen(function* () {
         const noWriteReplay = Context.getOrUndefined(fiber.context, HostRequestContext)?.noWriteReplay === true;
         if (!/^https?:$/.test(initialUrl.protocol) || initialUrl.username || initialUrl.password) return yield* refused();
@@ -83,6 +101,6 @@ export const noReplayGitHubHttpLayer = Layer.effect(
           originalUrl = destination;
         }
       })),
-    );
+    ));
   }),
 );

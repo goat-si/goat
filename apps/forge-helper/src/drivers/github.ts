@@ -12,7 +12,7 @@ import { withOwnServices } from "../../v1/packages/source-control-core/src/serve
 import * as GitHubPullRequestApi from "../../v1/packages/source-control-github/src/server/GitHubPullRequestApi.ts";
 import * as GitHubPullRequestProvider from "../../v1/packages/source-control-github/src/server/GitHubPullRequestProvider.ts";
 import * as GitHubRest from "../../v1/packages/source-control-github/src/server/GitHubRest.ts";
-import { noReplayGitHubHttpLayer } from "./github-http.ts";
+import { GitHubScopeCapture, noReplayGitHubHttpLayer } from "./github-http.ts";
 import * as GitHubQuota from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import type { GitHubQuotaState } from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import { PinnedGitHubCredential, gitHubApiUrls } from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
@@ -602,16 +602,15 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         host = destination;
         const key = { cwd: request.cwd ?? process.cwd(), host: destination, repository: "status/status", number: 1 };
         try {
-          account = await read(pr.getViewer({ cwd: key.cwd, host: destination }), key, snapshot, signal,
+          let scopes: string | null = null;
+          const viewer = pr.getViewer({ cwd: key.cwd, host: destination }).pipe(Effect.provideService(GitHubScopeCapture, {
+            url: `${gitHubApiUrls(destination).rest}/user`,
+            capture: (value) => { scopes = value; },
+          }));
+          account = await read(viewer, key, snapshot, signal,
             (error) => error.reason === "rate-limited" ? new ForgeError("rate_limited", error.retryAt) : new ForgeError(error.reason === "unauthenticated" ? "unavailable" : "transport"));
           auth = "authenticated";
-          try {
-            const response = await read(instance.rest.rest({ host: destination, operation: "tokenScopeDiagnostics", path: "user", maxResponseBytes: 64 * 1024, timeout: "5 seconds", allowReserve: true }), key, snapshot, signal);
-            tokenDiagnostics = diagnoseToken(snapshot.value, response.headers["x-oauth-scopes"] ?? null);
-          } catch (error) {
-            if (signal.aborted) throw new ForgeError("cancelled");
-            tokenDiagnostics = diagnoseToken(snapshot.value, null);
-          }
+          tokenDiagnostics = diagnoseToken(snapshot.value, scopes);
         } catch (error) {
           if (error instanceof ForgeError && error.code === "cancelled") throw error;
           if (error instanceof ForgeError && (error.code === "bad_request" || error.code === "rate_limited")) throw error;

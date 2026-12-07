@@ -44,7 +44,7 @@ it("shows GitHub token scope diagnostics", async () => {
   const root = createRoot(node);
   try {
     await act(async () => { root.render(<SourceControlSettingsMain />); });
-    expect(node.querySelector("[data-github-token-diagnostics]")?.textContent).toContain("workflow");
+    expect(node.querySelector("[data-github-token-diagnostics]")?.textContent).toContain("Scopes GOAT may need for GitHub features: workflow");
     await page.screenshot({ element: node.querySelector<HTMLElement>("[data-forge-providers-card]")!, path: "../../../../.vitest/gh36-token-diagnostics.png" });
   } finally { await act(async () => root.unmount()); node.remove(); }
 });

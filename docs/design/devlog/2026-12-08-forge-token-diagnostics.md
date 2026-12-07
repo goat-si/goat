@@ -30,3 +30,9 @@ NOT RUN: failing-first host and browser tests. Remaining requested gates and the
 - Disk preflight passed before heavy commands; the lane `target/` was 11 GB, with zero `.dSYM` bundles. Screenshot: `gh36-token-diagnostics.png` in lane scratch.
 
 NOT RUN: true failing-first executions of the host and browser tests (the red/green experiments above were performed after implementation); full workspace test suite and independent review.
+
+## Review follow-up
+
+Rebased onto `origin/goat2` `124cbe6f24979bf24c765397f1c2b49bdfd8d172`. The status probe captures only a bounded scope header from the same per-fiber authenticated viewer request, preserving its existing identity validation and 403 GraphQL fallback. Concurrent credentials have independent captures. The fake-transport assertion first failed with two `/user` requests and then passed with one; tests also cover concurrent status probes and the 403 fallback. Scope wording in all nine locales now describes scopes suggested for GOAT's GitHub features rather than an access verdict.
+
+On the rebased working tree: `pnpm --filter @goat2/forge-helper test` passed both suites (190 and 254 tests); `pnpm -r typecheck`, `pnpm check:ratchets`, and `python3 scripts/v1-lift.py --check` passed. The web fakeHost suite passed 29 tests and the focused browser file passed 3; `gh36-token-diagnostics.png` in lane scratch was refreshed. Disk preflight and the load guard passed before the helper and browser suites. NOT RUN: Rust gates after this follow-up because it changes TypeScript and translations only; the previous Rust evidence above is for the pre-rebase implementation and is not evidence on the new base.
