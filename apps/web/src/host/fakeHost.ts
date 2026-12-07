@@ -627,8 +627,9 @@ export class FakeHost implements Transport {
    * relayless reason while the setting is on. Off until serveLanConnections(). */
   private lanScene: { readonly relayOnly: boolean; readonly relayless: boolean; readonly leases: Set<string> } | null = null;
   readonly lanLeaseCalls: Array<{ readonly leaseId: string; readonly release: boolean }> = [];
-  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean } = {}) {
+  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean } = {}) {
     this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, leases: new Set() };
+    if (opts.setting !== undefined) this.settings = { ...this.settings, lanConnections: opts.setting };
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   private lanStatus() {
