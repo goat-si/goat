@@ -1,0 +1,16 @@
+{
+  "codeCell.approvalDetails": "Подробности утверждения режима кода",
+  "codeCell.approvalScope": "Утверждение применимо только к этому одиночному вызову.",
+  "codeCell.completedOne": "{count} предыдущий шаг завершен",
+  "codeCell.completedOther": "{count} предыдущие шаги выполнены",
+  "codeCell.effectiveArguments": "Эффективные аргументы",
+  "codeCell.fullScript": "Скрипт режима полного кода",
+  "codeCell.hideScript": "Скрыть полный сценарий",
+  "codeCell.line": "Линия {number}",
+  "codeCell.loadError": "Не удалось загрузить предварительный просмотр сценария (HTTP {status}).",
+  "codeCell.loadingScript": "Загрузка предварительного просмотра сценария…",
+  "codeCell.scriptUnavailable": "Предварительный просмотр сценария больше недоступен (уже удален).",
+  "codeCell.showScript": "Показать полный сценарий",
+  "codeCell.step": "Шаг #{number}",
+  "codeCell.truncated": "Усечено"
+}

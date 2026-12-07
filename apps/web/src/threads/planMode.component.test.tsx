@@ -573,7 +573,7 @@ describe("production plan switch (owner 2026-12-05: Plan mode is off everywhere)
 
 it("updates a displayed command failure when the language changes", async () => {
   const { loadWebLocale, setWebLocaleForTest } = await import("../i18n/index");
-  const ko = (await import("../i18n/translations/ko.json")).default;
+  const ko = (await import("../i18n/translations/ko.ts")).default;
   await loadWebLocale("ko");
   setWebLocaleForTest("ko");
   try {

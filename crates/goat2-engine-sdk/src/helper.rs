@@ -2265,16 +2265,14 @@ mod auth_tests {
     #[test]
     fn settings_serialize_each_interaction_mode() {
         use goat2_contracts::{ModelSelection, ProviderInteractionMode, RuntimeMode};
-        let mut settings = TurnSettings {
-            model_selection: ModelSelection {
+        let mut settings = TurnSettings::new(
+            ModelSelection {
                 instance_id: "cursor".into(),
                 model: "model".into(),
                 options: None,
             },
-            runtime_mode: RuntimeMode::FullAccess,
-            interaction_mode: ProviderInteractionMode::Default,
-            run_id: None,
-        };
+            RuntimeMode::FullAccess,
+        );
         for (mode, expected) in [
             (ProviderInteractionMode::Default, "default"),
             (ProviderInteractionMode::Plan, "plan"),
@@ -2416,31 +2414,25 @@ mod auth_tests {
         let cursor = HelperFactory::new(EngineDriver::Cursor, launch).unwrap();
 
         let base_spec = |servers: Vec<ResolvedExternalMcpServer>| SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::from("thr-sdk-1"),
-            engine: EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::from("cursor"),
-                model_selection: ModelSelection {
-                    instance_id: ProviderInstanceId::from("cursor"),
-                    model: "auto".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::ApprovalRequired,
-                cwd: "/tmp/ws".into(),
-            },
-            resume: None,
-            mcp: McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "sdk-goat-tok-01234567".into(),
-            },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
-            instance: None,
             external_mcp_servers: servers,
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                ThreadId::from("thr-sdk-1"),
+                EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: ProviderInstanceId::from("cursor"),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId::from("cursor"),
+                        model: "auto".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: "/tmp/ws".into(),
+                },
+                McpEndpoint {
+                    url: "http://127.0.0.1:4242/mcp".into(),
+                    bearer_token: "sdk-goat-tok-01234567".into(),
+                },
+            )
         };
 
         // Empty list omits externalMcpServers cleanly.
@@ -2538,31 +2530,25 @@ mod auth_tests {
         };
 
         let spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::from("thr_oc"),
-            engine: EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::from("opencode"),
-                model_selection: ModelSelection {
-                    instance_id: ProviderInstanceId::from("opencode"),
-                    model: "openai/gpt-5".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::FullAccess,
-                cwd: "/tmp/ws".into(),
-            },
-            resume: None,
-            mcp: McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "sdk-goat-tok-01234567".into(),
-            },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
             instance: Some(target.clone()),
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                ThreadId::from("thr_oc"),
+                EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: ProviderInstanceId::from("opencode"),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId::from("opencode"),
+                        model: "openai/gpt-5".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: "/tmp/ws".into(),
+                },
+                McpEndpoint {
+                    url: "http://127.0.0.1:4242/mcp".into(),
+                    bearer_token: "sdk-goat-tok-01234567".into(),
+                },
+            )
         };
 
         let init = opencode.initialize_params(&spec);
@@ -2618,10 +2604,9 @@ mod auth_tests {
             HelperLaunch::new("node", "/tmp/helper.mjs"),
         )
         .expect("cursor factory");
-        let mut spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::new("th-sdk-skills"),
-            engine: EngineConfig {
+        let mut spec = SessionSpec::new(
+            ThreadId::new("th-sdk-skills"),
+            EngineConfig {
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("cursor"),
                 model_selection: ModelSelection {
@@ -2632,19 +2617,11 @@ mod auth_tests {
                 runtime_mode: RuntimeMode::ApprovalRequired,
                 cwd: "/tmp/ws".into(),
             },
-            resume: None,
-            mcp: McpEndpoint {
+            McpEndpoint {
                 url: "http://127.0.0.1:1/mcp".into(),
                 bearer_token: "tok".into(),
             },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
-        };
+        );
         spec.skills.built_in_skills = vec!["screen-code".into()];
         spec.skills.skill_dirs = vec![PathBuf::from("/tmp/builtin-skills")];
         spec.skills.screen_code_skill_path =

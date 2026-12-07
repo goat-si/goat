@@ -58,22 +58,6 @@ fn spec(
         log.to_string_lossy().into_owned(),
     );
     SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: "t".into(),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: "agent".into(),
-            model_selection: model.clone(),
-            runtime_mode: mode,
-            cwd: cwd.to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: "http://127.0.0.1:9/mcp".into(),
-            bearer_token: "fake".into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
         instructions,
         instance: Some(goat2_engine_api::ProviderTarget {
             instance_id: goat2_contracts::ProviderInstanceId::new("test"),
@@ -87,9 +71,20 @@ fn spec(
             server_url: None,
             server_password: None,
         }),
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            "t".into(),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "agent".into(),
+                model_selection: model.clone(),
+                runtime_mode: mode,
+                cwd: cwd.to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: "http://127.0.0.1:9/mcp".into(),
+                bearer_token: "fake".into(),
+            },
+        )
     }
 }
 
@@ -145,15 +140,7 @@ async fn turn(
     let started = run
         .handle
         .session
-        .start_turn(
-            inputs,
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: model.clone(),
-                runtime_mode: mode,
-            },
-        )
+        .start_turn(inputs, &TurnSettings::new(model.clone(), mode))
         .await;
     assert!(
         matches!(started, TurnStartResult::Accepted { .. }),
@@ -543,12 +530,10 @@ async fn model_change_writes_model_then_thinking_level() {
         .session
         .start_turn(
             input("x"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: selection("gemini-unknown", None),
-                runtime_mode: RuntimeMode::ApprovalRequired,
-            },
+            &TurnSettings::new(
+                selection("gemini-unknown", None),
+                RuntimeMode::ApprovalRequired,
+            ),
         )
         .await;
     assert!(
@@ -846,12 +831,7 @@ async fn update_steps_become_the_plan() {
         .session
         .start_turn(
             input("go"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await;
     let turn_id = loop {
@@ -1234,12 +1214,7 @@ async fn steering_by_prompt_from_1_5() {
             .session
             .start_turn(
                 input("start"),
-                &TurnSettings {
-                    interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                    run_id: None,
-                    model_selection: low(),
-                    runtime_mode: RuntimeMode::FullAccess,
-                },
+                &TurnSettings::new(low(), RuntimeMode::FullAccess),
             )
             .await;
         let turn_id = loop {
@@ -1812,12 +1787,7 @@ async fn idle_settlement_delivers_delayed_post_schedule_reply_before_settling() 
         .session
         .start_turn(
             input("remind me and explain"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await;
     assert!(matches!(started, TurnStartResult::Accepted { .. }));
@@ -1922,12 +1892,7 @@ async fn idle_settlement_ignores_failed_native_schedule_tool() {
         .session
         .start_turn(
             input("bad schedule"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await;
     assert!(matches!(started, TurnStartResult::Accepted { .. }));
@@ -2038,12 +2003,7 @@ async fn idle_settlement_never_cuts_short_active_work_or_background_commands() {
         .session
         .start_turn(
             input("work"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await;
     assert!(matches!(started, TurnStartResult::Accepted { .. }));
@@ -2186,12 +2146,7 @@ async fn idle_settlement_respects_open_permissions_even_with_active_schedule() {
         .session
         .start_turn(
             input("ask me"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::ApprovalRequired,
-            },
+            &TurnSettings::new(low(), RuntimeMode::ApprovalRequired),
         )
         .await;
     assert!(matches!(started, TurnStartResult::Accepted { .. }));
@@ -2295,12 +2250,7 @@ async fn idle_settlement_is_cancelled_when_steered_mid_window() {
         .session
         .start_turn(
             input("start"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await;
     assert!(matches!(started, TurnStartResult::Accepted { .. }));
@@ -2368,12 +2318,7 @@ async fn wedged_antigravity_prompt_stops_fast_and_respawned_session_succeeds() {
         .session
         .start_turn(
             input("wedged turn"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await;
     let TurnStartResult::Accepted { turn_id } = started else {
@@ -2438,12 +2383,7 @@ async fn wedged_antigravity_prompt_stops_fast_and_respawned_session_succeeds() {
         .session
         .start_turn(
             input("after stop"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await
     else {
@@ -2501,12 +2441,7 @@ async fn antigravity_post_interrupt_restarts_process_and_resumes_next_turn() {
         .session
         .start_turn(
             input("cancel me"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await;
     let TurnStartResult::Accepted { turn_id } = started else {
@@ -2570,12 +2505,7 @@ async fn antigravity_post_interrupt_restarts_process_and_resumes_next_turn() {
         .session
         .start_turn(
             input("follow-up after restart"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await
     else {
@@ -2700,12 +2630,7 @@ async fn antigravity_session_load_replay_never_leaks_into_live_turn() {
         .session
         .start_turn(
             input("live turn 223"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await
     else {
@@ -2838,12 +2763,7 @@ async fn transcript_fast_done_settles_open_prompt_and_emits_token_usage() {
         .session
         .start_turn(
             input("finish via transcript"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await
     else {
@@ -3021,12 +2941,7 @@ async fn transcript_fast_done_blocks_while_tool_in_progress_and_settles_after_co
         .session
         .start_turn(
             input("run checks"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await
     else {
@@ -3190,12 +3105,7 @@ async fn normal_finalize_emits_transcript_token_usage_once_and_keeps_session_ali
         .session
         .start_turn(
             input("normal turn"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await
     else {
@@ -3341,12 +3251,7 @@ async fn transcript_fast_done_does_not_cut_short_native_schedule_turn() {
         .session
         .start_turn(
             input("set a timer"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await
     else {
@@ -3521,12 +3426,7 @@ async fn background_command_case(case: &str, status: &str, ack: &Value, ending: 
         .session
         .start_turn(
             input("check and commit"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await;
     assert!(
@@ -3635,12 +3535,7 @@ async fn a_task_report_after_the_run_ended_requests_a_continuation() {
         .session
         .start_turn(
             input("check and commit"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await;
     assert!(matches!(started, TurnStartResult::Accepted { .. }));
@@ -3726,12 +3621,7 @@ async fn a_background_command_that_never_reports_ends_the_run_after_the_hold() {
         .session
         .start_turn(
             input("check and commit"),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: low(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
         )
         .await;
     assert!(matches!(started, TurnStartResult::Accepted { .. }));

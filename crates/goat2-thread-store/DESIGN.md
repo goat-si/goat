@@ -191,7 +191,11 @@ Append handles are bounded: at most `max_open_logs` (128) thread logs keep one o
 recently appended is closed, so file descriptors do not grow with the thread count (a 256 soft limit
 broke appends for a host with a few hundred threads). A thread whose handle was closed reopens it on
 its next append and first checks the file against what the store wrote: its length must equal what
-the store wrote and, on unix, it must be the same file (device and inode) as before. Compaction's
+the store wrote and, on unix, it must be the same file as before: device and inode, plus the birth
+time (statx) and on Linux the inode generation (FS_IOC_GETVERSION) where the file system records
+them, because ext4 hands a freed inode number to the next file created, so a log deleted and written
+again with the same bytes can come back with the same device and inode. Where a file system records
+neither, only device and inode remain. Compaction's
 own swap resets that. A mismatch is the same "replaced outside the store" quarantine as above, with
 nothing appended. Each write holds its own handle reference, so closing one never waits on another
 thread. The cap bounds the cached handles: while appends run, each also holds its own reference, so

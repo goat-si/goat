@@ -1046,7 +1046,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
+        | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
         | ClientFrame::PullRequestLinkedThreads { .. }
@@ -1202,6 +1204,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestReplyThread { .. }
         | ClientFrame::PullRequestSetThreadResolution { .. }
         | ClientFrame::PullRequestSetReaction { .. }
+        | ClientFrame::PullRequestSetFileViewed { .. }
         | ClientFrame::PullRequestRequestReviewers { .. }
         | ClientFrame::PullRequestSetLabels { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
@@ -1333,6 +1336,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::OpencodexSync { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. }
+        // GitHub App sign-in writes this host's forge credentials (forge lane L2).
+        | ClientFrame::ForgeGithubApp { .. }
         | ClientFrame::LocateThread { .. } => PhoneFramePolicy::LocalUiOnly,
 
         ClientFrame::SlackChannel { request, .. } => slack_channel_policy(request),
@@ -1608,6 +1613,21 @@ mod tests {
         }
     }
 
+    /// GitHub App sign-in writes this host's forge credentials: never from a phone (forge lane L2).
+    #[test]
+    fn github_app_sign_in_is_local_ui_only() {
+        let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
+        for value in [
+            json!({"type":"forge_github_app","reqId":"r","clientRequestId":"c","action":"status"}),
+            json!({"type":"forge_github_app","reqId":"r","clientRequestId":"c","action":"start","host":"github.com"}),
+            json!({"type":"forge_github_app","reqId":"r","clientRequestId":"c","action":"signOut","host":"github.com"}),
+        ] {
+            let frame: ClientFrame = serde_json::from_value(value).unwrap();
+            assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+            assert!(!phone_frame_allowed_for_scopes(&frame, &every_scope));
+        }
+    }
+
     #[test]
     fn phone_frame_policy_enforces_required_scopes_for_narrowed_pairings() {
         let checkout: ClientFrame = serde_json::from_value(json!({"type":"git_prepare_pull_request_thread", "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "reference":"7", "mode":"local"})).unwrap();
@@ -1646,6 +1666,7 @@ mod tests {
         for kind in [
             "pull_request_check_log",
             "pull_request_timeline",
+            "pull_request_viewed_files",
             "pull_request_diff",
             "pull_request_diff_file_contents",
             "pull_request_linked_threads",
@@ -1692,6 +1713,10 @@ mod tests {
             (
                 "pull_request_set_reaction",
                 json!({"content":"thumbs-up","reacted":true}),
+            ),
+            (
+                "pull_request_set_file_viewed",
+                json!({"path":"src/a", "viewed":true}),
             ),
             (
                 "pull_request_request_reviewers",

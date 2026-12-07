@@ -1,0 +1,16 @@
+{
+  "codeCell.approvalDetails": "Détails de l'approbation du mode Code",
+  "codeCell.approvalScope": "L’approbation s’applique uniquement à cet appel unique.",
+  "codeCell.completedOne": "Étape préalable {count} terminée",
+  "codeCell.completedOther": "Étapes préalables {count} terminées",
+  "codeCell.effectiveArguments": "Des arguments efficaces",
+  "codeCell.fullScript": "Script du mode code complet",
+  "codeCell.hideScript": "Masquer le script complet",
+  "codeCell.line": "Ligne {number}",
+  "codeCell.loadError": "Impossible de charger l'aperçu du script (HTTP {status}).",
+  "codeCell.loadingScript": "Chargement de l'aperçu du script…",
+  "codeCell.scriptUnavailable": "L'aperçu du script n'est plus disponible (déjà effacé).",
+  "codeCell.showScript": "Afficher le script complet",
+  "codeCell.step": "Étape #{number}",
+  "codeCell.truncated": "Tronqué"
+}

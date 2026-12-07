@@ -29,6 +29,7 @@ pub mod commands;
 pub mod context;
 pub mod dream;
 pub mod extract;
+pub mod labels;
 pub mod links;
 pub mod mcp;
 pub mod model_manager;
@@ -57,6 +58,7 @@ pub use extract::{
     ExtractedEpisodicEntry, ExtractionOutcome, TurnDigest, extract_digest_now,
     scan_for_secrets_and_pii,
 };
+pub use labels::{MemoryLabelResolver, apply_host_labels};
 pub use model_manager::{
     BEKKO_DEFAULT_REVISION, BEKKO_ESTIMATED_RAM_BYTES, BEKKO_LICENSE, BEKKO_MODEL_ID,
     BekkoArtifactSpec, BekkoByteSource, BekkoByteStream, BekkoDownloadError, BekkoInstallOutcome,

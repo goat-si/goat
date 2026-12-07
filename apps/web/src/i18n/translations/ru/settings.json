@@ -1,0 +1,19 @@
+{
+  "settings.fleet.backToFleet": "Назад ко флоту",
+  "settings.fleet.machineDetailsTitle": "Сведения о машине и контрольная панель",
+  "settings.listDetail.backTo": "Назад: {list}",
+  "settings.nav.ariaLabel": "Настройки",
+  "settings.nav.backDefault": "Назад",
+  "settings.nav.backTo": "Назад к {target}",
+  "settings.nav.backToAria": "Назад к {target} (Esc)",
+  "settings.nav.clearSearchAria": "Очистить поиск по настройкам",
+  "settings.nav.escKey": "Esc",
+  "settings.nav.noMatches": "Подходящих настроек нет.",
+  "settings.nav.resultsAria": "Результаты поиска по настройкам",
+  "settings.nav.searchPlaceholder": "Поиск по настройкам",
+  "settings.planned.description": "Эта часть настроек появится в одном из следующих релизов GOAT 2.",
+  "settings.securitySystem.osPermissionsTitle": "Системные разрешения",
+  "settings.securitySystem.osPermissionsUnavailable": "Проверка системных разрешений доступна в настольном приложении.",
+  "settings.subpage.backTo": "Назад к {page}",
+  "settings.topbar.breadcrumb": "Настройки › {section}"
+}

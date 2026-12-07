@@ -1,0 +1,15 @@
+{
+  "changedFiles.binary": "Бинарный",
+  "changedFiles.collapseAllFolders": "Свернуть все папки",
+  "changedFiles.deleted": "Удалён",
+  "changedFiles.expandAllFolders": "Развернуть все папки",
+  "changedFiles.headerOne": "Изменён {count} файл",
+  "changedFiles.headerOther": "Изменено файлов: {count}",
+  "changedFiles.moreFilesOne": "Ещё {count} файл в полном диффе",
+  "changedFiles.moreFilesOther": "Ещё файлов в полном диффе: {count}",
+  "changedFiles.openDiff": "Открыть дифф",
+  "changedFiles.openFullDiff": "Открыть полный дифф",
+  "changedFiles.renamed": "Переименован",
+  "changedFiles.reverted": "Откачен",
+  "changedFiles.showAllFiles": "Показать все файлы ({count})"
+}

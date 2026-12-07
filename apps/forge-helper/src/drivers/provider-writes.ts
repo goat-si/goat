@@ -51,6 +51,7 @@ export async function runProviderWrite(
     case "pr.reply_thread": await invoke(api.replyToThread(args as Parameters<typeof api.replyToThread>[0])); break;
     case "pr.set_thread_resolution": await invoke(api.setThreadResolution(args as Parameters<typeof api.setThreadResolution>[0])); break;
     case "pr.set_reaction": await invoke(api.setReaction(args as Parameters<typeof api.setReaction>[0])); break;
+    case "pr.set_file_viewed": throw new ForgeError("unavailable");
     case "pr.reviewer_candidates": return await invoke(api.listReviewerCandidates(args as Parameters<typeof api.listReviewerCandidates>[0]));
     case "pr.request_reviewers": await invoke(api.setReviewerRequest(args as Parameters<typeof api.setReviewerRequest>[0])); break;
     case "pr.label_candidates": if (!api.listLabelCandidates) throw new ForgeError("unavailable"); return await invoke(api.listLabelCandidates(args as Parameters<NonNullable<typeof api.listLabelCandidates>>[0]));

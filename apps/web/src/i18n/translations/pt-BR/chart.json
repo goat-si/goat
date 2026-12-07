@@ -1,0 +1,17 @@
+{
+  "chart.area": "gráfico de área",
+  "chart.bar": "gráfico de barras",
+  "chart.copiedJson": "JSON do gráfico copiado",
+  "chart.copyJson": "Copiar JSON do gráfico",
+  "chart.donut": "gráfico de rosca",
+  "chart.groupedBar": "gráfico de barras agrupadas",
+  "chart.inspect": "Passe o mouse ou clique nos pontos para ver os valores",
+  "chart.legend": "Legenda do gráfico",
+  "chart.line": "gráfico de linhas",
+  "chart.pie": "gráfico de pizza",
+  "chart.renderingDefault": "Renderizando gráfico…",
+  "chart.renderingNamed": "Renderizando {title}…",
+  "chart.scatter": "gráfico de dispersão",
+  "chart.stackedBar": "gráfico de barras empilhadas",
+  "chart.streaming": "Transmitindo…"
+}

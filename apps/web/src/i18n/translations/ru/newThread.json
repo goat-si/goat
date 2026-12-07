@@ -1,0 +1,23 @@
+{
+  "newThread.addProject.remoteUnavailable": "Добавить проект на {name} отсюда пока нельзя. Откройте GOAT на {name}, чтобы добавить его там, или выберите «Запуск на» → «Эта машина», чтобы добавить его здесь.",
+  "newThread.currentWorkspace": "Текущая рабочая область",
+  "newThread.machine.empty": "Нет подходящих машин.",
+  "newThread.machine.heldCount": "Ждут запуска: {count}",
+  "newThread.machine.moreProjects": "ещё {count}",
+  "newThread.machine.needsYouCount": "Ждут вас: {count}",
+  "newThread.machine.noProjects": "Нет проектов",
+  "newThread.machine.overloaded": "Перегружена",
+  "newThread.machine.projectsLoading": "Загрузка проектов…",
+  "newThread.machine.recent": "Недавние",
+  "newThread.machine.search": "Поиск машин или проектов…",
+  "newThread.machine.startsWithoutProject": "Запуск без {project}",
+  "newThread.machine.underLoad": "Под нагрузкой",
+  "newThread.machineOptionsError": "Не удалось загрузить параметры машины.",
+  "newThread.machineOptionsLoading": "Загрузка параметров машины…",
+  "newThread.newWorktree": "Новое рабочее дерево",
+  "newThread.projectDetailsUnavailable": "Сведения о проекте недоступны",
+  "newThread.projectLabel": "Проект",
+  "newThread.runOn": "Запуск на",
+  "newThread.thisMachine": "Эта машина",
+  "newThread.workspaceLabel": "Рабочая область"
+}

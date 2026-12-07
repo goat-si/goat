@@ -2,6 +2,7 @@
 import type { ArtifactCapabilities } from "./ArtifactCapabilities.ts";
 import type { ArtifactId } from "./ArtifactId.ts";
 import type { ArtifactKind } from "./ArtifactKind.ts";
+import type { ArtifactOrigin } from "./ArtifactOrigin.ts";
 import type { ArtifactStatus } from "./ArtifactStatus.ts";
 import type { ArtifactVersionId } from "./ArtifactVersionId.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -17,4 +18,8 @@ projectId?: string,
 /**
  * The thread that made it; cleared (not deleted) when that thread is deleted for good.
  */
-threadId?: ThreadId, latestVersion: number, latestVersionId: ArtifactVersionId, capabilities: ArtifactCapabilities, createdAtMs: number, updatedAtMs: number, };
+threadId?: ThreadId, latestVersion: number, latestVersionId: ArtifactVersionId, capabilities: ArtifactCapabilities,
+/**
+ * Where its text came from; `local` for records written before P1-B.
+ */
+origin: ArtifactOrigin, createdAtMs: number, updatedAtMs: number, };

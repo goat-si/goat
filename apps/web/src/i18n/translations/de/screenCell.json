@@ -1,0 +1,11 @@
+{
+  "screenCell.closePreviewAria": "Vorschau schließen",
+  "screenCell.dialogAria": "Bildschirm {current} von {total}",
+  "screenCell.loadingAria": "Screenshot wird geladen",
+  "screenCell.nextAria": "Nächster Screenshot",
+  "screenCell.openPreviewAria": "Vorschau von Bildschirm {index} öffnen",
+  "screenCell.previousAria": "Vorheriger Screenshot",
+  "screenCell.retry": "Erneut versuchen",
+  "screenCell.screenLabel": "Bildschirm {index}",
+  "screenCell.unavailable": "Screenshot nicht verfügbar"
+}

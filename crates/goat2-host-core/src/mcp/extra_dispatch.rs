@@ -1628,7 +1628,7 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
         }
     };
     SurfaceResult::ok(
-        json!({ "threadId": card.id, "host": summary.host, "repository": summary.repository, "number": summary.number, "url": summary.url, "watching": true, "wasWatching": was_watching, "wakesOn": ["checks", "reviews", "comments", "merged", "closed", "conflicts", "merge_queue"] }),
+        json!({ "threadId": card.id, "host": summary.host, "repository": summary.repository, "number": summary.number, "url": summary.url, "watching": true, "wasWatching": was_watching, "wakesOn": ["checks", "reviews", "comments", "merged", "closed", "conflicts", "merge_queue", "rebase"] }),
     )
 }
 
@@ -5733,11 +5733,14 @@ mod tests {
             inner: WatchBackend {
                 detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
                     merge_queue_removal: None,
+                    closing_issues: None,
                     summary: fallback_pr_summary(&parsed),
                     body: None,
                     head_sha: Some("abc".into()),
                     reviewers: None,
                     checks: Some(vec![]),
+                    merge_state_status: None,
+                    behind_by: None,
                     merge_capabilities: None,
                 })),
                 activity: Arc::new(Mutex::new(crate::forge::protocol::PullRequestActivity {
@@ -6126,11 +6129,14 @@ mod tests {
         let backend = WatchBackend {
             detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
                 merge_queue_removal: None,
+                closing_issues: None,
                 summary: fallback_pr_summary(&parsed),
                 body: None,
                 head_sha: Some("abc".into()),
                 reviewers: None,
                 checks: Some(vec![]),
+                merge_state_status: None,
+                behind_by: None,
                 merge_capabilities: None,
             })),
             activity: Arc::new(Mutex::new(crate::forge::protocol::PullRequestActivity {
@@ -6265,6 +6271,7 @@ mod tests {
         let backend = WatchBackend {
             detail: Arc::new(Mutex::new(PullRequestDetail {
                 merge_queue_removal: None,
+                closing_issues: None,
                 summary: fallback_pr_summary(&parsed),
                 body: None,
                 head_sha: Some("abc".into()),
@@ -6277,6 +6284,8 @@ mod tests {
                     required: Some(true),
                     placeholder: None,
                 }]),
+                merge_state_status: None,
+                behind_by: None,
                 merge_capabilities: None,
             })),
             activity: Arc::new(Mutex::new(PullRequestActivity {

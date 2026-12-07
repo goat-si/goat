@@ -668,3 +668,12 @@ query PullRequestSourceBranch($repositoryId: ID!, $ref: String!) {
     }
   }
 }
+
+# Optional separate read: an older Enterprise schema may not support this field.
+query PullRequestClosingIssues($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      closingIssuesReferences(first: 10) { totalCount nodes { number title state url repository { nameWithOwner } } }
+    }
+  }
+}

@@ -59,10 +59,9 @@ fn factory_with(env: &[(&str, &str)], eager: bool) -> AcpEngineFactory {
 }
 
 fn spec(cwd: &std::path::Path) -> SessionSpec {
-    SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: "probe".into(),
-        engine: EngineConfig {
+    SessionSpec::new(
+        "probe".into(),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("mock"),
             model_selection: ModelSelection {
@@ -73,19 +72,11 @@ fn spec(cwd: &std::path::Path) -> SessionSpec {
             runtime_mode: RuntimeMode::ApprovalRequired,
             cwd: cwd.to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: McpEndpoint {
+        McpEndpoint {
             url: "http://127.0.0.1:9/mcp".into(),
             bearer_token: "t".into(),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    }
+    )
 }
 
 fn methods(log: &std::path::Path) -> Vec<String> {

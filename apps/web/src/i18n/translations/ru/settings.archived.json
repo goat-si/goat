@@ -1,0 +1,22 @@
+{
+  "settings.archived.archivedAt": "В архиве с {time}",
+  "settings.archived.cancel": "Отмена",
+  "settings.archived.cancelDeleteAria": "Отменить удаление: {title}",
+  "settings.archived.confirmDeleteAria": "Подтвердить удаление: {title}",
+  "settings.archived.delete": "Удалить",
+  "settings.archived.deleteAria": "Удалить: {title}",
+  "settings.archived.deletePermanently": "Удалить навсегда",
+  "settings.archived.deleting": "Удаление…",
+  "settings.archived.emptyDescription": "Архивные треды появятся здесь.",
+  "settings.archived.emptyTitle": "Нет тредов в архиве",
+  "settings.archived.errorDelete": "Не удалось удалить тред: {reason}",
+  "settings.archived.errorGeneric": "Произошла ошибка.",
+  "settings.archived.errorLoadDeleted": "Не удалось загрузить недавно удалённые треды: {reason}",
+  "settings.archived.errorPurgeDeleted": "Не удалось удалить тред навсегда: {reason}",
+  "settings.archived.errorRestoreDeleted": "Не удалось восстановить тред: {reason}",
+  "settings.archived.errorUnarchive": "Не удалось вернуть тред из архива: {reason}",
+  "settings.archived.noProject": "Без проекта",
+  "settings.archived.title": "Архивные треды",
+  "settings.archived.unarchive": "Вернуть из архива",
+  "settings.archived.unarchiveAria": "Вернуть из архива: {title}"
+}

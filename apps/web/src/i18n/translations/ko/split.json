@@ -1,0 +1,14 @@
+{
+  "split.back": "뒤로",
+  "split.close": "분할 스레드 닫기",
+  "split.default": "기본",
+  "split.empty": "일치하는 스레드가 없습니다",
+  "split.full": "전체 스레드 열기",
+  "split.narrow": "좁게",
+  "split.open": "스레드 분할",
+  "split.paneWidth": "창 너비",
+  "split.resize": "스레드 창 크기 조절",
+  "split.search": "스레드 검색",
+  "split.unavailable": "이 스레드를 사용할 수 없습니다.",
+  "split.wide": "넓게"
+}

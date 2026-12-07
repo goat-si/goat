@@ -357,3 +357,45 @@ describe("GOAT 2 terminal methods", () => {
     );
   });
 });
+
+describe("GOAT 2 terminal grid (075 P1-5)", () => {
+  it("asks for resize notifications, maps terminal_resized to activity, and skips unknown frames", async () => {
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "terminal_list") return { type: "command_result", ok: true, value: { terminals: [] } };
+        if (frame.type === "terminal_open") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: { terminal: { terminalId: "host-t5", threadId: frame.threadId, cwd: "/repo", argv: ["/bin/sh"], title: "sh", cols: frame.cols, rows: frame.rows, live: true } },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+      subscriptions: {
+        subscribe_terminal: [
+          { type: "terminal_output", terminalId: "host-t5", cursor: { epoch: 1, position: 2 }, data: "$ " },
+          // A frame an older client does not know: counted, never dispatched, the stream goes on.
+          { type: "terminal_future_thing", terminalId: "host-t5" } as never,
+          { type: "terminal_resized", terminalId: "host-t5", cols: 132, rows: 50 },
+          { type: "terminal_exited", terminalId: "host-t5", reason: "exited", exitCode: 0 },
+        ],
+      },
+    });
+    const events = await run(
+      scoped(
+        (_h, wire) =>
+          attachGoat2Terminal(wire, { threadId: "thread-5", terminalId: "term-5", cwd: "/repo", cols: 80, rows: 24 }).pipe(
+            Stream.take(4),
+            Stream.runCollect,
+          ),
+        host,
+      ),
+    );
+    expect(host.sent.find((frame) => frame.type === "subscribe_terminal")).toMatchObject({ resizeNotifications: true });
+    expect([...events].map((event) => event.type)).toEqual(["snapshot", "output", "activity", "exited"]);
+    expect(events[2]).toEqual({
+      type: "activity", threadId: "thread-5", terminalId: "term-5", hasRunningSubprocess: true, label: "", cols: 132, rows: 50,
+    });
+  });
+});
