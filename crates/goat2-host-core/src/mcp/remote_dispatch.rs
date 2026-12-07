@@ -1695,6 +1695,7 @@ pub(crate) struct PeerRpcClient {
     supports_ui_list_refs: bool,
     supports_ui_thread_control: bool,
     supports_ui_remote_panels: bool,
+    supports_ui_review_hunks: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE].
     supports_ui_remote_pr_worktree: bool,
     supports_ui_remote_settings: bool,
@@ -2040,6 +2041,11 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_list_refs,
         supports_ui_thread_control,
         supports_ui_remote_panels,
+        supports_ui_review_hunks: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REVIEW_HUNKS),
         supports_ui_remote_pr_worktree: hello
             .hello
             .capabilities
@@ -2157,7 +2163,7 @@ async fn rpc_round_trip_with_id(
     req_id: String,
 ) -> Result<PeerRpcResponse, SurfaceResult> {
     // This RPC owns its socket exclusively for the duration of this mutable borrow.
-    let commits_read = matches!(&body, PeerRpcBody::UiThreadPanel { frame } if matches!(frame.as_ref(), goat2_contracts::ClientFrame::VcsCommits { .. }));
+    let commits_read = matches!(&body, PeerRpcBody::UiThreadPanel { frame, .. } if matches!(frame.as_ref(), goat2_contracts::ClientFrame::VcsCommits { .. }));
     // An agent write carries the stamp its dispatch path took after the caller's write fence.
     let brain_fence = if body.is_agent_write() {
         match &client.brain {
@@ -7692,7 +7698,10 @@ async fn handle_peer_rpc_body(
         PeerRpcBody::UiThreadControl { frame, from_phone } => {
             return boxed_ui_thread_control(host, peer, access, req_id, frame, from_phone).await;
         }
-        PeerRpcBody::UiThreadPanel { frame } => {
+        PeerRpcBody::UiThreadPanel {
+            frame,
+            include_review_hunks,
+        } => {
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
                     req_id,
@@ -7708,13 +7717,16 @@ async fn handle_peer_rpc_body(
                 Arc::new(move || a.peer_may(&node_id, PeerCapability::ControlThreads))
                     as crate::terminal::client::FrameGuard
             });
-            let reply = Box::pin(crate::ws::remote_panel::execute_peer_panel_frame(
+            let mut reply = Box::pin(crate::ws::remote_panel::execute_peer_panel_frame(
                 host,
                 frame,
                 allow_guard,
                 &peer.node_id,
             ))
             .await;
+            if !include_review_hunks && let Ok(value) = &mut reply {
+                strip_peer_review_hunks(value);
+            }
             return match serde_json::to_value(reply) {
                 Ok(value) => PeerRpcResponse::ok(req_id, value),
                 Err(_) => PeerRpcResponse::err(
@@ -9518,6 +9530,11 @@ pub(crate) async fn ui_thread_panel(
         });
     }
     let actual_machine = client.peer_machine.clone();
+    let include_review_hunks = client.supports_ui_review_hunks
+        && matches!(
+            frame,
+            goat2_contracts::ClientFrame::PullRequestTimeline { .. }
+        );
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
     let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
     let unknown_forge = || {
@@ -9541,6 +9558,7 @@ pub(crate) async fn ui_thread_panel(
         client,
         PeerRpcBody::UiThreadPanel {
             frame: Box::new(frame),
+            include_review_hunks,
         },
     ))
     .await
@@ -9621,6 +9639,31 @@ pub(crate) async fn ui_thread_panel(
             error
         }
     })
+}
+
+// Old peers deserialize review comments with deny_unknown_fields. Only send the additive
+// hunk fields when the requesting peer explicitly opted in after capability negotiation.
+fn strip_peer_review_hunks(value: &mut Value) {
+    let Some(timeline) = value.get_mut("pullRequestTimeline") else {
+        return;
+    };
+    for key in ["reviewThreads", "overviewThreads"] {
+        let Some(threads) = timeline.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for thread in threads {
+            let Some(comments) = thread.get_mut("comments").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for comment in comments {
+                if let Some(object) = comment.as_object_mut() {
+                    for field in ["diffHunk", "originalStartLine", "originalLine"] {
+                        object.remove(field);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Route a machine-scoped settings or provider frame (`update_settings`, `set_provider_instance`,
@@ -14073,4 +14116,21 @@ fn a_remote_launch_refuses_a_model_this_machines_provider_does_not_offer() {
         unoffered_model(Some(&[empty]), &select(&instance, "x")),
         None
     );
+}
+
+#[cfg(test)]
+mod review_hunk_peer_compat_tests {
+    use super::strip_peer_review_hunks;
+    use serde_json::json;
+
+    #[test]
+    fn old_peer_gets_a_compatible_timeline_without_losing_comments() {
+        let comment = json!({"id":"c","diffHunk":"hunk","originalStartLine":1,"originalLine":2});
+        let mut result = json!({"pullRequestTimeline":{"reviewThreads":[{"comments":[comment.clone()]}],"overviewThreads":[{"comments":[comment]}]}});
+        strip_peer_review_hunks(&mut result);
+        for key in ["reviewThreads", "overviewThreads"] {
+            let value = &result["pullRequestTimeline"][key][0]["comments"][0];
+            assert_eq!(*value, json!({"id":"c"}));
+        }
+    }
 }

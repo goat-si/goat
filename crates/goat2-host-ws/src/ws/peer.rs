@@ -2246,7 +2246,7 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         | PeerRpcBody::ArtifactPutChunk { .. }
         // Holds this machine's admission until OpenCodex ends: never cut by a closing stream.
         | PeerRpcBody::OpencodexChildSync { .. } => true,
-        PeerRpcBody::UiThreadPanel { frame } => super::remote_panel::is_mutating_panel_frame(frame),
+        PeerRpcBody::UiThreadPanel { frame, .. } => super::remote_panel::is_mutating_panel_frame(frame),
         PeerRpcBody::UiSettings { frame } => {
             goat2_host_peer::remote_settings::is_mutating_settings_frame(frame)
         }

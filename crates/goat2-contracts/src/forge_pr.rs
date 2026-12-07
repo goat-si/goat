@@ -29,6 +29,17 @@ fn nullable_project_id<'de, D: serde::Deserializer<'de>>(
 fn optional_nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     nonempty(d).map(Some)
 }
+/// Maximum UTF-8 bytes of optional review hunk text on the wire.
+pub const MAX_REVIEW_HUNK_BYTES: usize = 8192;
+fn optional_review_hunk<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.len() > MAX_REVIEW_HUNK_BYTES {
+        return Err(serde::de::Error::custom("review hunk exceeds byte limit"));
+    }
+    Ok(Some(value))
+}
 fn nullable_nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let value = Option::<String>::deserialize(d)?;
     match value {
@@ -242,6 +253,30 @@ pub struct PullRequestThreadComment {
     #[schemars(with = "bool")]
     #[ts(optional)]
     pub can_edit: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_review_hunk"
+    )]
+    #[schemars(with = "String", length(max = 8192))]
+    #[ts(optional)]
+    pub diff_hunk: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "NonZeroU32")]
+    #[ts(optional)]
+    pub original_start_line: Option<NonZeroU32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "NonZeroU32")]
+    #[ts(optional)]
+    pub original_line: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
