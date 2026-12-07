@@ -1,0 +1,827 @@
+//! The write path: append, tool-output sealing, publish and live streams: [Host] methods moved out of `core/mod.rs` unchanged (PART_HOT W3 slice 8).
+
+use super::*;
+
+impl Host {
+    /// Append and broadcast. Every log write goes through here.
+    pub fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+        self.append_with(id, events, false, true)
+    }
+
+    pub fn set_doorbell(
+        &self,
+        doorbell: crate::push::doorbell::Doorbell,
+    ) -> Result<(), crate::push::doorbell::Doorbell> {
+        self.inner.doorbell.set(doorbell)
+    }
+
+    pub(crate) fn ring_needs_you(&self, id: &ThreadId) {
+        if let Some(doorbell) = self.inner.doorbell.get() {
+            doorbell.ring(crate::push::doorbell::DoorbellEvent {
+                kind: crate::push::sign::PushKind::NeedsYou,
+                thread_id: id.clone(),
+            });
+        }
+    }
+
+    pub fn doorbell_gate(&self) -> crate::push::doorbell::HostOutputGate {
+        crate::push::doorbell::HostOutputGate(Arc::downgrade(&self.inner))
+    }
+
+    pub(crate) fn append_replay(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        self.append_with(id, events, false, false)
+    }
+
+    /// Called under the approval registry's publication guard, before store and live delivery.
+    pub(super) fn redact_approval_events(&self, events: &mut [LogEvent]) {
+        for event in events {
+            match event {
+                LogEvent::RequestOpened(opened)
+                    if opened.kind == goat2_contracts::RequestKind::Approval =>
+                {
+                    opened.summary = self.inner.approval_values.redact(&opened.summary);
+                    if let Some(context) = &mut opened.context {
+                        *context = self.inner.approval_values.redact(context);
+                    }
+                    if let Some(item) = &mut opened.item {
+                        actor::redact_approval_item(self, item);
+                    }
+                    if let Some(options) = &mut opened.options {
+                        for option in options {
+                            option.label = self.inner.approval_values.redact(&option.label);
+                            option.consequence =
+                                self.inner.approval_values.redact(&option.consequence);
+                        }
+                    }
+                }
+                LogEvent::ItemCompleted(done)
+                    if matches!(
+                        done.item.body,
+                        goat2_contracts::TurnItemBody::ApprovalRequest { .. }
+                    ) =>
+                {
+                    actor::redact_approval_item(self, &mut done.item);
+                }
+                // Tool output is kept in a blob: live MCP secret values never reach it. The
+                // output was sealed before the lock ([Self::seal_tool_outputs]), so this reads at
+                // most the kept size.
+                LogEvent::ItemCompleted(done) => {
+                    actor::redact_approval_item(self, &mut done.item);
+                    actor::redact_tool_output_values(self, &mut done.item.body);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Tool output, before any lock: live MCP secret values removed from the whole output, then
+    /// sealed as the store keeps it (the shared ruleset, the 256 KiB cap), so the work under the
+    /// thread's publish order and the approval values' publication guard (which another thread's
+    /// append also takes) stays bounded by the kept size. The originals of outputs the seal
+    /// changed are kept for [Self::reseal_tool_outputs] ([Self::seal_tool_output]).
+    pub(super) fn seal_tool_outputs(&self, events: &mut [LogEvent]) -> SealedToolOutputs {
+        let generation = self.inner.approval_values.generation();
+        let mut originals = Vec::new();
+        for (at, event) in events.iter_mut().enumerate() {
+            if let LogEvent::ItemCompleted(done) = event {
+                done.item.redact_screen_tool();
+                if let Some(original) = self.seal_tool_output(&mut done.item.body) {
+                    originals.push((at, original));
+                }
+            }
+        }
+        SealedToolOutputs {
+            generation,
+            originals,
+        }
+    }
+
+    /// Seal one tool item's output in place. The output is moved out of the item, never cloned;
+    /// live MCP secret values are removed into a copy only when one occurs in it; the store's rules
+    /// then seal from that text, borrowed. Returns the original whenever the kept output differs
+    /// from it (cut, or anything redacted): a value registered before the publication guard can
+    /// then have lost a piece to the cut, or been split by an earlier value or a ruleset token
+    /// redacted inside it, and the guarded exact-match pass cannot see a split value; only a reseal
+    /// from the original removes it (review r1 P1). An output the seal left unchanged still holds
+    /// such a value whole for the guarded pass, so its original is dropped here: the common path
+    /// keeps no original and never clones it (the store's redaction still writes the kept text
+    /// anew, and a live value that occurs adds one redacted copy).
+    pub(super) fn seal_tool_output(
+        &self,
+        body: &mut goat2_contracts::TurnItemBody,
+    ) -> Option<ToolOutput> {
+        use goat2_contracts::TurnItemBody;
+        let values = &self.inner.approval_values;
+        match body {
+            TurnItemBody::CommandExecution {
+                output,
+                output_omitted,
+                ..
+            } if output.as_ref().is_some_and(|o| !o.is_empty()) => {
+                let original = output.take().expect("checked above");
+                let redacted = values
+                    .occurs_in(&original)
+                    .then(|| values.redact(&original));
+                match goat2_thread_store::seal_command_text(
+                    redacted.as_deref().unwrap_or(&original),
+                ) {
+                    Some((kept, cut)) => {
+                        let changed = cut || kept != original;
+                        *output = Some(kept);
+                        changed.then_some(ToolOutput::Command(original))
+                    }
+                    None => {
+                        *output_omitted = Some(true);
+                        None
+                    }
+                }
+            }
+            TurnItemBody::DynamicTool {
+                output,
+                output_omitted,
+                ..
+            } if output.as_ref().is_some_and(|o| !o.is_null()) => {
+                let original = output.take().expect("checked above");
+                let redacted = actor::json_values_occur(values, &original)
+                    .then(|| actor::json_values_redacted(values, &original));
+                match goat2_thread_store::seal_dynamic_copy(redacted.as_ref().unwrap_or(&original))
+                {
+                    Some((kept, cut)) => {
+                        let changed = cut || kept != original;
+                        *output = Some(kept);
+                        changed.then_some(ToolOutput::Dynamic(original))
+                    }
+                    None => {
+                        *output_omitted = Some(true);
+                        None
+                    }
+                }
+            }
+            TurnItemBody::FileChange {
+                patch,
+                patch_omitted,
+                ..
+            } if patch.as_ref().is_some_and(|p| !p.is_empty()) => {
+                let original = patch.take().expect("checked above");
+                let redacted = (!values.is_empty()).then(|| {
+                    goat2_thread_store::scrub_unified_patch_with(&original, |text| {
+                        values.redact(text)
+                    })
+                });
+                match goat2_thread_store::seal_file_change_patch_text(
+                    redacted.as_deref().unwrap_or(&original),
+                ) {
+                    Some((kept, ruleset_changed)) => {
+                        let changed = ruleset_changed || kept != original;
+                        *patch = Some(kept);
+                        changed.then_some(ToolOutput::FileChangePatch(original))
+                    }
+                    None => {
+                        *patch_omitted = Some(true);
+                        None
+                    }
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Under the publication guard: when a value became live after [Self::seal_tool_outputs]
+    /// read the registrations, an output the seal changed may keep a piece of that value (at the
+    /// cut, or around an earlier redaction that split it), which the guarded exact-match pass
+    /// cannot see (review P0, r1 P1). Then those outputs are redacted and sealed again from their
+    /// originals, here, under the guard: a full pass over each changed output of the batch (up to
+    /// `TOOL_OUTPUT_READ_MAX_BYTES`, 64 MiB, about 0.3 s in release, each) while other threads'
+    /// appends wait, only when a registration races this append.
+    pub(super) fn reseal_tool_outputs(&self, events: &mut [LogEvent], sealed: SealedToolOutputs) {
+        if self.inner.approval_values.generation() == sealed.generation {
+            return;
+        }
+        for (at, original) in sealed.originals {
+            if let Some(LogEvent::ItemCompleted(done)) = events.get_mut(at) {
+                original.restore(&mut done.item.body);
+                let _ = self.seal_tool_output(&mut done.item.body);
+            }
+        }
+    }
+
+    /// Append, flush to disk, then broadcast (the send boundary `run.started`).
+    pub(crate) fn append_durable(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        self.append_with(id, events, true, true)
+    }
+
+    pub(super) fn append_with(
+        &self,
+        id: &ThreadId,
+        mut events: Vec<LogEvent>,
+        durable: bool,
+        ring: bool,
+    ) -> StoreResult<Appended> {
+        // Lane A syncs send-boundary batches (run.started) before append returns.
+        let _ = durable;
+        // Before sealing, so a long output moved to blobs/ is clean too.
+        crate::secrets::redact_tool_outputs(&mut events);
+        let sealed = self.seal_tool_outputs(&mut events);
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        self.reseal_tool_outputs(&mut events, sealed);
+        self.redact_approval_events(&mut events);
+        let appended = self.inner.store.append(id, events)?;
+        self.publish_inner(id, &appended, ring);
+        Ok(appended)
+    }
+
+    /// Create a thread and broadcast its first line, under the same per-thread publish order as
+    /// appends (a write that sees the new card cannot broadcast before `thread.created`).
+    pub fn create(
+        &self,
+        id: &ThreadId,
+        created: goat2_contracts::ThreadCreated,
+    ) -> StoreResult<Appended> {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let appended = self.inner.store.create(id, created)?;
+        self.publish(id, &appended);
+        Ok(appended)
+    }
+
+    pub(super) fn publish_order(&self, id: &ThreadId) -> Arc<Mutex<()>> {
+        self.inner
+            .publish_order
+            .lock()
+            .expect("publish order")
+            .entry(id.clone())
+            .or_default()
+            .clone()
+    }
+
+    /// Append and broadcast only if the thread is still at `expected` (the card a decision was
+    /// made on, `crate::store::card_cursor`); `Ok(None)` when another write came first.
+    pub(crate) fn append_if(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        mut events: Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        crate::secrets::redact_tool_outputs(&mut events);
+        let sealed = self.seal_tool_outputs(&mut events);
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        self.reseal_tool_outputs(&mut events, sealed);
+        self.redact_approval_events(&mut events);
+        let appended = self.inner.store.append_if(id, expected, events)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
+        Ok(appended)
+    }
+
+    /// Append and broadcast a snooze-timer wake conditionally on `expected`, recording the active
+    /// timer wake in `attention` under the thread's publish lock before the store emits the card
+    /// update so the very first broadcast card already carries `woke_at`.
+    pub(crate) fn append_timer_wake(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        until: &str,
+        event: LogEvent,
+    ) -> StoreResult<Option<Appended>> {
+        let mut events = vec![event];
+        crate::secrets::redact_tool_outputs(&mut events);
+        let sealed = self.seal_tool_outputs(&mut events);
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        self.reseal_tool_outputs(&mut events, sealed);
+        self.redact_approval_events(&mut events);
+        let Some(current) = self.inner.store.card(id) else {
+            return Ok(None);
+        };
+        if current.applied_seq != expected.seq
+            || current.epoch != expected.epoch
+            || current.snoozed_until.as_deref() != Some(until)
+        {
+            return Ok(None);
+        }
+        let expected_seq = expected.seq.saturating_add(1);
+        let (record_wake, previous_wake) =
+            crate::bot::attention::begin_timer_wake(self, id, expected_seq, until);
+        let result = self.inner.store.append_if(id, expected, events);
+        let (committed_wake, superseded_by_read, appended_out) = match result {
+            Ok(Some(appended)) => {
+                let mut committed = false;
+                let mut superseded = false;
+                if record_wake && let Some(actual_seq) = appended.lines.last().map(|l| l.seq) {
+                    if crate::bot::attention::commit_timer_wake(self, id, actual_seq, until) {
+                        committed = true;
+                    } else {
+                        superseded = true;
+                    }
+                } else {
+                    crate::bot::attention::clear_acked_expired_snooze(self, id);
+                }
+                self.publish(id, &appended);
+                (committed, superseded, Ok(Some(appended)))
+            }
+            Ok(None) => {
+                if record_wake {
+                    crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
+                }
+                (false, false, Ok(None))
+            }
+            Err(err) => {
+                if record_wake {
+                    crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
+                }
+                (false, false, Err(err))
+            }
+        };
+        drop(_publication);
+        drop(_ordered);
+        if superseded_by_read {
+            self.note_read_refreshed(id);
+            self.publish_refreshed(id);
+        } else if committed_wake && let Err(err) = crate::bot::attention::flush(self) {
+            tracing::warn!(target: "goat2_host_core::core", thread = %id, %err, "ui-state.json not flushed after timer wake");
+        }
+        appended_out
+    }
+
+    /// Append events built from the thread's current card, as one step with the read (no other
+    /// write lands between), then broadcast. `Ok(None)` when `build` returns nothing.
+    pub(crate) fn append_decided(
+        &self,
+        id: &ThreadId,
+        mut build: impl FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        let mut safe_build = |card: &goat2_contracts::ThreadCard| {
+            let mut events = build(card);
+            crate::secrets::redact_tool_outputs(&mut events);
+            self.redact_approval_events(&mut events);
+            events
+        };
+        let appended = self.inner.store.append_decided(id, &mut safe_build)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
+        Ok(appended)
+    }
+
+    /// Atomically read all authoritative persisted PR links + active watches + the thread's
+    /// current durable card, build events, and commit to the store before releasing locks.
+    /// Lock order: `pr_watch_lock` -> `publish_order(id)` -> `approval_values` ->
+    /// `forge.thread_prs_save_lock` -> `store` -> `runtime`/`pr_watch_cache` (strict DAG).
+    pub(crate) async fn append_decided_with_pr_state(
+        &self,
+        id: &ThreadId,
+        mut build: impl FnMut(
+            &goat2_contracts::ThreadCard,
+            &[goat2_contracts::ThreadCardPullRequest],
+            bool,
+        ) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let _watch_guard = self.inner.pr_watch_lock.lock().await;
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        let appended = self.inner.forge.with_linked_thread_prs(id, |linked| {
+            let watches = self
+                .inner
+                .pr_watch_cache
+                .lock()
+                .expect("pr watch cache")
+                .get(id)
+                .cloned()
+                .unwrap_or_default();
+            let has_active_watch = !watches.is_empty();
+            let prs = project_card_pull_requests(linked, &watches, None);
+            let mut safe_build = |card: &goat2_contracts::ThreadCard| {
+                let mut events = build(card, &prs, has_active_watch);
+                crate::secrets::redact_tool_outputs(&mut events);
+                self.redact_approval_events(&mut events);
+                events
+            };
+            self.inner.store.append_decided(id, &mut safe_build)
+        })?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
+        Ok(appended)
+    }
+
+    pub(crate) fn publish(&self, id: &ThreadId, appended: &Appended) {
+        self.publish_inner(id, appended, true);
+    }
+
+    pub(super) fn publish_inner(&self, id: &ThreadId, appended: &Appended, ring: bool) {
+        if ring && let Some(doorbell) = self.inner.doorbell.get() {
+            use crate::push::{doorbell::DoorbellEvent, sign::PushKind};
+            let bot = appended.card.kind == goat2_contracts::ThreadKind::Bot;
+            for line in &appended.lines {
+                let kind = match &line.event {
+                    LogEvent::UserNotified(n)
+                        if bot && n.kind == goat2_contracts::NotifyKind::Result =>
+                    {
+                        Some(PushKind::BotReply)
+                    }
+                    // Only direct-child turn requests are routed by the engine callback.
+                    // Runless requests and launched threads have no such callback.
+                    LogEvent::RequestOpened(request)
+                        if appended.card.parent.is_none()
+                            || request.item_id.as_ref().is_some_and(|item| {
+                                item.as_str()
+                                    .starts_with(actor::SESSION_REQUEST_ITEM_PREFIX)
+                            })
+                            || crate::bot::decisions::human_required(&request.kind)
+                            || request.kind == goat2_contracts::RequestKind::Resend =>
+                    {
+                        Some(PushKind::NeedsYou)
+                    }
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    doorbell.ring(DoorbellEvent {
+                        kind,
+                        thread_id: id.clone(),
+                    });
+                }
+            }
+        }
+        if ring
+            && appended.lines.iter().any(|line| match &line.event {
+                LogEvent::RunFinished(_) => true,
+                LogEvent::ThreadChanged(change) => {
+                    change.archived_at.is_some() || change.runtime_mode.is_some()
+                }
+                _ => false,
+            })
+        {
+            crate::bot::routing::parent_finished(self, id);
+        }
+        // A finished run's html.render pages can no longer be recovered by its rows (pool P3).
+        for line in &appended.lines {
+            if let LogEvent::RunFinished(done) = &line.event {
+                self.inner.html_renders.end_run(id, &done.run_id);
+                self.inner.cell_recovery.end_run(id, &done.run_id);
+                self.inner
+                    .turn_code_task_counts
+                    .lock()
+                    .expect("turn_code_task_counts")
+                    .remove(id);
+            }
+            if let LogEvent::RequestResolved(resolved) = &line.event {
+                self.inner
+                    .ephemeral_scripts
+                    .purge_request(resolved.request_id.as_str());
+                self.inner
+                    .cell_journals
+                    .unpin_for_request(resolved.request_id.as_str());
+            }
+        }
+        crate::bot::attention::noted(self, id, &appended.lines);
+        crate::bot::alerts::noted(self, id, &appended.lines);
+        crate::bot::guards::observed(self, id, &appended.lines);
+        // The card reaches `cards_tx` through the store's own card channel ([card_forward]), in
+        // cardSeq order across threads; a send from here could overtake another thread's card.
+        if let Some(live) = self.inner.live.lock().expect("live").get_mut(id) {
+            for line in &appended.lines {
+                match &line.event {
+                    LogEvent::ItemCompleted(done) => {
+                        live.running_items.remove(&done.item.id);
+                    }
+                    // A fresh table: a cleared one keeps its allocation while the entry idles.
+                    LogEvent::RunFinished(_) => live.running_items = HashMap::new(),
+                    _ => {}
+                }
+                let _ = live.tx.send(ThreadLive::Line(Arc::new(line.clone())));
+            }
+        }
+        if appended
+            .lines
+            .iter()
+            .any(|line| inbox_feed::touches_inbox(&line.event))
+        {
+            self.inner.inbox_feed.poke();
+        }
+        // Wake waiting `handoff.create` and `grants::require_grant` callers on run end,
+        // non-`Saved` request resolution, or mode/archive changes that affect preconditions.
+        // (`Saved` notifies right after `SecretRequests::answer` confirms `unconfirmed = None`.)
+        let wake_secret = appended.lines.iter().any(|line| match &line.event {
+            LogEvent::RunFinished(_) => true,
+            LogEvent::RequestResolved(r) => r.outcome != goat2_contracts::RequestOutcome::Saved,
+            LogEvent::ThreadChanged(c) => {
+                c.runtime_mode.is_some() || c.interaction_mode.is_some() || c.archived_at.is_some()
+            }
+            _ => false,
+        });
+        if wake_secret {
+            self.notify_secret_request(id);
+        }
+    }
+
+    /// Keep a bounded snapshot for late subscribers and broadcast without copying the item.
+    pub(crate) fn item_started(&self, id: &ThreadId, mut item: Box<goat2_contracts::TurnItem>) {
+        const MAX_RUNNING_ITEMS: usize = 4096;
+        let _publication = self.inner.approval_values.publication();
+        actor::redact_approval_item(self, &mut item);
+        let mut live = self.inner.live.lock().expect("live");
+        let entry = live.entry(id.clone()).or_insert_with(new_live);
+        if entry.running_items.len() >= MAX_RUNNING_ITEMS
+            && !entry.running_items.contains_key(&item.id)
+        {
+            tracing::warn!(target: "goat2_host_core::core", thread = %id, "running item limit reached");
+            return;
+        }
+        let item: Arc<goat2_contracts::TurnItem> = Arc::from(item);
+        entry
+            .running_items
+            .insert(item.id.clone(), Arc::clone(&item));
+        let _ = entry.tx.send(ThreadLive::ItemStarted(item));
+    }
+
+    /// Atomically update and rebroadcast the single best-matching currently running `goat_run` row
+    /// for `(thread_id, run_id)` under the `live` lock so a completed or ended item can never be
+    /// reinserted as running.
+    pub(crate) fn rebroadcast_code_run_progress(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        snapshot: &crate::mcp::cell_recover::CodeRunSnapshot,
+    ) {
+        let _publication = self.inner.approval_values.publication();
+        let mut live = self.inner.live.lock().expect("live");
+        let Some(entry) = live.get_mut(thread_id) else {
+            return;
+        };
+        let mut candidates: Vec<(&ItemId, &Arc<goat2_contracts::TurnItem>)> = entry
+            .running_items
+            .iter()
+            .filter(|(_, item)| {
+                item.run_id.as_ref() == Some(run_id)
+                    && matches!(
+                        &item.body,
+                        goat2_contracts::TurnItemBody::DynamicTool {
+                            tool_name,
+                            input,
+                            ..
+                        } if goat2_contracts::is_code_run_tool_call(
+                            tool_name.as_deref(),
+                            input,
+                        )
+                    )
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        // Prefer an exact title match when multiple goat_run calls overlap; otherwise pick the
+        // earliest started running item deterministically.
+        candidates.sort_by(|(_, a), (_, b)| {
+            let a_exact = snapshot.title.is_some() && a.title == snapshot.title;
+            let b_exact = snapshot.title.is_some() && b.title == snapshot.title;
+            b_exact
+                .cmp(&a_exact)
+                .then_with(|| a.ordinal.cmp(&b.ordinal))
+                .then_with(|| a.started_at.cmp(&b.started_at))
+                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        });
+        let target_id = candidates[0].0.clone();
+        let mut updated = (**candidates[0].1).clone();
+        crate::mcp::cell_recover::apply_code_run_snapshot(&mut updated, snapshot, true);
+        actor::redact_approval_item(self, &mut updated);
+        let updated: Arc<goat2_contracts::TurnItem> = Arc::from(Box::new(updated));
+        entry.running_items.insert(target_id, Arc::clone(&updated));
+        let _ = entry.tx.send(ThreadLive::ItemStarted(updated));
+    }
+
+    /// Streaming text for an unfinished item (never stored).
+    pub(crate) fn stream_text(
+        &self,
+        id: &ThreadId,
+        item_id: &ItemId,
+        kind: ContentStreamKind,
+        text: &str,
+    ) {
+        let started = {
+            let live = self.inner.live.lock().expect("live");
+            live.get(id)
+                .is_some_and(|entry| entry.streaming.iter().any(|s| &s.item_id == item_id))
+        };
+        // Only this thread's actor streams its items, so the item is still new below. Read before
+        // the live lock: the card takes the store's lock.
+        let start = (!started).then(|| {
+            let after_seq = self.inner.store.card(id).map_or(0, |card| card.applied_seq);
+            (after_seq, crate::util::now_rfc3339())
+        });
+        let mut live = self.inner.live.lock().expect("live");
+        let entry = live.entry(id.clone()).or_insert_with(new_live);
+        if entry.ended.contains(item_id) {
+            tracing::debug!(target: "goat2_host_core::core", thread = %id, item = %item_id, "delta after the item's stream ended: dropped");
+            return;
+        }
+        let (stream_id, offset, stream_kind, new_tail) =
+            match entry.streaming.iter_mut().find(|s| &s.item_id == item_id) {
+                Some(stream) => {
+                    if stream.kind != kind {
+                        tracing::debug!(
+                            target: "goat2_host_core::core",
+                            ?item_id,
+                            first_kind = ?stream.kind,
+                            ?kind,
+                            "stream kind changed; retaining first kind"
+                        );
+                    }
+                    let had_tail = stream.holds_command_tail();
+                    let offset = stream.push(text);
+                    (
+                        stream.stream,
+                        offset,
+                        stream.kind,
+                        !had_tail && stream.holds_command_tail(),
+                    )
+                }
+                None => {
+                    let (after_seq, at) = start.unwrap_or_default();
+                    let stream_id = STREAM_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let mut stream = StreamingText {
+                        item_id: item_id.clone(),
+                        stream: stream_id,
+                        kind,
+                        text: String::new(),
+                        units: 0,
+                        base: 0,
+                        written: 0,
+                        after_seq,
+                        at,
+                    };
+                    let offset = stream.push(text);
+                    let new_tail = stream.holds_command_tail();
+                    entry.streaming.push(stream);
+                    (stream_id, offset, kind, new_tail)
+                }
+            };
+        if new_tail {
+            bound_command_tails(&mut live);
+        }
+        let entry = live.get_mut(id).expect("inserted above");
+        let _ = entry.tx.send(ThreadLive::Text {
+            item_id: item_id.clone(),
+            stream: stream_id,
+            offset,
+            stream_kind,
+            text: text.to_owned(),
+        });
+    }
+
+    pub(crate) fn usage_update(
+        &self,
+        id: &ThreadId,
+        usage: goat2_contracts::ThreadTokenUsageSnapshot,
+    ) {
+        let mut live = self.inner.live.lock().expect("live");
+        let entry = live.entry(id.clone()).or_insert_with(new_live);
+        let _ = entry.tx.send(ThreadLive::Usage {
+            usage: Box::new(usage),
+            updated_at: crate::util::now_rfc3339(),
+        });
+    }
+
+    /// An item of the thread is streaming text now.
+    pub(crate) fn is_streaming(&self, id: &ThreadId) -> bool {
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(id)
+            .is_some_and(|l| !l.streaming.is_empty())
+    }
+
+    /// The item's stream ended: it leaves the live set (call it BEFORE appending the item's
+    /// item.completed, see [StreamingText]) and later deltas of the item in this run are dropped.
+    pub(crate) fn stream_done(&self, id: &ThreadId, item_id: &ItemId) {
+        let mut live = self.inner.live.lock().expect("live");
+        // Recorded even when the thread has no live entry yet (no subscriber, no delta so far):
+        // a trailing delta must not start the item's stream after its item.completed.
+        let entry = live.entry(id.clone()).or_insert_with(new_live);
+        entry.streaming.retain(|s| &s.item_id != item_id);
+        entry.ended.insert(item_id.clone());
+        let _ = entry.tx.send(ThreadLive::TextDone {
+            item_id: item_id.clone(),
+        });
+    }
+
+    /// One running item of the thread (live, [Self::item_started]), e.g. the question a request
+    /// inside a run refers to.
+    pub(crate) fn running_item(
+        &self,
+        id: &ThreadId,
+        item_id: &ItemId,
+    ) -> Option<Arc<goat2_contracts::TurnItem>> {
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(id)
+            .and_then(|entry| entry.running_items.get(item_id).cloned())
+    }
+
+    /// Whether a tool or other item of the thread is running (live, [Self::item_started]).
+    pub(crate) fn has_running_items(&self, id: &ThreadId) -> bool {
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(id)
+            .is_some_and(|entry| {
+                entry
+                    .running_items
+                    .values()
+                    .any(|item| !matches!(item.body, goat2_contracts::TurnItemBody::Error { .. }))
+            })
+    }
+
+    pub(crate) fn running_items_clear(&self, id: &ThreadId) {
+        if let Some(entry) = self.inner.live.lock().expect("live").get_mut(id) {
+            entry.running_items = HashMap::new();
+        }
+    }
+
+    /// Every stream of the thread ended (the run's end: call it BEFORE appending the cut items
+    /// and run.finished, see [StreamingText]).
+    pub(crate) fn stream_clear(&self, id: &ThreadId) {
+        let mut live = self.inner.live.lock().expect("live");
+        if let Some(entry) = live.get_mut(id) {
+            // Fresh tables: cleared ones keep their allocation while the entry idles.
+            entry.running_items = HashMap::new();
+            entry.ended = std::collections::HashSet::new();
+            for StreamingText { item_id, .. } in std::mem::take(&mut entry.streaming) {
+                let _ = entry.tx.send(ThreadLive::TextDone { item_id });
+            }
+        }
+        // The run's end is when an unwatched thread's entry turns idle.
+        live_residency::enforce(&mut live, self.inner.opts.live_idle_budget_bytes);
+    }
+
+    /// [crate::api::WsHost::live_streams]: a lookup under the live lock, nothing cloned.
+    pub(crate) fn live_streams(&self, id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
+        let live = self.inner.live.lock().expect("live");
+        let Some(entry) = live.get(id) else {
+            return HashSet::new();
+        };
+        streams
+            .iter()
+            .copied()
+            .filter(|wanted| entry.streaming.iter().any(|s| s.stream == *wanted))
+            .collect()
+    }
+
+    /// The items still streaming, with their text so far: what a run that ends now cut off
+    /// (actor.rs `finish_run` stores them as interrupted items).
+    pub(super) fn unfinished_streams(&self, id: &ThreadId) -> Vec<StreamingText> {
+        let live = self.inner.live.lock().expect("live");
+        live.get(id)
+            .map(|entry| entry.streaming.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn watch(
+        &self,
+        id: &ThreadId,
+    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+        let mut live = self.inner.live.lock().expect("live");
+        let entry = live.entry(id.clone()).or_insert_with(new_live);
+        entry.last_use = live_residency::next_use();
+        let snapshot = entry
+            .streaming
+            .iter()
+            .map(|s| {
+                let (base, text) = s.sendable();
+                StreamingItem {
+                    stream_kind: s.kind,
+                    item_id: s.item_id.clone(),
+                    stream: s.stream,
+                    base,
+                    text: text.to_owned(),
+                }
+            })
+            .collect();
+        let rx = entry.tx.subscribe();
+        // A watch is when another thread's entry is most often found idle (its viewer moved on);
+        // this one is hot now (it has a receiver).
+        live_residency::enforce(&mut live, self.inner.opts.live_idle_budget_bytes);
+        (rx, snapshot)
+    }
+}
