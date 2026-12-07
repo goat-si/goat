@@ -41,6 +41,7 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "windows-readonly-sync": [],
     "windows-split-paths": [],
     "os-side-effect-apis": [],
+    "prompt-budget": [],
   };
 }
 
