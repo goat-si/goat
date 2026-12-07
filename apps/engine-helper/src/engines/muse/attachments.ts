@@ -32,19 +32,28 @@ export class ImageReadError extends Error {
 export async function readRegularImageFile(
   path: string,
   maxBytes: number,
-  options?: { readonly noFollowFlag?: number | undefined },
+  options?: {
+    readonly noFollowFlag?: number | undefined;
+    readonly onBeforeOpenForTest?: () => Promise<void>;
+  },
 ): Promise<Uint8Array> {
   if (maxBytes <= 0) {
     throw new ImageReadError("Muse image attachment is too large", "too_large");
   }
   const noFollowFlag =
     options !== undefined && "noFollowFlag" in options ? options.noFollowFlag : fsConstants.O_NOFOLLOW;
+  let pre: { readonly dev: bigint; readonly ino: bigint } | undefined;
   if (noFollowFlag === undefined) {
-    // Windows omits O_NOFOLLOW; verify via lstat before open and compare identity after open.
-    const pre = await lstat(path, { bigint: true });
-    if (pre.isSymbolicLink() || !pre.isFile()) {
+    // Windows omits O_NOFOLLOW; capture pre-open lstat identity and enforce equality with both
+    // the opened handle (fstat) and post-open lstat/realpath so a symlink->hardlink swap fails closed.
+    const preStat = await lstat(path, { bigint: true });
+    if (preStat.isSymbolicLink() || !preStat.isFile()) {
       throw new ImageReadError("Cannot read Muse image", "unreadable");
     }
+    pre = { dev: preStat.dev, ino: preStat.ino };
+  }
+  if (options?.onBeforeOpenForTest) {
+    await options.onBeforeOpenForTest();
   }
   const flags =
     fsConstants.O_RDONLY |
@@ -56,7 +65,7 @@ export async function readRegularImageFile(
     if (!stat.isFile() || stat.size <= 0n) {
       throw new ImageReadError("Cannot read Muse image", "unreadable");
     }
-    if (noFollowFlag === undefined) {
+    if (pre !== undefined) {
       const [post, resolved] = await Promise.all([
         lstat(path, { bigint: true }),
         realpath(path).then((realPath) => lstat(realPath, { bigint: true })),
@@ -64,10 +73,12 @@ export async function readRegularImageFile(
       if (
         post.isSymbolicLink() ||
         !post.isFile() ||
-        post.dev !== stat.dev ||
-        post.ino !== stat.ino ||
-        resolved.dev !== stat.dev ||
-        resolved.ino !== stat.ino
+        stat.dev !== pre.dev ||
+        stat.ino !== pre.ino ||
+        post.dev !== pre.dev ||
+        post.ino !== pre.ino ||
+        resolved.dev !== pre.dev ||
+        resolved.ino !== pre.ino
       ) {
         throw new ImageReadError("Cannot read Muse image", "unreadable");
       }

@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { access, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import * as nodePath from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import * as Effect from "effect/Effect";
 import { sharedProcess as runner } from "../host/process.ts";
 
@@ -57,15 +58,77 @@ export async function binaryFingerprint(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
+function readEnvCaseInsensitive(env: NodeJS.ProcessEnv, name: string): string {
+  const direct = env[name];
+  if (direct !== undefined) return direct;
+  const upper = name.toUpperCase();
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && key.toUpperCase() === upper) return value;
+  }
+  return "";
+}
+
+function windowsPathExtensions(env: NodeJS.ProcessEnv): readonly string[] {
+  const raw = readEnvCaseInsensitive(env, "PATHEXT");
+  const fallback = [".COM", ".EXE", ".BAT", ".CMD"];
+  if (!raw) return fallback;
+  const parsed = raw
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => (entry.startsWith(".") ? entry.toUpperCase() : `.${entry.toUpperCase()}`));
+  return parsed.length > 0 ? Array.from(new Set(parsed)) : fallback;
+}
+
+/** Expands candidate binary paths on PATH; on Windows skips relative PATH entries and expands PATHEXT. */
+export function resolveGitLabBinaryCandidates(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const pathApi = platform === "win32" ? nodePath.win32 : nodePath.posix;
+  const isWin = platform === "win32";
+  const exts = isWin ? windowsPathExtensions(env) : [];
+  const expand = (base: string): string[] => {
+    if (!isWin) return [base];
+    const ext = pathApi.extname(base).toUpperCase();
+    if (ext && exts.includes(ext)) return [base];
+    return exts.flatMap((suffix) => [base + suffix.toLowerCase(), base + suffix]);
+  };
+  if (pathApi.isAbsolute(command) || command.includes("/") || command.includes("\\")) {
+    return Array.from(new Set(expand(isWin ? pathApi.resolve(command) : resolve(command))));
+  }
+  const pathValue = isWin ? readEnvCaseInsensitive(env, "PATH") : (env.PATH ?? "");
+  const sep = isWin ? ";" : ":";
+  const out: string[] = [];
+  for (const rawDir of pathValue.split(sep)) {
+    const dir = isWin ? rawDir.trim().replace(/^"+|"+$/g, "") : rawDir;
+    if (!dir) continue;
+    if (isWin && !pathApi.isAbsolute(dir)) continue;
+    for (const candidate of expand(pathApi.join(dir, command))) out.push(candidate);
+  }
+  return Array.from(new Set(out));
+}
+
 /** Resolve once and execute the same absolute path for proof and all subsequent operations. */
 export async function resolveGitLabBinary(command = "glab", signal?: AbortSignal): Promise<GitLabBinary | null> {
   try {
-    const pathValue = process.env.PATH ?? process.env.Path ?? "";
-    const candidates = isAbsolute(command) || command.includes("/") || command.includes("\\")
-      ? [resolve(command)] : pathValue.split(delimiter).filter(Boolean).map((p) => join(p, command));
+    const candidates = resolveGitLabBinaryCandidates(command, process.env, process.platform);
+    const winExts = process.platform === "win32" ? windowsPathExtensions(process.env) : [];
     let path: string | undefined;
     for (const candidate of candidates) {
-      try { await access(candidate, constants.X_OK); path = await realpath(candidate); break; } catch { /* next PATH entry */ }
+      try {
+        const info = await stat(candidate);
+        if (!info.isFile()) continue;
+        if (process.platform === "win32") {
+          const ext = nodePath.win32.extname(candidate).toUpperCase();
+          if (!ext || !winExts.includes(ext)) continue;
+        } else {
+          await access(candidate, constants.X_OK);
+        }
+        path = await realpath(candidate);
+        break;
+      } catch { /* next PATH entry */ }
     }
     if (!path) return null;
     const versionResult = await Effect.runPromise(runner.run({

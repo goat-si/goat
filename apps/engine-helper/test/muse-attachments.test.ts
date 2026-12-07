@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { link, mkdtemp, rm, symlink, truncate, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -348,10 +348,10 @@ test("readRegularImageFile refuses symlinks even when O_NOFOLLOW is unavailable 
   const dir = await mkdtemp(join(tmpdir(), "muse-nofollow-"));
   try {
     const target = join(dir, "real.png");
-    const link = join(dir, "link.png");
+    const linkPath = join(dir, "link.png");
     const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     await writeFile(target, payload);
-    await symlink(target, link);
+    await symlink(target, linkPath);
 
     // Regular file succeeds when noFollowFlag is undefined (Windows simulation).
     const read = await readRegularImageFile(target, MAX_IMAGE_BYTES, { noFollowFlag: undefined });
@@ -359,7 +359,25 @@ test("readRegularImageFile refuses symlinks even when O_NOFOLLOW is unavailable 
 
     // Symlink MUST still be refused when O_NOFOLLOW is undefined.
     await assert.rejects(
-      readRegularImageFile(link, MAX_IMAGE_BYTES, { noFollowFlag: undefined }),
+      readRegularImageFile(linkPath, MAX_IMAGE_BYTES, { noFollowFlag: undefined }),
+      (err: unknown) => err instanceof ImageReadError && err.code === "unreadable",
+    );
+
+    // Deterministic TOCTOU race: swapping a verified regular file to a different file (via symlink
+    // or hardlink) between pre-open lstat and open MUST fail closed because handle identity differs
+    // from pre-open lstat identity.
+    const decoy = join(dir, "decoy.png");
+    const secret = join(dir, "secret.png");
+    await writeFile(decoy, payload);
+    await writeFile(secret, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02, 0x03, 0x04]));
+    await assert.rejects(
+      readRegularImageFile(decoy, MAX_IMAGE_BYTES, {
+        noFollowFlag: undefined,
+        onBeforeOpenForTest: async () => {
+          await unlink(decoy);
+          await link(secret, decoy);
+        },
+      }),
       (err: unknown) => err instanceof ImageReadError && err.code === "unreadable",
     );
   } finally {

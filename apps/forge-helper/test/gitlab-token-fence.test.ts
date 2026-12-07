@@ -210,3 +210,18 @@ test("credentialFreeEnvironment preserves Windows mixed-case Path/SystemRoot wit
   assert.equal(clean["GITLAB_TOKEN"], "");
   assert.equal(clean["SECRET_TOKEN"], "");
 });
+
+test("resolveGitLabBinaryCandidates expands PATHEXT (.exe) and skips relative PATH entries on Windows", async () => {
+  const { resolveGitLabBinaryCandidates } = await import("../src/drivers/gitlabRedirectProbe.ts");
+  const candidates = resolveGitLabBinaryCandidates(
+    "glab",
+    { Path: ".;relative\\dir;\"C:\\Program Files\\glab\"", PATHEXT: ".EXE;.CMD" },
+    "win32",
+  );
+  assert.deepEqual(candidates, [
+    "C:\\Program Files\\glab\\glab.exe",
+    "C:\\Program Files\\glab\\glab.EXE",
+    "C:\\Program Files\\glab\\glab.cmd",
+    "C:\\Program Files\\glab\\glab.CMD",
+  ]);
+});
