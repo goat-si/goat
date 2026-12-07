@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
 use goat2_host::pen_supervisor::{ProcessSpawner, RealProcessSpawner, SupervisorConfig};
+use goat2_host_testkit as _;
 use goat2_mesh::pen::PenChannel;
 use std::time::Duration;
 
