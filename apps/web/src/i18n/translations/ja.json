@@ -7294,7 +7294,6 @@
   "fleet.table.showingScoped": "{total} 台中 1 台を表示中",
   "usage.fleet.refreshRemoteError": "リモートプロバイダーの上限を更新できませんでした。",
   "ux.runtime.askWaiting": "質問: {question} · 待機中",
-  "ux.runtime.routineRan": "ルーチン {name} を実行",
   "ux.runtime.waitingTitle": "待機中 · {title}",
   "ux.runtime.commandRunning": "{command} を実行中",
   "ux.runtime.commandRan": "{command} を実行",

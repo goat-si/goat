@@ -7294,7 +7294,6 @@
   "fleet.table.showingScoped": "正在显示 {total} 台机器中的 1 台",
   "usage.fleet.refreshRemoteError": "无法刷新远程提供商限额。",
   "ux.runtime.askWaiting": "提问：{question} · 等待中",
-  "ux.runtime.routineRan": "例程 {name} 已运行",
   "ux.runtime.waitingTitle": "等待中 · {title}",
   "ux.runtime.commandRunning": "正在运行 {command}",
   "ux.runtime.commandRan": "已运行 {command}",

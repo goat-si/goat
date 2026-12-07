@@ -15,11 +15,11 @@ test('bot home localizes the request notice', async ({ page }) => {
   await expect(page.getByText('질문: Merge PR #7712 into main? · 대기 중')).toBeVisible();
 });
 
-test('bot home localizes the routine notice', async ({ page }) => {
+test('bot home preserves the host routine notice', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await chooseKorean(page);
   await page.goto('/?fake=2R-1');
-  await expect(page.getByText('루틴 On PR opened 실행됨')).toBeVisible();
+  await expect(page.getByText('Routine On PR opened ran')).toBeVisible();
 });
 
 test('thread work activity is localized', async ({ page }) => {

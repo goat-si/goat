@@ -7294,7 +7294,6 @@
   "fleet.table.showingScoped": "1 von {total} Maschinen angezeigt",
   "usage.fleet.refreshRemoteError": "Limits des Remote-Anbieters konnten nicht aktualisiert werden.",
   "ux.runtime.askWaiting": "Gefragt: {question} · wartet",
-  "ux.runtime.routineRan": "Routine {name} ausgeführt",
   "ux.runtime.waitingTitle": "Wartet · {title}",
   "ux.runtime.commandRunning": "{command} wird ausgeführt",
   "ux.runtime.commandRan": "{command} ausgeführt",

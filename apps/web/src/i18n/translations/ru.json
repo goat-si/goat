@@ -7294,7 +7294,6 @@
   "fleet.table.showingScoped": "Показана 1 из {total} машин",
   "usage.fleet.refreshRemoteError": "Не удалось обновить лимиты удалённого провайдера.",
   "ux.runtime.askWaiting": "Вопрос: {question} · ожидание",
-  "ux.runtime.routineRan": "Процедура {name} выполнена",
   "ux.runtime.waitingTitle": "Ожидание · {title}",
   "ux.runtime.commandRunning": "Выполняется {command}",
   "ux.runtime.commandRan": "Выполнено: {command}",

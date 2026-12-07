@@ -7294,7 +7294,6 @@
   "fleet.table.showingScoped": "Showing 1 of {total} machines",
   "usage.fleet.refreshRemoteError": "Could not refresh remote provider limits.",
   "ux.runtime.askWaiting": "Asked: {question} · waiting",
-  "ux.runtime.routineRan": "Routine {name} ran",
   "ux.runtime.waitingTitle": "Waiting · {title}",
   "ux.runtime.commandRunning": "Running {command}",
   "ux.runtime.commandRan": "Ran {command}",

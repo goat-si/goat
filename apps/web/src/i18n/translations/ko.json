@@ -7294,7 +7294,6 @@
   "fleet.table.showingScoped": "총 {total}대 중 1대 표시 중",
   "usage.fleet.refreshRemoteError": "원격 프로바이더 한도를 새로 고칠 수 없습니다.",
   "ux.runtime.askWaiting": "질문: {question} · 대기 중",
-  "ux.runtime.routineRan": "루틴 {name} 실행됨",
   "ux.runtime.waitingTitle": "대기 중 · {title}",
   "ux.runtime.commandRunning": "{command} 실행 중",
   "ux.runtime.commandRan": "{command} 실행됨",

@@ -7294,7 +7294,6 @@
   "fleet.table.showingScoped": "1 machine affichée sur {total}",
   "usage.fleet.refreshRemoteError": "Impossible d'actualiser les limites du fournisseur distant.",
   "ux.runtime.askWaiting": "Question : {question} · en attente",
-  "ux.runtime.routineRan": "Routine {name} exécutée",
   "ux.runtime.waitingTitle": "En attente · {title}",
   "ux.runtime.commandRunning": "Exécution de {command}",
   "ux.runtime.commandRan": "{command} exécuté",
