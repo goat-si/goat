@@ -679,6 +679,13 @@ jobs:
           echo "b17075336a26dbbb11e6ad02c91b198da175f2fab7e252ca60cce532ab61337d  $archive" | sha256sum -c -
           tar -xzf "$archive" -C "$tools_dir/bin" cargo-xwin
           chmod 0755 "$tools_dir/bin/cargo-xwin"
+          # rust-lld has no libxml2, so for goat2-host's /MANIFEST:EMBED + /MANIFESTINPUT (crates/goat2-host/build.rs)
+          # it merges manifests through an external mt.exe found on PATH; llvm-mt is LLVM's drop-in for it.
+          if [ -x "$llvm_bin/llvm-mt" ]; then
+            ln -s "$llvm_bin/llvm-mt" "$tools_dir/bin/mt.exe"
+          else
+            echo "::warning::no llvm-mt in $llvm_bin: a manifest-embedding link step will fail"
+          fi
           echo "$tools_dir/bin" >> "$GITHUB_PATH"
           echo "XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-cache" >> "$GITHUB_ENV"
           "$tools_dir/bin/cargo-xwin" --version
