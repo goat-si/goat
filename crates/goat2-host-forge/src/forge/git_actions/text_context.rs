@@ -378,20 +378,19 @@ pub(super) async fn list_pr_templates(
             },
         )
         .await
-        .map_err(context_git_error)
-        .ok();
+        .map_err(context_git_error)?;
+    if found.stdout_truncated || found.stdout_unfinished || !matches!(found.exit_code, Some(0 | 1))
+    {
+        return Err(GitActionError::GitFailed(
+            "Could not list pull request templates.".into(),
+        ));
+    }
     let extra: Vec<String> = found
-        .as_ref()
-        .filter(|output| output.success() && !output.stdout_truncated && !output.stdout_unfinished)
-        .map(|output| {
-            output
-                .stdout
-                .split('\0')
-                .filter_map(|entry| entry.strip_prefix(&format!("{base}:")))
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+        .stdout
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix(&format!("{base}:")))
+        .map(str::to_owned)
+        .collect();
     let mut command = args(&["ls-tree", "-r", "-z", "--full-tree", base, "--"]);
     command.extend(paths.iter().map(|s| (*s).to_owned()));
     command.extend(extra);

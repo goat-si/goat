@@ -26,5 +26,14 @@ captured `gh32-pr-template.png` on the Vite demo with an in-memory forge fixture
 `cargo test -p goat2-host --test forge_wiring git_status_reads_pr_templates_only_on_request`
 passed one real WebSocket and Git repository test.
 
+After rebasing the stack, `cargo test -p goat2-host-forge` first timed out in an unrelated
+watcher test (397 passed, one failed); that test passed alone, and the full rerun passed all 398.
+The full contracts suite found that a traversal path was accepted by the client-frame decoder.
+The decoder now rejects traversal, absolute and Windows-style paths; the focused public-contract
+suite passed six tests. The JSON Schema carries the same path restriction and its generated
+artifacts were regenerated successfully. Template path discovery now propagates incomplete or
+failed Git reads instead of returning a partial list. After those fixes the focused template suite
+passed nine tests and the focused public-contract suite passed six.
+
 NOT RUN: full touched-crate suites, ratchets and clippy. The helper
 test is not applicable because this slice reads local Git and does not change the forge helper.

@@ -72,6 +72,8 @@ fn forge_and_git_client_frames_are_closed_and_never_echo_rejected_inputs() {
         json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/w","action":"commit","commitMessage":"   "}),
         json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/w","action":"commit","filePaths":[]}),
         json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/w","action":"create_pr","prTemplatePath":"../../secret"}),
+        json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/w","action":"create_pr","prTemplatePath":"/etc/passwd"}),
+        json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/w","action":"create_pr","prTemplatePath":"C:\\secret"}),
         json!({"type":"pull_request_get","reqId":"r","clientRequestId":"c","cwd":"/w","pullRequest":{"host":"github.com","repository":"noslash","number":1}}),
         json!({"type":"pull_request_get","reqId":"r","clientRequestId":"c","cwd":"/w","pullRequest":{"host":"github.com","repository":"owner/repo","number":0}}),
         json!({"type":"subscribe_pull_request","subId":"s","cwd":"/w","pullRequest":{"host":"user@github.com","repository":"owner/repo","number":1}}),
@@ -80,6 +82,14 @@ fn forge_and_git_client_frames_are_closed_and_never_echo_rejected_inputs() {
             .unwrap_err()
             .to_string();
         assert_eq!(err, "invalid client frame", "{bad}");
+    }
+
+    for path in ["../../secret", "/etc/passwd", "C:\\secret"] {
+        let bad = json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/w","action":"create_pr","prTemplatePath":path});
+        assert!(
+            !validator.is_valid(&bad),
+            "schema accepted unsafe template path: {path}"
+        );
     }
 
     // HostFrame::PullRequestChanged roundtrips cleanly.

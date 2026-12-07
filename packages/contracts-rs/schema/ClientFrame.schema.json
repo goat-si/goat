@@ -9430,6 +9430,7 @@
           "description": "Committed GitHub template path selected from the PR base tree.",
           "maxLength": 4096,
           "minLength": 1,
+          "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[^/\\\\:\\x00]+(?:/[^/\\\\:\\x00]+)*$",
           "type": "string"
         },
         "prTitle": {
