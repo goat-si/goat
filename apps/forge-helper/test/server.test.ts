@@ -68,7 +68,7 @@ test("repository list rejects unsafe labels and mismatched advanced filter curso
   assert.equal(((await h.waitFor(4)).error as { code: string }).code, "bad_request");
   h.request(5, "pr.list", { ...input, review: "unknown" });
   assert.equal(((await h.waitFor(5)).error as { code: string }).code, "bad_request");
-  h.request(6, "pr.list", { ...input, checks: "pending" });
+  h.request(6, "pr.list", { ...input, checks: "unknown" });
   assert.equal(((await h.waitFor(6)).error as { code: string }).code, "bad_request");
   await h.server.close();
 });

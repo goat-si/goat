@@ -421,6 +421,20 @@ test("GitHub list sends review, checks and label search qualifiers", async () =>
   } finally { await h.runtime.dispose(); }
 });
 
+test("GitHub list sends pending checks as a search qualifier", async () => {
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "viewer" } };
+    if (request.query.includes("PullRequestSearch")) return { body: { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } };
+    throw new Error("unexpected request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const input = { cwd: key.cwd, host: key.host, repository: key.repository, scopeId: "scope", state: "all", involvement: "all", limit: 20, checks: "pending" } as const;
+    await adapter.listPullRequests!(input, credential("synthetic"), signal());
+    assert.match(String(h.requests.find((r) => r.query.includes("PullRequestSearch"))?.variables?.q), /status:pending/);
+  } finally { await h.runtime.dispose(); }
+});
+
 test("GitHub list distinguishes authentication and permission failures", async () => {
   for (const [status, code] of [[401, "unauthenticated"], [403, "forbidden"]] as const) {
     const h = harness(() => ({ status, body: { message: "synthetic failure" } }));

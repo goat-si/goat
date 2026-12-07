@@ -158,7 +158,7 @@ digits. An empty array means the provider reported no labels; absence means it d
 `pr.list` accepts optional `author` (a GitHub login of 1–39 ASCII letters, digits and interior
 single hyphens) and `draft` (boolean). Both are bound to the cursor scope; a cursor from a
 different filter scope is invalid. Optional `review` (`approved`, `changes-requested`,
-`review-required`, `none`), `checks` (`passing`, `failing`) and `label` are also bound to
+`review-required`, `none`), `checks` (`passing`, `failing`, `pending`) and `label` are also bound to
 that scope. Labels are trimmed, at most 100 UTF-16 code units, and reject quotes, backslashes
 and control characters before they reach GitHub search. GitHub lists apply these as search qualifiers.
 

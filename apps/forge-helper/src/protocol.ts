@@ -157,7 +157,7 @@ export interface PullRequestListKey {
   readonly author?: string;
   readonly draft?: boolean;
   readonly review?: "approved" | "changes-requested" | "review-required" | "none";
-  readonly checks?: "passing" | "failing";
+  readonly checks?: "passing" | "failing" | "pending";
   readonly label?: string;
   readonly state: PullRequestListState;
   readonly involvement: PullRequestInvolvement;

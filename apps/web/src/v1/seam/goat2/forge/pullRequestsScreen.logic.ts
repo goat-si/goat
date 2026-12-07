@@ -103,7 +103,7 @@ export function serverAdvancedListFilterArgs(filters: Pick<PullRequestScreenFilt
   const label = filters.label.trim();
   return {
     ...(filters.review === "all" ? {} : { review: filters.review }),
-    ...(filters.checks === "passing" || filters.checks === "failing" ? { checks: filters.checks } : {}),
+    ...(filters.checks === "all" ? {} : { checks: filters.checks }),
     ...(label.length > 0 && label.length <= 100 && !/["\\\x00-\x1f\x7f]/u.test(label) ? { label } : {}),
   };
 }

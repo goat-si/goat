@@ -9158,7 +9158,7 @@
           "type": "string"
         },
         "checks": {
-          "pattern": "^(passing|failing)$",
+          "pattern": "^(passing|failing|pending)$",
           "type": "string"
         },
         "clientRequestId": {

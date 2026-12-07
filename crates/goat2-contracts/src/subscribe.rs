@@ -3605,7 +3605,7 @@ pub enum ClientFrame {
         review: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        #[schemars(with = "String", regex(pattern = "^(passing|failing)$"))]
+        #[schemars(with = "String", regex(pattern = "^(passing|failing|pending)$"))]
         checks: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -12948,7 +12948,7 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         })
         || r.checks
             .as_deref()
-            .is_some_and(|v| !["passing", "failing"].contains(&v))
+            .is_some_and(|v| !["passing", "failing", "pending"].contains(&v))
         || r.label.as_ref().is_some_and(|v| {
             v.is_empty()
                 || v.encode_utf16().count() > 100

@@ -14,6 +14,7 @@ test("cursor scope separates review, checks and label filters", () => {
   const scope = { scopeId: "test", state: "all", involvement: "all" } as const;
   assert.notEqual(listScopeHash(scope), listScopeHash({ ...scope, review: "approved" } as typeof scope));
   assert.notEqual(listScopeHash(scope), listScopeHash({ ...scope, checks: "passing" } as typeof scope));
+  assert.notEqual(listScopeHash({ ...scope, checks: "passing" } as typeof scope), listScopeHash({ ...scope, checks: "pending" } as typeof scope));
   assert.notEqual(listScopeHash(scope), listScopeHash({ ...scope, label: "needs review" } as typeof scope));
 });
 

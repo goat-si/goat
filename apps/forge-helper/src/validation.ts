@@ -217,7 +217,7 @@ export function parsePullRequestListRequest(value: unknown): { key: PullRequestL
       !optional(value, "author", (a) => typeof a === "string" && /^(?=.{1,39}$)[a-z\d]+(?:-[a-z\d]+)*$/i.test(a)) ||
       !optional(value, "draft", boolean) ||
       !optional(value, "review", (v) => ["approved", "changes-requested", "review-required", "none"].includes(v as string)) ||
-      !optional(value, "checks", (v) => ["passing", "failing"].includes(v as string)) ||
+      !optional(value, "checks", (v) => ["passing", "failing", "pending"].includes(v as string)) ||
       !optional(value, "label", (v) => typeof v === "string" && v.length > 0 && v.length <= 100 && v === v.trim() && !/["\\\x00-\x1f\x7f]/u.test(v)) ||
       !["all", "open", "closed", "merged"].includes(value.state as string) ||
       !["all", "reviewing", "authored"].includes(value.involvement as string) ||

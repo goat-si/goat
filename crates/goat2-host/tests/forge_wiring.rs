@@ -3619,6 +3619,9 @@ async fn repository_list_uses_origin_without_project_identity() {
     send_json(&mut ws, json!({"type":"pull_request_list","reqId":"filtered","clientRequestId":"filtered","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","draft":false,"review":"approved","checks":"passing","label":"needs review"})).await;
     let filtered = recv_until(&mut ws, |v| v["reqId"] == "filtered").await;
     assert_eq!(filtered["ok"], true, "{filtered}");
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"pending","clientRequestId":"pending","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","checks":"pending"})).await;
+    let pending = recv_until(&mut ws, |v| v["reqId"] == "pending").await;
+    assert_eq!(pending["ok"], true, "{pending}");
     host.shutdown().await;
     server.abort();
 }
@@ -3697,10 +3700,14 @@ impl ScopedForgeBackend for MockScopedBackend {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if request.author.is_some() {
             assert_eq!(request.author.as_deref(), Some("alice"));
-            assert_eq!(request.draft, Some(false));
-            assert_eq!(request.review.as_deref(), Some("approved"));
-            assert_eq!(request.checks.as_deref(), Some("passing"));
-            assert_eq!(request.label.as_deref(), Some("needs review"));
+            if request.draft.is_some() {
+                assert_eq!(request.draft, Some(false));
+                assert_eq!(request.review.as_deref(), Some("approved"));
+                assert_eq!(request.checks.as_deref(), Some("passing"));
+                assert_eq!(request.label.as_deref(), Some("needs review"));
+            } else {
+                assert_eq!(request.checks.as_deref(), Some("pending"));
+            }
         }
         assert_eq!(context.operation, ForgeOperation::PullRequestList);
         assert_eq!(

@@ -207,6 +207,10 @@ describe("PullsScreen (Chromium browser)", () => {
       supportsFilters = true;
       await page.getByRole("button", { name: "Refresh pull requests" }).click();
       await expect.poll(() => requests.some((request) => request.author === "jun" && request.draft === false && request.review === "approved" && request.checks === "passing" && request.label === "needs review")).toBe(true);
+      await page.getByRole("button", { name: "Filter pull requests" }).click();
+      await page.getByRole("combobox", { name: "Checks" }).click();
+      await page.getByRole("option", { name: "Pending" }).click();
+      await expect.poll(() => requests.some((request) => request.checks === "pending")).toBe(true);
     } finally {
       root.unmount();
       client.close();

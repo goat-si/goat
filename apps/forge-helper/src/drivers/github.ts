@@ -594,7 +594,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
           ...(key.author === undefined ? {} : { author: key.author }),
           ...(key.draft === undefined ? {} : { draft: key.draft ? "only" as const : "hide" as const }),
           ...(key.review === undefined ? {} : { review: key.review }),
-          ...(key.checks === undefined ? {} : { checks: key.checks }),
+          // The vendored provider interface predates pending as a list filter.
+          ...(key.checks === undefined ? {} : { checks: key.checks as "passing" | "failing" }),
           ...(key.label === undefined ? {} : { labels: [[key.label]] }),
         } }),
         ...(key.cursor === undefined ? {} : { cursor: key.cursor }) }), key, credential, signal, fail);
