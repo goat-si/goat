@@ -26,7 +26,7 @@ use goat2_contracts::{
     MemoryPendingL1Approval, MemoryScope,
 };
 use goat2_memory::forget::{ForgetTombstone, append_tombstone, read_tombstones};
-use goat2_memory::paths::{resolve_no_symlinks, sanitize_slug};
+use goat2_memory::paths::{resolve_no_symlinks, sanitize_label_slug, sanitize_slug};
 use goat2_memory::search::strip_hangul_suffix;
 use goat2_memory::secrets::scan_for_secrets;
 use goat2_memory::{EditRequest, MemoryError, RememberRequest, WriteV2Options};
@@ -1965,6 +1965,7 @@ async fn demote_oversized_l1(service: &MemoryService, dry_run: bool) -> Result<(
         return Ok(());
     }
     let mut groups: BTreeMap<String, Vec<ParsedBullet>> = BTreeMap::new();
+    let page_exists = memory_page_exists(service);
     for bullet in moved {
         // L1 carries no project key; reuse the normal no-project topic routing.
         let entry = CollectedEpisodicEntry {
@@ -1977,7 +1978,7 @@ async fn demote_oversized_l1(service: &MemoryService, dry_run: bool) -> Result<(
             bullets: vec![bullet.clean_text.clone()],
         };
         groups
-            .entry(topic_path_for_episodic(&entry))
+            .entry(topic_path_for_episodic(&entry, &page_exists))
             .or_default()
             .push(bullet);
     }
@@ -4519,7 +4520,7 @@ impl MemoryDreamEngine {
             if self.cancel_flag.load(Ordering::SeqCst) {
                 return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
             }
-            let target_topic = topic_path_for_episodic(entry);
+            let target_topic = topic_path_for_episodic(entry, &memory_page_exists(service));
             let targets = entry_target_paths
                 .entry(entry.entry_id.clone())
                 .or_default();
@@ -5578,7 +5579,118 @@ fn extract_header_kv(heading: &str, prefix: &str) -> Option<String> {
     })
 }
 
-fn topic_path_for_episodic(entry: &CollectedEpisodicEntry) -> String {
+/// Fact key derived from a claim's subject (Unicode-safe, so Korean subjects keep distinct keys);
+/// an empty subject falls back to a hash of the claim text.
+fn fact_key_for_subject(subject: &str, text: &str) -> String {
+    if subject.trim().is_empty() {
+        sha256_str_hex(text)[..12].to_owned()
+    } else {
+        sanitize_label_slug(subject)
+    }
+}
+
+/// Whether an existing `## Current` claim carries fact key `key`.
+///
+/// Keys written before Unicode-safe slugs were derived with [sanitize_slug] (every Hangul syllable
+/// became `-`, so `fact:------` named many unrelated facts). Such an auto-derived legacy key is
+/// re-derived from the claim's own text, so a new claim supersedes exactly the old claim with the
+/// same subject and never every claim that shares the degenerate key. Hand-written keys only
+/// match exactly.
+fn claim_has_key(existing: &TopicClaim, key: &str) -> bool {
+    if existing.key == key {
+        return true;
+    }
+    let subject = extract_subject(&existing.text);
+    if subject.trim().is_empty() {
+        return false;
+    }
+    let legacy = sanitize_slug(&subject);
+    let auto_legacy = existing.key == legacy || existing.key == sanitize_comment_token(&legacy);
+    auto_legacy && fact_key_for_subject(&subject, &existing.text) == key
+}
+
+/// Normalized hostname of the first parseable `http(s)://` URL in `text` (lowercase, `www.`
+/// dropped, port dropped, IDNA as punycode). IP-address hosts and unparsable URLs return `None`.
+fn first_url_host(text: &str) -> Option<String> {
+    // Byte offsets come from `text` itself: Unicode lowercasing can change byte lengths (`İ`), so a
+    // lowercased copy's offsets must never index the original.
+    let mut search_from = 0;
+    loop {
+        let Some(start) = find_ascii_ci(text, "http", search_from) else {
+            break;
+        };
+        let tail = &text[start..];
+        search_from = start + "http".len();
+        let scheme_len = if starts_with_ascii_ci(tail, "https://") {
+            "https://".len()
+        } else if starts_with_ascii_ci(tail, "http://") {
+            "http://".len()
+        } else {
+            continue;
+        };
+        if tail.len() == scheme_len {
+            continue;
+        }
+        let end = tail
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`' | ')' | ']' | '}')
+            })
+            .unwrap_or(tail.len());
+        let candidate = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        if let Ok(url) = url::Url::parse(candidate)
+            && matches!(url.scheme(), "http" | "https")
+            && let Some(domain) = url.domain()
+        {
+            let host = domain.trim_end_matches('.').to_ascii_lowercase();
+            let host = host.strip_prefix("www.").unwrap_or(&host).to_owned();
+            if !host.is_empty() {
+                return Some(host);
+            }
+        }
+    }
+    None
+}
+
+/// Byte offset of the first ASCII-case-insensitive match of ASCII `needle` in `hay` at or after
+/// `from` (always a char boundary: the match starts with an ASCII byte).
+fn find_ascii_ci(hay: &str, needle: &str, from: usize) -> Option<usize> {
+    let bytes = hay.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || from >= bytes.len() || bytes.len() < n.len() {
+        return None;
+    }
+    (from..=bytes.len().saturating_sub(n.len()))
+        .find(|&i| bytes[i..i + n.len()].eq_ignore_ascii_case(n))
+}
+
+fn starts_with_ascii_ci(hay: &str, prefix: &str) -> bool {
+    hay.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+/// `sites/<host>.md` for a hostname: the host itself when it is a valid page slug, else its
+/// Unicode-safe slug.
+fn site_page_for_host(host: &str) -> String {
+    let slug = if goat2_memory::paths::validate_slug(host, host).is_ok() {
+        host.to_owned()
+    } else {
+        sanitize_label_slug(host)
+    };
+    format!("sites/{slug}.md")
+}
+
+/// Topic page an episodic entry consolidates into.
+///
+/// A project entry goes to its project page. Otherwise an entry with a real `http(s)` URL goes to
+/// `sites/<hostname>.md`; text that merely mentions `portal` or a URL-less subject goes to
+/// `concepts/general.md`. Back-compat: before hostname routing, URL/`portal` entries went to
+/// `sites/<subject slug>.md`; when that legacy page already exists (`page_exists`), it keeps
+/// receiving the subject's updates so its facts and history are never split across two pages.
+fn topic_path_for_episodic(
+    entry: &CollectedEpisodicEntry,
+    page_exists: &dyn Fn(&str) -> bool,
+) -> String {
     if let Some(ref pk) = entry.project_key {
         let slug = sanitize_slug(pk);
         if !slug.is_empty() {
@@ -5588,16 +5700,24 @@ fn topic_path_for_episodic(entry: &CollectedEpisodicEntry) -> String {
     if let Some(first) = entry.bullets.first() {
         let lower = first.to_lowercase();
         if lower.contains("https://") || lower.contains("http://") || lower.contains("portal") {
-            let subj = sanitize_slug(&extract_subject(first));
-            let slug = if subj.is_empty() {
-                "general".to_owned()
-            } else {
-                subj
-            };
-            return format!("sites/{slug}.md");
+            let legacy = format!("sites/{}.md", sanitize_slug(&extract_subject(first)));
+            if page_exists(&legacy) {
+                return legacy;
+            }
         }
     }
+    if let Some(host) = entry.bullets.iter().find_map(|b| first_url_host(b)) {
+        return site_page_for_host(&host);
+    }
     "concepts/general.md".to_owned()
+}
+
+/// [topic_path_for_episodic]'s `page_exists` for the live store: a regular file at the logical
+/// path under the memory root (symlinks refused).
+fn memory_page_exists(service: &MemoryService) -> impl Fn(&str) -> bool + '_ {
+    move |rel: &str| {
+        resolve_no_symlinks(service.memory_root(), Path::new(rel)).is_ok_and(|p| p.is_file())
+    }
 }
 
 fn is_user_profile_fact(text: &str) -> bool {
@@ -5798,12 +5918,7 @@ fn parse_fact_comment(comment: Option<&str>, fallback_text: &str) -> (String, St
         }
     }
     if key.is_empty() {
-        let subj = sanitize_slug(&extract_subject(fallback_text));
-        key = if subj.is_empty() {
-            sha256_str_hex(fallback_text)[..12].to_owned()
-        } else {
-            subj
-        };
+        key = fact_key_for_subject(&extract_subject(fallback_text), fallback_text);
     }
     (key, observed, provenance)
 }
@@ -5846,21 +5961,14 @@ fn consolidate_topic_page(
             }
 
             let subject = extract_subject(&clean);
-            let key = {
-                let s = sanitize_slug(&subject);
-                if s.is_empty() {
-                    sha256_str_hex(&clean)[..12].to_owned()
-                } else {
-                    s
-                }
-            };
+            let key = fact_key_for_subject(&subject, &clean);
             let is_corr = detect_correction(&clean);
 
             // Check if an existing `## Current` claim has the same key (or same subject on a
             // correction) -> move old claim into `## History` with `superseded:<today>`!
             let supersede_idx = parsed.current_items.iter().position(|item| match item {
                 CurrentItem::Claim(existing) => {
-                    existing.key == key
+                    claim_has_key(existing, &key)
                         || (is_corr
                             && !subject.is_empty()
                             && extract_subject(&existing.text) == subject)
@@ -5878,7 +5986,8 @@ fn consolidate_topic_page(
             {
                 if let Some(remainder) = supersede_remainder(&old.text, &subject) {
                     let mut remaining_claim = old.clone();
-                    remaining_claim.key = sanitize_slug(&extract_subject(&remainder));
+                    remaining_claim.key =
+                        fact_key_for_subject(&extract_subject(&remainder), &remainder);
                     remaining_claim.text = remainder;
                     remaining_claim.raw_comment = None;
                     remaining_claim.raw_bullet = None;
@@ -6337,10 +6446,40 @@ mod tests {
         }
         fs::write(root.join("MEMORY.md"), content).unwrap();
         demote_oversized_l1(&svc, false).await.unwrap();
-        let path = format!("sites/{}.md", sanitize_slug(&extract_subject(fact)));
-        let history = svc.read_file(path, false).await.unwrap().content;
+        // Routed by the URL's hostname (MEM-V25-P1), never by the sentence's subject.
+        let history = svc
+            .read_file("sites/docs.example.org.md".to_owned(), false)
+            .await
+            .unwrap()
+            .content;
         assert!(history.contains("## History"));
         assert!(history.contains(fact));
+        let subject_page = format!("sites/{}.md", sanitize_slug(&extract_subject(fact)));
+        assert!(svc.read_file(subject_page, false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn l1_demotion_sends_portal_mentions_without_url_to_concepts() {
+        let (_dir, svc, root) = open_test_service(true);
+        let fact = "Owner request KST tomorrow: check the billing portal login flow.";
+        let mut content = format!(
+            "## Current\n<!-- mem:portal provenance:dream_verified@2026-06-01 -->\n- {fact}\n"
+        );
+        for i in 0..100 {
+            content.push_str(&format!(
+                "<!-- mem:x{i} provenance:dream_verified@2026-06-14 -->\n- Retain item {i}: {}\n",
+                "careful formatting ".repeat(8)
+            ));
+        }
+        fs::write(root.join("MEMORY.md"), content).unwrap();
+        demote_oversized_l1(&svc, false).await.unwrap();
+        let general = svc
+            .read_file("concepts/general.md".to_owned(), false)
+            .await
+            .unwrap()
+            .content;
+        assert!(general.contains(fact));
+        assert!(!root.join("sites").exists(), "no sites/ page without a URL");
     }
 
     #[tokio::test]
@@ -6556,6 +6695,167 @@ mod tests {
         assert_eq!(moved, 1);
         assert!(deferred.is_empty());
         assert!(retried.split("## History").next().unwrap().contains(b));
+    }
+
+    fn plain_entry(bullets: &[&str], project_key: Option<&str>) -> CollectedEpisodicEntry {
+        CollectedEpisodicEntry {
+            entry_id: "e1".into(),
+            provenance: EpisodicProvenance::User,
+            observed_date: "2026-06-15".into(),
+            scope: "shared".into(),
+            project_key: project_key.map(Into::into),
+            thread_id: None,
+            bullets: bullets.iter().map(|b| (*b).to_owned()).collect(),
+        }
+    }
+
+    fn fact_keys(page: &str) -> Vec<String> {
+        page.lines()
+            .filter_map(|l| l.trim().strip_prefix("<!-- fact:"))
+            .filter_map(|rest| rest.split_whitespace().next())
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn korean_facts_get_distinct_unicode_fact_keys() {
+        let entry = plain_entry(&["배포 도구: pnpm", "기본 포트: 8080"], None);
+        let (result, added, moved, _, _) =
+            consolidate_topic_page("concepts/general.md", "", &[entry], "2026-06-15", &[]);
+        assert_eq!((added, moved), (2, 0), "{result}");
+        let keys = fact_keys(&result);
+        assert_eq!(keys.len(), 2, "{result}");
+        for key in &keys {
+            assert!(
+                key.chars().any(char::is_alphanumeric),
+                "degenerate key {key:?}"
+            );
+        }
+        assert_ne!(keys[0], keys[1]);
+        let current = result.split("## History").next().unwrap();
+        assert!(current.contains("배포 도구: pnpm") && current.contains("기본 포트: 8080"));
+    }
+
+    #[test]
+    fn legacy_dash_keys_supersede_only_the_same_korean_subject() {
+        let port = "기본 포트: 8080";
+        let tool = "배포 도구: npm";
+        let legacy = |t: &str| sanitize_comment_token(&sanitize_slug(&extract_subject(t)));
+        assert_eq!(
+            legacy(port),
+            legacy(tool),
+            "precondition: legacy keys collide"
+        );
+        let base = format!(
+            "## Current\n<!-- fact:{} observed:2026-01-01 src:user -->\n- {port}\n<!-- fact:{} observed:2026-01-01 src:user -->\n- {tool}\n",
+            legacy(port),
+            legacy(tool)
+        );
+        let entry = plain_entry(&["배포 도구: pnpm"], None);
+        let (result, _, moved, _, _) =
+            consolidate_topic_page("concepts/general.md", &base, &[entry], "2026-06-15", &[]);
+        assert_eq!(moved, 1, "{result}");
+        let (current, history) = result.split_once("## History").expect(&result);
+        assert!(
+            current.contains(port),
+            "unrelated legacy claim kept: {result}"
+        );
+        assert!(current.contains("배포 도구: pnpm"), "{result}");
+        assert!(
+            !current.contains(tool),
+            "stale claim left in Current: {result}"
+        );
+        assert!(history.contains("npm"), "{result}");
+
+        // A hand-written key only ever matches exactly.
+        let manual = "## Current\n<!-- fact:deploy-tool observed:2026-01-01 src:user -->\n- 배포 도구: npm\n";
+        let entry = plain_entry(&["배포 도구: pnpm"], None);
+        let (_, _, moved, _, _) =
+            consolidate_topic_page("concepts/general.md", manual, &[entry], "2026-06-15", &[]);
+        assert_eq!(moved, 0);
+    }
+
+    #[test]
+    fn sites_route_by_parsed_hostname_only() {
+        let none = |_: &str| false;
+        let route = |bullets: &[&str], pk: Option<&str>| {
+            topic_path_for_episodic(&plain_entry(bullets, pk), &none)
+        };
+        assert_eq!(
+            route(
+                &["Owner request KST tomorrow: check the portal login"],
+                None
+            ),
+            "concepts/general.md"
+        );
+        assert_eq!(
+            route(
+                &["Owner request KST tomorrow: review https://www.GitHub.com/goat/pulls."],
+                None
+            ),
+            "sites/github.com.md"
+        );
+        assert_eq!(
+            route(&["dev server (http://localhost:3000/x)"], None),
+            "sites/localhost.md"
+        );
+        assert_eq!(
+            route(&["router at https://192.168.0.1/admin"], None),
+            "concepts/general.md"
+        );
+        assert_eq!(
+            route(&["a bare https:// prefix"], None),
+            "concepts/general.md"
+        );
+        assert_eq!(
+            route(&["see https://bücher.example/a"], None),
+            "sites/xn--bcher-kva.example.md"
+        );
+        assert_eq!(
+            route(&["plain note", "docs at https://docs.rs/url"], None),
+            "sites/docs.rs.md"
+        );
+        assert_eq!(
+            route(&["http://a.example then https://b.example"], None),
+            "sites/a.example.md"
+        );
+        // Lowercasing `İ` grows its UTF-8 length; offsets must come from the original text.
+        let expanding = format!("{} see HTTPS://Docs.Example.org/x", "İ".repeat(40));
+        assert_eq!(route(&[&expanding], None), "sites/docs.example.org.md");
+        let expanding_no_url = format!("{}httpx {}", "İ".repeat(40), "İ".repeat(40));
+        assert_eq!(route(&[&expanding_no_url], None), "concepts/general.md");
+        assert_eq!(route(&["http"], None), "concepts/general.md");
+        assert_eq!(route(&["ends with https://"], None), "concepts/general.md");
+        assert_eq!(
+            route(&["https://github.com/goat/pulls"], Some("proj-1")),
+            "projects/proj-1.md",
+            "project scope wins"
+        );
+    }
+
+    #[test]
+    fn existing_legacy_site_page_keeps_receiving_its_subject() {
+        let bullet = "Owner request KST tomorrow: check https://github.com/goat/pulls";
+        let legacy = format!("sites/{}.md", sanitize_slug(&extract_subject(bullet)));
+        let exists = |p: &str| p == legacy;
+        let entry = plain_entry(&[bullet], None);
+        assert_eq!(topic_path_for_episodic(&entry, &exists), legacy);
+        assert_eq!(
+            topic_path_for_episodic(&entry, &|_: &str| false),
+            "sites/github.com.md"
+        );
+        let portal = plain_entry(
+            &["Owner request KST tomorrow: check the portal login"],
+            None,
+        );
+        let portal_legacy = format!(
+            "sites/{}.md",
+            sanitize_slug(&extract_subject(
+                "Owner request KST tomorrow: check the portal login"
+            ))
+        );
+        let exists = |p: &str| p == portal_legacy;
+        assert_eq!(topic_path_for_episodic(&portal, &exists), portal_legacy);
     }
 
     #[test]

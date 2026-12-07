@@ -599,7 +599,13 @@ offset?: number,
 /**
  * Retry only these remote peer host ids (skipping local and other peers); absent searches local + all connected peers.
  */
-hosts?: Array<string>, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string, } | { "type": "workspace_read_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string,
+hosts?: Array<string>, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef,
+/**
+ * Ask for `terminal_resized` frames: the terminal's grid now, then each time it changes
+ * (another viewer or another client of the core resized it). A host that predates this
+ * field ignores it and never sends them.
+ */
+resizeNotifications?: boolean, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string, } | { "type": "workspace_read_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string,
 /**
  * An absent file answers `exists: false` with empty contents instead of a refusal.
  */

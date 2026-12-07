@@ -4675,3 +4675,8 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 | --- | --- | --- |
 | `crates/goat2-contracts/src/forge_pr_action_mcp.rs`, `crates/goat2-host-ports/src/mcp/pr_action.rs` | `packages/contracts/src/agentSurface/entries/pull_request_writes.ts:79-154` | GOAT 1's `pull_request.action`, `.merge`, `.close`, `.review_submit`, `.labels` and `.reviewers` adapted into one keyed path; the merge head pin and a named target are required, and reviews carry the reviewed head. |
 | `crates/goat2-host-mcp-catalog/src/catalog/pull_request.json` (`pull_request.action`) | `packages/contracts/src/agentSurface/entries/pull_request_writes.ts:3-12,79-93,130-146` | Guide adapted: accepted is not merged, per-action reconciliation, never resend after an unknown outcome. |
+## Composer draft attachments survive navigation (goat-si/goat#4259, 2026-12-07)
+
+| GOAT 2 path | v1 path:lines @ pin | Treatment |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/composerAttachmentDrafts.ts`, `apps/web/src/v1/seam/goat2/useComposerAttachmentUploads.ts` | `apps/web/src/composerDraftStore.ts:153-162,331-349` (`ComposerThreadDraftState.images` in the module-level draft store, per thread) @ `916b5ccc1b2` | Adapted idea: as in v1, a draft's staged images and files belong to a module store keyed by draft (host client, composer draft key, thread), so unmounting the composer keeps them, their previews and their uploads; only remove and send release them. v1 also wrote image data URLs to localStorage to survive a reload (`composerDraftStore.ts:2095-2125`); GOAT 2 keeps them for the app session only (open gap in the devlog). The store code is new. |

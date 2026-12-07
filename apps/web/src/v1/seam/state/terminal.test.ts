@@ -14,6 +14,7 @@ function withTerminal(run: (view: {
   replay: () => string;
   status: () => string;
   error: () => string | null;
+  grid: () => { readonly cols: number; readonly rows: number } | null;
   subId: string;
   terminalId: string;
   sent: ClientFrame[];
@@ -51,6 +52,7 @@ function withTerminal(run: (view: {
       replay: () => terminalOutputReplay(buffer().output),
       status: () => buffer().status,
       error: () => buffer().error,
+      grid: () => buffer().grid,
       subId: subscribe!.subId, terminalId, sent, threadId,
     });
   } finally {
@@ -134,5 +136,33 @@ it("a refused write or resize is shown but leaves a live terminal live so typing
 
     emit({ type: "error", subId, code: "terminal_error", message: `${terminalId}: could not attach again` });
     expect(status()).toBe("error");
+  });
+});
+
+// 075 P1-5: another viewer's resize arrives as terminal_resized; the view takes it as the shared grid
+// (the surface draws at most that grid) and sends no resize back.
+it("asks for resize notifications and takes the shared grid from terminal_resized", () => {
+  withTerminal(({ emit, grid, status, replay, subId, terminalId, sent }) => {
+    expect(sent.find((frame) => frame.type === "subscribe_terminal")).toMatchObject({ resizeNotifications: true });
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 1, position: 2 }, data: "$ " });
+    emit({ type: "terminal_resized", subId, terminalId, cols: 100, rows: 40 });
+    expect(grid()).toEqual({ cols: 100, rows: 40 });
+    emit({ type: "terminal_resized", subId: "another-view", terminalId, cols: 20, rows: 5 });
+    expect(grid()).toEqual({ cols: 100, rows: 40 });
+    expect(status()).toBe("running");
+    expect(replay()).toBe("$ ");
+    expect(sent.filter((frame) => frame.type === "terminal_resize")).toHaveLength(0);
+  });
+});
+
+// An older client meets frames it does not know: a future terminal frame on its subscription changes nothing.
+it("ignores an unknown frame on a terminal subscription", () => {
+  withTerminal(({ emit, status, replay, subId, terminalId, sent }) => {
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 1, position: 2 }, data: "$ " });
+    emit({ type: "terminal_future_thing", subId, terminalId, cols: 1 } as unknown as HostFrame);
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 1, position: 3 }, data: "x" });
+    expect(status()).toBe("running");
+    expect(replay()).toBe("$ x");
+    expect(sent.filter((frame) => frame.type === "subscribe_terminal")).toHaveLength(1);
   });
 });

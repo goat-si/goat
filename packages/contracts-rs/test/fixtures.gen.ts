@@ -2964,6 +2964,15 @@ export const client_frame__subscribe_terminal = {
   "type": "subscribe_terminal"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_terminal_resize_notifications = {
+  "cols": 80,
+  "resizeNotifications": true,
+  "rows": 24,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "subscribe_terminal"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_thread = {
   "after": null,
   "subId": "example",
@@ -7396,6 +7405,14 @@ export const host_frame__terminal_output_reset = {
   "type": "terminal_output"
 } satisfies HostFrame;
 
+export const host_frame__terminal_resized = {
+  "cols": 132,
+  "rows": 50,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_resized"
+} satisfies HostFrame;
+
 export const host_frame__text_append = {
   "itemId": "example",
   "offset": 1,
@@ -11676,6 +11693,20 @@ export const memory_file_entry__example = {
   "revision": "rev-001",
   "synced": true,
   "updatedAt": "2026-12-01T12:00:00Z",
+  "virtualMerged": false
+} satisfies MemoryFileEntry;
+
+export const memory_file_entry__labeled = {
+  "bytes": 512,
+  "hasConflict": false,
+  "kind": "thread",
+  "path": "threads/thr_0123456789abcdef.md",
+  "revision": "sha256:abc",
+  "subtitle": "Thread",
+  "summary": "Korean fact keys keep their letters.",
+  "synced": false,
+  "title": "메모리 v2.5 이름 정리",
+  "updatedAt": "2026-12-07T09:00:00Z",
   "virtualMerged": false
 } satisfies MemoryFileEntry;
 
