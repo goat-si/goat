@@ -1,0 +1,750 @@
+//! JSON-RPC to the agent, notifications, flavor events and `session/update`.
+
+use super::*;
+
+impl Shared {
+    pub(super) fn conn(&self) -> Result<&Conn, EngineError> {
+        self.conn
+            .get()
+            .ok_or_else(|| EngineError::Transport("ACP connection is not open".into()))
+    }
+
+    pub(super) fn session_id(&self) -> String {
+        self.session_id.get().cloned().unwrap_or_default()
+    }
+
+    /// Send a request and wait for its JSON answer.
+    pub(super) async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, agent_client_protocol::Error> {
+        let conn = self
+            .conn
+            .get()
+            .ok_or_else(agent_client_protocol::Error::internal_error)?;
+        let message = UntypedMessage::new(method, params)?;
+        match tokio::time::timeout(timeout, conn.send_request(message).block_task()).await {
+            Ok(result) => result,
+            Err(_) => Err(agent_client_protocol::Error::new(
+                agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+                format!("{method} timed out after {} s", timeout.as_secs()),
+            )),
+        }
+    }
+
+    /// [Self::request] whose write carries GOAT memory: with a gate, the request is written only
+    /// under a permit of it (see [crate::send_gate]). The deadline covers the gate wait too; a
+    /// request still waiting at its deadline is never written. A refusal writes nothing, marks the
+    /// session refused ([Self::send_refused]) and is an error here (never retried).
+    pub(super) async fn request_gated(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        gate: Option<&Arc<dyn SendGate>>,
+    ) -> Result<Value, agent_client_protocol::Error> {
+        let Some(gate) = gate else {
+            return self.request(method, params, timeout).await;
+        };
+        let conn = self
+            .conn
+            .get()
+            .ok_or_else(agent_client_protocol::Error::internal_error)?;
+        let prepared = conn.prepare_request(UntypedMessage::new(method, params)?);
+        let id = serde_json::to_string(prepared.raw_id()).unwrap_or_default();
+        let verdict = self.gated.register(id.clone(), Arc::clone(gate));
+        let response = prepared.block_task();
+        let refusal = || {
+            self.send_refused.store(true, Ordering::SeqCst);
+            agent_client_protocol::Error::new(
+                agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+                format!("{method}: {SEND_REFUSED_MEMORY_WITHDRAWN}"),
+            )
+        };
+        let answer = async {
+            tokio::pin!(response);
+            tokio::pin!(verdict);
+            tokio::select! {
+                biased;
+                sent = &mut verdict => match sent {
+                    Ok(crate::send_gate::Sent::Written) => response.await,
+                    Ok(crate::send_gate::Sent::Refused) => Err(refusal()),
+                    Ok(crate::send_gate::Sent::WriteFailed) | Err(_) => Err(
+                        agent_client_protocol::Error::new(
+                            agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+                            format!("{method} was not sent: the ACP connection closed"),
+                        ),
+                    ),
+                },
+                // Answered (so written), or failed before the writer's verdict (the connection
+                // closed or it was never published): then it is dropped unwritten.
+                answer = &mut response => {
+                    if answer.is_err() {
+                        self.gated.forget(&id);
+                        if verdict.try_recv() == Ok(crate::send_gate::Sent::Refused) {
+                            return Err(refusal());
+                        }
+                    }
+                    answer
+                }
+            }
+        };
+        match tokio::time::timeout(timeout, answer).await {
+            Ok(result) => result,
+            Err(_) => Err(agent_client_protocol::Error::new(
+                agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+                format!("{method} timed out after {} s", timeout.as_secs()),
+            )),
+        }
+    }
+
+    pub(super) fn notify(&self, method: &str, params: Value) -> Result<(), EngineError> {
+        let message = UntypedMessage::new(method, params)
+            .map_err(|e| EngineError::Transport(e.to_string()))?;
+        self.conn()?
+            .send_notification(message)
+            .map_err(|e| EngineError::Transport(e.to_string()))
+    }
+
+    // ---- inbound -------------------------------------------------------------------------
+
+    pub(super) fn on_notification(self: &Arc<Self>, method: &str, params: Value) {
+        if let ("mcp/message", Some(bridge)) = (method, self.mcp_over_acp.get().cloned()) {
+            tokio::spawn(async move {
+                let _ = bridge.notify(&params).await;
+            });
+            return;
+        }
+        match method {
+            "session/update" => {
+                let params = normalize_v1_session_update(params);
+                // P0 replay suppression: unconditionally drop explicit replay notifications
+                // (`_meta.isReplay`, `update._meta.isReplay`, `update.isReplay`) even mid-turn,
+                // and drop all non-metadata updates during `session/load` / startup / before the
+                // first live `session/prompt` turn starts so historical replay chunks can NEVER
+                // leak into live turns, `call_records`, `unread_tool_calls`, or `subagents`.
+                let pre_turn = self.loading_session.load(Ordering::SeqCst)
+                    || self.session_id.get().is_none()
+                    || !self.any_turn_started.load(Ordering::SeqCst);
+                if should_drop_session_update(&params, pre_turn) {
+                    return;
+                }
+                // Record what the agent sent before the flavor can relabel it (P2-B).
+                if let (Some(session), Some(update)) =
+                    (text_field(&params, "sessionId"), params.get("update"))
+                {
+                    let flavor = Arc::clone(&self.flavor);
+                    self.state.lock().expect("state").call_records.observe(
+                        &session,
+                        update,
+                        |tool| flavor.normalize_tool_call(tool),
+                    );
+                }
+                let params = self.flavor.normalize_update(params);
+                let active_update = self.on_session_update(&params);
+                self.rearm_deferred_finalize();
+                if active_update {
+                    self.rearm_idle_settlement();
+                    self.rearm_transcript_settlement();
+                }
+            }
+            "elicitation/complete" | "session/elicitation/complete" => {
+                if let Some(id) = text_field(&params, "elicitationId") {
+                    let key = format!("elicitation:{id}");
+                    if self
+                        .state
+                        .lock()
+                        .expect("state")
+                        .pending
+                        .remove(&key)
+                        .is_some()
+                    {
+                        emit(self, EngineEvent::RequestClosed { key });
+                        self.rearm_idle_settlement();
+                        self.rearm_transcript_settlement();
+                    }
+                }
+            }
+            _ => {
+                let events = self.flavor.ext_notification(method, &params);
+                let had_events = !events.is_empty();
+                for event in events {
+                    self.on_flavor_event(event);
+                }
+                self.rearm_deferred_finalize();
+                if had_events {
+                    self.rearm_idle_settlement();
+                    self.rearm_transcript_settlement();
+                }
+            }
+        }
+    }
+
+    pub(super) fn on_flavor_event(self: &Arc<Self>, event: FlavorEvent) {
+        match event {
+            FlavorEvent::SessionUpdate(params) => {
+                let _ = self.on_session_update(&params);
+            }
+            FlavorEvent::Notice { message, warning } => {
+                let mut out = Vec::new();
+                {
+                    let mut state = self.state.lock().expect("state");
+                    if let Some(turn) = state.turn.as_mut() {
+                        turn.projector.notice(message, warning, &mut out);
+                    }
+                }
+                for event in out {
+                    emit(self, event);
+                }
+            }
+            FlavorEvent::AuthUrl(url) => self.auth_required(Some(url), None),
+            FlavorEvent::PromptComplete {
+                session_id,
+                prompt_id,
+                stop_reason,
+            } => {
+                // v1 xaiAcpExtension.ts:1381-1390: only a pending prompt of this session settles
+                // (round 7 part 4.2). One session has at most one prompt pending here, which is
+                // v1's "exactly one pending" rule for a notification without a prompt id.
+                if self.session_id.get() != Some(&session_id) {
+                    return;
+                }
+                let current = self
+                    .state
+                    .lock()
+                    .expect("state")
+                    .turn
+                    .as_ref()
+                    .map(|t| (t.turn_id.clone(), t.prompt_seq));
+                if let Some((turn_id, seq)) = current
+                    && prompt_id.is_none_or(|id| id == prompt_id_of(&turn_id, seq))
+                {
+                    self.settle(&turn_id, seq, Ok(json!({ "stopReason": stop_reason })));
+                }
+            }
+            FlavorEvent::PromptFailed {
+                session_id,
+                prompt_id,
+                message,
+            } => {
+                if self.session_id.get() != Some(&session_id) {
+                    return;
+                }
+                let current = self
+                    .state
+                    .lock()
+                    .expect("state")
+                    .turn
+                    .as_ref()
+                    .map(|t| (t.turn_id.clone(), t.prompt_seq));
+                if let Some((turn_id, seq)) = current
+                    && prompt_id.is_none_or(|id| id == prompt_id_of(&turn_id, seq))
+                {
+                    self.settle(&turn_id, seq, Err(message));
+                }
+            }
+            FlavorEvent::FinishSubagent {
+                session_id,
+                child_session_id,
+                status,
+                result,
+            } => {
+                // v1 adapter.ts:5431-5439: only for the session this runtime serves.
+                if self.session_id.get() != Some(&session_id) {
+                    return;
+                }
+                let mut out = Vec::new();
+                {
+                    let mut guard = self.state.lock().expect("state");
+                    let state = &mut *guard;
+                    let mut turn = state.turn.as_mut().map(|t| TurnRef {
+                        turn_id: &t.turn_id,
+                        projector: &mut t.projector,
+                    });
+                    state.subagents.finish(
+                        self.flavor.as_ref(),
+                        &child_session_id,
+                        status,
+                        result,
+                        &mut turn,
+                        &mut out,
+                    );
+                }
+                for event in out {
+                    emit(self, event);
+                }
+            }
+            FlavorEvent::BackgroundTask {
+                session_id,
+                task_id,
+                status,
+                output,
+            } => {
+                if self.session_id.get() != Some(&session_id) {
+                    return;
+                }
+                let mut out = Vec::new();
+                if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
+                    turn.projector
+                        .background_task(&task_id, status, output.as_deref(), &mut out);
+                }
+                for event in out {
+                    emit(self, event);
+                }
+            }
+            FlavorEvent::ForegroundWork {
+                session_id,
+                running,
+            } => {
+                // v1 adapter.ts:5440-5478: idle after running during the turn completes it.
+                if self.session_id.get() != Some(&session_id) {
+                    return;
+                }
+                let settle = {
+                    let mut state = self.state.lock().expect("state");
+                    match state.turn.as_mut() {
+                        Some(turn) if !turn.interrupted => {
+                            if running {
+                                turn.work_accepted = true;
+                                None
+                            } else if turn.work_accepted {
+                                Some((turn.turn_id.clone(), turn.prompt_seq))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some((turn_id, seq)) = settle {
+                    self.settle(&turn_id, seq, Ok(json!({ "stopReason": "end_turn" })));
+                }
+            }
+        }
+    }
+
+    pub(super) fn auth_required(&self, url: Option<String>, message: Option<String>) {
+        if self.probe || self.suppress_instance_notifications {
+            self.flavor.sign_in_required();
+        } else {
+            self.flavor
+                .sign_in_required_for_instance(&self.provider_instance_key);
+        }
+        let turn_id = self
+            .state
+            .lock()
+            .expect("state")
+            .turn
+            .as_ref()
+            .map(|t| t.turn_id.clone());
+        let message =
+            message.unwrap_or_else(|| format!("Sign in to {} to continue.", self.flavor.driver()));
+        emit(
+            self,
+            EngineEvent::AuthRequired {
+                turn_id,
+                url,
+                message,
+                key: None,
+            },
+        );
+    }
+
+    /// v1 `followsAgentWorkState` (adapter.ts:499-502): only on negotiated ACP v2.
+    pub(super) fn native_children(&self) -> bool {
+        self.flavor.follows_agent_work_state()
+            && self.init.get().is_some_and(|i| i.protocol_version == 2)
+    }
+
+    pub(super) fn on_session_update(self: &Arc<Self>, params: &Value) -> bool {
+        let _gate = self.wake_gate.lock().expect("wake gate");
+        self.on_session_update_inner(params, false)
+    }
+
+    pub(super) fn on_session_update_inner(self: &Arc<Self>, params: &Value, replay: bool) -> bool {
+        // v1 makeUndecodableNotificationHandler (autoAcceptEdits.ts:133-155): what an unreadable
+        // update may have changed stays unknown to auto-accept (final review finding 2).
+        if let Some((session, tool_call)) = unread_tool_call_update(params) {
+            self.state
+                .lock()
+                .expect("state")
+                .unread_tool_calls
+                .add(session.as_deref(), tool_call.as_deref());
+        }
+        // v1 adapter.ts:4873-4879: a tool call's embedded terminal shows that terminal's output.
+        let resolved = self.terminals.as_ref().and_then(|terminals| {
+            crate::client_terminals::resolve_embedded_terminals(params, terminals)
+        });
+        let params = resolved.as_ref().unwrap_or(params);
+        let Some(update) = params.get("update") else {
+            return false;
+        };
+        // Updates of other sessions are the agent's subagents (v1 adapter.ts:3817-3879). Some
+        // runtimes (e.g. `agy_acp_server 1.5.20`) emit child tool updates on the root `sessionId`
+        // with `<childUuid>:<callId>` as `toolCallId`; route those through `child_update` too.
+        let session = text_field(params, "sessionId");
+        let child = session
+            .as_deref()
+            .filter(|s| self.session_id.get().is_some_and(|own| own != s))
+            .map(str::to_owned)
+            .or_else(|| {
+                let own = self.session_id.get().map(String::as_str)?;
+                if session.as_deref() != Some(own) {
+                    return None;
+                }
+                self.flavor
+                    .subagent_tool_session(update)
+                    .filter(|child_session| !child_session.eq_ignore_ascii_case(own))
+            });
+        // v1 adapter.ts:3880-3899: the wake belongs to a new provider turn.
+        let (continuation, held, idle, quarantined, finish) = {
+            let state = self.state.lock().expect("state");
+            let finish = match state.turn.as_ref() {
+                Some(_) if state.wake.as_ref().is_some_and(|wake| wake.offered) => None,
+                Some(turn) if turn.prompt_settled.is_some() => Some((
+                    turn.turn_id.clone(),
+                    turn.prompt_seq,
+                    (!deferred_work(&state, turn))
+                        .then(|| turn.prompt_settled.clone())
+                        .flatten(),
+                )),
+                _ => None,
+            };
+            (
+                state.turn.as_ref().is_some_and(|turn| turn.continuation),
+                state.wake.is_some(),
+                state.turn.is_none(),
+                state.stopped_wake_quarantine,
+                finish,
+            )
+        };
+        let is_wake = self.flavor.is_wake_notification(params);
+        let generic_wake = idle
+            && self
+                .init
+                .get()
+                .is_some_and(|init| self.flavor.enables_post_settle_continuation(init));
+        if !replay
+            && is_wake
+            && quarantined
+            && child.is_none()
+            && session.as_deref() == self.session_id.get().map(String::as_str)
+        {
+            return false;
+        }
+        if !replay
+            && !continuation
+            && child.is_none()
+            && (is_wake || held && idle || generic_wake)
+            && session.as_deref() == self.session_id.get().map(String::as_str)
+        {
+            if let Some((turn_id, seq, Some(result))) = finish {
+                self.finalize(&turn_id, seq, result);
+            }
+            let mut state = self.state.lock().expect("state");
+            if state.stopped_wake_quarantine {
+                return false;
+            }
+            let background_running = state
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.prompt_settled.is_some() && deferred_work(&state, turn));
+            if state.turn.is_none() || held && is_wake || background_running {
+                if generic_wake
+                    && !is_wake
+                    && let Some(wake) = state.wake.as_mut()
+                {
+                    wake.note_generic_frame(std::time::Instant::now(), GENERIC_WAKE_QUIET);
+                }
+                let (evidence, result) = crate::wake::evidence(params, self.flavor.as_ref());
+                if !evidence || !crate::wake::should_buffer(params, background_running) {
+                    return false;
+                }
+                if state.wake.is_none() {
+                    let key = format!("wake:{}", uuid::Uuid::new_v4());
+                    state.wake = Some(HeldWake {
+                        key,
+                        buffer: Default::default(),
+                        offered: false,
+                        last_generic_frame: None,
+                        new_generic_cycle: false,
+                        generic_replacements: 0,
+                    });
+                }
+                let wake = state.wake.as_mut().expect("wake");
+                if generic_wake && !is_wake && wake.last_generic_frame.is_none() {
+                    wake.note_generic_frame(std::time::Instant::now(), GENERIC_WAKE_QUIET);
+                }
+                // v1 adapter.ts:3071-3081 keeps one offer. GOAT 2's host can drop a queued
+                // offer without notifying us, so a new wake replaces it with a fresh key.
+                let admitted = wake.buffer.append(params.clone(), result);
+                if result
+                    && !background_running
+                    && ((!wake.offered && admitted)
+                        || (wake.offered
+                            && (is_wake
+                                || (wake.new_generic_cycle
+                                    && wake.generic_replacements < MAX_GENERIC_WAKE_REPLACEMENTS))))
+                {
+                    if wake.offered {
+                        wake.key = format!("wake:{}", uuid::Uuid::new_v4());
+                        if !is_wake {
+                            wake.generic_replacements += 1;
+                        }
+                    }
+                    wake.offered = true;
+                    wake.new_generic_cycle = false;
+                    emit(
+                        self,
+                        EngineEvent::ContinuationRequested {
+                            key: wake.key.clone(),
+                            text: "The agent continued after background work finished.".into(),
+                        },
+                    );
+                }
+                return false;
+            }
+        }
+        let native_children = self.native_children();
+        let flavor = self.flavor.as_ref();
+        let kind = update
+            .get("sessionUpdate")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let subagent_event = native_children
+            .then(|| flavor.extract_subagent_session_event(params))
+            .flatten();
+        let mut counts_as_activity = true;
+        let mut out = Vec::new();
+        let mut updated_config_options: Option<Vec<Value>> = None;
+        {
+            let mut guard = self.state.lock().expect("state");
+            let state = &mut *guard;
+            // Invalidate a pending quiet timer while holding the same lock that projects the
+            // frame; rearming after this method returns must not leave a race window.
+            if let Some(turn) = state.turn.as_mut()
+                && turn.prompt_settled.is_some()
+            {
+                turn.finalize_generation += 1;
+                turn.last_deferred_update = std::time::Instant::now();
+            }
+            // v1 adapter.ts:3911-3929: drop a v2 agent's echoed prompt before user-message
+            // handlers see it.
+            if subagent_event.is_none()
+                && child.is_none()
+                && matches!(kind, "user_message" | "user_message_chunk")
+                && state
+                    .turn
+                    .as_mut()
+                    .is_some_and(|turn| turn.consumes_echoed_prompt(kind, update))
+            {
+                return false;
+            }
+            // ACP: after session/cancel the agent may still report what it was doing until it
+            // answers the prompt; those updates belong to the turn.
+            let mut updated_tool_id: Option<String> = None;
+            let mut user_wake_text: Option<String> = None;
+            let mut substantive_turn_output = false;
+            {
+                let mut turn = state.turn.as_mut().map(|t| TurnRef {
+                    turn_id: &t.turn_id,
+                    projector: &mut t.projector,
+                });
+                if let Some(event) = subagent_event {
+                    state
+                        .subagents
+                        .session_event(flavor, event, &mut turn, &mut out);
+                } else if let Some(child) = &child {
+                    state.subagents.child_update(
+                        flavor,
+                        native_children,
+                        child,
+                        update,
+                        &mut turn,
+                        &mut out,
+                    );
+                } else {
+                    match kind {
+                        "current_mode_update" => {
+                            counts_as_activity = false;
+                            if let (Some(modes), Some(id)) =
+                                (state.modes.as_mut(), text_field(update, "currentModeId"))
+                            {
+                                modes.current_mode_id = id;
+                            }
+                        }
+                        "config_option_update" => {
+                            counts_as_activity = false;
+                            if let Some(options) =
+                                update.get("configOptions").and_then(Value::as_array)
+                            {
+                                state.config_options = options.clone();
+                                state.config_options_from_update = true;
+                                updated_config_options = Some(options.clone());
+                            }
+                            self.advertised.send_modify(|n| *n += 1);
+                        }
+                        "available_commands_update" => {
+                            counts_as_activity = false;
+                            state.available_commands = Some(
+                                update
+                                    .get("availableCommands")
+                                    .and_then(Value::as_array)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            );
+                            flavor.available_commands_updated(
+                                &self.provider_instance_key,
+                                state.available_commands.as_deref().unwrap_or_default(),
+                            );
+                            if let Some(session_id) = session.as_ref() {
+                                out.push(provider_catalog_event(
+                                    &self.provider_instance_id,
+                                    session_id,
+                                    self.provider_catalog_epoch,
+                                    state.available_commands.as_deref().unwrap_or_default(),
+                                ));
+                            }
+                            self.advertised.send_modify(|n| *n += 1);
+                            // The turn still shows the commands (v1 projects them too).
+                            if let Some(turn) = turn.as_mut() {
+                                turn.projector.apply(update, &mut out);
+                            }
+                        }
+                        "usage_update" | "session_info_update" => {
+                            counts_as_activity = false;
+                            if kind == "usage_update"
+                                && let Some(size) = update
+                                    .get("size")
+                                    .and_then(Value::as_u64)
+                                    .filter(|s| *s > 0)
+                            {
+                                state.context_size = Some(size);
+                            }
+                            if let Some(turn) = turn.as_mut() {
+                                turn.projector.apply(update, &mut out);
+                            }
+                        }
+                        "tool_call" | "tool_call_update" => {
+                            let route = state.subagents.root_tool(
+                                flavor,
+                                native_children,
+                                update,
+                                &mut turn,
+                                &mut out,
+                            );
+                            if let (ToolRoute::Project(update), Some(turn)) = (route, turn.as_mut())
+                            {
+                                updated_tool_id = text_field(&update, "toolCallId");
+                                turn.projector.apply(&update, &mut out);
+                                substantive_turn_output = true;
+                            }
+                        }
+                        // v1 adapter.ts:4047-4111: injected user text carries background output (the
+                        // projector's) and subagent ends (the tracker's, also after the turn).
+                        "user_message_chunk" | "user_message" => {
+                            if kind == "user_message_chunk"
+                                && let Some(turn) = turn.as_mut()
+                            {
+                                turn.projector.apply(update, &mut out);
+                            }
+                            user_wake_text = user_message_text(update.get("content"));
+                            if kind == "user_message_chunk"
+                                && let Some(text) = user_wake_text.as_deref()
+                            {
+                                state
+                                    .subagents
+                                    .injected_user_text(flavor, text, &mut turn, &mut out);
+                            }
+                        }
+                        "agent_message_chunk" | "agent_message" => {
+                            substantive_turn_output = true;
+                            if let Some(turn) = turn.as_mut() {
+                                turn.projector.apply(update, &mut out);
+                            }
+                        }
+                        _ => {
+                            if let Some(turn) = turn.as_mut() {
+                                turn.projector.apply(update, &mut out);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(active) = state.turn.as_mut() {
+                if substantive_turn_output {
+                    active.transcript_settle_armed = true;
+                    if !active.schedule_tool_calls.is_empty() {
+                        active.schedule_settle_ready = true;
+                    }
+                }
+                if let Some(text) = user_wake_text.as_deref() {
+                    for (task_id, status) in flavor.ended_background_command_tasks(text) {
+                        active.background_command_tasks.remove(&task_id);
+                        // The command handed to this task ends with it (GOAT 1 #3822).
+                        active
+                            .projector
+                            .background_task(&task_id, status, None, &mut out);
+                    }
+                }
+                // Native background tasks this tool call ended (a report or a kill): their
+                // commands end with them, so a run held open for them can finish (GOAT 1 #3822).
+                let mut ended = Vec::new();
+                if let Some(tool_id) = updated_tool_id
+                    && let Some(tool) = active.projector.tool(&tool_id)
+                {
+                    if flavor.is_turn_holding_schedule_tool(tool) {
+                        active.schedule_tool_calls.insert(tool.tool_call_id.clone());
+                        active.schedule_settle_ready = true;
+                    } else if tool.status.as_deref() == Some("failed") {
+                        active.schedule_tool_calls.remove(&tool.tool_call_id);
+                    }
+                    if tool.is_terminal() {
+                        if let Some(task_id) = flavor.background_command_task_id(tool) {
+                            if task_id == tool.tool_call_id {
+                                active
+                                    .unnamed_background_command_tasks
+                                    .insert(task_id.clone());
+                            }
+                            active.background_command_tasks.insert(task_id);
+                        }
+                        if let Some(task_id) = flavor.cleared_background_command_task_id(tool)
+                            && active
+                                .processed_task_kills
+                                .insert(tool.tool_call_id.clone())
+                        {
+                            ended.push((task_id, BackgroundStatus::Completed));
+                        }
+                        ended.extend(
+                            flavor
+                                .background_task_completions(tool)
+                                .into_iter()
+                                .filter(|c| c.status != BackgroundStatus::Running)
+                                .map(|c| (c.task_id, c.status)),
+                        );
+                    }
+                }
+                for (task_id, status) in ended {
+                    active.background_command_tasks.remove(&task_id);
+                    active
+                        .projector
+                        .background_task(&task_id, status, None, &mut out);
+                }
+            }
+        }
+        if let Some(options) = updated_config_options {
+            if self.probe || self.suppress_instance_notifications {
+                self.flavor.config_options_updated(&options);
+            } else {
+                self.flavor
+                    .config_options_updated_for_instance(&self.provider_instance_key, &options);
+            }
+        }
+        for event in out {
+            emit(self, event);
+        }
+        counts_as_activity
+    }
+}

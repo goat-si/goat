@@ -1,0 +1,664 @@
+//! The ACP `initialize`/`session/new` handshake and the sign-in step.
+
+use super::*;
+
+impl AcpEngineFactory {
+    pub(super) async fn handshake(
+        &self,
+        shared: &Arc<Shared>,
+        spec: &SessionSpec,
+    ) -> Result<EngineRef, HandshakeFailure> {
+        let flavor = &self.flavor;
+        // A failed handshake usually means the agent exited: its stderr and reaped exit status are
+        // collected first (bounded) so the error carries its last words and exit status, sanitized
+        // (v1 AcpProcessExitedError + T3Code #48917).
+        let exit_diagnostic = || async {
+            if shared.stopping.load(Ordering::SeqCst) {
+                let _ = tokio::time::timeout(Duration::from_secs(2), shared.wait_teardown()).await;
+            }
+            let (tail, exit_status) = {
+                let mut child = shared.child.lock().await;
+                match child.as_mut() {
+                    Some(child) => {
+                        child.wait_stderr_closed(Duration::from_secs(2)).await;
+                        let exit_status = child.try_exit_status().map(|s| s.to_string());
+                        if let Some(status) = &exit_status {
+                            let mut recorded = shared.last_exit.lock().expect("exit");
+                            if recorded.is_none() {
+                                *recorded = Some(status.clone());
+                            }
+                        }
+                        (
+                            child.stderr_tail(),
+                            exit_status.or_else(|| shared.last_exit.lock().expect("exit").clone()),
+                        )
+                    }
+                    // The exit task already took the process; it kept both stderr tail and exit.
+                    None => (
+                        shared.last_stderr.lock().expect("stderr").clone(),
+                        shared.last_exit.lock().expect("exit").clone(),
+                    ),
+                }
+            };
+            // The flavor's reason for ending the connection goes last, so it is never cut off.
+            let stderr = match shared.transport_failure.lock().expect("failure").clone() {
+                Some(failure) if tail.is_empty() => failure,
+                Some(failure) => format!("{tail}\n{failure}"),
+                None => tail,
+            };
+            (stderr, exit_status)
+        };
+        // initialize (v1 AcpSessionRuntime.ts:995-1009, :1427-1442).
+        let caps = flavor.client_capabilities();
+        let client_caps = ClientCapabilities::new()
+            .fs(FileSystemCapabilities::new()
+                .read_text_file(caps.read_text_file)
+                .write_text_file(caps.write_text_file))
+            .terminal(caps.terminal || shared.terminals.is_some());
+        let mut init_params = {
+            let mut request = InitializeRequest::new(ProtocolVersion::V1).client_info(
+                Implementation::new("goat", self.client_version.clone()).title("GOAT".to_owned()),
+            );
+            if let Some(meta) = meta_of(flavor.initialize_meta()) {
+                request = request.meta(meta);
+            }
+            request = request.client_capabilities(client_caps);
+            let mut params = json_or_null(&request);
+            // v1 AcpSessionRuntime.ts:1427 offers ACP v2; the agent answers the version it speaks
+            // (1 or 2) and [InitializeInfo::protocol_version] keeps that answer. The crate's
+            // `ProtocolVersion::V2` needs its preview feature, so the number is written here.
+            params["protocolVersion"] = json!(OFFERED_PROTOCOL_VERSION);
+            params
+        };
+        // v1 clientCapabilitiesMeta (adapter.ts:1018): agent-specific opt-ins (Devin, Copilot).
+        if let Some(meta) = flavor.client_capabilities_meta()
+            && let Some(caps) = init_params
+                .get_mut("clientCapabilities")
+                .and_then(Value::as_object_mut)
+        {
+            caps.insert("_meta".into(), Value::Object(meta));
+        }
+        // ACP v1 agents send notices only to clients that advertise them; GOAT answers form and
+        // url elicitations (v1 clientCapabilities.elicitation).
+        if let Some(caps) = init_params
+            .get_mut("clientCapabilities")
+            .and_then(Value::as_object_mut)
+        {
+            let session = caps.entry("session").or_insert_with(|| json!({}));
+            if let Some(session) = session.as_object_mut() {
+                session.insert("notices".into(), json!({}));
+            }
+            caps.insert("elicitation".into(), json!({"form": {}, "url": {}}));
+            if self.probe || self.sign_in.is_some() {
+                // v1 probe.ts:425 and auth.ts:96: advertise terminal auth when PTY is available.
+                caps.insert("auth".into(), json!({"terminal": cfg!(unix)}));
+            }
+        }
+        let init_value = match shared
+            .request("initialize", init_params, self.timeouts.request)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                if let Some(run) = &self.sign_in {
+                    return Err(HandshakeFailure::permanent(run.agent_failure(
+                        run.initialize_failure(),
+                        &error.message,
+                        error.data.as_ref(),
+                    )));
+                }
+                let (tail, exit_status) = exit_diagnostic().await;
+                let has_protocol_failure =
+                    shared.transport_failure.lock().expect("failure").is_some();
+                let err = handshake_error_with_exit(
+                    "initialize",
+                    error,
+                    &tail,
+                    exit_status.as_deref(),
+                    &shared.extra_secrets,
+                );
+                return Err(if has_protocol_failure {
+                    HandshakeFailure::permanent(err)
+                } else {
+                    HandshakeFailure::transient(err)
+                });
+            }
+        };
+        let init = InitializeInfo::from_value(&init_value);
+        let _ = shared.init.set(init.clone());
+        if let Some(message) = unsupported_protocol_version(&init) {
+            return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                message,
+            )));
+        }
+        if let Some(message) = flavor.initialize_refusal(&init) {
+            return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                message,
+            )));
+        }
+        // Layer-1 capability probe (`D-2026-12-01-R` §9.5 #4): always emit after `initialize`
+        // so the host's 2-second probe waiter resolves immediately even when the flag is absent.
+        let (has_native_code_mode, source) = match init.native_code_mode {
+            Some(flag) => (flag, "acp_initialize_meta"),
+            None => (false, "acp_initialize_absent"),
+        };
+        emit(
+            shared,
+            EngineEvent::NativeCodeModeDetected {
+                has_native_code_mode,
+                source: source.into(),
+            },
+        );
+        if let Some(run) = &self.sign_in {
+            self.sign_in_step(shared, &init, run).await?;
+        }
+
+        // A probe never signs in, eagerly or on demand (v1 probe.ts:418-432; review 1 finding 3).
+        if let (false, AuthPolicy::Eager { method_id }) = (self.probe, flavor.auth_policy_for(spec))
+        {
+            let request = AuthenticateRequest::new(method_id.clone());
+            if let Err(error) = shared
+                .request(
+                    "authenticate",
+                    json_or_null(&request),
+                    self.timeouts.request,
+                )
+                .await
+            {
+                match flavor.auth_failure(i32::from(error.code), &error.message) {
+                    AuthFailure::Default => {
+                        let detail = crate::stderr::redact_extra_secrets(
+                            &format!("Sign-in with {method_id} failed: {error}"),
+                            &shared.extra_secrets,
+                        );
+                        shared.auth_required(None, Some(detail));
+                        return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                            crate::stderr::redact_extra_secrets(
+                                &format!("authenticate: {error}"),
+                                &shared.extra_secrets,
+                            ),
+                        )));
+                    }
+                    AuthFailure::SignIn(message) => {
+                        shared.auth_required(None, Some(message.clone()));
+                        return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                            message,
+                        )));
+                    }
+                    AuthFailure::Plain => {
+                        let (tail, exit_status) = exit_diagnostic().await;
+                        let has_protocol_failure =
+                            shared.transport_failure.lock().expect("failure").is_some();
+                        let err = handshake_error_with_exit(
+                            "authenticate",
+                            error,
+                            &tail,
+                            exit_status.as_deref(),
+                            &shared.extra_secrets,
+                        );
+                        return Err(if has_protocol_failure {
+                            HandshakeFailure::permanent(err)
+                        } else {
+                            HandshakeFailure::transient(err)
+                        });
+                    }
+                }
+            }
+        }
+
+        // Instructions: the ACP system prompt when the agent takes one, the flavor's own channel,
+        // otherwise in front of the first prompt (with the preamble).
+        let instructions = spec.instructions.clone().unwrap_or_default();
+        let has_bridge_call = self
+            .mcp_bridge
+            .as_ref()
+            .is_some_and(|bridge| bridge.args.is_empty());
+        let (append, first_message_preamble) = with_acp_tool_fallback(
+            instructions
+                .append_system_prompt
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+            instructions
+                .first_message_preamble
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+            !self.probe && !self.text_generation && !spec.mcp.url.is_empty(),
+            has_bridge_call,
+        );
+        let via_meta = append.is_some() && flavor.instructions_in_session_meta(&init);
+        let via_system_prompt = append.is_some() && !via_meta && init.system_prompt;
+        let mut preamble_parts = Vec::new();
+        if let Some(text) = &append
+            && !via_meta
+            && !via_system_prompt
+        {
+            preamble_parts.push(text.clone());
+        }
+        if let Some(text) = first_message_preamble {
+            preamble_parts.push(text);
+        }
+        let meta = meta_of(flavor.session_meta(&init, append.as_deref()));
+        let system_prompt = via_system_prompt.then(|| {
+            SystemPrompt::new(vec![ContentBlock::Text(TextContent::new(
+                append.clone().unwrap_or_default(),
+            ))])
+        });
+        let mcp_servers =
+            crate::mcp::mcp_servers_for(&init, spec, flavor.as_ref(), self.mcp_bridge.as_ref())?;
+        if mcp_servers
+            .iter()
+            .any(|s| matches!(s, agent_client_protocol::v1::schema::McpServer::Acp(_)))
+        {
+            let _ = shared
+                .mcp_over_acp
+                .set(Arc::new(crate::mcp_over_acp::McpOverAcp::new(
+                    spec.mcp.url.clone(),
+                    crate::mcp::authorization(spec),
+                )));
+        }
+
+        // P0-01.8: the session/new, load or resume that carries the instructions (a system prompt
+        // or the flavor's session meta) is written only under a permit of the session's gate,
+        // each retry below too; otherwise they go in front of the first prompt (its gate).
+        let setup_gate = (via_meta || via_system_prompt)
+            .then(|| shared.session_gate.clone())
+            .flatten();
+        let mut resume_id = spec
+            .resume
+            .as_ref()
+            // An empty id is no session (a start that never opened one, [SigninPending]).
+            .filter(|r| r.driver == flavor.engine_driver() && !r.id.is_empty())
+            .map(|r| r.id.clone());
+        let setup_once = |resume_target: Option<String>| {
+            let mcp_servers = mcp_servers.clone();
+            let system_prompt = system_prompt.clone();
+            let meta = meta.clone();
+            let cwd = spec.engine.cwd.clone();
+            let init = init.clone();
+            let timeouts = self.timeouts.clone();
+            let shared = Arc::clone(shared);
+            let flavor = Arc::clone(flavor);
+            let gate = setup_gate.clone();
+            async move {
+                if let Some(session_id) = resume_target {
+                    let method = match flavor.resume_method() {
+                        Some(ResumeMethod::Resume) if init.session_resume => "session/resume",
+                        Some(ResumeMethod::Load) if init.load_session => "session/load",
+                        _ if init.load_session => "session/load",
+                        _ if init.session_resume => "session/resume",
+                        _ => {
+                            return Err(agent_client_protocol::Error::new(
+                                agent_client_protocol::ErrorCode::METHOD_NOT_FOUND,
+                                "ACP agent does not advertise session/load or session/resume support",
+                            ));
+                        }
+                    };
+                    let params = if method == "session/load" {
+                        let mut request = LoadSessionRequest::new(session_id.clone(), cwd)
+                            .mcp_servers(mcp_servers);
+                        if let Some(prompt) = system_prompt {
+                            request = request.system_prompt(prompt);
+                        }
+                        if let Some(meta) = meta {
+                            request = request.meta(meta);
+                        }
+                        json_or_null(&request)
+                    } else {
+                        let mut request = ResumeSessionRequest::new(session_id.clone(), cwd)
+                            .mcp_servers(mcp_servers);
+                        if let Some(prompt) = system_prompt {
+                            request = request.system_prompt(prompt);
+                        }
+                        if let Some(meta) = meta {
+                            request = request.meta(meta);
+                        }
+                        json_or_null(&request)
+                    };
+                    let timeout = if method == "session/load" {
+                        timeouts.session_load
+                    } else {
+                        timeouts.request
+                    };
+                    let _load_guard = (method == "session/load")
+                        .then(|| LoadingSessionGuard::enter(&shared.loading_session));
+                    let value = shared
+                        .request_gated(method, params, timeout, gate.as_ref())
+                        .await?;
+                    Ok(SessionSetup::from_value(&value, Some(&session_id)).unwrap_or_default())
+                } else {
+                    let mut request = NewSessionRequest::new(cwd).mcp_servers(mcp_servers);
+                    if let Some(prompt) = system_prompt {
+                        request = request.system_prompt(prompt);
+                    }
+                    if let Some(meta) = meta {
+                        request = request.meta(meta);
+                    }
+                    let value = shared
+                        .request_gated(
+                            "session/new",
+                            json_or_null(&request),
+                            timeouts.request,
+                            gate.as_ref(),
+                        )
+                        .await?;
+                    SessionSetup::from_value(&value, None).ok_or_else(|| {
+                        agent_client_protocol::Error::new(
+                            agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+                            "session/new returned no sessionId",
+                        )
+                    })
+                }
+            }
+        };
+        // A refusal wrote nothing: the start is NotAllowed(SEND_REFUSED), never retried or
+        // signed in again.
+        let was_refused = || shared.send_refused.load(Ordering::SeqCst);
+        let setup = match setup_once(resume_id.clone()).await {
+            Ok(setup) => setup,
+            Err(_) if was_refused() => return Err(HandshakeFailure::permanent(refused())),
+            // v1 auth.ts:294-304,320-326: the session check after sign-in.
+            Err(error) if self.sign_in.is_some() => {
+                let run = self.sign_in.as_ref().expect("checked");
+                return Err(HandshakeFailure::permanent(run.agent_failure(
+                    run.verify_failure(),
+                    &error.message,
+                    error.data.as_ref(),
+                )));
+            }
+            Err(error) if is_auth_required(&error) && self.probe => {
+                return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                    format!("{AUTH_REQUIRED_PREFIX}: {error}"),
+                )));
+            }
+            Err(error) if is_auth_required(&error) => {
+                // v1 authenticateAfterRequired (AcpSessionRuntime.ts:1505-1555).
+                // v1 uses the configured `authMethodId` whether or not it authenticated eagerly.
+                let configured = match flavor.auth_policy_for(spec) {
+                    AuthPolicy::OnRequired { method_id } => method_id,
+                    AuthPolicy::Eager { method_id } => Some(method_id),
+                };
+                let method = match &configured {
+                    Some(id) => init.auth_methods.iter().find(|m| &m.id == id).cloned(),
+                    None => init
+                        .auth_methods
+                        .iter()
+                        .find(|m| m.kind.is_none() || m.kind.as_deref() == Some("agent"))
+                        .cloned(),
+                };
+                // v1 AcpSessionRuntime.ts:1514-1527: when the agent lists its sign-in methods, a
+                // configured method it does not name is refused before any authenticate; only an
+                // agent without a list gets the configured id as is (final review finding 11).
+                if let Some(id) = &configured
+                    && method.is_none()
+                    && init.raw.get("authMethods").is_some_and(Value::is_array)
+                {
+                    return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                        format!(
+                            "authenticate {id}: ACP agent did not advertise configured authentication method \"{id}\""
+                        ),
+                    )));
+                }
+                let method_id = method.as_ref().map(|m| m.id.clone()).or(configured);
+                let Some(method_id) = method_id else {
+                    shared.auth_required(
+                        None,
+                        Some(format!("{} needs you to sign in: {error}", flavor.driver())),
+                    );
+                    return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                        format!("authentication required: {error}"),
+                    )));
+                };
+                if let Some(kind) = method.as_ref().and_then(|m| m.kind.clone())
+                    && kind != "agent"
+                {
+                    shared.auth_required(None, Some(format!(
+                        "ACP authentication method \"{method_id}\" requires {kind} authentication, which cannot run inside a headless provider session"
+                    )));
+                    return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                        format!("authentication method {method_id} needs {kind}"),
+                    )));
+                }
+                let request = AuthenticateRequest::new(method_id.clone());
+                if let Err(auth_error) = shared
+                    .request(
+                        "authenticate",
+                        json_or_null(&request),
+                        self.timeouts.request,
+                    )
+                    .await
+                {
+                    if let AuthFailure::SignIn(message) =
+                        flavor.auth_failure(i32::from(auth_error.code), &auth_error.message)
+                    {
+                        shared.auth_required(None, Some(message.clone()));
+                        return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                            message,
+                        )));
+                    }
+                    shared.auth_required(
+                        None,
+                        Some(format!("Sign in to {}: {auth_error}", flavor.driver())),
+                    );
+                    return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                        format!("authenticate {method_id}: {auth_error}"),
+                    )));
+                }
+                match setup_once(resume_id.clone()).await {
+                    Ok(setup) => setup,
+                    Err(_) if was_refused() => {
+                        return Err(HandshakeFailure::permanent(refused()));
+                    }
+                    Err(e) => {
+                        // v1 `requiresSignIn` (adapter.ts:8419): still unsigned after sign-in.
+                        if let AuthFailure::SignIn(message) =
+                            flavor.auth_failure(i32::from(e.code), &e.message)
+                        {
+                            shared.auth_required(None, Some(message.clone()));
+                            return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                                message,
+                            )));
+                        }
+                        return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                            crate::stderr::redact_extra_secrets(
+                                &format!("session setup after sign-in: {e}"),
+                                &shared.extra_secrets,
+                            ),
+                        )));
+                    }
+                }
+            }
+            Err(error)
+                if !self.probe
+                    && resume_id.is_some()
+                    && flavor.transient_open_retries() > 0
+                    && is_stale_session_error(&error) =>
+            {
+                // Stale/missing resumed session (e.g. after hard process kill or account
+                // re-login): fall back cleanly to a fresh session so the thread is never trapped.
+                resume_id = None;
+                match setup_once(None).await {
+                    Ok(setup) => setup,
+                    Err(_) if was_refused() => {
+                        return Err(HandshakeFailure::permanent(refused()));
+                    }
+                    Err(e) => {
+                        let (tail, exit_status) = exit_diagnostic().await;
+                        return Err(HandshakeFailure::transient(handshake_error_with_exit(
+                            "session setup",
+                            e,
+                            &tail,
+                            exit_status.as_deref(),
+                            &shared.extra_secrets,
+                        )));
+                    }
+                }
+            }
+            Err(error) => {
+                let is_unsupported_resume = error.code
+                    == agent_client_protocol::ErrorCode::METHOD_NOT_FOUND
+                    && resume_id.is_some();
+                let has_protocol_failure =
+                    shared.transport_failure.lock().expect("failure").is_some();
+                let (tail, exit_status) = exit_diagnostic().await;
+                let err = handshake_error_with_exit(
+                    "session setup",
+                    error,
+                    &tail,
+                    exit_status.as_deref(),
+                    &shared.extra_secrets,
+                );
+                return Err(if is_unsupported_resume || has_protocol_failure {
+                    HandshakeFailure::permanent(err)
+                } else {
+                    HandshakeFailure::transient(err)
+                });
+            }
+        };
+        let session_id = setup.session_id.clone();
+        let _ = shared.session_id.set(session_id.clone());
+        let opened = {
+            let mut state = shared.state.lock().expect("state");
+            state.subagents.set_session(&session_id);
+            state.modes = setup.modes.clone().or_else(|| parse_modes(&setup.raw));
+            if !state.config_options_from_update {
+                state.config_options = setup.config_options.clone();
+            }
+            let opened = SessionSetup {
+                config_options: state.config_options.clone(),
+                ..setup.clone()
+            };
+            state.setup = setup;
+            // A resumed session already holds what its first prompt carried.
+            state.preamble = (resume_id.is_none() && !preamble_parts.is_empty())
+                .then(|| preamble_parts.join("\n\n"));
+            opened
+        };
+        if shared.probe || shared.suppress_instance_notifications {
+            flavor.session_started_with_logout(
+                &opened,
+                resume_id.is_some(),
+                init.agent_version.as_deref(),
+                init.auth_logout,
+            );
+        } else {
+            flavor.session_started_for_instance(
+                &shared.provider_instance_key,
+                &opened,
+                resume_id.is_some(),
+                init.agent_version.as_deref(),
+                init.auth_logout,
+            );
+        }
+        // Commands can arrive before session/new completes. Publish again after the account
+        // becomes visible to probes so an early refresh cannot lose the advertisement.
+        let commands = shared
+            .state
+            .lock()
+            .expect("state")
+            .available_commands
+            .clone();
+        if let Some(commands) = commands {
+            flavor.available_commands_updated(&shared.provider_instance_key, &commands);
+        }
+        let settings = TurnSettings {
+            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
+            run_id: None,
+            model_selection: spec.engine.model_selection.clone(),
+            runtime_mode: spec.engine.runtime_mode.clone(),
+        };
+        shared
+            .apply_settings(&settings)
+            .await
+            .map_err(|reason| HandshakeFailure::permanent(EngineError::StartFailed(reason)))?;
+        Ok(EngineRef {
+            driver: flavor.engine_driver(),
+            id: session_id,
+        })
+    }
+
+    /// v1 provider-acp-registry auth.ts on this process, right after `initialize`: method
+    /// discovery (:135-180), sign-in (:277-327) or sign-out (:336-353). A sign-in goes on to the
+    /// session check (v1 `runtime.start()`); discovery and sign-out stop here.
+    pub(super) async fn sign_in_step(
+        &self,
+        shared: &Arc<Shared>,
+        init: &InitializeInfo,
+        run: &crate::sign_in::SignInRun,
+    ) -> Result<(), EngineError> {
+        use crate::sign_in::{SignInAction, SignInOutcome};
+        match run.action() {
+            SignInAction::Discover => Err(run.finish(SignInOutcome::Discovered(init.raw.clone()))),
+            SignInAction::Logout => {
+                // v1 AcpSessionRuntime.ts:1970-1979: only an agent that advertises logout is
+                // asked; one that does not is reported as such (GOAT still forgets the sign-in).
+                let advertised = init
+                    .raw
+                    .pointer("/agentCapabilities/auth/logout")
+                    .is_some_and(|v| !v.is_null());
+                if !advertised {
+                    return Err(run.finish(SignInOutcome::LogoutUnsupported));
+                }
+                let failed = shared
+                    .request("logout", json!({}), self.timeouts.request)
+                    .await
+                    .err();
+                Err(match failed {
+                    None => run.finish(SignInOutcome::SignedOut),
+                    Some(error) => run.agent_failure(
+                        "This ACP agent could not sign out. It may not advertise logout support.",
+                        &error.message,
+                        error.data.as_ref(),
+                    ),
+                })
+            }
+            SignInAction::VerifySession => {
+                run.verifying();
+                Ok(())
+            }
+            SignInAction::Authenticate { method_id } => {
+                let Some(method) = init.auth_methods.iter().find(|m| &m.id == method_id) else {
+                    return Err(
+                        run.fail("The agent no longer advertises this sign-in method.".into())
+                    );
+                };
+                match method.kind.as_deref() {
+                    None | Some("agent") => {
+                        let request = AuthenticateRequest::new(method_id.clone());
+                        // GOAT 2 addition: a sign-in link the agent prints on stderr meanwhile
+                        // reaches the flow (Cline's device-code login). v1 waits for the agent
+                        // here without a request timeout of its own, within the flow's five
+                        // minutes (auth.ts:308-315, providerAuthFlow.ts:80): a person may take
+                        // longer than a minute to finish the sign-in in the browser.
+                        run.authenticating(true);
+                        let answered = shared
+                            .request(
+                                "authenticate",
+                                json_or_null(&request),
+                                crate::sign_in::SIGN_IN_TIMEOUT,
+                            )
+                            .await;
+                        run.authenticating(false);
+                        if let Err(error) = answered {
+                            return Err(run.agent_failure(
+                                "The ACP agent could not complete sign-in.",
+                                &error.message,
+                                error.data.as_ref(),
+                            ));
+                        }
+                    }
+                    // v1 auth.ts:210-214 without a PTY (GOAT 2 has no login terminal).
+                    Some("terminal") => {
+                        return Err(run.fail(
+                            "Interactive provider login is unavailable on this environment.".into(),
+                        ));
+                    }
+                    // v1 auth.ts:317-318: env_var methods use the instance environment; their
+                    // ID never goes to authenticate.
+                    Some(_) => {}
+                }
+                run.verifying();
+                Ok(())
+            }
+        }
+    }
+}

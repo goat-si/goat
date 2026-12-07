@@ -117,6 +117,8 @@ file), Linux x86_64:
 - Sizes: `driver.rs` 2,248 lines, `helper.rs` 302; production children 84-763; `tests.rs` 3,381 and 2,520.
 - Rebased onto goat2 `1e70465cf24` (#4396, no `goat2-host-cua`, ratchet or discipline script change) before push:
   `cargo check -p goat2-host-cua --tests` ok, `pnpm check:ratchets` 12 / 12 and 242 / 250, discipline 0 findings.
+- PR #4399 merged goat2 `b8e877235e7` once (#4398, W3 slice 7, had set `rust-file-lines-over-5000` to 11): the ceiling
+  is now 9 (11 - 2), and `pnpm check:ratchets` on the merge passes with 9 / 9 and 242 / 250.
 
 NOT RUN: macOS and Windows builds (this host has only the Linux target; the cfg-gated moved code keeps its cfgs, uses
 `crate::cua::` paths to the same items, and `child_process`/`linux_env` are declared under their contents' cfg so no

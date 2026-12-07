@@ -1,0 +1,297 @@
+//! `turn/start` answers, decode failures, timers and actor exit.
+
+use super::*;
+
+impl Actor {
+    pub(super) async fn on_turn_start_answer(
+        &mut self,
+        attempt: u64,
+        ticket: u64,
+        result: Result<Value, CallError>,
+    ) {
+        if self.dispatch.as_ref().map(|d| d.attempt) != Some(attempt) {
+            return;
+        }
+        let early = std::mem::take(&mut self.early);
+        match result {
+            Ok(value) => match value.pointer("/turn/id").and_then(Value::as_str) {
+                Some(turn) => {
+                    let started = value.pointer("/turn/status").and_then(Value::as_str)
+                        == Some("inProgress")
+                        || self.native_running.as_deref() == Some(turn);
+                    if self.native_running.as_deref() == Some(turn) {
+                        self.native_running = None;
+                    }
+                    let run_id = self
+                        .dispatch
+                        .as_ref()
+                        .and_then(|d| d.settings.run_id.clone());
+                    let activate_goal = self.dispatch.as_ref().is_some_and(|d| d.activate_goal);
+                    // GOAT stopped this start before Codex answered: the turn is stopping from
+                    // the moment it is known, so it is never announced (review r1 P1).
+                    let interrupt = std::mem::take(&mut self.interrupt_pending);
+                    self.owned = Some(Owned {
+                        turn_id: turn.to_string(),
+                        host_turn: turn.to_string(),
+                        hold: None,
+                        retry_attempt: None,
+                        started,
+                        interrupting: interrupt,
+                        ordinal: 0,
+                        ticket,
+                        run_id,
+                        announced: std::cell::Cell::new(false),
+                        positions: HashMap::new(),
+                        outputs: HashMap::new(),
+                        completed: HashSet::new(),
+                        accepted_steers: HashMap::new(),
+                        consumed_client_ids: HashSet::new(),
+                    });
+                    if started {
+                        self.announce();
+                    }
+                    if activate_goal && !interrupt {
+                        self.goal_activating = true;
+                        self.goal_activation_stopped = false;
+                        self.goal_activation_generation += 1;
+                        let generation = self.goal_activation_generation;
+                        let conn = self.conn.clone();
+                        let internal = self.internal.clone();
+                        let thread = self.codex_thread.clone();
+                        tokio::spawn(async move {
+                            // P0-01.8: ungated on purpose; goal set carries only the goal's
+                            // status, never GOAT's context (turn/start additionalContext only).
+                            let result = conn
+                                .request_value(
+                                    "thread/goal/set",
+                                    &json!({"threadId": thread, "status": "active"}),
+                                )
+                                .await;
+                            let _ = internal.send(Internal::GoalActivated { generation, result });
+                        });
+                    }
+                    self.finish_dispatch(TurnStartResult::Accepted {
+                        turn_id: turn.to_string(),
+                    });
+                    if interrupt {
+                        let turn = turn.to_string();
+                        let _ = self.interrupt(&turn);
+                    }
+                }
+                None => {
+                    self.finish_dispatch(TurnStartResult::Unknown {
+                        reason: "Codex answered turn/start with a body GOAT cannot read".into(),
+                    });
+                    self.decode_failure("turn/start answered without a turn id")
+                        .await;
+                    return;
+                }
+            },
+            // P0-01.8: the gate refused the write; nothing reached Codex and nothing is retried
+            // here (the host sends again without the withdrawn memory, or on a fresh session).
+            Err(CallError::SendRefused) => self.finish_dispatch(TurnStartResult::Declined {
+                reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+            }),
+            Err(CallError::Rpc(error)) => self.finish_dispatch(TurnStartResult::Declined {
+                reason: error.message,
+            }),
+            Err(error) => self.finish_dispatch(TurnStartResult::Unknown {
+                reason: error.to_string(),
+            }),
+        }
+        for inbound in early {
+            Box::pin(self.handle_inbound(inbound)).await;
+        }
+    }
+
+    pub(super) async fn decode_failure(&mut self, what: &str) {
+        self.exit(&format!("{what}; GOAT stopped the Codex process"), false)
+            .await;
+    }
+
+    // ---- timers ----
+
+    pub(super) async fn on_timer(&mut self) {
+        let now = Instant::now();
+        if matches!(&self.dispatch, Some(Dispatch { phase: DispatchPhase::CompactWaiting { deadline, .. }, .. }) if now >= *deadline)
+        {
+            self.finish_dispatch(TurnStartResult::Unknown {
+                reason: "Codex accepted compaction but did not report its turn".into(),
+            });
+            self.exit("Codex did not report the compaction turn", false)
+                .await;
+            return;
+        }
+        if self.stop_deadline.is_some_and(|at| now >= at) {
+            self.stop_deadline = None;
+            self.exit(
+                "the stop did not finish within the grace period; GOAT ended the Codex process",
+                false,
+            )
+            .await;
+            return;
+        }
+        let due: Vec<String> = self
+            .late_stops
+            .iter()
+            .filter(|(_, at)| now >= **at)
+            .map(|(turn, _)| turn.clone())
+            .collect();
+        for turn in due {
+            // Ended: nothing to stop. Running and not ended within the grace: end the process.
+            // Running means Codex named it (turn/started) or reports the thread active with no
+            // other turn it named and no run of GOAT's (the late answer said it started). Not
+            // running (queued, or the thread idle): it costs nothing yet; look again a grace later.
+            let running = self.native_running.as_deref() == Some(turn.as_str())
+                || (self.native_running.is_none() && self.owned.is_none() && self.thread_active);
+            if self.settled.contains(&turn) {
+                self.late_stops.remove(&turn);
+            } else if running {
+                self.late_stops.clear();
+                self.exit(
+                    "the stop did not finish within the grace period; GOAT ended the Codex process",
+                    false,
+                )
+                .await;
+                return;
+            } else {
+                self.late_stops.insert(turn, now + self.options.stop_grace);
+            }
+        }
+        // The goal's next turn did not start within the grace: the goal is paused, so Codex does
+        // not continue it unowned, and the run ends as its last turn did (v1 pauseClaimedGoal,
+        // CodexAdapterV2.ts:5562-5620).
+        if self
+            .owned
+            .as_ref()
+            .and_then(|o| o.hold.as_ref())
+            .is_some_and(|(_, until)| now >= *until)
+        {
+            if self.goal_active {
+                self.spawn_goal_pause(Vec::new());
+            }
+            self.settle_hold(None);
+        }
+        if self.idle_deadline.is_some_and(|at| now >= at) {
+            self.idle_deadline = None;
+            if !self.is_quiet() {
+                // Became busy after the clock was armed; the loop re-arms once quiet again.
+                return;
+            }
+            if self.resume_busy {
+                // The resume answered busy and nothing has settled it yet: list turns instead of
+                // stopping; a running turn keeps the process, an idle thread re-arms the clock.
+                self.spawn_turns_list();
+                return;
+            }
+            self.exit("idle", true).await;
+            return;
+        }
+        let quiet_due = matches!(
+            &self.dispatch,
+            Some(Dispatch {
+                phase: DispatchPhase::Guarding {
+                    quiet_wait: Some((_, at)),
+                    ..
+                },
+                ..
+            }) if now >= *at
+        );
+        if quiet_due {
+            self.advance_dispatch().await;
+        }
+        let interval = self.options.foreign_turn_recheck;
+        if let Some(Dispatch {
+            phase: DispatchPhase::Guarding {
+                recheck: Some(at), ..
+            },
+            ..
+        }) = self.dispatch.as_mut()
+            && now >= *at
+        {
+            *at = now + interval;
+            self.spawn_status_read();
+        }
+        let expired: Vec<u64> = self
+            .steers
+            .iter()
+            .filter(|(_, s)| s.start_deadline.is_some_and(|at| now >= at))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            if let Some(mut s) = self.steers.remove(&id)
+                && let Some(reply) = s.reply.take()
+            {
+                let _ = reply.send(SteerResult::Declined {
+                    reason: "the turn has not started in Codex, so the steer was not sent".into(),
+                });
+            }
+        }
+    }
+
+    // ---- exit ----
+
+    /// End the process once: close open requests, answer waiting calls, kill the group, emit
+    /// Exited (v1 CodexAppServerExit.ts: the session ends and the next open starts a fresh one).
+    pub(super) async fn exit(&mut self, reason: &str, orderly: bool) {
+        if self.exited {
+            return;
+        }
+        self.clear_start_hold();
+        self.exited = true;
+        let keys: Vec<String> = self.pending.drain().map(|(key, _)| key).collect();
+        for key in keys {
+            self.emit(EngineEvent::RequestClosed { key });
+        }
+        // Only a start that wrote turn/start may have reached Codex; one still guarding or
+        // reading its settings sent nothing (host: Declined holds the inputs for a safe retry).
+        let sent = self.dispatch.as_ref().is_some_and(|d| d.goal_mutated)
+            || matches!(
+                self.dispatch.as_ref().map(|d| &d.phase),
+                Some(
+                    DispatchPhase::Sending
+                        | DispatchPhase::CompactWaiting { .. }
+                        | DispatchPhase::Adopting { .. }
+                )
+            );
+        self.finish_dispatch(if sent {
+            TurnStartResult::Unknown {
+                reason: reason.to_string(),
+            }
+        } else {
+            TurnStartResult::Declined {
+                reason: reason.to_string(),
+            }
+        });
+        for (_, reply) in self.direct_goals.drain() {
+            let _ = reply.send(Err(EngineError::Transport(reason.to_string())));
+        }
+        for (_, mut steer) in self.steers.drain() {
+            if let Some(reply) = steer.reply.take() {
+                // A steer still waiting for its turn's native start was never written.
+                let reason = reason.to_string();
+                let _ = reply.send(if steer.start_deadline.is_some() {
+                    SteerResult::Declined { reason }
+                } else {
+                    SteerResult::Unknown { reason }
+                });
+            }
+        }
+        // Subagents still working end with the process (as ACP's do; v1 ends them interrupted
+        // when their work stops).
+        for emit in self.subagents.end_all() {
+            self.emit_subagent(emit);
+        }
+        self.conn.close_input();
+        if let Some(mut child) = self.child.take() {
+            if orderly {
+                child.shutdown().await;
+            } else {
+                child.terminate_group().await;
+            }
+        }
+        self.emit(EngineEvent::Exited {
+            reason: reason.to_string(),
+        });
+    }
+}
