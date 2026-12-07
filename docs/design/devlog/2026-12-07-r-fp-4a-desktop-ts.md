@@ -38,6 +38,10 @@ Red -> green, each `node --test` on the named file in `apps/desktop` (macOS, Nod
 | Path casing | `894778560f`: 2 failed ("a second PATH key sits next to Path") | `78a8e40f24` 24 passed |
 
 On the final code: `pnpm --filter @goat2/desktop test` 1110 tests, 1109 pass, 0 fail, 1 skipped; `pnpm --filter @goat2/desktop typecheck` clean; `pnpm check:ratchets` exit 0; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+Windows host (Node 22.14.0, libuv 1.49.2; isolated scratch checkout, no live host touched), reported by the remote task:
+- Probe: `fs.constants.O_NOFOLLOW` and `O_NONBLOCK` undefined, `O_EXCL` 1024 (observed: the corpus trap is real there). For one file, `lstat`/`stat` report `dev` 0 while `fstat` of the open handle reports the volume serial; `ino` and `birthtimeNs` match.
+- At `a1a233488d` RotatingLogFile had 13 failures, 6 of them logging assertions that pass at base `2d7cd84b0a`: the fallback's identity check required equal `dev` and refused every write. Fixed in the next commit (same `ino` and `birthtimeNs`, `dev` only when both report one).
+- Pre-existing on Windows at base and head alike (not this PR): symlink tests fail with EPERM (no Developer Mode), the FIFO test (`mkfifo`), three hostSupervisor tests and the run not exiting, six DesktopShellEnvironment POSIX-shell tests.
 NOT RUN: the Windows-specific tests on a real Windows machine (they inject Windows flags, process ops and platform on macOS); an `open -a` launch over SSH of a packaged app.
 
 ## Open Gaps
