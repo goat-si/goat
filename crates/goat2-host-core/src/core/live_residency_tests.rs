@@ -276,3 +276,68 @@ fn watches_racing_sweeps_and_run_events_never_orphan_a_receiver() {
         );
     }
 }
+
+/// Review R1 P1: viewers of many finished threads leave together after the last watch. Their rings
+/// turn idle with no watch or run end to sweep them; the periodic sweep brings them back within
+/// the budget.
+#[test]
+fn viewers_leaving_together_are_swept_back_within_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(dir.path(), 3);
+    let held: Vec<_> = (0..30)
+        .map(|n| host.watch(&id(&format!("t{n}"))).0)
+        .collect();
+    assert_eq!(host.live_residency().hot_entries, 30);
+    drop(held);
+    let before = host.live_residency();
+    assert_eq!((before.hot_entries, before.idle_entries), (0, 30));
+    assert_eq!(host.sweep_live().len(), 27);
+    let after = host.live_residency();
+    assert_eq!(
+        (after.idle_entries, after.idle_bytes),
+        (3, 3 * ring_bytes())
+    );
+    for n in 27..30 {
+        assert!(host.has_live_entry(&id(&format!("t{n}"))), "t{n} warm");
+    }
+}
+
+/// The host's sweep task runs [Host::sweep_live] every LIVE_SWEEP_INTERVAL (paused clock: no
+/// waiting).
+#[tokio::test(start_paused = true)]
+async fn the_sweep_task_trims_idle_rings_within_one_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(dir.path(), 1);
+    let held: Vec<_> = (0..5)
+        .map(|n| host.watch(&id(&format!("t{n}"))).0)
+        .collect();
+    host.spawn_live_sweep();
+    drop(held);
+    tokio::time::sleep(live_residency::LIVE_SWEEP_INTERVAL / 2).await;
+    assert_eq!(
+        host.live_residency().idle_entries,
+        5,
+        "no sweep before the interval"
+    );
+    tokio::time::sleep(live_residency::LIVE_SWEEP_INTERVAL).await;
+    assert_eq!(host.live_residency().idle_entries, 1);
+}
+
+/// Review R1 P2: a run's items and ended ids leave no table allocation behind, so an idle entry
+/// costs its ring only (with `clear()` the tables kept their capacity).
+#[test]
+fn a_finished_run_leaves_no_table_capacity_in_its_idle_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(dir.path(), 100);
+    let t = id("t");
+    for n in 0..200 {
+        let item = ItemId::from(format!("i{n}").as_str());
+        host.stream_text(&t, &item, ContentStreamKind::AssistantText, "x");
+        host.stream_done(&t, &item);
+    }
+    host.item_started(&t, tool_item(&t));
+    assert!(host.live_residency().hot_bytes > ring_bytes());
+    host.stream_clear(&t);
+    let r = host.live_residency();
+    assert_eq!((r.idle_entries, r.idle_bytes), (1, ring_bytes()), "{r:?}");
+}

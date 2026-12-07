@@ -15,9 +15,14 @@
 //! receivers holds nothing (tokio drops a value sent with no receiver). Evicting it therefore
 //! loses no state: a subscriber that comes back gets the same snapshot (no streams) from a new
 //! entry, and the thread's lines come from the store as before.
+//!
+//! The budget is enforced at every watch and every run's end (the moments an entry is made or
+//! turns idle), and every [LIVE_SWEEP_INTERVAL] for entries whose last viewer left since (tokio
+//! gives no hook on a receiver's drop): idle rings exceed the budget for at most one interval.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use goat2_contracts::ThreadId;
 
@@ -29,6 +34,9 @@ pub(super) const LIVE_RING_CAPACITY: usize = 1024;
 /// Default bytes of idle live rings a host keeps ([super::HostOptions::live_idle_budget_bytes]):
 /// about 85 rings (96 KiB each) stay warm.
 pub const LIVE_IDLE_BUDGET_BYTES: u64 = 8 * 1024 * 1024;
+
+/// How often the host sweeps idle rings whose last viewer left ([super::Host::spawn_live_sweep]).
+pub const LIVE_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Orders uses of live entries host-wide (least recently used idle entry goes first).
 static LIVE_USES: AtomicU64 = AtomicU64::new(1);
@@ -52,15 +60,23 @@ pub(super) fn is_hot(entry: &LiveThread) -> bool {
         || !entry.ended.is_empty()
 }
 
-/// What one entry holds: its ring plus the text and items a run keeps in it.
+/// What one entry holds: its ring plus the text, items and ended ids a run keeps in it (table
+/// capacity counted, so a cleared table that kept its allocation still counts).
 pub(super) fn entry_bytes(entry: &LiveThread) -> u64 {
     let streams: usize = entry
         .streaming
         .iter()
         .map(|s| std::mem::size_of_val(s) + s.text.capacity())
-        .sum();
-    let items = entry.running_items.len() * std::mem::size_of::<(goat2_contracts::ItemId, usize)>();
-    ring_bytes() + streams as u64 + items as u64
+        .sum::<usize>()
+        + (entry.streaming.capacity() - entry.streaming.len())
+            * std::mem::size_of::<super::StreamingText>();
+    let items = entry.running_items.capacity()
+        * std::mem::size_of::<(
+            goat2_contracts::ItemId,
+            std::sync::Arc<goat2_contracts::TurnItem>,
+        )>();
+    let ended = entry.ended.capacity() * std::mem::size_of::<goat2_contracts::ItemId>();
+    ring_bytes() + (streams + items + ended) as u64
 }
 
 /// The live map by tier, for tests and the devlog measurements.
@@ -116,6 +132,30 @@ pub(super) fn enforce(live: &mut HashMap<ThreadId, LiveThread>, budget: u64) -> 
         "idle live rings over budget: evicted"
     );
     evicted
+}
+
+impl super::Host {
+    /// Enforce the idle budget now (what the periodic sweep runs).
+    pub(crate) fn sweep_live(&self) -> Vec<ThreadId> {
+        let mut live = self.inner.live.lock().expect("live");
+        enforce(&mut live, self.inner.opts.live_idle_budget_bytes)
+    }
+
+    /// Every [LIVE_SWEEP_INTERVAL]: drop idle rings over the budget whose viewers left since the
+    /// last watch or run end.
+    pub(crate) fn spawn_live_sweep(&self) {
+        let host = self.clone();
+        let task = tokio::spawn(async move {
+            let start = tokio::time::Instant::now() + LIVE_SWEEP_INTERVAL;
+            let mut tick = tokio::time::interval_at(start, LIVE_SWEEP_INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                host.sweep_live();
+            }
+        });
+        self.track(&task);
+    }
 }
 
 #[cfg(test)]

@@ -2556,6 +2556,7 @@ impl Host {
             self.inner.screen.set_secret_requests(secrets.clone());
         }
         self.spawn_secret_sweep();
+        self.spawn_live_sweep();
         if let Ok(projects) = &self.inner.projects {
             let live = projects.list(false);
             if let Err(err) = crate::worktree::setup_script::seed_existing_project_approvals_once(
@@ -4049,7 +4050,8 @@ impl Host {
                     LogEvent::ItemCompleted(done) => {
                         live.running_items.remove(&done.item.id);
                     }
-                    LogEvent::RunFinished(_) => live.running_items.clear(),
+                    // A fresh table: a cleared one keeps its allocation while the entry idles.
+                    LogEvent::RunFinished(_) => live.running_items = HashMap::new(),
                     _ => {}
                 }
                 let _ = live.tx.send(ThreadLive::Line(Arc::new(line.clone())));
@@ -4300,7 +4302,7 @@ impl Host {
 
     pub(crate) fn running_items_clear(&self, id: &ThreadId) {
         if let Some(entry) = self.inner.live.lock().expect("live").get_mut(id) {
-            entry.running_items.clear();
+            entry.running_items = HashMap::new();
         }
     }
 
@@ -4309,8 +4311,9 @@ impl Host {
     pub(crate) fn stream_clear(&self, id: &ThreadId) {
         let mut live = self.inner.live.lock().expect("live");
         if let Some(entry) = live.get_mut(id) {
-            entry.running_items.clear();
-            entry.ended.clear();
+            // Fresh tables: cleared ones keep their allocation while the entry idles.
+            entry.running_items = HashMap::new();
+            entry.ended = std::collections::HashSet::new();
             for StreamingText { item_id, .. } in std::mem::take(&mut entry.streaming) {
                 let _ = entry.tx.send(ThreadLive::TextDone { item_id });
             }
