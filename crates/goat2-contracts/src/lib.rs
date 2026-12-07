@@ -31,6 +31,8 @@ pub mod desktop_apps;
 pub mod dev_import;
 pub mod fleet_update;
 pub mod forge;
+pub mod forge_github_app;
+pub mod forge_pr_action_mcp;
 pub mod forge_pr_write;
 pub mod forge_pr_write_wire;
 pub mod gateway;
@@ -129,7 +131,9 @@ pub use desktop_apps::{
 pub use dev_import::*;
 pub use fleet_update::*;
 pub use forge::*;
+pub use forge_github_app::*;
 pub use forge_pr::*;
+pub use forge_pr_action_mcp::*;
 pub use forge_pr_write::*;
 pub use forge_pr_write_wire::*;
 pub use gateway::*;

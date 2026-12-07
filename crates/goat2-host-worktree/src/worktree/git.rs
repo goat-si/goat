@@ -158,6 +158,9 @@ pub enum GitFailureReason {
     InvalidInput,
     /// The checkout is being cleaned up (worktree/lease.rs exclusive holder): nothing was done.
     WorkspaceBusy,
+    /// The repository's `post-checkout` hook is unapproved or changed since its approval
+    /// (`create.rs` hook digest gate): a person may review and approve it.
+    HookApproval,
 }
 
 /// v1 `GitCommandError` (operation, command, cwd, detail, reason, exit code).
@@ -242,6 +245,14 @@ impl Drop for ExitGate {
     }
 }
 
+/// The error for a git command whose working folder is missing on this machine.
+pub fn missing_folder_message(cwd: &Path) -> String {
+    format!(
+        "Project folder \"{}\" does not exist on this machine.",
+        cwd.display()
+    )
+}
+
 /// Whether a process id still names a process (zombies included).
 fn process_alive(pid: Option<u32>) -> bool {
     #[cfg(unix)]
@@ -282,7 +293,10 @@ impl Git {
         let mut cmd = Command::new(&self.program);
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         cmd.no_console_window();
-        cmd.args(&args).current_dir(cwd);
+        // A canonical path is verbatim on Windows (`\\?\C:\...`); git gets the plain form of its
+        // working folder too (#4158/#4174 did it for path arguments; lane WC R6).
+        cmd.args(&args)
+            .current_dir(goat2_engine_api::verbatim::plain_path(cwd));
         for name in REPOSITORY_SELECTORS {
             cmd.env_remove(name);
         }
@@ -309,12 +323,26 @@ impl Git {
         let mut attempts = 0u64;
         let spawned = loop {
             match cmd.spawn() {
-                Ok(child) => break child,
+                Ok(child) => {
+                    // Counts processes that started, not attempts (lane WC S2 review P2).
+                    #[cfg(feature = "test-support")]
+                    spawn_log::record(operation, cwd, &args);
+                    break child;
+                }
                 Err(e) if e.raw_os_error() == Some(ETXTBSY) && attempts < 10 => {
                     attempts += 1;
                     tokio::time::sleep(Duration::from_millis(20 * attempts)).await;
                 }
                 Err(e) => {
+                    // `current_dir` that does not exist makes the spawn fail with ENOENT, which
+                    // reads as "git is missing": name the missing folder instead.
+                    if e.kind() == std::io::ErrorKind::NotFound && !cwd.is_dir() {
+                        return Err(fail(
+                            GitFailureReason::Spawn,
+                            missing_folder_message(cwd),
+                            None,
+                        ));
+                    }
                     return Err(fail(
                         GitFailureReason::Spawn,
                         format!("Failed to spawn Git process: {e}"),
@@ -900,5 +928,46 @@ mod tests {
             .unwrap();
         assert_eq!(out.stdout, "hello");
         assert!(out.stdout_bytes.is_empty());
+    }
+}
+
+/// Tests (`test-support`): every git this module starts, by working folder and subcommand, so a
+/// test can count the git processes a step spends under its own fixture folder (lane WC A2).
+#[cfg(feature = "test-support")]
+pub mod spawn_log {
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+
+    /// One started git: its working folder, operation and subcommand.
+    type Spawn = (PathBuf, &'static str, String);
+    static SPAWNS: LazyLock<Mutex<Vec<Spawn>>> = LazyLock::new(Default::default);
+
+    pub(super) fn record(operation: &'static str, cwd: &Path, args: &[String]) {
+        let sub = args
+            .iter()
+            .find(|a| !a.starts_with('-'))
+            .cloned()
+            .unwrap_or_default();
+        SPAWNS
+            .lock()
+            .expect("git spawn log")
+            .push((cwd.to_path_buf(), operation, sub));
+    }
+
+    /// The subcommands of every git started so far in a folder under `root` (either path form).
+    pub fn under(root: &Path) -> Vec<String> {
+        under_by(root).into_iter().map(|(_, sub)| sub).collect()
+    }
+
+    /// [under] with the operation each git was started for.
+    pub fn under_by(root: &Path) -> Vec<(&'static str, String)> {
+        let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        SPAWNS
+            .lock()
+            .expect("git spawn log")
+            .iter()
+            .filter(|(cwd, _, _)| cwd.starts_with(root) || cwd.starts_with(&real))
+            .map(|(_, op, sub)| (*op, sub.clone()))
+            .collect()
     }
 }

@@ -82,7 +82,8 @@ it("draws a reply holding a visual in a full-width bubble without a fold, and ot
 
   const narrow = await draw(<GoatBotReplyCards text={plainCode} renderText={renderText} collapsible />);
   expect(narrow.querySelector('[data-testid="goat-bot-card-wide"]')).toBeNull();
-  const bubble = narrow.querySelector<HTMLElement>('[data-class="self-start bg-goat-bot-message"]');
+  const bubble = narrow.querySelector<HTMLElement>('[data-class~="self-start"][data-class~="bg-goat-bot-message"]');
+  expect(bubble?.dataset.class).toContain("border-goat-bot-message-border");
   expect(bubble?.dataset.style).toContain('"maxWidth":"88%"');
   expect(narrow.textContent).toContain("Show more");
 });

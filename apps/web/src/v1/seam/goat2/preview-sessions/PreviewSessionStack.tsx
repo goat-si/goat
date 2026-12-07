@@ -35,14 +35,20 @@ import {
   clearDesktopExplicitHumanTakeover,
   explicitTakeoverTabIdsForThread,
   noteExplicitBrowserTakeover,
-  setDesktopExplicitHumanTakeover,
   useExplicitTakeoverTabs,
 } from "../browser/personHold.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
 import { useDocumentVisible } from "./livePictureSource.ts";
 import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
 import { useLocalMachineName } from "../browser/localMachineName.ts";
-import { devicePhysicalResume, useDeviceState } from "../../state/device.ts";
+import {
+  deviceAndroidResume,
+  devicePause,
+  devicePhysicalPause,
+  devicePhysicalResume,
+  deviceResume,
+  useDeviceState,
+} from "../../state/device.ts";
 import {
   DEVICE_CARD_EXPANDED_WIDTH,
   DEVICE_CARD_WIDTH_PX,
@@ -50,6 +56,16 @@ import {
   DeviceSessionInfoButton,
   deviceSessionsToPreviewCards,
 } from "./DevicePreviewCard.tsx";
+import {
+  commandFailureMessage,
+  isBrowserCardTakenOver,
+  isRealRuntimeTabId,
+  resumeBrowserCard,
+  resumeDeviceTarget,
+  stopBrowserCard,
+  stopDesktopComputerUse,
+  stopDeviceTarget,
+} from "./surfaceStopControls.ts";
 
 export interface PreviewCard {
   readonly id: string;
@@ -74,14 +90,27 @@ export interface PreviewCard {
   readonly handoffReason?: string;
 }
 
-export function resumePhysicalDevice(card: PreviewCard, resume: typeof devicePhysicalResume, refresh: () => void) {
-  if (card.devicePlatform === "android") {
-    refresh();
-    return;
-  }
-  if (card.devicePlatform === "ios" && card.devicePhysical && card.deviceId) {
-    return resume({ udid: card.deviceId }, GOAT2_ENVIRONMENT_ID);
-  }
+export function resumePhysicalDevice(
+  card: PreviewCard,
+  resume: typeof devicePhysicalResume,
+  refresh: () => void,
+  resumeAndroid?: typeof deviceAndroidResume,
+  resumeOther?: typeof deviceResume,
+) {
+  return resumeDeviceTarget(
+    {
+      deviceId: card.deviceId,
+      hostId: card.deviceHostId,
+      platform: card.devicePlatform,
+      physical: card.devicePhysical,
+    },
+    {
+      resumePhysicalIos: resume,
+      refresh,
+      ...(resumeAndroid ? { resumePhysicalAndroid: resumeAndroid } : {}),
+      ...(resumeOther ? { resumeDevice: resumeOther } : {}),
+    },
+  );
 }
 
 const STATUS_TONE: Record<PreviewCard["status"], string> = {
@@ -242,23 +271,6 @@ function DesktopSessionInfoButton({
   );
 }
 
-function commandFailureMessage(res: unknown, fallback: string): string {
-  if (!res || typeof res !== "object") return fallback;
-  const record = res as {
-    readonly error?: { readonly message?: string; readonly reason?: string; readonly code?: string };
-    readonly message?: string;
-    readonly code?: string;
-  };
-  return record.error?.message ?? record.error?.reason ?? record.error?.code ?? record.message ?? record.code ?? fallback;
-}
-
-function runtimeTabIdForCard(card: PreviewCard): string | null {
-  if (!card.tabId) return null;
-  if (card.tabId.startsWith("[")) return card.tabId;
-  if (!card.threadId) return null;
-  return JSON.stringify([GOAT2_ENVIRONMENT_ID, card.threadId, null, card.tabId]);
-}
-
 interface CardsProps {
   readonly cards: readonly PreviewCard[];
   readonly stopped: boolean;
@@ -299,7 +311,7 @@ function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscope
       </TimelineThreadContext.Provider>
     </div>
   );
-  if (hosted && card.status !== "stopped") {
+  if (hosted && (card.status !== "stopped" || card.keepLive === true)) {
     return <NativeBrowserPicture hosted={hosted} live={visible} layoutVersion={`${layoutVersion}|${large ? "large" : "card"}`} controls={controls} fallback={browserFallback} />;
   }
   if (card.kind === "device" && onDeviceShieldClick) {
@@ -387,12 +399,10 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
         const isDevice = card.kind === "device";
         const large = expanded === card.id;
         const isPinned = isCardPinned(card.id);
-        const runtimeTabId = card.kind === "browser" ? runtimeTabIdForCard(card) : null;
         const browserTakenOver =
           card.kind === "browser" &&
           card.status !== "stopped" &&
-          runtimeTabId !== null &&
-          Boolean(explicitTakeovers[runtimeTabId]);
+          isBrowserCardTakenOver(card, explicitTakeovers);
         const desktopStopped = stopped && card.kind === "desktop";
         const devicePaused = isDevice && card.status === "paused";
         const status = desktopStopped || browserTakenOver || devicePaused ? "paused" : card.status;
@@ -447,7 +457,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
                 onOpenChange={(open) => setOpenInfoCardId((prev) => (open ? card.id : prev === card.id ? null : prev))}
               />
             ) : null}
-            {card.status !== "stopped" ? (
+            {status !== "stopped" && status !== "paused" ? (
               <CardTooltip label={t("previewSessions.stopEsc")}>
                 <button
                   className={`${FROSTED_CIRCLE} top-2 right-2 hover:bg-red-600/90`}
@@ -524,7 +534,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
                 return;
               }
               // Host-wide desktop emergency stop always takes priority over per-card browser/device Escape.
-              if ((card.kind === "browser" || card.kind === "device") && card.status !== "stopped" && !hasActiveDesktop) {
+              if ((card.kind === "browser" || card.kind === "device") && status !== "stopped" && status !== "paused" && !hasActiveDesktop) {
                 event.preventDefault();
                 event.stopPropagation();
                 onStop(card);
@@ -638,34 +648,13 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
     });
   };
   const reportTakeOverError = (error: unknown) => reportActionError(t("handoff.action.takeOver"), error);
+  const reportStopError = (error: unknown) => reportActionError(t("previewSessions.stop"), error);
   const reportResumeError = (error: unknown) => reportActionError(t("previewSessions.resume"), error);
   const takeOver = (card: PreviewCard) => {
     if (card.kind === "browser") {
       // BR-PAUSE-02: Mark explicit human takeover immediately in both local hold state and main-process
       // Input.ts so ONLY explicit Hand back / Resume returns agent control; never swallow takeover failures.
-      const runtimeTabId = runtimeTabIdForCard(card);
-      if (card.threadId && runtimeTabId) {
-        noteExplicitBrowserTakeover(card.threadId, runtimeTabId, true);
-      }
-      if (runtimeTabId) {
-        void setDesktopExplicitHumanTakeover(runtimeTabId, true, reportTakeOverError);
-      }
-      if (client && card.threadId) {
-        const threadView = client.getSnapshot().state.threads[card.threadId];
-        const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff");
-        if (openHandoff && typeof client.command === "function") {
-          void Promise.resolve(
-            client.command({ type: "handoff_take_over", threadId: card.threadId, requestId: openHandoff.requestId }),
-          ).then(
-            (res) => {
-              if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-                reportTakeOverError(commandFailureMessage(res, "Failed to take over browser handoff."));
-              }
-            },
-            reportTakeOverError,
-          );
-        }
-      }
+      stopBrowserCard(card, client, reportTakeOverError);
       if (card.threadId) {
         const cardRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card.threadId));
         if (card.tabId) {
@@ -711,46 +700,76 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       );
       return;
     }
-    void Promise.resolve(client.stopComputerUse("Taken over by you")).catch(reportTakeOverError);
+    stopDesktopComputerUse(client, "Taken over by you", reportTakeOverError);
   };
   const stopCard = (card: PreviewCard) => {
-    if (!client || !card.threadId) return;
-    void Promise.resolve(client.command({ type: "stop_thread", threadId: card.threadId })).catch(() => {});
-  };
-  const resumeSession = (card?: PreviewCard) => {
-    if (card?.kind === "browser") {
-      const runtimeTabId = runtimeTabIdForCard(card);
-      if (runtimeTabId) {
-        noteExplicitBrowserTakeover(card.threadId ?? "", runtimeTabId, false);
-        void clearDesktopExplicitHumanTakeover(runtimeTabId, reportResumeError);
-      }
-      if (client && card.threadId) {
-        const threadView = client.getSnapshot().state.threads[card.threadId];
-        const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff");
-        if (openHandoff && typeof client.command === "function") {
-          void Promise.resolve(
-            client.command({ type: "resolve_request", threadId: card.threadId, requestId: openHandoff.requestId, outcome: "accept" }),
-          ).then(
-            (res) => {
-              if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-                reportResumeError(commandFailureMessage(res, "Failed to hand back browser control."));
-              }
-            },
-            reportResumeError,
-          );
+    if (card.kind === "desktop") {
+      stopDesktopComputerUse(client, "Stopped by user", reportStopError);
+      return;
+    }
+    if (card.kind === "browser") {
+      stopBrowserCard(card, client, reportStopError);
+      return;
+    }
+    if (card.kind === "device") {
+      try {
+        const pending = stopDeviceTarget(
+          {
+            deviceId: card.deviceId,
+            hostId: card.deviceHostId,
+            platform: card.devicePlatform,
+            physical: card.devicePhysical,
+          },
+          { pausePhysicalIos: devicePhysicalPause, pauseDevice: devicePause },
+        );
+        if (pending) {
+          void Promise.resolve(pending).then((res) => {
+            if (res && typeof res === "object" && "ok" in res && res.ok === false) {
+              reportStopError(commandFailureMessage(res, "Failed to pause device."));
+            }
+          }, reportStopError);
         }
+      } catch (error) {
+        reportStopError(error);
       }
       return;
     }
+    if (!client || !card.threadId || typeof client.command !== "function") return;
+    void Promise.resolve(client.command({ type: "stop_thread", threadId: card.threadId })).catch(reportStopError);
+  };
+  const resumeSession = (card?: PreviewCard) => {
+    if (card?.kind === "browser") {
+      resumeBrowserCard(card, client, reportResumeError);
+      return;
+    }
     if (card?.kind === "device") {
-      void Promise.resolve().then(() => resumePhysicalDevice(card, devicePhysicalResume, refreshDevices)).catch(reportResumeError);
+      try {
+        const pending = resumePhysicalDevice(
+          card,
+          devicePhysicalResume,
+          refreshDevices,
+          deviceAndroidResume,
+          deviceResume,
+        );
+        if (pending) {
+          void Promise.resolve(pending).then((res) => {
+            if (res && typeof res === "object" && "ok" in res && res.ok === false) {
+              reportResumeError(commandFailureMessage(res, "Failed to resume device."));
+            }
+          }, reportResumeError);
+        }
+      } catch (error) {
+        reportResumeError(error);
+      }
       return;
     }
     const targetThreadId = card?.threadId ?? threadId;
     if (targetThreadId) {
       for (const tabId of explicitTakeoverTabIdsForThread(targetThreadId)) {
         noteExplicitBrowserTakeover(targetThreadId, tabId, false);
-        void clearDesktopExplicitHumanTakeover(tabId, reportResumeError);
+        if (isRealRuntimeTabId(tabId)) {
+          void clearDesktopExplicitHumanTakeover(tabId, reportResumeError);
+        }
       }
     }
     if (!client) return;

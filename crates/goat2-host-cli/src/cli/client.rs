@@ -1596,6 +1596,8 @@ fn update_settings_frame(
         new_worktrees_start_from_origin: None,
         text_generation_model_selection,
         source_control_writing_style: None,
+        github_account_choices: None,
+        github_account_choice_patch: None,
         source_control_custom_instructions: None,
         follow_change_request_templates: None,
         thread_title_instructions: None,
@@ -1610,6 +1612,7 @@ fn update_settings_frame(
         memory_dream_require_l1_approval: None,
         memory_semantic_enabled: None,
         automatic_git_fetch_interval: None,
+        provider_order: None,
         machine: None,
     }
 }

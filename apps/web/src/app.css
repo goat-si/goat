@@ -45,6 +45,11 @@
   --goat2-message-bot: #F4F4F5;
   --goat2-message-user: #111215;
   --goat2-message-user-ink: #FFFFFF;
+  /* Bot chat bubbles (owner 2026-12-07, Grok reference): the user's bubble a clearly darker neutral than the canvas,
+     the bot's a quieter surface with a 1px edge, so both read as shapes. Neutral only (FE-COLOR-RESTRAINT-01). */
+  --goat2-bot-bubble-user: #EBEBED;
+  --goat2-bot-bubble-bot: #F7F7F8;
+  --goat2-bot-bubble-bot-border: rgb(0 0 0 / 9%);
   --goat2-input-bg: #F0F0F2;
   --goat2-row-selected: #EFEFF0;
   --goat2-popover-selected: #EFEFF0;
@@ -151,6 +156,11 @@ html.dark {
   --goat2-message-bot: #101012;
   --goat2-message-user: #101012;
   --goat2-message-user-ink: #F1F2F4;
+  /* On the pure-black OLED canvas: user bubble about 1.6:1 against #020203 (Grok: #3C3C3C on #121212, 1.7:1),
+     bot bubble a step above black with a 1px light edge (Grok: #1F1F1F with a #272727 edge on #121212). */
+  --goat2-bot-bubble-user: #303034;
+  --goat2-bot-bubble-bot: #141416;
+  --goat2-bot-bubble-bot-border: rgb(255 255 255 / 10%);
   --goat2-input-bg: #101012;
   --goat2-row-selected: rgb(255 255 255 / 6.8%);
   --goat2-popover-selected: #1E1E22;
@@ -203,6 +213,7 @@ html[data-high-contrast="true"] {
   --goat2-input-border: #8F8F8F;
   --goat2-line: #CCCCCC;
   --goat2-card-border: #A8A8A8;
+  --goat2-bot-bubble-bot-border: var(--goat2-border-strong);
 }
 
 html.dark[data-high-contrast="true"] {
@@ -1054,4 +1065,12 @@ select:not([aria-hidden="true"]):not([hidden]):disabled,
   [data-machine-details-panel] > :nth-child(odd):not(:first-child) {
     margin-top: 8px;
   }
+}
+
+/* Korean in Settings (#4245): keep Korean words whole when a line wraps. The browser's default breaks between any two
+   Hangul syllables ("않 / 고", "메 / 모리"), which read as broken text in the bot delete confirmation and every card
+   description; a word longer than its line still wraps (overflow-wrap). */
+html:lang(ko) :is([data-settings-page], [data-bot-settings]) {
+  overflow-wrap: break-word;
+  word-break: keep-all;
 }

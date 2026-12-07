@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 pub mod auto_update;
 pub mod env;
 pub mod fleet_latest;
+pub mod fleet_member;
 pub mod fleet_updater;
 pub mod launchd;
 pub mod opencodex_child_sync;
@@ -19,6 +20,7 @@ pub mod systemd;
 pub mod task;
 pub mod updater;
 pub mod windows;
+pub mod windows_stable;
 
 // Advisory lock serializes GOAT commands. An unrelated editor that ignores it is outside this guarantee.
 #[cfg(unix)]

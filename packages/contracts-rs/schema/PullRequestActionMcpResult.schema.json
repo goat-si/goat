@@ -1,0 +1,352 @@
+{
+  "$defs": {
+    "PullRequestActor": {
+      "description": "v1 `PullRequestActor`.",
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isBot": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "login": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login"
+      ],
+      "type": "object"
+    },
+    "PullRequestChecksState": {
+      "anyOf": [
+        {
+          "enum": [
+            "passing",
+            "failing",
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestMcpAction": {
+      "description": "One state change. `merge` needs the exact head and a named target; `approve`,\n`request_changes` and `rerun_failed_checks` need the head; `request_changes` and `comment`\nneed a body. Field rules: `docs/design/forge-pr-action.md` \"Contract\".",
+      "enum": [
+        "merge",
+        "approve",
+        "request_changes",
+        "comment",
+        "rerun_failed_checks",
+        "ready",
+        "draft",
+        "close",
+        "reopen",
+        "add_labels",
+        "remove_labels",
+        "request_reviewers",
+        "remove_reviewers"
+      ],
+      "type": "string"
+    },
+    "PullRequestMcpActionStatus": {
+      "description": "The forge took the request. It does not prove the result (a merge can wait in a queue);\nreconcile with `pull_request.read` or, for reviews, `pull_request.activity`.",
+      "enum": [
+        "accepted"
+      ],
+      "type": "string"
+    },
+    "PullRequestMergeability": {
+      "anyOf": [
+        {
+          "enum": [
+            "mergeable",
+            "conflicting",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestRef": {
+      "additionalProperties": false,
+      "description": "Public identity; the host resolves the working directory from an authorized project.",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number"
+      ],
+      "type": "object"
+    },
+    "PullRequestReviewDecision": {
+      "anyOf": [
+        {
+          "enum": [
+            "approved",
+            "changes-requested",
+            "review-required"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestState": {
+      "anyOf": [
+        {
+          "enum": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestSummary": {
+      "description": "One pull request as the chip, tab header and list show it: v1 `ThreadPullRequestKey` + url +\n`ThreadPullRequestSnapshot`.",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseBranch": {
+          "type": "string"
+        },
+        "changedFiles": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "checksState": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestChecksState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "closedAt": {
+          "description": "RFC 3339 timestamp when the pull request was closed (v1 `ThreadPullRequestSnapshot.closedAt`,\n`packages/contracts/src/threadPullRequest.ts:46` @ `064e2b2814d`). Absent when not closed or unknown; null is invalid.",
+          "type": "string"
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "headBranch": {
+          "type": "string"
+        },
+        "host": {
+          "description": "The forge host, e.g. `github.com`.",
+          "type": "string"
+        },
+        "isDraft": {
+          "type": "boolean"
+        },
+        "labels": {
+          "items": {
+            "$ref": "#/$defs/PullRequestSummaryLabel"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "mergeability": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestMergeability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mergedAt": {
+          "description": "RFC 3339 timestamp when the pull request was merged (v1 `ThreadPullRequestSnapshot.mergedAt`,\n`packages/contracts/src/threadPullRequest.ts:47` @ `064e2b2814d`). Absent when not merged or unknown; null is invalid.",
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rebaseRequired": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "repository": {
+          "description": "`owner/name`.",
+          "type": "string"
+        },
+        "reviewDecision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestReviewDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        },
+        "syncedAt": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "viewerReviewRequested": {
+          "description": "True when the authenticated viewer is requested as a reviewer (v1 `PullRequestListEntry.viewerReviewRequested`,\n`packages/contracts/src/pullRequest.ts:379` @ `064e2b2814d`). Absent when unknown; null is invalid.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number",
+        "url",
+        "state",
+        "title",
+        "headBranch",
+        "baseBranch",
+        "isDraft",
+        "syncedAt"
+      ],
+      "type": "object"
+    },
+    "PullRequestSummaryLabel": {
+      "description": "A bounded pull request list label.",
+      "properties": {
+        "color": {
+          "pattern": "^[0-9a-fA-F]{6}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`pull_request.action` result.",
+  "properties": {
+    "action": {
+      "$ref": "#/$defs/PullRequestMcpAction"
+    },
+    "headSha": {
+      "type": "string"
+    },
+    "pullRequest": {
+      "$ref": "#/$defs/PullRequestRef"
+    },
+    "status": {
+      "$ref": "#/$defs/PullRequestMcpActionStatus"
+    },
+    "summary": {
+      "$ref": "#/$defs/PullRequestSummary"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "threadId",
+    "pullRequest",
+    "action",
+    "status"
+  ],
+  "title": "PullRequestActionMcpResult",
+  "type": "object"
+}

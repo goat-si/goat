@@ -1,0 +1,22 @@
+{
+  "modelChip.deferred.cancel": "Cancel",
+  "modelChip.deferred.cancelAria": "Cancel pending switch to {model}",
+  "modelChip.deferred.notice": "Switching to {model} next turn",
+  "modelChip.deferred.switchNow": "Switch now",
+  "modelChip.deferred.switchNowAria": "Interrupt current turn and switch to {model} now",
+  "modelChip.effort.fast": "Fast",
+  "modelChip.effort.fastMode": "Fast Mode",
+  "modelChip.effort.high": "High",
+  "modelChip.effort.low": "Low",
+  "modelChip.effort.medium": "Medium",
+  "modelChip.effort.minimal": "Minimal",
+  "modelChip.effort.normal": "Normal",
+  "modelChip.effort.pending": "Applying model change…",
+  "modelChip.effort.reasoning": "Reasoning effort",
+  "modelChip.effort.serviceTier": "Service Tier",
+  "modelChip.effort.standard": "Standard",
+  "modelChip.effort.ultrafast": "Ultrafast",
+  "modelChip.effort.xhigh": "Extra high",
+  "modelChip.error.changeFailed": "Could not change the model.",
+  "modelChip.remoteLocked": "This thread runs on {machine}. Change its model on that machine."
+}

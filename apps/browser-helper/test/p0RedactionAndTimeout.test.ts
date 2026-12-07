@@ -427,6 +427,281 @@ describe("Wave 6 P0-1: post-BD-203 screenshotRedaction Korean labels, label/aria
     const decision = decideScreenshotFrame(collected);
     expect(decision.show).toEqual([]);
   });
+
+  it("A1-A5: handles transitions, detached shadow roots, non-flat-tree elements, and lowercase SVG metadata/descendants while failing closed on real secrets", () => {
+    const appliedCss: string[] = [];
+    const observerCallbacks: Array<(records: unknown[]) => void> = [];
+    class MockElement {
+      tagName: string;
+      id = "";
+      attrs: Record<string, string> = {};
+      isConnected = true;
+      isContentEditable = false;
+      parentElement: MockElement | null = null;
+      parentNode: MockElement | MockShadowRoot | null = null;
+      childNodes: Array<MockElement | MockText> = [];
+      _descendants: MockElement[] = [];
+      _computed: Record<string, string> = {};
+      _inlineStyle: Record<string, { value: string; priority: string }> = {};
+      _rects: Array<unknown> = [{}];
+      _transitionLocked = false;
+      value = "";
+      type = "text";
+      style: { setProperty: (name: string, val: string, priority?: string) => void };
+      constructor(tagName: string, opts?: { computed?: Record<string, string>; rects?: Array<unknown>; transitionLocked?: boolean; isConnected?: boolean }) {
+        this.tagName = tagName;
+        this._computed = { ...(opts?.computed ?? {}) };
+        if (opts?.rects !== undefined) this._rects = opts.rects;
+        if (opts?.transitionLocked !== undefined) this._transitionLocked = opts.transitionLocked;
+        if (opts?.isConnected !== undefined) this.isConnected = opts.isConnected;
+        this.style = {
+          setProperty: (name: string, val: string, priority = "") => {
+            this._inlineStyle[name] = { value: val, priority };
+          },
+        };
+      }
+      appendChild<T extends MockElement | MockText>(child: T): T {
+        child.parentNode = this;
+        if (child instanceof MockElement) {
+          child.parentElement = this;
+          this._descendants.push(child);
+        }
+        this.childNodes.push(child);
+        return child;
+      }
+      getAttribute(name: string) {
+        return name in this.attrs ? this.attrs[name]! : null;
+      }
+      setAttribute(name: string, val: string) {
+        this.attrs[name] = val;
+      }
+      removeAttribute(name: string) {
+        delete this.attrs[name];
+      }
+      hasAttribute(name: string) {
+        return name in this.attrs;
+      }
+      matches(selector: string) {
+        const lower = this.tagName.toLowerCase();
+        return selector.split(",").map((s) => s.trim().toLowerCase()).includes(lower);
+      }
+      getClientRects() {
+        return this._rects;
+      }
+      querySelectorAll(sel: string): MockElement[] {
+        if (sel === "*") {
+          const out: MockElement[] = [];
+          const walk = (el: MockElement) => {
+            for (const c of el._descendants) {
+              out.push(c);
+              walk(c);
+            }
+          };
+          walk(this);
+          return out;
+        }
+        return [];
+      }
+    }
+    class MockHTMLElement extends MockElement {}
+    class MockHTMLInputElement extends MockHTMLElement {}
+    class MockHTMLTextAreaElement extends MockHTMLElement {}
+    class MockHTMLSelectElement extends MockHTMLElement {}
+    class MockSVGElement extends MockElement {}
+    class MockText {
+      nodeType = 3;
+      nodeValue: string;
+      parentNode: MockElement | MockShadowRoot | null = null;
+      constructor(value: string) {
+        this.nodeValue = value;
+      }
+    }
+    class MockShadowRoot {
+      host: MockElement;
+      adoptedStyleSheets: unknown[] = [];
+      elements: MockElement[] = [];
+      constructor(host: MockElement) {
+        this.host = host;
+      }
+      querySelectorAll(sel: string) {
+        return queryList(this.elements, sel);
+      }
+      addEventListener() {}
+      removeEventListener() {}
+    }
+    const queryList = (elements: MockElement[], sel: string): MockElement[] => {
+      if (sel.includes("input")) return elements.filter((e) => ["INPUT", "TEXTAREA", "SELECT"].includes(e.tagName.toUpperCase()));
+      if (sel.includes("iframe")) return elements.filter((e) => ["IFRAME", "FRAME", "OBJECT", "EMBED"].includes(e.tagName.toUpperCase()));
+      const attrMatch = /^\[([^\]]+)\]$/.exec(sel);
+      if (attrMatch) return elements.filter((e) => e.hasAttribute(attrMatch[1]!));
+      return [];
+    };
+    const docElements: MockElement[] = [];
+    const docTextNodes: MockText[] = [];
+    class MockDocument {
+      adoptedStyleSheets: unknown[] = [];
+      querySelectorAll(sel: string) {
+        return queryList(docElements, sel);
+      }
+      createTreeWalker(root: unknown) {
+        const collected: MockText[] = [];
+        const walk = (node: unknown) => {
+          if (node instanceof MockText) collected.push(node);
+          else if (node instanceof MockElement) for (const c of node.childNodes) walk(c);
+          else if (node === doc) for (const t of docTextNodes) collected.push(t);
+        };
+        walk(root);
+        let idx = 0;
+        return { nextNode: () => collected[idx++] ?? null };
+      }
+      addEventListener() {}
+      removeEventListener() {}
+    }
+    const doc = new MockDocument();
+    const sandbox: Record<string, unknown> = {
+      document: doc,
+      Document: MockDocument,
+      ShadowRoot: MockShadowRoot,
+      DocumentFragment: class {},
+      Element: MockElement,
+      HTMLElement: MockHTMLElement,
+      HTMLInputElement: MockHTMLInputElement,
+      HTMLTextAreaElement: MockHTMLTextAreaElement,
+      HTMLSelectElement: MockHTMLSelectElement,
+      SVGElement: MockSVGElement,
+      Node: { TEXT_NODE: 3 },
+      NodeFilter: { SHOW_TEXT: 4 },
+      TextEncoder,
+      CSSStyleSheet: class {
+        cssRules = [{}, {}, {}];
+        disabled = false;
+        replaceSync(text: string) {
+          appliedCss.push(text);
+        }
+      },
+      MutationObserver: class {
+        constructor(cb: (records: unknown[]) => void) {
+          observerCallbacks.push(cb);
+        }
+        observe() {}
+        disconnect() {}
+        takeRecords() {
+          return [];
+        }
+      },
+      getComputedStyle: (el: MockElement) => {
+        const prop = (name: string): string => {
+          if (el._transitionLocked && el._inlineStyle["transition"]?.value !== "none") {
+            return el._computed[name] ?? "";
+          }
+          if (el._inlineStyle[name]?.value === "transparent") return "rgba(0, 0, 0, 0)";
+          if (el._inlineStyle[name]?.value !== undefined) return el._inlineStyle[name]!.value;
+          return el._computed[name] ?? "";
+        };
+        return {
+          get display() {
+            return el._computed["display"] ?? "block";
+          },
+          get visibility() {
+            return prop("visibility") || "visible";
+          },
+          get textShadow() {
+            return prop("text-shadow") || "none";
+          },
+          get fill() {
+            return prop("fill");
+          },
+          get stroke() {
+            return prop("stroke");
+          },
+          getPropertyValue: (name: string) => prop(name),
+          webkitTextSecurity: "",
+        };
+      },
+    };
+    sandbox["globalThis"] = sandbox;
+    const installer = NodeVm.runInNewContext(SCREENSHOT_REDACTION_PAGE_SCRIPT, sandbox) as (
+      showAttr: string,
+      maskAttr: string,
+      key: string,
+    ) => boolean;
+    expect(installer("data-show", "data-mask", "testKey")).toBe(true);
+    expect(appliedCss[0]).toContain("transition: none !important");
+    expect(appliedCss[0]).toContain("animation: none !important");
+    expect(appliedCss[0]).toContain("forced-color-adjust: none !important");
+
+    const helper = sandbox["testKey"] as {
+      addRoot: (root: unknown) => string;
+      collect: (budget: number) => CollectedFrame;
+      apply: (decision: { show: number[]; mask: number[]; maskAllText: boolean }) => boolean;
+      verify: () => { ok: boolean; forced: number; failures: number; unshown: number; mutations: number };
+    };
+
+    // A1: transition-locked field + iframe
+    const transInput = new MockHTMLInputElement("INPUT", {
+      computed: { "-webkit-text-fill-color": "rgb(0, 0, 0)", "text-shadow": "none", "-webkit-text-stroke-width": "0px" },
+      transitionLocked: true,
+    });
+    const transIframe = new MockHTMLElement("IFRAME", {
+      computed: { visibility: "visible" },
+      transitionLocked: true,
+    });
+    // A2: detached shadow root with unmasked input
+    const detachedHost = new MockHTMLElement("DIV", { isConnected: false });
+    const detachedShadow = new MockShadowRoot(detachedHost);
+    detachedShadow.elements.push(
+      new MockHTMLInputElement("INPUT", { computed: { "-webkit-text-fill-color": "rgb(255, 0, 0)" }, isConnected: false }),
+    );
+    helper.addRoot(detachedShadow);
+    // A3: non-flat-tree element (display: "" + 0 rects)
+    const nonFlatInput = new MockHTMLInputElement("INPUT", { computed: { display: "", "-webkit-text-fill-color": "" }, rects: [] });
+    nonFlatInput.style.setProperty = () => {};
+    // A4/A5 + P0-2: masked <svg> containing <defs><linearGradient><stop/></linearGradient><text>secret</text></defs>, lowercase <style>, and real <text>
+    const svgRoot = new MockSVGElement("svg", { computed: { fill: "rgba(0, 0, 0, 0)", stroke: "none" } });
+    svgRoot.setAttribute("data-mask", "");
+    const defs = svgRoot.appendChild(new MockSVGElement("defs", { computed: { fill: "rgb(0, 0, 0)" } }));
+    const defsSecretText = defs.appendChild(new MockSVGElement("text", { computed: { fill: "rgb(0, 0, 0)", stroke: "none" } }));
+    const defsSecretNode = defsSecretText.appendChild(new MockText("sk-live-defs-use-secret-1234"));
+    const grad = defs.appendChild(new MockSVGElement("linearGradient", { computed: { fill: "rgb(0, 0, 0)" } }));
+    grad.style.setProperty = () => {};
+    const stop = grad.appendChild(new MockSVGElement("stop", { computed: { fill: "rgb(0, 0, 0)" } }));
+    stop.style.setProperty = () => {};
+    const svgStyle = svgRoot.appendChild(new MockSVGElement("style", { computed: { fill: "rgb(0, 0, 0)" } }));
+    svgStyle.style.setProperty = () => {};
+    const svgStyleText = svgStyle.appendChild(new MockText(".s{fill:red}"));
+    const svgText = svgRoot.appendChild(new MockSVGElement("text", { computed: { fill: "rgb(0, 0, 0)", stroke: "none" } }));
+    const svgSecretNode = svgText.appendChild(new MockText("sk-live-secret-value-999999"));
+
+    docElements.push(transInput, transIframe, nonFlatInput, svgRoot);
+    docTextNodes.push(svgStyleText, defsSecretNode, svgSecretNode);
+
+    const collected = helper.collect(64 * 1024);
+    expect(collected.texts.map((t) => t.text)).toEqual([
+      "sk-live-defs-use-secret-1234",
+      "sk-live-secret-value-999999",
+    ]);
+
+    // MutationObserver on <style> must not add <style> to maskedElements
+    observerCallbacks[0]?.([{ type: "characterData", target: svgStyleText, addedNodes: [] }]);
+    expect(svgStyle.hasAttribute("data-mask")).toBe(false);
+
+    const res = helper.verify();
+    expect(res.ok).toBe(true);
+    expect(res.failures).toBe(0);
+    expect(detachedShadow.adoptedStyleSheets).toHaveLength(0);
+    expect(svgText._inlineStyle["fill"]?.value).toBe("transparent");
+
+    // Negative security check: real display: "none" flat-tree unmasked input MUST still fail closed
+    const realHiddenInput = new MockHTMLInputElement("INPUT", {
+      computed: { display: "none", "-webkit-text-fill-color": "rgb(255, 0, 0)" },
+      rects: [],
+    });
+    realHiddenInput.style.setProperty = () => {};
+    docElements.push(realHiddenInput);
+    const failRes = helper.verify();
+    expect(failRes.ok).toBe(false);
+    expect(failRes.failures).toBe(1);
+  });
 });
 
 // Keep executeTabOp import verified for direct typecheck usage

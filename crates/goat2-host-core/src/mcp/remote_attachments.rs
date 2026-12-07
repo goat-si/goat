@@ -29,20 +29,22 @@ use std::time::Duration;
 use base64::Engine as _;
 use goat2_contracts::attachment_upload::AttachmentUploadRequest;
 use goat2_contracts::limits::{ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES};
-use goat2_contracts::{ChatAttachment, CommandError, MachineRef, ThreadId};
+use goat2_contracts::{ChatAttachment, ThreadId};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::api::{ErrorCode, SurfaceResult};
-use crate::assets::uploads::{ResolveError, UploadError};
+use crate::assets::uploads::UploadError;
 use crate::core::Host;
 use crate::mcp::remote_dispatch::{
-    PeerRpcBody, PeerRpcClient, REMOTE_ATTACHMENT_CHUNK_BYTES, UiAttachmentMeta,
-    UiAttachmentOffered, UiAttachmentStored, rpc_round_trip, valid_id_token,
+    REMOTE_ATTACHMENT_CHUNK_BYTES, UiAttachmentMeta, UiAttachmentOffered, UiAttachmentStored,
+    valid_id_token,
 };
 use crate::ws::peer::Peer;
+
+mod send;
+pub(crate) use send::{forward, forward_agent_files};
 
 /// A transfer whose sender sends nothing for this long is dropped (its part file goes, its upload
 /// slot is freed); a later offer starts it again.
@@ -51,8 +53,6 @@ const IDLE: Duration = Duration::from_secs(60);
 const URL_MARGIN_MS: u64 = 5 * 60_000;
 /// New keys one offer tries past the ones it found (only a key another request took is skipped).
 const KEYS_PER_OFFER: usize = 8;
-/// Times the sender starts one attachment again after the owner lost the transfer or was busy.
-const SEND_ATTEMPTS: u32 = 5;
 
 type Chunk = Result<axum::body::Bytes, std::io::Error>;
 
@@ -74,9 +74,79 @@ struct Transfer {
     session: Arc<tokio::sync::Mutex<Session>>,
 }
 
+/// An agent's grant on the owner (lane AT,
+/// [crate::mcp::remote_dispatch::PeerRpcBody::AgentAttachmentPrepare]): good for one operation of
+/// one calling thread of one Pen-proved peer, for the files of its manifest only.
+#[derive(Debug, Clone)]
+pub(crate) struct Grant {
+    pub peer: String,
+    pub caller: ThreadId,
+    pub op: goat2_host_peer::rpc::AgentAttachmentOp,
+    pub key: String,
+    pub manifest: Vec<goat2_host_peer::rpc::AgentAttachmentManifestEntry>,
+    /// The thread the uploads are made for; `None`: the draft area (a launch).
+    pub target: Option<ThreadId>,
+    /// Digest of peer, caller, operation and key: every upload of this grant has a key starting
+    /// with `agent-<scope>.`, which is how the operation checks the uploads it names.
+    pub scope: String,
+    used: std::time::Instant,
+}
+
+/// A grant unused this long is dropped (its uploads stay until the upload sweep).
+const GRANT_IDLE: Duration = Duration::from_secs(10 * 60);
+/// Grants one peer may hold at once.
+const GRANTS_PER_PEER: usize = 4;
+/// A grant no offer, chunk or operation used for this long is abandoned: a peer at its limit may
+/// give it up for a new one. A grant in use (every chunk touches it) is never taken away.
+const GRANT_ABANDONED: Duration = Duration::from_secs(2 * 60);
+
+impl Grant {
+    pub(crate) fn new(
+        peer: String,
+        caller: ThreadId,
+        op: goat2_host_peer::rpc::AgentAttachmentOp,
+        key: String,
+        manifest: Vec<goat2_host_peer::rpc::AgentAttachmentManifestEntry>,
+        target: Option<ThreadId>,
+    ) -> Self {
+        // The operation's identity without a launch's correlation id (each attempt has its own):
+        // a retry of the same launch key gets the same scope, so it finds what it staged.
+        let op_id = match &op {
+            goat2_host_peer::rpc::AgentAttachmentOp::Send { thread_id } => {
+                format!("send:{thread_id}")
+            }
+            goat2_host_peer::rpc::AgentAttachmentOp::Launch { .. } => "launch".to_owned(),
+            goat2_host_peer::rpc::AgentAttachmentOp::Report {
+                correlation_id,
+                remote_thread_id,
+            } => format!("report:{correlation_id}:{remote_thread_id}"),
+        };
+        let scope = hex(&Sha256::digest(
+            format!("{peer}\n{caller}\n{op_id}\n{key}").as_bytes(),
+        ))[..32]
+            .to_owned();
+        Self {
+            peer,
+            caller,
+            op,
+            key,
+            manifest,
+            target,
+            scope,
+            used: std::time::Instant::now(),
+        }
+    }
+
+    /// The key prefix of this grant's uploads.
+    pub(crate) fn key_prefix(&self) -> String {
+        format!("agent-{}.", self.scope)
+    }
+}
+
 /// The owner's side: transfers in progress, by Pen-proved peer and attachment id.
 #[derive(Default)]
 pub struct Receiver {
+    grants: Mutex<HashMap<String, Grant>>,
     sessions: Mutex<HashMap<SessionKey, Transfer>>,
     /// Tests: a smaller per-file limit than this build's (an owner on another version).
     limit_for_tests: AtomicU64,
@@ -95,6 +165,69 @@ impl Receiver {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .len()
+    }
+
+    /// Issues a grant (its id), or `None` when the peer already holds as many as it may.
+    pub(crate) fn issue(&self, grant: Grant) -> Option<String> {
+        let mut grants = self.grants.lock().unwrap_or_else(|p| p.into_inner());
+        grants.retain(|_, g| g.used.elapsed() < GRANT_IDLE);
+        // The same operation asked again (a retry, a lost answer): its grant, with this attempt's
+        // manifest and operation (a changed file is refused at its offer, by its stored bytes).
+        if let Some((id, existing)) = grants
+            .iter_mut()
+            .find(|(_, g)| g.peer == grant.peer && g.scope == grant.scope)
+        {
+            existing.manifest = grant.manifest;
+            existing.op = grant.op;
+            existing.used = std::time::Instant::now();
+            return Some(id.clone());
+        }
+        // A peer at its limit gives up its least recently used abandoned grant (its uploads stay
+        // until the upload sweep), so abandoned transfers never lock it out; with every grant in
+        // use it waits (`None`: busy, retryable) and no transfer in progress is broken.
+        let held: Vec<(String, std::time::Instant)> = grants
+            .iter()
+            .filter(|(_, g)| g.peer == grant.peer)
+            .map(|(id, g)| (id.clone(), g.used))
+            .collect();
+        if held.len() >= GRANTS_PER_PEER {
+            let oldest = held
+                .iter()
+                .filter(|(_, used)| used.elapsed() >= GRANT_ABANDONED)
+                .min_by_key(|(_, used)| *used)?;
+            grants.remove(&oldest.0);
+        }
+        let id = crate::util::new_id("grant");
+        grants.insert(id.clone(), grant);
+        Some(id)
+    }
+
+    /// Tests only: the peer's grants were last used `ago` (an abandoned transfer, without waiting).
+    #[doc(hidden)]
+    pub fn age_grants_for_tests(&self, ago: Duration) {
+        let mut grants = self.grants.lock().unwrap_or_else(|p| p.into_inner());
+        for grant in grants.values_mut() {
+            if let Some(then) = std::time::Instant::now().checked_sub(ago) {
+                grant.used = then;
+            }
+        }
+    }
+
+    /// The grant `id` of `peer` (touched), if it is still good.
+    pub(crate) fn grant(&self, peer: &str, id: &str) -> Option<Grant> {
+        let mut grants = self.grants.lock().unwrap_or_else(|p| p.into_inner());
+        grants.retain(|_, g| g.used.elapsed() < GRANT_IDLE);
+        let grant = grants.get_mut(id).filter(|g| g.peer == peer)?;
+        grant.used = std::time::Instant::now();
+        Some(grant.clone())
+    }
+
+    /// The operation of grant `id` went through: the grant ends.
+    pub(crate) fn finish(&self, id: &str) {
+        self.grants
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(id);
     }
 
     fn limit(&self, image: bool) -> u64 {
@@ -268,8 +401,52 @@ pub(crate) async fn offer(
     meta: UiAttachmentMeta,
     sha256: String,
 ) -> SurfaceResult {
-    use crate::assets::uploads::CreateError;
     if !valid_id_token(&source_id) || !valid_sha256(&sha256) {
+        return err(
+            ErrorCode::InvalidRequest,
+            "invalid_request",
+            "invalid attachment offer",
+            false,
+        );
+    }
+    // The sender's keys for this file: `mesh-<digest of peer, draft and bytes>.<n>`.
+    let base = hex(&Sha256::digest(
+        format!(
+            "{}
+{source_id}
+{sha256}",
+            peer.node_id
+        )
+        .as_bytes(),
+    ))[..40]
+        .to_owned();
+    offer_into(
+        host,
+        peer,
+        Some(thread_id),
+        format!("mesh-{base}."),
+        meta,
+        sha256,
+        false,
+    )
+    .await
+}
+
+/// An offer into `target` (`None`: the draft area, bound by the first input of a thread made
+/// later) under the sender's keys `<prefix><n>`: a finished upload under any of them answers at
+/// once; an unfinished one whose URL is still good takes the bytes; otherwise the next number (a
+/// key whose URL expired unused is never used again).
+async fn offer_into(
+    host: &Host,
+    peer: &Peer,
+    target: Option<ThreadId>,
+    prefix: String,
+    meta: UiAttachmentMeta,
+    sha256: String,
+    strict: bool,
+) -> SurfaceResult {
+    use crate::assets::uploads::CreateError;
+    if !valid_sha256(&sha256) {
         return err(
             ErrorCode::InvalidRequest,
             "invalid_request",
@@ -285,31 +462,29 @@ pub(crate) async fn offer(
             false,
         )
     };
-    if host.inner.store.card(&thread_id).is_none() {
+    if let Some(thread_id) = &target
+        && host.inner.store.card(thread_id).is_none()
+    {
         return not_found();
     }
+    // Where the uploads' record lives: the thread, or the draft area.
+    let record = target
+        .clone()
+        .unwrap_or_else(crate::assets::uploads::draft_thread_id);
     let request = match admit(host, &meta) {
         Ok(request) => request,
         Err(refusal) => return refusal,
     };
     let uploads = host.inner.uploads.clone();
-    let base = hex(&Sha256::digest(
-        format!("{}\n{source_id}\n{sha256}", peer.node_id).as_bytes(),
-    ))[..40]
-        .to_owned();
-    // The sender's keys for this file: `mesh-<digest of peer, draft and bytes>.<n>`. A finished upload
-    // under any of them answers at once; an unfinished one whose URL is still good takes the bytes;
-    // otherwise the next number (a key whose URL expired unused is never used again).
-    let prefix = format!("mesh-{base}.");
     let scan = {
         let uploads = uploads.clone();
-        let thread_id = thread_id.clone();
+        let record = record.clone();
         let prefix = prefix.clone();
         let sha256 = sha256.clone();
         tokio::task::spawn_blocking(move || {
             let open_after = uploads.now_ms().saturating_add(URL_MARGIN_MS);
             (
-                uploads.keyed_uploads(&thread_id, &prefix, &sha256, open_after),
+                uploads.keyed_uploads(&record, &prefix, &sha256, open_after),
                 open_after,
             )
         })
@@ -323,6 +498,15 @@ pub(crate) async fn offer(
             true,
         );
     };
+    // An agent's file under keys that already hold other bytes: a changed retry (lane AT).
+    if strict && scan.stored.is_none() && scan.stored_other {
+        return err(
+            ErrorCode::Conflict,
+            "idempotency_conflict",
+            "this call already sent other bytes for this file; use a new clientRequestId",
+            false,
+        );
+    }
     if let Some((attachment_id, attachment)) = scan.stored {
         return ok(UiAttachmentOffered {
             attachment_id,
@@ -336,11 +520,12 @@ pub(crate) async fn offer(
     for key in keys {
         let made = {
             let uploads = uploads.clone();
-            let thread_id = thread_id.clone();
+            let target = target.clone();
+            let record = record.clone();
             let request = request.clone();
             tokio::task::spawn_blocking(move || {
-                let url = uploads.create(Some(&thread_id), &key, request)?;
-                let stored = uploads.stored_upload(&thread_id, &url.attachment_id);
+                let url = uploads.create(target.as_ref(), &key, request)?;
+                let stored = uploads.stored_upload(&record, &url.attachment_id);
                 Ok::<_, CreateError>((url, stored))
             })
             .await
@@ -387,7 +572,7 @@ pub(crate) async fn offer(
             host,
             (peer.node_id.clone(), url.attachment_id.clone()),
             prefix,
-            thread_id,
+            record,
             token.to_owned(),
             meta.size_bytes,
             sha256,
@@ -403,6 +588,103 @@ pub(crate) async fn offer(
         "the attachment could not be prepared; try again later",
         true,
     )
+}
+
+fn not_granted() -> SurfaceResult {
+    err(
+        ErrorCode::PermissionDenied,
+        "attachment_not_granted",
+        "this transfer has no grant here (it expired or was for another call); prepare it again",
+        false,
+    )
+}
+
+/// `agent_attachment_offer` on the owner: file `index` of the grant's manifest, offered into the
+/// grant's thread (or the draft area) under the grant's keys.
+pub(crate) async fn agent_offer(
+    host: &Host,
+    peer: &Peer,
+    grant_id: String,
+    index: u32,
+    source_id: String,
+    meta: UiAttachmentMeta,
+    sha256: String,
+) -> SurfaceResult {
+    let Some(grant) = host
+        .inner
+        .remote_dispatch
+        .attachment_receiver()
+        .grant(&peer.node_id, &grant_id)
+    else {
+        return not_granted();
+    };
+    let matches = grant.manifest.get(index as usize).is_some_and(|entry| {
+        entry.name == meta.name && entry.size_bytes == meta.size_bytes && entry.sha256 == sha256
+    });
+    if !valid_id_token(&source_id) || !matches {
+        return err(
+            ErrorCode::InvalidRequest,
+            "invalid_request",
+            "the offered file is not the one the grant was prepared for",
+            false,
+        );
+    }
+    let prefix = format!("{}{index}.", grant.key_prefix());
+    offer_into(host, peer, grant.target, prefix, meta, sha256, true).await
+}
+
+/// `agent_attachment_chunk` on the owner: the next bytes of a granted file.
+pub(crate) async fn agent_chunk(
+    host: &Host,
+    peer: &Peer,
+    grant_id: String,
+    attachment_id: String,
+    offset: u64,
+    data: String,
+    last: bool,
+) -> SurfaceResult {
+    let Some(grant) = host
+        .inner
+        .remote_dispatch
+        .attachment_receiver()
+        .grant(&peer.node_id, &grant_id)
+    else {
+        return not_granted();
+    };
+    let record = grant
+        .target
+        .unwrap_or_else(crate::assets::uploads::draft_thread_id);
+    chunk(host, peer, record, attachment_id, offset, data, last).await
+}
+
+/// Whether every attachment an operation names is an upload made under `grant` (in its thread, or
+/// the draft area for a launch).
+pub(crate) fn granted(host: &Host, grant: &Grant, attachments: &[ChatAttachment]) -> bool {
+    let record = grant
+        .target
+        .clone()
+        .unwrap_or_else(crate::assets::uploads::draft_thread_id);
+    let prefix = grant.key_prefix();
+    // One upload per manifest entry, in order: each made under its own index's keys, holding the
+    // entry's name, size and bytes.
+    attachments.len() == grant.manifest.len()
+        && attachments
+            .iter()
+            .zip(&grant.manifest)
+            .enumerate()
+            .all(|(index, (a, entry))| {
+                let uploads = &host.inner.uploads;
+                uploads
+                    .upload_key(&record, &a.id)
+                    .is_some_and(|key| key.starts_with(&format!("{prefix}{index}.")))
+                    && uploads
+                        .stored_upload(&record, &a.id)
+                        .is_some_and(|(stored, digest)| {
+                            stored.name == entry.name
+                                && stored.size_bytes == entry.size_bytes
+                                && digest == entry.sha256
+                        })
+            })
 }
 
 /// A new transfer into the upload behind `token`: its bytes stream into the same PUT an HTTP
@@ -598,259 +880,4 @@ pub(crate) async fn chunk(
         received,
         stored: Some(attachment),
     })
-}
-
-// ------------------------------------------------------------------ the sending host
-
-fn command_error(
-    code: ErrorCode,
-    reason: &str,
-    message: impl Into<String>,
-    retryable: bool,
-) -> CommandError {
-    CommandError {
-        code,
-        reason: reason.into(),
-        message: message.into(),
-        retryable,
-        details: None,
-    }
-}
-
-fn draft_refusal(error: ResolveError) -> CommandError {
-    match error {
-        ResolveError::NotUploaded => command_error(
-            ErrorCode::NotFound,
-            "attachment_not_uploaded",
-            error.to_string(),
-            false,
-        ),
-        ResolveError::Storage => {
-            command_error(ErrorCode::Internal, "internal", error.to_string(), true)
-        }
-        ResolveError::TooMany
-        | ResolveError::ImagesTooLarge
-        | ResolveError::Duplicate
-        | ResolveError::Mismatch
-        | ResolveError::OtherThread => command_error(
-            ErrorCode::InvalidRequest,
-            "invalid_request",
-            error.to_string(),
-            false,
-        ),
-    }
-}
-
-/// The person's attachments (this host's draft uploads) carried to `machine` for its thread
-/// `thread_id` on the open peer stream `client`; answers the owner's attachments in the same
-/// order, for the `send_input` that follows on the same stream. Any failure refuses the whole send
-/// (nothing was sent); the owner may keep unsent uploads, which its sweep removes.
-pub(crate) async fn forward(
-    host: &Host,
-    client: &mut PeerRpcClient,
-    machine: &MachineRef,
-    thread_id: &ThreadId,
-    attachments: Vec<ChatAttachment>,
-) -> Result<Vec<ChatAttachment>, CommandError> {
-    let uploads = host.inner.uploads.clone();
-    let sources = tokio::task::spawn_blocking(move || uploads.forward_sources(&attachments))
-        .await
-        .map_err(|_| {
-            command_error(
-                ErrorCode::Internal,
-                "internal",
-                "the attachments could not be read",
-                true,
-            )
-        })?
-        .map_err(draft_refusal)?;
-    let name = if machine.name.trim().is_empty() {
-        machine.node_id.clone()
-    } else {
-        machine.name.clone()
-    };
-    let mut out = Vec::with_capacity(sources.len());
-    for source in sources {
-        let mut attempt = 0;
-        let stored = loop {
-            match send_one(host, client, &name, thread_id, &source).await {
-                Ok(stored) => break stored,
-                Err(Retry::Again(error)) if attempt + 1 < SEND_ATTEMPTS => {
-                    attempt += 1;
-                    tracing::info!(reason = %error.reason, attempt, "attachment transfer starts again");
-                    tokio::time::sleep(Duration::from_millis(250 << attempt)).await;
-                }
-                Err(Retry::Again(error) | Retry::Stop(error)) => return Err(error),
-            }
-        };
-        out.push(stored);
-    }
-    Ok(out)
-}
-
-enum Retry {
-    Again(CommandError),
-    Stop(CommandError),
-}
-
-async fn call(
-    host: &Host,
-    client: &mut PeerRpcClient,
-    name: &str,
-    body: PeerRpcBody,
-) -> Result<serde_json::Value, Retry> {
-    let deadline = tokio::time::Instant::now() + host.inner.remote_dispatch.rpc_timeout();
-    let response = rpc_round_trip(client, body, deadline).await.map_err(|_| {
-        // The stream is gone, or the owner stopped answering: nothing was sent.
-        Retry::Stop(command_error(
-            ErrorCode::Unavailable,
-            "peer_unreachable",
-            format!(
-                "{name} stopped answering while it received the attachments. The message was not sent; try again."
-            ),
-            true,
-        ))
-    })?;
-    if response.ok {
-        return Ok(response.value.unwrap_or_default());
-    }
-    let Some(error) = response.error else {
-        return Err(invalid_answer(name));
-    };
-    let again = matches!(
-        error.reason.as_str(),
-        "transfer_lost" | "busy" | "transfer_corrupted"
-    );
-    let error = command_error(
-        error.code,
-        &error.reason,
-        format!(
-            "{name} did not take the attachments: {}. The message was not sent.",
-            error.message
-        ),
-        error.retryable,
-    );
-    Err(if again {
-        Retry::Again(error)
-    } else {
-        Retry::Stop(error)
-    })
-}
-
-fn invalid_answer(name: &str) -> Retry {
-    Retry::Stop(command_error(
-        ErrorCode::Internal,
-        "remote_error",
-        format!(
-            "{name} answered the attachment transfer in a way this machine does not understand"
-        ),
-        false,
-    ))
-}
-
-fn offer_meta(request: &AttachmentUploadRequest) -> UiAttachmentMeta {
-    match request {
-        AttachmentUploadRequest::Image {
-            name,
-            mime_type,
-            size_bytes,
-        } => UiAttachmentMeta {
-            kind: "image".into(),
-            name: name.clone(),
-            mime_type: serde_json::to_value(mime_type)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default(),
-            size_bytes: *size_bytes,
-        },
-        AttachmentUploadRequest::File {
-            name,
-            mime_type,
-            size_bytes,
-        } => UiAttachmentMeta {
-            kind: "file".into(),
-            name: name.clone(),
-            mime_type: mime_type.clone(),
-            size_bytes: *size_bytes,
-        },
-    }
-}
-
-async fn send_one(
-    host: &Host,
-    client: &mut PeerRpcClient,
-    name: &str,
-    thread_id: &ThreadId,
-    source: &crate::assets::uploads::ForwardSource,
-) -> Result<ChatAttachment, Retry> {
-    let meta = offer_meta(&source.request);
-    let size = meta.size_bytes;
-    let offered = call(
-        host,
-        client,
-        name,
-        PeerRpcBody::UiAttachmentOffer {
-            thread_id: thread_id.clone(),
-            source_id: source.attachment.id.clone(),
-            attachment: meta,
-            sha256: source.sha256.clone(),
-        },
-    )
-    .await?;
-    let offered: UiAttachmentOffered =
-        serde_json::from_value(offered).map_err(|_| invalid_answer(name))?;
-    if let Some(stored) = offered.stored {
-        return Ok(stored);
-    }
-    let unreadable = || {
-        Retry::Stop(command_error(
-            ErrorCode::Internal,
-            "internal",
-            "an attachment could not be read on this machine",
-            true,
-        ))
-    };
-    let mut file = tokio::fs::File::open(&source.path)
-        .await
-        .map_err(|_| unreadable())?;
-    let mut offset = 0u64;
-    let mut buf = vec![0u8; REMOTE_ATTACHMENT_CHUNK_BYTES];
-    loop {
-        let mut filled = 0;
-        while filled < buf.len() {
-            let n = file
-                .read(&mut buf[filled..])
-                .await
-                .map_err(|_| unreadable())?;
-            if n == 0 {
-                break;
-            }
-            filled += n;
-        }
-        let end = offset + filled as u64;
-        // The blob is the recorded size: shorter or longer means it changed under us.
-        if end > size || (filled < buf.len() && end != size) {
-            return Err(unreadable());
-        }
-        let last = end == size;
-        let answer = call(
-            host,
-            client,
-            name,
-            PeerRpcBody::UiAttachmentChunk {
-                thread_id: thread_id.clone(),
-                attachment_id: offered.attachment_id.clone(),
-                offset,
-                data: base64::engine::general_purpose::STANDARD.encode(&buf[..filled]),
-                last,
-            },
-        )
-        .await?;
-        let answer: UiAttachmentStored =
-            serde_json::from_value(answer).map_err(|_| invalid_answer(name))?;
-        offset = end;
-        if last {
-            return answer.stored.ok_or_else(|| invalid_answer(name));
-        }
-    }
 }

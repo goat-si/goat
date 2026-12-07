@@ -553,7 +553,7 @@ fn refusal_step(reason: &str) -> &'static str {
         }
         "tab_closed" => "The tab is closed; open a new one with screen.openTab({url}).",
         "stale_generation" => {
-            "The tab's page was replaced; take the tab again before acting on it."
+            "The tab's page changed or requires a fresh observation; call tab.observe() first (or rebind with screen.tab(...) if the tab's guest was replaced) before acting on it."
         }
         "tab_limit" => "Close a tab this thread no longer needs, then open the new one.",
         "no_history_entry" => "There is no page to go to in that direction.",
@@ -5038,6 +5038,23 @@ mod tests {
             truncated: false,
             receipt: None,
         }
+    }
+
+    #[test]
+    fn stale_generation_refusal_step_directs_observe_before_rebinding() {
+        let step = super::refusal_step("stale_generation");
+        assert!(
+            step.contains("observe()"),
+            "stale_generation nextStep must direct tab.observe() first, got: {step}"
+        );
+        assert!(
+            step.contains("screen.tab("),
+            "stale_generation nextStep should mention screen.tab(...) fallback if guest was replaced, got: {step}"
+        );
+        assert!(
+            !step.contains("take the tab again"),
+            "stale_generation nextStep must not tell agents to rebind in a loop, got: {step}"
+        );
     }
 
     /// Minimal valid 1x1 PNG (67 bytes).

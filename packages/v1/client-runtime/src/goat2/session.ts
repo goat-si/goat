@@ -1,4 +1,5 @@
 import { registerGitPullCapability, setGitPullCapability, clearGitPullCapability } from "./gitPullCapability.ts";
+import { machineInterestSinkFromTransport } from "@goat2/client";
 import { clearRemotePanelCapability, setRemotePanelCapability } from "./remotePanelCapability.ts";
 import {
   AuthDiagnosticsReadScope,
@@ -870,11 +871,12 @@ export const makeGoat2RpcSession = (
                 Effect.catch((error) => Effect.logWarning("GOAT 2 machine interest failed", error)),
               ));
             };
-            const fleet = new FleetInterestSession(hello.environmentId, hello.environmentId, {
-              openMachine: (machine) => send(openGoat2Machine(wire, { machine })),
-              setMachineInterest: (machine, level) =>
-                send(setGoat2MachineInterest(wire, { machine, level })),
-            });
+            // The shared coordinator's frames go out as host commands; send runs each one and logs a failure.
+            const fleet = new FleetInterestSession(
+              hello.environmentId,
+              hello.environmentId,
+              machineInterestSinkFromTransport({ send: (frame) => send(wire.command(frame)) }),
+            );
             yield* Effect.addFinalizer(() => Effect.sync(() => fleet.close()));
             yield* followGoat2Fleet(wire, (machines) => fleet.update(machines));
           })),

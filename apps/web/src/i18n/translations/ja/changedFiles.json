@@ -1,0 +1,15 @@
+{
+  "changedFiles.binary": "バイナリ",
+  "changedFiles.collapseAllFolders": "すべてのフォルダーを折りたたむ",
+  "changedFiles.deleted": "削除",
+  "changedFiles.expandAllFolders": "すべてのフォルダーを展開する",
+  "changedFiles.headerOne": "{count} 件のファイルを変更",
+  "changedFiles.headerOther": "{count} 件のファイルを変更",
+  "changedFiles.moreFilesOne": "差分全体にさらに {count} 件のファイル",
+  "changedFiles.moreFilesOther": "差分全体にさらに {count} 件のファイル",
+  "changedFiles.openDiff": "差分を開く",
+  "changedFiles.openFullDiff": "差分全体を開く",
+  "changedFiles.renamed": "名前変更",
+  "changedFiles.reverted": "元に戻した",
+  "changedFiles.showAllFiles": "{count} 件すべてのファイルを表示"
+}

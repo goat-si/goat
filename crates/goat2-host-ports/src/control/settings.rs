@@ -41,7 +41,8 @@ pub const AGENT_WRITABLE_KEYS: [&str; 18] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 20] = [
+pub const PERSON_ONLY_KEYS: [&str; 22] = [
+    "githubAccountChoices",
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
@@ -62,9 +63,11 @@ pub const PERSON_ONLY_KEYS: [&str; 20] = [
     "tailscaleProxyRouting",
     "cliProxyEnabled",
     "cliProxyEndpoint",
+    "providerOrder",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 38] = [
+pub const ALL_KNOWN_KEYS: [&str; 40] = [
+    "githubAccountChoices",
     "computerUseEnabled",
     "cuaStrictInputGuards",
     "newWorktreesStartFromOrigin",
@@ -103,6 +106,7 @@ pub const ALL_KNOWN_KEYS: [&str; 38] = [
     "tailscaleProxyRouting",
     "cliProxyEnabled",
     "cliProxyEndpoint",
+    "providerOrder",
 ];
 
 /// Metadata describing one `HostSettings` field for CLI discovery and documentation.
@@ -115,7 +119,13 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 38] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 40] = [
+    SettingDescriptor {
+        key: "githubAccountChoices",
+        value_type: "object",
+        agent_writable: false,
+        description: "Preferred GitHub CLI account per forge host.",
+    },
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -344,6 +354,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 38] = [
         agent_writable: false,
         description: "Optional loopback or Tailscale endpoint URL for the secondary CLI proxy (null clears).",
     },
+    SettingDescriptor {
+        key: "providerOrder",
+        value_type: "array",
+        agent_writable: false,
+        description: "Provider instance ids in the order Settings > Providers and the model picker show them ([] is the built-in order).",
+    },
 ];
 
 /// Returns static descriptors for every field defined on `HostSettings`.
@@ -385,6 +401,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "memoryDreamEnabled" => "Background memory dreaming toggle is person-only.",
         "memoryDreamRequireL1Approval" => "Memory dreaming L1 approval policy is person-only.",
         "memorySemanticEnabled" => "Local semantic memory embeddings toggle is person-only.",
+        "providerOrder" => "The order of providers is chosen by a person in Settings > Providers.",
         _ => "This setting can only be changed by a person.",
     }
 }
@@ -459,6 +476,13 @@ pub fn parse_string_list(key: &str, value: &Value) -> Result<Vec<String>, Box<Su
         out.push(text.to_owned());
     }
     Ok(out)
+}
+
+/// `providerOrder` (goat-si/goat#4257): distinct provider instance ids, at most
+/// [goat2_contracts::MAX_PROVIDER_ORDER]; the same check `update_settings` applies.
+pub fn parse_provider_order(key: &str, value: &Value) -> Result<Vec<String>, Box<SurfaceError>> {
+    goat2_contracts::provider_order::clean(parse_string_list(key, value)?)
+        .map_err(|_| invalid_value_error(key))
 }
 
 pub fn parse_model_selection(
@@ -905,6 +929,8 @@ pub fn build_update_frame(
         new_worktrees_start_from_origin,
         text_generation_model_selection,
         source_control_writing_style,
+        github_account_choices: None,
+        github_account_choice_patch: None,
         source_control_custom_instructions,
         follow_change_request_templates,
         thread_title_instructions,
@@ -919,6 +945,7 @@ pub fn build_update_frame(
         memory_dream_require_l1_approval: None,
         memory_semantic_enabled: None,
         automatic_git_fetch_interval,
+        provider_order: None,
         machine: None,
     })
 }
@@ -987,6 +1014,11 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
 
 pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<SurfaceError>> {
     match key {
+        "githubAccountChoices" => {
+            serde_json::from_value::<BTreeMap<String, String>>(value.clone())
+                .map_err(|_| invalid_value_error(key))?;
+            Ok(())
+        }
         "computerUseEnabled"
         | "newWorktreesStartFromOrigin"
         | "snoozeLimitedThreads"
@@ -1032,6 +1064,10 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             Value::String(s) if s.trim().len() <= 256 && !s.chars().any(char::is_control) => Ok(()),
             _ => Err(invalid_value_error(key)),
         },
+        "providerOrder" => {
+            parse_provider_order(key, value)?;
+            Ok(())
+        }
         "cursorNameLabel" => {
             parse_cursor_name_label(key, value)?;
             Ok(())
@@ -1140,6 +1176,7 @@ pub fn build_human_update_frame(
     let mut new_worktrees_start_from_origin = None;
     let mut text_generation_model_selection = None;
     let mut source_control_writing_style = None;
+    let mut github_account_choices = None;
     let mut source_control_custom_instructions = None;
     let mut follow_change_request_templates = None;
     let mut thread_title_instructions = None;
@@ -1147,6 +1184,7 @@ pub fn build_human_update_frame(
     let mut agent_tool_listing = None;
     let mut enable_agent_theme_writes = None;
     let mut disabled_built_in_skills = None;
+    let mut provider_order = None;
 
     for (key, value) in patch {
         match key.as_str() {
@@ -1234,6 +1272,11 @@ pub fn build_human_update_frame(
                     serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?,
                 );
             }
+            "githubAccountChoices" => {
+                github_account_choices = Some(
+                    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?,
+                );
+            }
             "sourceControlCustomInstructions" => {
                 source_control_custom_instructions = Some(
                     value
@@ -1260,6 +1303,9 @@ pub fn build_human_update_frame(
             }
             "disabledBuiltInSkills" => {
                 disabled_built_in_skills = Some(parse_string_list(key, value)?);
+            }
+            "providerOrder" => {
+                provider_order = Some(parse_provider_order(key, value)?);
             }
             _ => unreachable!(
                 "validate_human_patch enforces known settings and mcpServers rejected above"
@@ -1297,6 +1343,8 @@ pub fn build_human_update_frame(
         new_worktrees_start_from_origin,
         text_generation_model_selection,
         source_control_writing_style,
+        github_account_choices,
+        github_account_choice_patch: None,
         source_control_custom_instructions,
         follow_change_request_templates,
         thread_title_instructions,
@@ -1304,6 +1352,7 @@ pub fn build_human_update_frame(
         agent_tool_listing,
         enable_agent_theme_writes,
         disabled_built_in_skills,
+        provider_order,
         machine: None,
     })
 }
@@ -1485,11 +1534,13 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "cursorNameLabel"
             | "memoryEpisodicRetention" => Value::String(raw.to_owned()),
             "textGenerationModelSelection"
+            | "githubAccountChoices"
             | "disabledGlobalSkills"
             | "disabledBuiltInSkills"
             | "storageCleanup"
             | "worktreeCleanup"
             | "snoozePresets"
+            | "providerOrder"
             | "mcpServers" => {
                 serde_json::from_str::<Value>(raw).map_err(|_| invalid_value_error(key))?
             }
@@ -1507,6 +1558,7 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
         "newWorktreesStartFromOrigin" => Some(json!(settings.new_worktrees_start_from_origin)),
         "textGenerationModelSelection" => Some(json!(settings.text_generation_model_selection)),
         "sourceControlWritingStyle" => Some(json!(settings.source_control_writing_style)),
+        "githubAccountChoices" => Some(json!(settings.github_account_choices)),
         "sourceControlCustomInstructions" => {
             Some(json!(settings.source_control_custom_instructions))
         }

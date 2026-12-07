@@ -149,31 +149,26 @@ mod tests {
         use goat2_engine_api::{McpEndpoint, SessionSpec};
         let instance = "grok".into();
         let mut spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: "t".into(),
-            engine: EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: instance,
-                model_selection: ModelSelection {
-                    instance_id: "grok".into(),
-                    model: "grok-build".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::ApprovalRequired,
-                cwd: "/tmp".into(),
-            },
-            resume: None,
-            mcp: McpEndpoint {
-                url: String::new(),
-                bearer_token: String::new(),
-            },
             host_generation: 0,
             process_generation: 0,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                "t".into(),
+                EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: instance,
+                    model_selection: ModelSelection {
+                        instance_id: "grok".into(),
+                        model: "grok-build".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: "/tmp".into(),
+                },
+                McpEndpoint {
+                    url: String::new(),
+                    bearer_token: String::new(),
+                },
+            )
         };
         let g = Grok::default();
         assert_eq!(

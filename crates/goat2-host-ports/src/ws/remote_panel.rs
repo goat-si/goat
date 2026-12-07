@@ -43,6 +43,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::GitDeleteBranch { machine, .. }
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }
+        | ClientFrame::PullRequestSearch { machine, .. }
         | ClientFrame::PullRequestGet { machine, .. }
         | ClientFrame::PullRequestRunAction { machine, .. }
         | ClientFrame::PullRequestUpdate { machine, .. }
@@ -52,13 +53,16 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::PullRequestReplyThread { machine, .. }
         | ClientFrame::PullRequestSetThreadResolution { machine, .. }
         | ClientFrame::PullRequestSetReaction { machine, .. }
+        | ClientFrame::PullRequestSetFileViewed { machine, .. }
         | ClientFrame::PullRequestRequestReviewers { machine, .. }
         | ClientFrame::PullRequestSetLabels { machine, .. }
         | ClientFrame::PullRequestCapabilities { machine, .. }
         | ClientFrame::PullRequestReviewerCandidates { machine, .. }
         | ClientFrame::PullRequestLabelCandidates { machine, .. }
         | ClientFrame::PullRequestCheckLog { machine, .. }
+        | ClientFrame::PullRequestWorkflowRuns { machine, .. }
         | ClientFrame::PullRequestTimeline { machine, .. }
+        | ClientFrame::PullRequestViewedFiles { machine, .. }
         | ClientFrame::PullRequestDiff { machine, .. }
         | ClientFrame::PullRequestDiffFileContents { machine, .. }
         | ClientFrame::PullRequestLinkedThreads { machine, .. }
@@ -102,6 +106,7 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PullRequestReplyThread { .. }
             | ClientFrame::PullRequestSetThreadResolution { .. }
             | ClientFrame::PullRequestSetReaction { .. }
+            | ClientFrame::PullRequestSetFileViewed { .. }
             | ClientFrame::PullRequestRequestReviewers { .. }
             | ClientFrame::PullRequestSetLabels { .. }
             | ClientFrame::GitPull { .. }
@@ -135,6 +140,7 @@ pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PullRequestReplyThread { .. }
             | ClientFrame::PullRequestSetThreadResolution { .. }
             | ClientFrame::PullRequestSetReaction { .. }
+            | ClientFrame::PullRequestSetFileViewed { .. }
             | ClientFrame::PullRequestRequestReviewers { .. }
             | ClientFrame::PullRequestSetLabels { .. }
     )

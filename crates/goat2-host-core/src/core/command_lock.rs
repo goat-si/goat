@@ -166,7 +166,9 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::PublishRepository { .. } => "PublishRepository",
         crate::api::Command::GitDeleteBranch { .. } => "GitDeleteBranch",
         crate::api::Command::ForgeProviders { .. } => "ForgeProviders",
+        crate::api::Command::ForgeGithubApp { .. } => "ForgeGithubApp",
         crate::api::Command::PullRequestList { .. } => "PullRequestList",
+        crate::api::Command::PullRequestSearch { .. } => "PullRequestSearch",
         crate::api::Command::PullRequestGet { .. } => "PullRequestGet",
         crate::api::Command::PullRequestRunAction { .. } => "PullRequestRunAction",
         crate::api::Command::PullRequestUpdate { .. } => "PullRequestUpdate",
@@ -178,6 +180,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
             "PullRequestSetThreadResolution"
         }
         crate::api::Command::PullRequestSetReaction { .. } => "PullRequestSetReaction",
+        crate::api::Command::PullRequestSetFileViewed { .. } => "PullRequestSetFileViewed",
         crate::api::Command::PullRequestRequestReviewers { .. } => "PullRequestRequestReviewers",
         crate::api::Command::PullRequestSetLabels { .. } => "PullRequestSetLabels",
         crate::api::Command::PullRequestReviewerCandidates { .. } => {
@@ -185,8 +188,10 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         }
         crate::api::Command::PullRequestLabelCandidates { .. } => "PullRequestLabelCandidates",
         crate::api::Command::PullRequestCapabilities { .. } => "PullRequestCapabilities",
+        crate::api::Command::PullRequestWorkflowRuns { .. } => "PullRequestWorkflowRuns",
         crate::api::Command::PullRequestCheckLog { .. } => "PullRequestCheckLog",
         crate::api::Command::PullRequestTimeline { .. } => "PullRequestTimeline",
+        crate::api::Command::PullRequestViewedFiles { .. } => "PullRequestViewedFiles",
         crate::api::Command::PullRequestDiff { .. } => "PullRequestDiff",
         crate::api::Command::PullRequestDiffFileContents { .. } => "PullRequestDiffFileContents",
         crate::api::Command::PullRequestLinkedThreads { .. } => "PullRequestLinkedThreads",
@@ -230,6 +235,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ResumeQueue { .. } => "ResumeQueue",
         crate::api::Command::ResolveRequest { .. } => "ResolveRequest",
         crate::api::Command::RetryThread { .. } => "RetryThread",
+        crate::api::Command::ApproveWorktreeScript { .. } => "ApproveWorktreeScript",
         crate::api::Command::SettleThread { .. } => "SettleThread",
         crate::api::Command::UnsettleThread { .. } => "UnsettleThread",
         crate::api::Command::HandoffTakeOver { .. } => "HandoffTakeOver",

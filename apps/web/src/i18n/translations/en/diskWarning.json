@@ -1,0 +1,6 @@
+{
+  "diskWarning.body": "{free} free of {total}. Settings > Storage shows what GOAT can clean up.",
+  "diskWarning.criticalTitle": "{name} is almost out of disk space",
+  "diskWarning.freeUpSpace": "Free up space",
+  "diskWarning.lowTitle": "{name} is low on disk space"
+}

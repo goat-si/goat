@@ -121,6 +121,59 @@
         }
       ]
     },
+    "PullRequestClosingIssue": {
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "state",
+        "url",
+        "repository"
+      ],
+      "type": "object"
+    },
+    "PullRequestClosingIssues": {
+      "additionalProperties": false,
+      "properties": {
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/PullRequestClosingIssue"
+          },
+          "type": "array"
+        },
+        "totalCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "totalCount",
+        "issues"
+      ],
+      "type": "object"
+    },
     "PullRequestMergeQueueRemoval": {
       "additionalProperties": false,
       "properties": {
@@ -255,6 +308,13 @@
         "isDraft": {
           "type": "boolean"
         },
+        "labels": {
+          "items": {
+            "$ref": "#/$defs/PullRequestSummaryLabel"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
         "mergeability": {
           "anyOf": [
             {
@@ -331,12 +391,44 @@
         "syncedAt"
       ],
       "type": "object"
+    },
+    "PullRequestSummaryLabel": {
+      "description": "A bounded pull request list label.",
+      "properties": {
+        "color": {
+          "pattern": "^[0-9a-fA-F]{6}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "behindBy": {
+      "description": "Number of commits the branch is behind its base, when known.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
     "body": {
       "type": "string"
+    },
+    "canEditMaintainerEdits": {
+      "type": "boolean"
     },
     "checks": {
       "items": {
@@ -344,14 +436,24 @@
       },
       "type": "array"
     },
+    "closingIssues": {
+      "$ref": "#/$defs/PullRequestClosingIssues"
+    },
     "headSha": {
       "type": "string"
+    },
+    "maintainerCanModify": {
+      "type": "boolean"
     },
     "mergeCapabilities": {
       "$ref": "#/$defs/MergeCapabilities"
     },
     "mergeQueueRemoval": {
       "$ref": "#/$defs/PullRequestMergeQueueRemoval"
+    },
+    "mergeStateStatus": {
+      "description": "Provider merge state; unknown future values are preserved.",
+      "type": "string"
     },
     "reviewers": {
       "items": {

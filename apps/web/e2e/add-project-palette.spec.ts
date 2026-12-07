@@ -11,7 +11,7 @@ test('browse a path, complete a folder, and add it', async ({ page }, testInfo) 
       '~/Developer/new-app/': { parentPath: '/Users/demo/Developer/new-app', entries: [] },
     };
   });
-  await page.locator('[data-thread-sidebar-header]').getByRole('button', { name: 'New thread' }).click();
+  await page.locator('[data-thread-sidebar-header]').getByRole('button', { name: 'New chat' }).click();
   await page.locator('[data-draft-project-trigger]').click();
   await page.getByRole('option', { name: 'Add project' }).click();
   const palette = page.getByTestId('command-palette');
@@ -35,7 +35,7 @@ test('browse a path, complete a folder, and add it', async ({ page }, testInfo) 
 test('shows the demo host refusal and closes on Escape', async ({ page }) => {
   await page.goto('/?fake=1NEM-1');
   await page.waitForSelector('[data-thread-sidebar-header]');
-  await page.locator('[data-thread-sidebar-header]').getByRole('button', { name: 'New thread' }).click();
+  await page.locator('[data-thread-sidebar-header]').getByRole('button', { name: 'New chat' }).click();
   await page.locator('[data-draft-project-trigger]').click();
   await page.getByRole('option', { name: 'Add project' }).click();
   const palette = page.getByTestId('command-palette');
@@ -64,7 +64,7 @@ test('filters directory entries and handles missing paths in lifted v1 CommandPa
       '~/missing/': { code: 'not_found', reason: 'path_missing', message: 'missing', retryable: false },
     };
   });
-  await page.locator('[data-thread-sidebar-header]').getByRole('button', { name: 'New thread' }).click();
+  await page.locator('[data-thread-sidebar-header]').getByRole('button', { name: 'New chat' }).click();
   await page.locator('[data-draft-project-trigger]').click();
   await page.getByRole('option', { name: 'Add project' }).click();
   const palette = page.getByTestId('command-palette');

@@ -383,6 +383,7 @@ async fn promoted_local_launch_reply_uses_existing_watcher_once() {
         target.clone(),
         parent.clone(),
         "test-correlation".into(),
+        true,
         None,
     );
     let (mut live, _) = host.watch(&parent);
@@ -787,6 +788,8 @@ async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: None,
+            grant: None,
+            attachments: Vec::new(),
         },
         brain_fence: brain,
     };
@@ -934,6 +937,8 @@ async fn a_receiver_write_after_its_confirmation_ran_out_creates_nothing() {
         caller_thread_title: None,
         launched_by: None,
         bot_work_kind: None,
+        grant: None,
+        attachments: Vec::new(),
     };
     let from_sender = Peer {
         node_id: SENDER.into(),

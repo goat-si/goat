@@ -3,7 +3,9 @@ use super::*;
 
 pub enum PrRead {
     Timeline(goat2_contracts::PullRequestRef),
+    ViewedFiles(goat2_contracts::PullRequestRef),
     CheckLog(goat2_contracts::PullRequestRef, String),
+    WorkflowRuns(goat2_contracts::PullRequestRef, Option<u64>),
     Diff(goat2_contracts::PullRequestDiffArgs),
     Contents(goat2_contracts::PullRequestDiffFileContentsArgs),
     LinkedThreads(goat2_contracts::PullRequestRef),
@@ -12,6 +14,21 @@ pub enum PrRead {
 #[allow(clippy::result_large_err)]
 pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
     let (req_id, key, cwd, thread_id, read) = match frame {
+        ClientFrame::PullRequestWorkflowRuns {
+            req_id,
+            client_request_id,
+            cwd,
+            pull_request,
+            run_id,
+            thread_id,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            PrRead::WorkflowRuns(pull_request, run_id),
+        ),
         ClientFrame::PullRequestCheckLog {
             req_id,
             client_request_id,
@@ -40,6 +57,20 @@ pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
             cwd,
             thread_id,
             PrRead::Timeline(pull_request),
+        ),
+        ClientFrame::PullRequestViewedFiles {
+            req_id,
+            client_request_id,
+            cwd,
+            pull_request,
+            thread_id,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            PrRead::ViewedFiles(pull_request),
         ),
         ClientFrame::PullRequestLinkedThreads {
             req_id,
@@ -128,10 +159,26 @@ pub async fn execute(
     validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
     let mut result = CommandValue::default();
     match read {
+        PrRead::WorkflowRuns(reference, run_id) => {
+            result.pull_request_workflow_runs = Some(Box::new(
+                forge
+                    .pull_request_workflow_runs(cwd, reference, run_id)
+                    .await
+                    .map_err(map_forge_error)?,
+            ));
+        }
         PrRead::CheckLog(reference, check_url) => {
             result.pull_request_check_log = Some(Box::new(
                 forge
                     .pull_request_check_log(cwd, reference, check_url)
+                    .await
+                    .map_err(map_forge_error)?,
+            ));
+        }
+        PrRead::ViewedFiles(reference) => {
+            result.pull_request_viewed_files = Some(Box::new(
+                forge
+                    .pull_request_viewed_files(cwd, reference)
                     .await
                     .map_err(map_forge_error)?,
             ));

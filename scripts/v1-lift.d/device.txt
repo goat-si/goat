@@ -27,7 +27,7 @@ apps/web/src/components/ui/discovery-list.tsx
 
 # Web device components & helpers (verbatim):
 apps/web/src/components/device/DeviceLoadingView.tsx
-adapted:apps/web/src/components/device/DeviceDuoViewport.tsx eb74f0b9671ba3b06afd2bae49905fe02f8beac8bfe58d3e441409a918de95ef  # reclaim panel canvases on unmount; map touch cancel phase to sendRawTouch end
+adapted:apps/web/src/components/device/DeviceDuoViewport.tsx fa55df1c9d4f5a8c1c962d2281f7f87c989f58521f1491d830cb5b206e2ecb6e  # reclaim panel canvases on unmount; map touch cancel phase to sendRawTouch end; key by source & stabilize mountViewer ref callback
 apps/web/src/components/device/DeviceDuoControls.tsx
 apps/web/src/components/device/DeviceDuoGlyph.tsx
 apps/web/src/components/device/DeviceAndroidFoldControls.tsx
@@ -41,7 +41,7 @@ apps/web/src/components/device/useDeviceControls.ts
 
 # Client-runtime device adaptations (L1 SOTA stream/WebGL/model parity):
 adapted:packages/client-runtime/src/device/shapeProfile.ts 583a217a855a5a92c90f517f299865568159a11499ed72e20292d6a79bece57b  # recognize physical iOS product identifiers
-adapted:packages/client-runtime/src/device/stream.ts 6ab97a172aa19f217592c8e2f31ae23b6c345e9044a6daab38dde4a3d84a6c93  # prefer-hardware decode, 1-slot VideoFrame mailbox, bounded GOP replay on hardware reclaim, backpressure GOP clear + immediate initial SPS+IDR decode, visibility pause & full timer/abort cleanup, physical iOS edge buttons & touch cancel phase
+adapted:packages/client-runtime/src/device/stream.ts be9c40c87fb4b9db3f8002452a3e8e716e6e23d6e65976a53c60e8317a69167e  # prefer-hardware decode, 1-slot VideoFrame mailbox, bounded GOP replay on hardware reclaim, backpressure GOP clear + immediate initial SPS+IDR decode, visibility pause & full timer/abort cleanup, physical iOS edge buttons & touch cancel phase, iOS initial screen & frame-flip aspect sync
 adapted:packages/client-runtime/src/device/frame.ts d65a1ab50164ef4b3f4cd32778e27eef3a5e80e0f8a04f301c6d2a073a365ae5  # zero-copy WebGL2 adaptive downscaling renderer + fallback chain + visibility/VRAM reclamation
 adapted:packages/client-runtime/src/device/model.ts 495f844ac433febb7740dc6cbd0c7cca7e33dbe8caf7b5bc5d2aa9780d27c680  # map GOAT Dev iPhone, iPhone Air, and modern iPhone 14+ simulators
 adapted:packages/client-runtime/src/device/phoneViewer.ts ea063d6aa0ce9dbd583140bf7078708e14824df2a12d3bf4cd96b50b2559a345  # high-performance WebGL, direct texSubImage2D GPU upload (immutable CanvasTexture safe), WebGL2/2D FBO flush, full material & WEBGL_lose_context reclamation
@@ -51,14 +51,14 @@ adapted:packages/client-runtime/src/device/phoneInteraction.ts fbc3f63f371facac0
 
 # Web device component adaptations (W2-L2 tablet and fold parity, L1 3D and idle reclamation):
 adapted:apps/web/src/components/device/phoneTrackpad.ts a39eca361cd9f50e905390059f3161b7998ee57f7b2dbe660b2745a8904ca575  # avoid per-wheel getBoundingClientRect when clientWidth/Height present
-adapted:apps/web/src/components/device/DevicePhoneViewport.tsx 1db348b2047bc0862111491df50589d73d09657fb67a7c0f70985bb65e1617ba  # preloadPhoneViewer, directFrameSink wiring, cached pointerdown DOMRect, cancel on pointercancel/lostpointercapture/prop reset
+adapted:apps/web/src/components/device/DevicePhoneViewport.tsx 20e0bd6757deb03359ab87dd55a5775973ae25fdf1952ab30a9dba7fa8e41964  # preloadPhoneViewer, directFrameSink wiring, cached pointerdown DOMRect, cancel on pointercancel/lostpointercapture/prop reset, key by source & stabilize mountViewer ref callback
 adapted:apps/web/src/components/device/DeviceWorkspace.tsx 210c3cf7be2dbc8c89080181926e9fe4b2c43d49ff955302042cbadd642fe55b  # onOpenSettings wiring, useDocumentVisible idle pause, physical iOS simulator-RPC guard, Android emergency-stop Resume
 adapted:apps/web/src/components/device/DeviceControlsRail.tsx 00d063122a1dfc1b5a8ad53a3ebb04cc2387859f4341817b499c2e15f9dbba0f  # Device settings item in More device actions menu; physical devices: no Power off, Lock/Wake, volume, and iOS edge-gesture rail buttons
 adapted:apps/web/src/components/device/deviceFrameLayout.ts d4c4a5e21b497d23124d2fc55b9d7d80c2743fe78252299992e5977c3420904b  # optional 5th padding parameter preserving 4-arg contract
 adapted:apps/web/src/components/device/deviceStreamSession.ts 75bfb7e8f8dbc6f061260551ed3e01ceb9d5e857bbd8b4327c06e6a8533c203b  # setDirectFrameSink GPU bypass, finalizer disposal guard, transient HEVC reconnect retaining frame & wsTicket refresh, 60Hz physical iOS /input WS streaming with UDID-bound ticket, reconnect backoff, HTTP upgrade & non-permanent transient refusals
 adapted:apps/web/src/components/device/mountDeviceViewer.ts aa1cd56536d2bbd4bcfe87c1b86d7d1ea0a01782ce092b96203aac933cc2c482  # goat2Desktop.onTrackpadScrollEnd bridge + directFrameSink wiring + touch cancel phase and cancel() on blur/teardown
 adapted:apps/web/src/components/device/deviceModels.ts be5ea6743582286e74565da1db7de06f33ebea00e0673be0aa35f5e4f5b827d6  # W2-L2 iPhone, iPad, Duo and Magic Keyboard assets
-adapted:apps/web/src/components/device/DeviceStreamView.tsx 480d8a0d12400cb8524af3a8c07543b66fe9902b8c0b3f0451c3e87eb9a5b8c2  # 3D default, framed flat bezel, viewer preload, cached pointer rect, zero-rect guard, 9022 unmount-safe reset, useDocumentVisible reclamation, cancel on pointercancel/lostpointercapture/disconnect cleanup, Escape yield (PD-204)
+adapted:apps/web/src/components/device/DeviceStreamView.tsx e321f55cd29282d0312b9680e034824a19338ad9b9e27253f6a244e3ecbca04d  # 3D default, framed flat bezel, viewer preload, cached pointer rect, zero-rect guard, 9022 unmount-safe reset, useDocumentVisible reclamation, cancel on pointercancel/lostpointercapture/disconnect cleanup, Escape yield (PD-204), stable ref callbacks & effect-synced activeDeviceKeyRef
 adapted:apps/web/src/components/device/DeviceSetup.tsx 758740019a363ea19a5ff58e67a8448df24f64b7c1840f4c7f50137a1158144d  # Stage 1 Local Mac iOS Simulator setup
 adapted:apps/web/src/components/device/DevicePanel.tsx f9eb89cb7cfc851ab0ad934ad987ef81d2287c45e8ac263c733b62faa2c75f90  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link, Android emergency-stop Resume
 

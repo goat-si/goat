@@ -1,0 +1,10 @@
+{
+  "newBot.create": "Создать бота",
+  "newBot.createFailed": "Хост не создал бота.",
+  "newBot.creating": "Создание…",
+  "newBot.moreOptions": "Другие параметры",
+  "newBot.namePlaceholder": "Исследования, помощник для входящих…",
+  "newBot.purpose": "Назначение",
+  "newBot.purposePlaceholder": "Необязательно: одна строка о задаче",
+  "newBot.upload": "Загрузить"
+}

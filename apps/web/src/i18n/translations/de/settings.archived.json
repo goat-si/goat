@@ -1,0 +1,22 @@
+{
+  "settings.archived.archivedAt": "Archiviert {time}",
+  "settings.archived.cancel": "Abbrechen",
+  "settings.archived.cancelDeleteAria": "Löschen von {title} abbrechen",
+  "settings.archived.confirmDeleteAria": "Löschen von {title} bestätigen",
+  "settings.archived.delete": "Löschen",
+  "settings.archived.deleteAria": "{title} löschen",
+  "settings.archived.deletePermanently": "Endgültig löschen",
+  "settings.archived.deleting": "Wird gelöscht…",
+  "settings.archived.emptyDescription": "Archivierte Threads erscheinen hier.",
+  "settings.archived.emptyTitle": "Keine archivierten Threads",
+  "settings.archived.errorDelete": "Thread konnte nicht gelöscht werden: {reason}",
+  "settings.archived.errorGeneric": "Ein Fehler ist aufgetreten.",
+  "settings.archived.errorLoadDeleted": "Zuletzt gelöschte Threads konnten nicht geladen werden: {reason}",
+  "settings.archived.errorPurgeDeleted": "Thread konnte nicht endgültig gelöscht werden: {reason}",
+  "settings.archived.errorRestoreDeleted": "Thread konnte nicht wiederhergestellt werden: {reason}",
+  "settings.archived.errorUnarchive": "Thread konnte nicht aus dem Archiv geholt werden: {reason}",
+  "settings.archived.noProject": "Kein Projekt",
+  "settings.archived.title": "Archivierte Threads",
+  "settings.archived.unarchive": "Aus Archiv holen",
+  "settings.archived.unarchiveAria": "{title} aus dem Archiv holen"
+}

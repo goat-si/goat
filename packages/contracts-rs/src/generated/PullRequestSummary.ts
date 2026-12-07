@@ -4,6 +4,7 @@ import type { PullRequestChecksState } from "./PullRequestChecksState.ts";
 import type { PullRequestMergeability } from "./PullRequestMergeability.ts";
 import type { PullRequestReviewDecision } from "./PullRequestReviewDecision.ts";
 import type { PullRequestState } from "./PullRequestState.ts";
+import type { PullRequestSummaryLabel } from "./PullRequestSummaryLabel.ts";
 
 /**
  * One pull request as the chip, tab header and list show it: v1 `ThreadPullRequestKey` + url +
@@ -17,7 +18,7 @@ host: string,
 /**
  * `owner/name`.
  */
-repository: string, number: number, url: string, state: PullRequestState, title: string, headBranch: string, baseBranch: string, isDraft: boolean, updatedAt: string | null, syncedAt: string, author?: PullRequestActor, additions?: number, deletions?: number, changedFiles?: number, reviewDecision?: PullRequestReviewDecision, checksState?: PullRequestChecksState, mergeability?: PullRequestMergeability, rebaseRequired?: boolean,
+repository: string, number: number, url: string, state: PullRequestState, title: string, headBranch: string, baseBranch: string, isDraft: boolean, updatedAt: string | null, syncedAt: string, author?: PullRequestActor, additions?: number, deletions?: number, changedFiles?: number, reviewDecision?: PullRequestReviewDecision, checksState?: PullRequestChecksState, mergeability?: PullRequestMergeability, rebaseRequired?: boolean, labels?: Array<PullRequestSummaryLabel>,
 /**
  * True when the authenticated viewer is requested as a reviewer (v1 `PullRequestListEntry.viewerReviewRequested`,
  * `packages/contracts/src/pullRequest.ts:379` @ `064e2b2814d`). Absent when unknown; null is invalid.

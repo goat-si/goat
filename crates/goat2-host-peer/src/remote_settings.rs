@@ -11,6 +11,11 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "set_provider_instance",
     "delete_provider_instance",
     "refresh_providers",
+    // Provider setup on the target (MESH_CAP_UI_REMOTE_PROVIDER_SETUP): install, reinstall,
+    // cancel and sign-out carry no secret; sign-in answers and API keys stay off Pen 2.
+    "provider_install_start",
+    "provider_install_cancel",
+    "provider_auth_logout",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -48,7 +53,10 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::UpdateSettings { machine, .. }
         | ClientFrame::SetProviderInstance { machine, .. }
         | ClientFrame::DeleteProviderInstance { machine, .. }
-        | ClientFrame::RefreshProviders { machine, .. } => machine.as_ref(),
+        | ClientFrame::RefreshProviders { machine, .. }
+        | ClientFrame::ProviderInstallStart { machine, .. }
+        | ClientFrame::ProviderInstallCancel { machine, .. }
+        | ClientFrame::ProviderAuthLogout { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }
@@ -62,12 +70,27 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::UpdateSettings { machine, .. }
         | ClientFrame::SetProviderInstance { machine, .. }
         | ClientFrame::DeleteProviderInstance { machine, .. }
-        | ClientFrame::RefreshProviders { machine, .. } => {
+        | ClientFrame::RefreshProviders { machine, .. }
+        | ClientFrame::ProviderInstallStart { machine, .. }
+        | ClientFrame::ProviderInstallCancel { machine, .. }
+        | ClientFrame::ProviderAuthLogout { machine, .. } => {
             *machine = None;
             true
         }
         _ => false,
     }
+}
+
+/// True for the provider setup frames (install, cancel, sign-out) that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP] accepts: older peers decode the allowlist
+/// closed and would refuse the whole request.
+pub fn is_provider_setup_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::ProviderInstallStart { .. }
+            | ClientFrame::ProviderInstallCancel { .. }
+            | ClientFrame::ProviderAuthLogout { .. }
+    )
 }
 
 /// True for settings or provider frames that mutate persisted state on the owning host
@@ -79,6 +102,9 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
         ClientFrame::UpdateSettings { .. }
             | ClientFrame::SetProviderInstance { .. }
             | ClientFrame::DeleteProviderInstance { .. }
+            | ClientFrame::ProviderInstallStart { .. }
+            | ClientFrame::ProviderInstallCancel { .. }
+            | ClientFrame::ProviderAuthLogout { .. }
     )
 }
 

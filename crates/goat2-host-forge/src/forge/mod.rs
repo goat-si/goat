@@ -21,11 +21,14 @@ use futures_util::future::{AbortHandle, Abortable, BoxFuture, FutureExt, Shared}
 use goat2_contracts::{PullRequestState, PullRequestSummary};
 use tokio::sync::watch;
 
+pub mod azure_credentials;
 pub mod checkout_info;
+pub mod child_env;
 pub mod cli_credentials;
 pub mod credentials;
 pub mod git_actions;
 pub mod gitea_credentials;
+pub mod github_app;
 pub mod helper;
 pub mod host;
 pub mod protocol;
@@ -41,6 +44,8 @@ use credentials::{CredentialId, CredentialIdentity, CredentialSnapshot, Credenti
 
 const DETAIL_TTL: Duration = Duration::from_secs(60);
 const MERGED_DETAIL_TTL: Duration = Duration::from_secs(10 * 60);
+/// Repeated cross-repository searches within this window reuse the credential-scoped answer.
+const SEARCH_TTL: Duration = Duration::from_secs(30);
 const CACHE_CAPACITY: usize = 128;
 const MAX_FLIGHTS: usize = 64;
 const MAX_WAITERS: usize = 64;
@@ -66,13 +71,31 @@ pub struct PullRequestListRef {
     pub cursor: Option<goat2_contracts::PullRequestListCursor>,
 }
 
+/// A bounded cross-repository search (docs/design/forge-cross-repo-search.md).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PullRequestSearchRef {
+    pub cwd: PathBuf,
+    pub host: String,
+    pub relation: goat2_contracts::PullRequestSearchRelation,
+    pub state: goat2_contracts::PullRequestListState,
+    pub repositories: Option<Vec<String>>,
+    pub organizations: Option<Vec<String>>,
+    pub query: Option<String>,
+    pub limit: u8,
+    pub cursor: Option<goat2_contracts::PullRequestSearchCursor>,
+}
+
 /// All parameters that affect a PR read belong to its flight and cache key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PrReadParams {
     CheckoutInfo,
     Timeline,
+    ViewedFiles,
     CheckLog {
         check_url: String,
+    },
+    WorkflowRuns {
+        run_id: Option<u64>,
     },
     Diff {
         cursor: Option<String>,
@@ -92,7 +115,9 @@ impl PrReadParams {
         match self {
             Self::CheckoutInfo => ForgeOperation::PullRequestCheckoutInfo,
             Self::Timeline => ForgeOperation::PullRequestTimeline,
+            Self::ViewedFiles => ForgeOperation::PullRequestViewedFiles,
             Self::CheckLog { .. } => ForgeOperation::PullRequestCheckLog,
+            Self::WorkflowRuns { .. } => ForgeOperation::PullRequestWorkflowRuns,
             Self::Diff { .. } => ForgeOperation::PullRequestDiff,
             Self::Contents { .. } => ForgeOperation::PullRequestDiffFileContents,
         }
@@ -104,6 +129,7 @@ enum RequestKey {
     Single(PullRequestRef),
     List(PullRequestListRef),
     PrRead(PullRequestRef, PrReadParams),
+    Search(PullRequestSearchRef),
 }
 
 impl RequestKey {
@@ -112,6 +138,7 @@ impl RequestKey {
             Self::Single(r) => &r.host,
             Self::List(r) => &r.host,
             Self::PrRead(r, _) => &r.host,
+            Self::Search(r) => &r.host,
         }
     }
 }
@@ -192,6 +219,16 @@ pub trait ScopedForgeBackend: Send + Sync + 'static {
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
         Err(Box::new(ForgeError::Unavailable))
     }
+    fn dispatch_search(
+        &self,
+        _request: &PullRequestSearchRef,
+        _context: &ExecutionContext,
+        _identity: &CredentialIdentity,
+        _value: Option<&SecretValue>,
+        _fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
     /// Compatibility seam for adapters that initiate summary dispatch synchronously.
     fn dispatch(
         &self,
@@ -257,7 +294,10 @@ pub enum ForgeRead {
     Providers(Vec<ForgeProviderStatus>),
     List(goat2_contracts::PullRequestListResult),
     Timeline(goat2_contracts::PullRequestActivity),
+    ViewedFiles(goat2_contracts::PullRequestViewedFiles),
     CheckLog(goat2_contracts::PullRequestCheckLog),
+    WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns),
+    Search(Box<goat2_contracts::PullRequestSearchResult>),
     Diff(goat2_contracts::PullRequestDiffResult),
     DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult),
 }
@@ -276,11 +316,14 @@ pub enum ForgeOperation {
     PullRequestDetail,
     PullRequestActivity,
     PullRequestTimeline,
+    PullRequestViewedFiles,
     PullRequestCheckLog,
+    PullRequestWorkflowRuns,
     PullRequestDiff,
     PullRequestDiffFileContents,
     ProviderStatus,
     PullRequestList,
+    PullRequestSearch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -604,13 +647,38 @@ impl ForgeService {
         self.read_operation(lease.id, ForgeOperation::PullRequestList, true)
             .await
     }
+    /// Non-fresh searches share one flight and a short credential-scoped cache entry.
+    pub async fn read_search_scoped(
+        &self,
+        request: PullRequestSearchRef,
+        context: ExecutionContext,
+        source: Arc<dyn CredentialSource>,
+        fresh: bool,
+    ) -> ReadResult {
+        if !self.is_scoped()
+            || context.operation != ForgeOperation::PullRequestSearch
+            || context.execution.trim().is_empty()
+            || context.execution != context.execution.trim()
+            || context.execution.chars().any(char::is_control)
+            || request.host.is_empty()
+        {
+            return Err(ForgeError::Unavailable);
+        }
+        let lease = self.open_fresh(
+            RequestKey::Search(request),
+            SurfaceScope::Credential { context, source },
+        )?;
+        self.read_operation(lease.id, ForgeOperation::PullRequestSearch, fresh)
+            .await
+    }
     pub async fn read_pr_fake(&self, request: PullRequestRef, params: PrReadParams) -> ReadResult {
         if !matches!(self.backend, Backend::Fake(_)) {
             return Err(ForgeError::Unavailable);
         }
         let operation = params.operation();
+        let fresh = matches!(params, PrReadParams::ViewedFiles);
         let lease = self.open_fresh(RequestKey::PrRead(request, params), SurfaceScope::Fake)?;
-        self.read_operation(lease.id, operation, false).await
+        self.read_operation(lease.id, operation, fresh).await
     }
     pub async fn read_pr_scoped(
         &self,
@@ -629,11 +697,12 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         }
         let operation = params.operation();
+        let fresh = matches!(params, PrReadParams::ViewedFiles);
         let lease = self.open_fresh(
             RequestKey::PrRead(request, params),
             SurfaceScope::Credential { context, source },
         )?;
-        self.read_operation(lease.id, operation, false).await
+        self.read_operation(lease.id, operation, fresh).await
     }
     fn open_fresh(
         &self,
@@ -920,7 +989,12 @@ impl ForgeService {
                             (params, &read),
                             (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
+                                | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
+                                | (
+                                    PrReadParams::WorkflowRuns { .. },
+                                    ForgeRead::WorkflowRuns(_)
+                                )
                                 | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
                                 | (
                                     PrReadParams::Contents { .. },
@@ -951,9 +1025,12 @@ impl ForgeService {
                             .await
                             .map(ForgeRead::Providers),
                         ForgeOperation::PullRequestList
+                        | ForgeOperation::PullRequestSearch
                         | ForgeOperation::PullRequestCheckoutInfo
                         | ForgeOperation::PullRequestTimeline
+                        | ForgeOperation::PullRequestViewedFiles
                         | ForgeOperation::PullRequestCheckLog
+                        | ForgeOperation::PullRequestWorkflowRuns
                         | ForgeOperation::PullRequestDiff
                         | ForgeOperation::PullRequestDiffFileContents => {
                             Err(Box::new(ForgeError::Unavailable) as ForgeBackendError)
@@ -1001,6 +1078,17 @@ impl ForgeService {
                                         invalidated: generation.clone(),
                                     },
                                 ),
+                                RequestKey::Search(request) => backend.dispatch_search(
+                                    request,
+                                    &context,
+                                    snapshot.identity(),
+                                    snapshot.value(),
+                                    DispatchFence {
+                                        snapshot: snapshot.clone(),
+                                        state: state.clone(),
+                                        invalidated: generation.clone(),
+                                    },
+                                ),
                                 RequestKey::PrRead(request, params) => backend.dispatch_pr_read(
                                     request,
                                     params,
@@ -1023,7 +1111,12 @@ impl ForgeService {
                             (params, &result),
                             (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
+                                | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
+                                | (
+                                    PrReadParams::WorkflowRuns { .. },
+                                    ForgeRead::WorkflowRuns(_)
+                                )
                                 | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
                                 | (
                                     PrReadParams::Contents { .. },
@@ -1037,6 +1130,7 @@ impl ForgeService {
                                 | (ForgeOperation::PullRequestActivity, ForgeRead::Activity(_))
                                 | (ForgeOperation::ProviderStatus, ForgeRead::Providers(_))
                                 | (ForgeOperation::PullRequestList, ForgeRead::List(_))
+                                | (ForgeOperation::PullRequestSearch, ForgeRead::Search(_))
                         ),
                     };
                     if !valid {
@@ -1103,7 +1197,9 @@ impl ForgeService {
                     ForgeRead::Providers(_) | ForgeRead::CheckoutInfo(_) => Duration::ZERO,
                     ForgeRead::Diff(_)
                     | ForgeRead::DiffFileContents(_)
-                    | ForgeRead::CheckLog(_) => Duration::ZERO,
+                    | ForgeRead::CheckLog(_)
+                    | ForgeRead::WorkflowRuns(_) => Duration::ZERO,
+                    ForgeRead::Search(_) => SEARCH_TTL,
                     _ => DETAIL_TTL,
                 };
                 if !ttl.is_zero() {

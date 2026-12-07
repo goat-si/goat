@@ -19,6 +19,7 @@ export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines
 
 export const RATCHET_IDS = [
   "rust-file-lines-over-1000",
+  "rust-file-lines-over-5000",
   "rust-unimplemented-macros",
   "unwired-stub-placeholders",
   "file-lines-over-1000",
@@ -75,6 +76,7 @@ export interface RatchetEvaluation {
 
 export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   "rust-file-lines-over-1000": "Production Rust files exceeding 1000 lines",
+  "rust-file-lines-over-5000": "Production Rust files exceeding 5000 lines: giant files only get split (PART_HOT W3)",
   "rust-unimplemented-macros": "Rust todo! and unimplemented! outside tests",
   "unwired-stub-placeholders": "Unwired placeholder text and null snapshots",
   "file-lines-over-1000": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)",
@@ -604,6 +606,7 @@ export function measureRepoRatchets(
 ): Readonly<Record<RatchetId, RatchetFinding[]>> {
   const byRatchet: Record<RatchetId, RatchetFinding[]> = {
     "rust-file-lines-over-1000": [],
+    "rust-file-lines-over-5000": [],
     "rust-unimplemented-macros": [],
     "unwired-stub-placeholders": [],
     "file-lines-over-1000": [],
@@ -721,7 +724,7 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
     maxMatches: 3,
     reason: "resolver engine_in_workspace, initial workspace creation, and cleanup project-root discovery",
   },
-  "crates/goat2-host-core/src/core/actor.rs": {
+  "crates/goat2-host-core/src/core/actor/permit.rs": {
     maxMatches: 6,
     reason: "reads resolved EngineConfig produced by engine_in_workspace(&card), never raw card.engine.cwd",
   },

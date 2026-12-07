@@ -15,7 +15,7 @@ import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { loadWebLocale, setWebLocaleForTest, useWebT } from "../i18n/index.ts";
-import ko from "../i18n/translations/ko.json";
+import ko from "../i18n/translations/ko.ts";
 import { useAddMachine } from "./useAddMachine.tsx";
 import { useFleetFeed } from "./useFleetFeed.ts";
 

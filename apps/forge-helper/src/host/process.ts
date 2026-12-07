@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
@@ -12,14 +13,34 @@ import type { ChildProcessSpawner } from "effect/process";
 
 // Adapted from v1 apps/server/src/vcs/VcsProcess.ts:91-190, 209-430 at 25cd07b7.
 const selectors = new Set(["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_QUARANTINE_PATH", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]);
+// GOAT 1 apps/server/src/vcs/statusRefreshEnvironment.ts:1: git never opens a credential
+// prompt, a Git Credential Manager window or an askpass dialog; it fails instead.
+const nonInteractive: Readonly<Record<string, string>> = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never" };
 export function processEnvironment(input: SourceControlProcessInput, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = { ...inherited };
   if (input.command === "git") {
-    for (const key of Object.keys(env)) if (selectors.has(process.platform === "win32" ? key.toUpperCase() : key)) delete env[key];
+    for (const key of Object.keys(env)) {
+      const name = process.platform === "win32" ? key.toUpperCase() : key;
+      if (selectors.has(name) || Object.hasOwn(nonInteractive, name)) delete env[key];
+    }
     env.LANGUAGE = "C";
     env.GIT_OPTIONAL_LOCKS = "0";
+    Object.assign(env, nonInteractive);
   }
   Object.assign(env, input.env);
+  // The packaged helper runs on the app's Electron binary as Node. That switch belongs to the
+  // wrapper alone (wrapperRuntime): a git, gh or glab child that inherited it would start other
+  // Electron apps it runs (an editor, a credential helper) as Node (#4288).
+  for (const key of Object.keys(env)) if ((process.platform === "win32" ? key.toUpperCase() : key) === "ELECTRON_RUN_AS_NODE") delete env[key];
+  // Windows keys are case-insensitive: a caller's spelling replaces every variant it did not set
+  // itself, so the child never sees an inherited or default value next to the override (e.g.
+  // GIT_ASKPASS and git_askpass). Spellings the caller passes together (NO_PROXY, no_proxy) stay.
+  if (process.platform === "win32") {
+    const overrides = input.env ?? {};
+    for (const key of Object.keys(overrides)) {
+      for (const other of Object.keys(env)) if (!Object.hasOwn(overrides, other) && other.toUpperCase() === key.toUpperCase()) delete env[other];
+    }
+  }
   const countKeys = Object.keys(env).filter((k) => process.platform === "win32" ? k.toUpperCase() === "GIT_CONFIG_COUNT" : k === "GIT_CONFIG_COUNT");
   const existing = env[countKeys.at(-1) ?? "GIT_CONFIG_COUNT"];
   if (existing !== undefined && existing !== "" && !/^[\s]*(?:\+?\d+|-0+)$/.test(existing)) return env;
@@ -95,6 +116,24 @@ exec 3<&- 4>&-
 exec "$@"
 `;
 
+export type WrapperRuntime = { readonly command: string; readonly env: Readonly<Record<string, string>> };
+
+/**
+ * The program that runs WRAPPER as Node. In the packaged app the helper itself runs on the app's
+ * Electron binary (the host sets ELECTRON_RUN_AS_NODE=1 and main.ts removes it). Started again
+ * without the switch, that binary is the GUI app: it registers a Dock icon, quits or waits as a
+ * second instance, and the command never runs (#4288). So the wrapper gets the switch back, and on
+ * macOS it runs from the LSUIElement "<App> Helper" binary when the bundle has one, as Electron's
+ * own child_process.fork does (process.helperExecPath), so a Node child never becomes a Dock app.
+ * The command the wrapper execs gets processEnvironment(input), which never carries the switch.
+ */
+export function wrapperRuntime(execPath: string, electron: string | undefined, platform: NodeJS.Platform = process.platform, exists: (file: string) => boolean = existsSync): WrapperRuntime {
+  if (!electron) return { command: execPath, env: {} };
+  const bundle = platform === "darwin" ? /^(.+\.app)\/Contents\/MacOS\/([^/]+)$/.exec(execPath) : null;
+  const helper = bundle ? `${bundle[1]}/Contents/Frameworks/${bundle[2]} Helper.app/Contents/MacOS/${bundle[2]} Helper` : undefined;
+  return { command: helper && exists(helper) ? helper : execPath, env: { ELECTRON_RUN_AS_NODE: "1" } };
+}
+
 // Zombies are dead but can remain in a group until their new parent reaps them.
 // Check the actual live members rather than treating kill(-pgid, 0) as proof of life.
 async function waitGroupGone(pgid: number): Promise<void> {
@@ -126,10 +165,12 @@ export function keyedSemaphoreCount(port: object): number {
 }
 
 /** A single instance is shared by the registry. Cancellation holds permits until the child closes. */
-export function makeProcess(hooks?: { beforeHandoff?: (pid: number) => Promise<void> }) {
+export function makeProcess(hooks?: { beforeHandoff?: (pid: number) => Promise<void>; runtime?: { execPath: string; electron: string | undefined } }) {
   const total = Semaphore.makeUnsafe(8);
   const nonGit = Semaphore.makeUnsafe(4);
   const keyed = new Map<string, KeyedGate>();
+  let wrapper: WrapperRuntime | undefined;
+  const runtime = () => wrapper ??= wrapperRuntime(hooks?.runtime?.execPath ?? process.execPath, hooks?.runtime ? hooks.runtime.electron : process.versions.electron);
   const run = (input: SourceControlProcessInput) => {
     const execute = Effect.callback<SourceControlProcessOutput, VcsProcessSpawnError | VcsProcessExitError | VcsProcessTimeoutError | VcsProcessOutputLimitError | VcsProcessOutputReadError | VcsProcessStdinWriteError | VcsProcessMissingExitCodeError>((resume) => {
       const context = safeContext(input);
@@ -177,7 +218,7 @@ export function makeProcess(hooks?: { beforeHandoff?: (pid: number) => Promise<v
       try {
         child = process.platform === "win32"
           ? spawn(input.command, [...input.args], { cwd: input.spawnCwd ?? input.cwd, env: processEnvironment(input), shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] })
-          : spawn("/bin/sh", ["-c", WATCHER_WRAPPER, "forge-wrapper", process.execPath, "--no-warnings", "-e", WRAPPER], { cwd: input.spawnCwd ?? input.cwd, env: {}, shell: false, detached: true, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe", "pipe", "pipe"] });
+          : spawn("/bin/sh", ["-c", WATCHER_WRAPPER, "forge-wrapper", runtime().command, "--no-warnings", "-e", WRAPPER], { cwd: input.spawnCwd ?? input.cwd, env: { ...runtime().env }, shell: false, detached: true, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe", "pipe", "pipe"] });
       } catch {
         resume(Effect.fail(new VcsProcessSpawnError({ ...context, cause: safeCause })));
         return;

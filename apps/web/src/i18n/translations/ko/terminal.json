@@ -1,0 +1,8 @@
+{
+  "terminal.loading": "터미널을 불러오는 중…",
+  "terminal.opening": "터미널을 여는 중…",
+  "terminal.providerLinkFailed": "프로바이더 링크를 열지 못했어요.",
+  "terminal.providerLoadFailed": "로그인 터미널을 불러오지 못했어요. 취소한 다음 다시 로그인해 주세요.",
+  "terminal.providerSignIn": "프로바이더 로그인 터미널",
+  "terminal.waitingHost": "호스트를 기다리는 중…"
+}

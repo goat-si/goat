@@ -1,0 +1,16 @@
+{
+  "codeCell.approvalDetails": "Detalles de aprobación del modo de código",
+  "codeCell.approvalScope": "La aprobación se aplica únicamente a esta única convocatoria.",
+  "codeCell.completedOne": "Paso anterior {count} completado",
+  "codeCell.completedOther": "Pasos anteriores de {count} completados",
+  "codeCell.effectiveArguments": "Argumentos efectivos",
+  "codeCell.fullScript": "Script de modo de código completo",
+  "codeCell.hideScript": "Ocultar guión completo",
+  "codeCell.line": "Línea {number}",
+  "codeCell.loadError": "No se pudo cargar la vista previa del script (HTTP {status}).",
+  "codeCell.loadingScript": "Cargando vista previa del guión…",
+  "codeCell.scriptUnavailable": "La vista previa del script ya no está disponible (ya está borrada).",
+  "codeCell.showScript": "Mostrar guión completo",
+  "codeCell.step": "Paso #{number}",
+  "codeCell.truncated": "Truncado"
+}

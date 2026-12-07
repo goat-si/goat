@@ -7273,10 +7273,9 @@ mod external_mcp_redaction_tests {
             }
         }
         let flavor = SkillEnvFlavor;
-        let mut spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::new("th-acp-skills"),
-            engine: goat2_contracts::EngineConfig {
+        let mut spec = SessionSpec::new(
+            ThreadId::new("th-acp-skills"),
+            goat2_contracts::EngineConfig {
                 interaction_mode: None,
                 provider_instance_id: goat2_contracts::ProviderInstanceId::new("antigravity"),
                 model_selection: goat2_contracts::ModelSelection {
@@ -7287,19 +7286,11 @@ mod external_mcp_redaction_tests {
                 runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
                 cwd: "/tmp".into(),
             },
-            resume: None,
-            mcp: goat2_engine_api::McpEndpoint {
+            goat2_engine_api::McpEndpoint {
                 url: "http://127.0.0.1:1/mcp".into(),
                 bearer_token: "tok".into(),
             },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
-        };
+        );
         spec.skills.set_safe_env("GOAT_SCREEN_CODE_SKILL", "on");
         spec.skills.set_safe_env("GOAT_BROWSER_TOOLS", "on");
         spec.skills

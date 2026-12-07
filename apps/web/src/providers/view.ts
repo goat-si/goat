@@ -33,12 +33,14 @@ export function providerState(e: ServerProviderEntry): ProviderState {
   if (!e.enabled) return { dot: "grey", word: webT("providers.state.off"), need: "none", busy: null };
   if (e.authFlow && SIGNING_IN.has(e.authFlow.phase)) return { dot: "blue", word: webT("providers.state.signingIn"), need: "sign-in", busy: "signing-in" };
   const p = e.probe;
+  // Not installed and signed out are setup steps, never failures (issue 4258): blue "needs you", with the install or
+  // sign-in card on the detail page; red stays for a provider that is installed and broken.
   if (!p.installed || p.cli === "missing") {
-    return e.setup?.canInstall ? { dot: "blue", word: webT("providers.state.notInstalled"), need: "install", busy: null } : { dot: "red", word: webT("providers.state.notFound"), need: "install", busy: null };
+    return { dot: "blue", word: webT("providers.state.notInstalled"), need: "install", busy: null };
   }
   // Not signed in comes before a failure: a driver that cannot start without sign-in reports both (Claude:
   // status error + unauthenticated, "Run `claude auth login`"); signing in is the next step.
-  if (p.auth.status === "unauthenticated" || p.auth.action) return { dot: "red", word: webT("providers.state.needsSignIn"), need: "sign-in", busy: null }; // boards 998dfa1: red
+  if (p.auth.status === "unauthenticated" || p.auth.action) return { dot: "blue", word: webT("providers.state.needsSignIn"), need: "sign-in", busy: null };
   if (p.status === "error") return { dot: "red", word: webT("providers.state.needsRepair"), need: "repair", busy: null };
   // Green is Ready and nothing else: callers test the dot, never the (translated) word.
   if (p.status === "ready") return { dot: "green", word: webT("providers.state.ready"), need: "none", busy: null };
@@ -119,10 +121,26 @@ const KIND_ORDER = ["codex", "claudeAgent", "cursor", "opencode", "antigravity",
 /** The mark of an entry: the driver's, or a registry agent's icon from the registry CDN (v1 acpRegistry.ts icon URL). */
 export const iconOf = (e: ServerProviderEntry): { driver: string } | { url: string } =>
   e.acpAgentId ? { url: `https://cdn.agentclientprotocol.com/registry/v1/latest/${e.acpAgentId}.svg` } : { driver: e.driver };
-export function addedProviders(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>, hidden: ReadonlyArray<string> = []): ServerProviderEntry[] {
+/**
+ * The providers you added, in your order (host setting `providerOrder`, goat-si/goat#4257): listed instances first in
+ * that order, then every other one in the board's kind order (a new provider lands at the end); a listed id the host no
+ * longer reports is skipped. Settings > Providers and the model picker's rail both list them this way.
+ */
+export function addedProviders(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>, hidden: ReadonlyArray<string> = [], order: ReadonlyArray<string> = []): ServerProviderEntry[] {
+  const position = new Map(order.map((id, i) => [id, i] as const));
+  const placed = (e: ServerProviderEntry) => position.get(e.instanceId) ?? order.length;
   const rank = (e: ServerProviderEntry) => { const i = KIND_ORDER.indexOf(e.driver); return i < 0 ? KIND_ORDER.length : i; };
   return entries.map((e, i) => ({ e, i })).filter(({ e }) => isAdded(e, keptOff, hidden))
-    .sort((a, b) => rank(a.e) - rank(b.e) || a.i - b.i).map(({ e }) => e);
+    .sort((a, b) => placed(a.e) - placed(b.e) || rank(a.e) - rank(b.e) || a.i - b.i).map(({ e }) => e);
+}
+
+/** `ids` with `id` moved to `toIndex` (clamped to the list); an id not in the list leaves it as it is. */
+export function moveProvider(ids: ReadonlyArray<string>, id: string, toIndex: number): string[] {
+  const from = ids.indexOf(id);
+  if (from < 0) return [...ids];
+  const rest = ids.filter((other) => other !== id);
+  const to = Math.max(0, Math.min(rest.length, toIndex));
+  return [...rest.slice(0, to), id, ...rest.slice(to)];
 }
 
 export function matches(e: ServerProviderEntry, query: string): boolean {
@@ -176,8 +194,10 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
       items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.oneClick"), added: false, section: "more", icon: { driver: e.driver },
         action: { kind: "install", instanceId: base.instanceId, driver: e.driver }, cloud: false, installed: false });
     } else {
-      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.notInstalled"), added: false, section: "more", icon: { driver: e.driver },
-        action: { kind: "none", reason: webT("providers.catalog.installThenRefresh", { name }) }, cloud: false, installed: false });
+      // How to get it, in the row itself (the disabled Add only carries it as a tooltip).
+      const hint = webT("providers.catalog.installThenRefresh", { name });
+      items.push({ key: e.driver, name, blurb: blurb ? `${blurb} ${hint}` : hint, badge: webT("providers.badge.notInstalled"), added: false, section: "more", icon: { driver: e.driver },
+        action: { kind: "none", reason: hint }, cloud: false, installed: false });
     }
   }
   // Local kinds the host does not report: its build lacks the driver (lane E lists only built-in drivers).
@@ -253,8 +273,12 @@ export function enableBody(e: ServerProviderEntry) {
   return { instanceId: e.instanceId, driver: e.driver, enabled: true, ...(e.displayName ? { displayName: e.displayName } : {}), ...(e.acpAgentId ? { acpAgentId: e.acpAgentId } : {}) };
 }
 
-/** A switched-off instance gets a status-only row (probe status "disabled"): its install state is not known. */
-export const installKnown = (e: ServerProviderEntry) => e.probe.status !== "disabled";
+/**
+ * A switched-off instance gets a status-only row (probe status "disabled"): its install state is not known, except
+ * for a built-in GOAT switched off because its check found it missing (installed: false, cli: missing; issue 4258).
+ */
+export const knownMissing = (e: ServerProviderEntry) => !e.probe.installed && e.probe.cli === "missing";
+export const installKnown = (e: ServerProviderEntry) => e.probe.status !== "disabled" || knownMissing(e);
 
 /**
  * The instance id for a registry agent being added. An agent that already has an instance (e.g. removed from the list

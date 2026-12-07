@@ -220,3 +220,18 @@ export async function runWithDragIntercept<T>(input: {
     }
   }
 }
+
+/** BD-207: awaits focus emulation before returning a CDP lease, rolling back cleanly if the lease ended mid-await. */
+export async function enableLeaseFocusEmulation(
+  session: Pick<AutomationCdpSession, "send">,
+  isStillActive: () => boolean,
+): Promise<boolean> {
+  try {
+    await session.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    if (isStillActive()) return true;
+    void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+    return false;
+  } catch {
+    return false;
+  }
+}

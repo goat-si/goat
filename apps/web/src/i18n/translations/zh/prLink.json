@@ -1,0 +1,5 @@
+{
+  "prLink.linkFailedTitle": "无法关联拉取请求",
+  "prLink.notConnected": "未连接到 GOAT 主机。",
+  "prLink.unlinkFailedTitle": "无法取消关联拉取请求"
+}

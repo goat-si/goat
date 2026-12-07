@@ -1,0 +1,17 @@
+{
+  "chart.area": "面积图",
+  "chart.bar": "条形图",
+  "chart.copiedJson": "已复制图表 JSON",
+  "chart.copyJson": "复制图表 JSON",
+  "chart.donut": "环形图",
+  "chart.groupedBar": "分组条形图",
+  "chart.inspect": "将鼠标悬停在数据点上或点击以查看数值",
+  "chart.legend": "图表图例",
+  "chart.line": "折线图",
+  "chart.pie": "饼图",
+  "chart.renderingDefault": "正在呈现图表…",
+  "chart.renderingNamed": "正在呈现 {title}…",
+  "chart.scatter": "散点图",
+  "chart.stackedBar": "堆叠条形图",
+  "chart.streaming": "正在流式传输…"
+}

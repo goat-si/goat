@@ -19,7 +19,7 @@ it("shows the token hero's own thread-count subtitle", () => {
 
 it("shows the token hero subtitle in Korean", async () => {
   const { loadWebLocale } = await import("../../../../i18n/index");
-  const ko = (await import("../../../../i18n/translations/ko.json")).default;
+  const ko = (await import("../../../../i18n/translations/ko.ts")).default;
   await loadWebLocale("ko"); setWebLocaleForTest("ko");
   const breakdown = { totalTokens: 12, totalCostUsd: null, categoryCostUsd: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, unsplit: 0 }, cacheHitRate: null, totalUncachedInputTokens: 0, totalCachedInputTokens: 0, totalOutputTokens: 0, threadCount: 2, models: [], providers: [], topThreads: [] } as unknown as TokensCostViewProps["breakdown"];
   const view = document.createElement("div"); document.body.appendChild(view); const root = createRoot(view);

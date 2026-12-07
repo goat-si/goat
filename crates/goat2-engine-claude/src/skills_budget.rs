@@ -56,7 +56,14 @@ impl Budget {
         if data.len() > max {
             return None;
         }
-        String::from_utf8(data).ok()
+        // Windows editors and PowerShell's UTF-8 writers start a file with a byte order mark, which
+        // no JSON parser and no front matter reader accepts (fuck-powershell
+        // `windows-utf8-bom-json-parse`): it is dropped, never part of the text.
+        let text = String::from_utf8(data).ok()?;
+        Some(match text.strip_prefix('\u{FEFF}') {
+            Some(rest) => rest.to_owned(),
+            None => text,
+        })
     }
     pub(super) fn json(&mut self, path: &Path, limit: usize, lenient: bool) -> Option<Value> {
         let text = self.read(path, limit)?;
@@ -65,5 +72,37 @@ impl Budget {
         } else {
             serde_json::from_str(&text).ok()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Budget;
+
+    /// fuck-powershell windows-utf8-bom-json-parse: a settings, manifest or skill file saved with a
+    /// UTF-8 BOM reads like the same file without it.
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_text() {
+        let dir = std::env::temp_dir().join(format!("goat2-skills-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let strict = dir.join("plugin.json");
+        std::fs::write(&strict, "\u{FEFF}{\"name\":\"p\"}").unwrap();
+        let lenient = dir.join("settings.json");
+        std::fs::write(&lenient, "\u{FEFF}{// note\n\"a\": 1,}").unwrap();
+        let skill = dir.join("SKILL.md");
+        std::fs::write(&skill, "\u{FEFF}---\nname: s\n---\n").unwrap();
+        let mut budget = Budget::new(8, 65536);
+        let strict_value = budget.json(&strict, 4096, false);
+        let lenient_value = budget.json(&lenient, 4096, true);
+        let skill_text = budget.read(&skill, 4096);
+        // Only a leading mark goes.
+        std::fs::write(&skill, "a\u{FEFF}b").unwrap();
+        let inner = budget.read(&skill, 4096);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(strict_value, Some(serde_json::json!({"name": "p"})));
+        assert_eq!(lenient_value, Some(serde_json::json!({"a": 1})));
+        assert_eq!(skill_text.as_deref(), Some("---\nname: s\n---\n"));
+        assert_eq!(inner.as_deref(), Some("a\u{FEFF}b"));
     }
 }

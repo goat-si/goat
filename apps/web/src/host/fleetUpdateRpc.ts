@@ -74,12 +74,19 @@ export interface FleetUpdateCheckResult {
   readonly appAndServers: ReadonlyArray<FleetAppOrServerUpdateItem>;
   readonly runtimes: ReadonlyArray<FleetRuntimeUpdateItem>;
   readonly timedOutHosts?: ReadonlyArray<string>;
-  readonly errors?: ReadonlyArray<{ readonly host: string; readonly error: string }>;
+  readonly errors?: ReadonlyArray<FleetHostError>;
   /** Each machine's automatic updates, keyed like the rows' `hostId` (this machine is `local`). */
   readonly autoUpdate?: ReadonlyArray<FleetMachineAutoUpdate>;
 }
 
 export type FleetAutoUpdateOutcome = "off" | "up_to_date" | "waiting" | "updating" | "updated" | "failed";
+
+/** goat2-contracts FleetHostError: one machine's check problem; `reason` (#4264) lets the client word it. */
+export interface FleetHostError {
+  readonly host: string;
+  readonly error: string;
+  readonly reason?: string;
+}
 
 /** goat2-contracts FleetAutoUpdateState: one machine's switches and last automatic-update result. */
 export interface FleetAutoUpdateState {
@@ -337,7 +344,7 @@ export function parseFleetUpdateCheckResult(value: unknown): FleetUpdateCheckRes
   const errors = Array.isArray(container["errors"])
     ? container["errors"].flatMap((item: unknown) =>
         isRecord(item) && typeof item["host"] === "string" && typeof item["error"] === "string"
-          ? [{ host: item["host"], error: item["error"] }]
+          ? [{ host: item["host"], error: item["error"], ...(typeof item["reason"] === "string" ? { reason: item["reason"] } : {}) }]
           : [],
       )
     : [];

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { DeviceFrameSink } from "@goat/client-runtime/device/frame";
 import type { PhoneViewer } from "@goat/client-runtime/device/phone-viewer";
 import type { DeviceAccessorySource, DeviceModelSource } from "@goat/client-runtime/device/model";
@@ -8,11 +8,21 @@ import type { DeviceScreenSize, DeviceStreamClient } from "@goat/client-runtime/
 import { mountDeviceViewer } from "./mountDeviceViewer";
 
 const loadPhoneViewer = () => import("@goat/client-runtime/device/phone-viewer");
+const sourceCanvasKeys = new WeakMap<HTMLCanvasElement, number>();
+let nextSourceCanvasKey = 1;
+function canvasKeyForSource(source: HTMLCanvasElement): number {
+  let key = sourceCanvasKeys.get(source);
+  if (key === undefined) {
+    key = nextSourceCanvasKey++;
+    sourceCanvasKeys.set(source, key);
+  }
+  return key;
+}
 export function preloadPhoneViewer(model: DeviceModelSource | null = null) {
   void loadPhoneViewer().then(({ preloadDeviceModel }) => preloadDeviceModel(model)).catch(() => {});
 }
 
-export function DevicePhoneViewport(props: {
+interface DevicePhoneViewportProps {
   readonly profile: DeviceShapeProfile;
   readonly model: DeviceModelSource | null;
   readonly accessory: DeviceAccessorySource | null;
@@ -25,7 +35,15 @@ export function DevicePhoneViewport(props: {
   readonly screen: DeviceScreenSize | null;
   readonly foldAngle: number | null;
   readonly onUnavailable: () => void;
-}) {
+}
+
+export function DevicePhoneViewport(props: DevicePhoneViewportProps) {
+  // Keying by source canvas gives each stream session a fresh WebGL canvas and synchronously
+  // bound session callbacks (preventing WEBGL_lose_context reuse or stale-session teardown).
+  return <DevicePhoneViewportCanvas key={canvasKeyForSource(props.source)} {...props} />;
+}
+
+function DevicePhoneViewportCanvas(props: DevicePhoneViewportProps) {
   const viewerRef = useRef<PhoneViewer | null>(null);
   const interactionRef = useRef<ReturnType<typeof createPhoneInteraction> | null>(null);
   const screenRef = useRef(props.screen);
@@ -33,7 +51,29 @@ export function DevicePhoneViewport(props: {
   const profileRef = useRef(props.profile);
   const modelRef = useRef(props.model);
   const accessoryRef = useRef(props.accessory);
-  const { source, onFrameListener, onDirectFrameSink, client, onInputCancel, onResetReady, onUnavailable } = props;
+  const { source } = props;
+  const clientRef = useRef(props.client);
+  const onFrameListenerRef = useRef(props.onFrameListener);
+  const onDirectFrameSinkRef = useRef(props.onDirectFrameSink);
+  const onInputCancelRef = useRef(props.onInputCancel);
+  const onResetReadyRef = useRef(props.onResetReady);
+  const onUnavailableRef = useRef(props.onUnavailable);
+
+  useLayoutEffect(() => {
+    clientRef.current = props.client;
+    onFrameListenerRef.current = props.onFrameListener;
+    onDirectFrameSinkRef.current = props.onDirectFrameSink;
+    onInputCancelRef.current = props.onInputCancel;
+    onResetReadyRef.current = props.onResetReady;
+    onUnavailableRef.current = props.onUnavailable;
+  }, [
+    props.client,
+    props.onFrameListener,
+    props.onDirectFrameSink,
+    props.onInputCancel,
+    props.onResetReady,
+    props.onUnavailable,
+  ]);
 
   useEffect(() => {
     foldAngleRef.current = props.foldAngle;
@@ -52,42 +92,45 @@ export function DevicePhoneViewport(props: {
   }, [props.screen, props.profile, props.model, props.accessory]);
 
   // The 3D viewer lives as long as its canvas; later prop changes are pushed into it above.
-  const mountViewer = (canvas: HTMLCanvasElement | null) => {
-    const host = canvas?.parentElement;
-    if (!canvas || !host) return;
-    return mountDeviceViewer(canvas, host, {
-      load: () =>
-        loadPhoneViewer().then(
-          ({ createPhoneViewer }) =>
-            () =>
-              createPhoneViewer({
-                canvas,
-                source,
-                onUnavailable,
-                onModelError: (cause) => console.warn("Device 3D asset could not load", cause),
-                profile: profileRef.current,
-                model: modelRef.current,
-                accessory: accessoryRef.current,
-                foldAngle: foldAngleRef.current,
-              }),
-        ),
-      touch: (phase, point) => client.sendTouch(phase, point.x, point.y),
-      viewerRef,
-      interactionRef,
-      onInputCancel,
-      onResetReady,
-      onFrameListener,
-      onDirectFrameSink,
-      onUnavailable,
-      ready: ({ viewer }) => {
-        viewer.setScreen(screenRef.current);
-        return {
-          frame: viewer.frameUpdated,
-          directFrame: { present: viewer.presentFrame },
-        };
-      },
-    });
-  };
+  const mountViewer = useCallback(
+    (canvas: HTMLCanvasElement | null) => {
+      const host = canvas?.parentElement;
+      if (!canvas || !host) return;
+      return mountDeviceViewer(canvas, host, {
+        load: () =>
+          loadPhoneViewer().then(
+            ({ createPhoneViewer }) =>
+              () =>
+                createPhoneViewer({
+                  canvas,
+                  source,
+                  onUnavailable: () => onUnavailableRef.current(),
+                  onModelError: (cause) => console.warn("Device 3D asset could not load", cause),
+                  profile: profileRef.current,
+                  model: modelRef.current,
+                  accessory: accessoryRef.current,
+                  foldAngle: foldAngleRef.current,
+                }),
+          ),
+        touch: (phase, point) => clientRef.current.sendTouch(phase, point.x, point.y),
+        viewerRef,
+        interactionRef,
+        onInputCancel: (cancel) => onInputCancelRef.current(cancel),
+        onResetReady: (reset) => onResetReadyRef.current(reset),
+        onFrameListener: (listener) => onFrameListenerRef.current(listener),
+        onDirectFrameSink: (sink) => onDirectFrameSinkRef.current?.(sink),
+        onUnavailable: () => onUnavailableRef.current(),
+        ready: ({ viewer }) => {
+          viewer.setScreen(screenRef.current);
+          return {
+            frame: viewer.frameUpdated,
+            directFrame: { present: viewer.presentFrame },
+          };
+        },
+      });
+    },
+    [source],
+  );
 
   const point = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();

@@ -18,6 +18,7 @@ import { PullRequestMarkdownTextarea } from "./PullRequestMarkdownTextarea";
 import { PullRequestReactionBar } from "./PullRequestReactions";
 import { PullRequestDiscussionContext } from "./PullRequestDiscussionContext";
 import { Button } from "../ui/button";
+import { useWebT } from "~/seam/goat2/forge/webI18n";
 import { buildPullRequestTimeline, groupPullRequestTimelineConversations, isPullRequestVerdictStale, newestPullRequestCommitAt, pullRequestReviewOutcome, type PullRequestTimelineEvent, type PullRequestTimelineRow, type PullRequestTimelineThread, type PullRequestReviewOutcome, type TimelineSummary } from "./pullRequestDetail.logic";
 
 const REVIEW_OUTCOME_PRESENTATION = {
@@ -159,8 +160,8 @@ function PullRequestMetaLine({
   );
 }
 
-function TimelineBody({ body, markdown, cwd }: { body: string; markdown: boolean; cwd: string }) {
-  return <div className="mt-3">{markdown ? <PullRequestMarkdown text={body} cwd={cwd} environmentId={GOAT2_ENVIRONMENT_ID} threadRef={null} /> : <p className="whitespace-pre-wrap text-xs text-muted-foreground">{body}</p>}</div>;
+function TimelineBody({ body, markdown, cwd, suggestions = false }: { body: string; markdown: boolean; cwd: string; suggestions?: boolean }) {
+  return <div className="mt-3">{markdown ? <PullRequestMarkdown text={body} cwd={cwd} environmentId={GOAT2_ENVIRONMENT_ID} threadRef={null} suggestions={suggestions} /> : <p className="whitespace-pre-wrap text-xs text-muted-foreground">{body}</p>}</div>;
 }
 function ActorName({ actor }: { actor: PullRequestActor | null }) {
   return <span className="font-semibold text-foreground">{actor?.login ?? "ghost"}</span>;
@@ -252,8 +253,10 @@ export function ReadOnlyReactions({ reactions }: { reactions: ReadonlyArray<Pull
 }
 
 function PullRequestDiffStat({ additions, deletions, className }: { additions: number; deletions: number; className?: string }) { return <span className={cn("inline-flex items-baseline gap-1 tabular-nums", className)}><span className="text-diff-addition-foreground">+{additions}</span><span className="text-diff-deletion">-{deletions}</span></span>; }
-function ConversationCard({ event, cwd, showPath = true, reply = false }: { event: PullRequestTimelineEvent; cwd: string; showPath?: boolean; reply?: boolean }) {
+function ConversationCard({ event, cwd, showPath = true, reply = false, reviewThread = false }: { event: PullRequestTimelineEvent; cwd: string; showPath?: boolean; reply?: boolean; reviewThread?: boolean }) {
   const controls = useContext(PullRequestDiscussionContext);
+  const t = useWebT();
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState(false);
   const [localDraft, setLocalDraft] = useState(event.body ?? "");
   const comment = event.comment;
@@ -285,6 +288,7 @@ function ConversationCard({ event, cwd, showPath = true, reply = false }: { even
             </PullRequestMetaLine>
           </div>
           {comment && controls?.canEdit(comment) && !editing ? <PullRequestEditButton aria-label="Edit comment" onClick={() => setEditing(true)} /> : null}
+          {comment && controls?.canDelete(comment) && !editing ? confirmDelete ? <><Button size="xs" variant="outline" disabled={controls.pending || controls.blocked} onClick={() => { void controls.deleteComment(comment).then((ok) => { if (ok) setConfirmDelete(false); }); }}>{t("pullRequestPanel.confirmDeleteComment")}</Button><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => setConfirmDelete(false)}>{t("pullRequestPanel.cancelDeleteComment")}</Button></> : <Button size="xs" variant="ghost" disabled={controls.pending || controls.blocked} onClick={() => setConfirmDelete(true)}>{t("pullRequestPanel.deleteComment")}</Button> : null}
           {event.body && comment && !reply && controls?.onAddToChat ? <Tooltip><TooltipTrigger render={<Button size="icon-xs" variant="ghost-muted" className="-mt-1 shrink-0" aria-label="Add to chat" onClick={() => controls.onAddToChat?.(comment, event.thread?.replies.flatMap((item) => item.comment ? [item.comment] : []) ?? [])} />}><MessageSquareIcon className="size-3" /></TooltipTrigger><TooltipPopup>Add to chat</TooltipPopup></Tooltip> : null}
           {controls && comment ? <PullRequestReactionBar className="ml-auto justify-end" reactions={event.reactions} canReact={controls.canReact(comment)} pending={controls.pending || controls.blocked} onToggle={(content, reacted) => controls.react(comment.id, content, reacted)} /> : <ReadOnlyReactions reactions={event.reactions} />}
           {(() => {
@@ -294,7 +298,7 @@ function ConversationCard({ event, cwd, showPath = true, reply = false }: { even
         </div>
       </div>
       {editing && comment && controls ? <div className="space-y-2 px-2 pb-2"><PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label="Edit comment" value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(draftKey, value); }} /><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { controls.setDraft(draftKey, null); setEditing(false); }}>Cancel</Button><Button size="xs" variant="outline" aria-label="Save comment" disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) setEditing(false); }); }}>Save</Button></div></div> : event.body ? (
-        <div className="px-2 pb-2"><TimelineBody body={event.body} markdown={event.markdown} cwd={cwd} /></div>
+        <div className="px-2 pb-2"><TimelineBody body={event.body} markdown={event.markdown} cwd={cwd} suggestions={reviewThread} /></div>
       ) : null}
     </article>
   );
@@ -442,6 +446,7 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
             event={event}
             cwd={cwd}
             showPath={false}
+            reviewThread
           />
           {thread.replies.length > 0 ? (
             <div className="ml-2 space-y-1 border-l border-border/60 pl-3">
@@ -452,6 +457,7 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
                   cwd={cwd}
                   showPath={false}
                   reply
+                  reviewThread
                                   />
               ))}
             </div>
@@ -558,6 +564,9 @@ function ReviewVerdictEvent({
   cwd: string;
 }) {
   const controls = useContext(PullRequestDiscussionContext);
+  const t = useWebT();
+  const [dismissOpen, setDismissOpen] = useState(false);
+  const [dismissReason, setDismissReason] = useState("");
   return (
     <div className="group relative mb-5 pl-12 [contain-intrinsic-block-size:48px] [content-visibility:auto]">
       <ActorTimelineMarker
@@ -602,8 +611,10 @@ function ReviewVerdictEvent({
             </PullRequestMetaLine>
           </div>
         </div>
+        {controls?.canDismissReview && event.comment?.kind === "review" && (outcome === "approved" || outcome === "changes-requested") && !dismissOpen ? <Button size="xs" variant="ghost" disabled={controls.pending || controls.blocked} onClick={() => setDismissOpen(true)}>{t("pullRequestPanel.dismissReview")}</Button> : null}
         {controls && event.comment ? <PullRequestReactionBar className="ml-auto justify-end" reactions={event.reactions} canReact={controls.canReact(event.comment)} pending={controls.pending || controls.blocked} onToggle={(content, reacted) => controls.react(event.comment?.id, content, reacted)} /> : <ReadOnlyReactions reactions={event.reactions} />}
       </div>
+      {dismissOpen && controls?.canDismissReview && event.comment?.kind === "review" && (outcome === "approved" || outcome === "changes-requested") ? <div className="space-y-2 pb-2"><label className="block text-xs"><span className="mb-1 block text-muted-foreground">{t("pullRequestPanel.dismissalReason")}</span><textarea value={dismissReason} maxLength={1024} onChange={(change) => setDismissReason(change.target.value)} disabled={controls.pending} className="w-full rounded-md border border-input bg-background p-2 text-xs" /></label><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => setDismissOpen(false)}>{t("pullRequestPanel.cancelDeleteComment")}</Button><Button size="xs" variant="outline" disabled={controls.pending || controls.blocked || !controls.canDismissReview || !dismissReason.trim() || dismissReason.length > 1024} onClick={() => { void controls.dismissReview(event.id, dismissReason).then((ok) => { if (ok) { setDismissOpen(false); setDismissReason(""); } }); }}>{t("pullRequestPanel.confirmDismissal")}</Button></div></div> : null}
       {event.body ? (
         <TimelineBody
           body={event.body}

@@ -33,6 +33,7 @@ import { summaryToRef, useForgePort } from "./forgePort.ts";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
 import { PullRequestListSkeleton, V1PullRequestsRow } from "./V1PullRequestsRow.tsx";
 import { V1PullRequestsToolbar } from "./V1PullRequestsToolbar.tsx";
+import { useGitHubPullRequestSearch } from "./useGitHubPullRequestSearch.ts";
 import {
   buildListedPullRequests,
   classifyListError,
@@ -100,6 +101,7 @@ const INVOLVEMENT_GROUP_LABEL_KEYS = {
 } as const satisfies Record<PullRequestInvolvementGroupKey, string>;
 
 type PartitionPage = ProjectPullRequestPageState & { involvement: "authored" | "reviewing" };
+
 
 export interface V1PullRequestsScreenProps {
   readonly projects: ReadonlyArray<Pick<Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">>;
@@ -170,6 +172,7 @@ export function V1PullRequestsScreen({
   const externalSearchRefHolder = useRef(externalSearchInputRef);
   externalSearchRefHolder.current = externalSearchInputRef;
   const requestSeqRef = useRef(0);
+  const search = useGitHubPullRequestSearch(port, { setEntries, setErrors, setLoading, setLoadingMore, setHasLoadedOnce }, requestSeqRef);
   const userDismissedDetailRef = useRef(false);
   const selectedEntryRef = useRef<ListedPullRequest | null>(null);
   const detailMaximizedRef = useRef(false);
@@ -230,7 +233,7 @@ export function V1PullRequestsScreen({
           }
         });
     }
-    if ((!entry.labels || entry.labels.length === 0) && !prefetchedLabelKeysRef.current.has(entry.key)) {
+    if (entry.labels === undefined && !prefetchedLabelKeysRef.current.has(entry.key)) {
       if (port.listPullRequestLabels) {
         if (port.supportsPullRequestLabels && !port.supportsPullRequestLabels()) return;
         prefetchedLabelKeysRef.current.add(entry.key);
@@ -421,6 +424,10 @@ export function V1PullRequestsScreen({
       return;
     }
 
+    // All of GitHub: one search across every repository the host's account can see (lane L5).
+    const cancelSearch = search.start(seq, targets[0], submittedQuery, filters.involvement, filters.state, PULL_REQUEST_LIST_PAGE_LIMIT);
+    if (cancelSearch) return (setPages([]), cancelSearch);
+
     let cancelled = false;
     setLoading(true);
     // v1 PullRequestsPage.tsx:344-368: the All view without a typed query also asks for the viewer's
@@ -558,13 +565,17 @@ export function V1PullRequestsScreen({
     refreshTick,
     version,
     port,
+    search.active,
   ]);
 
   const continuablePages = [...pages.map((page) => ({ ...page, involvement: filters.involvement, partition: false as const })),
     ...partitionPages.map((page) => ({ ...page, partition: true as const }))]
     .filter((page) => page.continues && page.nextCursor !== undefined);
 
+  const canLoadMore = search.active ? search.canLoadMore : continuablePages.length > 0;
+
   const handleLoadMore = async () => {
+    if (search.active) return search.loadMore(loadingMore);
     const listPullRequests = port.listPullRequests;
     if (!listPullRequests || loadingMore || continuablePages.length === 0) return;
     setLoadingMore(true);
@@ -650,7 +661,9 @@ export function V1PullRequestsScreen({
       ...(enrichment.labels && !entry.labels ? { labels: enrichment.labels } : {}),
     };
   });
-  const visibleEntries = sortPullRequests(filterPullRequests(enrichedEntries, scopedFilters), filters.sort);
+  // GitHub already matched the typed text, and search rows belong to no project.
+  const listFilters = search.active ? { ...scopedFilters, query: "", projectId: "" } : scopedFilters;
+  const visibleEntries = sortPullRequests(filterPullRequests(enrichedEntries, listFilters), filters.sort);
   const displayGroups =
     involvementKeys !== null && filters.involvement === "all"
       ? partitionPullRequestsByInvolvement(visibleEntries, involvementKeys)
@@ -718,7 +731,14 @@ export function V1PullRequestsScreen({
               onUpdateFilters={updateFilters}
               onSubmitQuery={setSubmittedQuery}
               onRefresh={() => setRefreshTick((tick) => tick + 1)}
+              scope={search.scope}
+              onScopeChange={search.setScope}
             />
+            {search.unresolved.length > 0 ? (
+              <p data-pulls-search-unresolved="" className="text-xs text-muted-foreground">
+                {webT("pulls.search.unresolved", { repositories: search.unresolved.join(", ") })}
+              </p>
+            ) : null}
 
             {!enabled ? (
               <Empty data-pulls-unavailable="">
@@ -877,7 +897,7 @@ export function V1PullRequestsScreen({
               </div>
             ) : null}
 
-            {continuablePages.length > 0 ? (
+            {canLoadMore ? (
               <div className="flex justify-center py-2 text-xs text-muted-foreground">
                 {loadingMore ? (
                   <span className="inline-flex items-center gap-2">
@@ -895,7 +915,7 @@ export function V1PullRequestsScreen({
                   </Button>
                 )}
               </div>
-            ) : [...pages, ...partitionPages].some((page) => page.truncated) && entries.length > 0 ? (
+            ) : (search.active ? search.truncated : [...pages, ...partitionPages].some((page) => page.truncated)) && entries.length > 0 ? (
               <div
                 data-pulls-truncated-notice=""
                 className="flex justify-center py-2 text-xs text-muted-foreground"

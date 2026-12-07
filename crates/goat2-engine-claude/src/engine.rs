@@ -5728,28 +5728,6 @@ for line in sys.stdin:
         let factory = ClaudeEngineFactory::new(options);
 
         let spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::from("thr-claude-mcp"),
-            engine: goat2_contracts::EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
-                    model: "claude-sonnet-4-5".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-                cwd: dir.to_string_lossy().into_owned(),
-            },
-            resume: None,
-            mcp: goat2_engine_api::McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "goat-claude-tok-012345".into(),
-            },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
-            instance: None,
             external_mcp_servers: vec![
                 ResolvedExternalMcpServer {
                     name: "fs".into(),
@@ -5786,8 +5764,24 @@ for line in sys.stdin:
                     },
                 },
             ],
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                ThreadId::from("thr-claude-mcp"),
+                goat2_contracts::EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
+                        model: "claude-sonnet-4-5".into(),
+                        options: None,
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                    cwd: dir.to_string_lossy().into_owned(),
+                },
+                goat2_engine_api::McpEndpoint {
+                    url: "http://127.0.0.1:4242/mcp".into(),
+                    bearer_token: "goat-claude-tok-012345".into(),
+                },
+            )
         };
 
         let handle = factory.start(spec).await.expect("start fake claude");
@@ -5901,31 +5895,25 @@ for line in sys.stdin:
         assert!(matches!(probe_out.usage, ProbeUsageUpdate::Snapshot(_)));
 
         let spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::from("thr-claude-usage"),
-            engine: goat2_contracts::EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::new("claudeAgent"),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: ProviderInstanceId::new("claudeAgent"),
-                    model: "claude-sonnet-4-5".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-                cwd: dir.to_string_lossy().into_owned(),
-            },
-            resume: None,
-            mcp: goat2_engine_api::McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "goat-claude-tok-012345".into(),
-            },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
             instance: Some(target),
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                ThreadId::from("thr-claude-usage"),
+                goat2_contracts::EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: ProviderInstanceId::new("claudeAgent"),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: ProviderInstanceId::new("claudeAgent"),
+                        model: "claude-sonnet-4-5".into(),
+                        options: None,
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                    cwd: dir.to_string_lossy().into_owned(),
+                },
+                goat2_engine_api::McpEndpoint {
+                    url: "http://127.0.0.1:4242/mcp".into(),
+                    bearer_token: "goat-claude-tok-012345".into(),
+                },
+            )
         };
 
         let mut handle = factory.start(spec).await.expect("start fake claude");
@@ -6028,31 +6016,25 @@ for line in sys.stdin:
             server_password: None,
         };
         let spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::from("thr-claude-pre-probe"),
-            engine: goat2_contracts::EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::new("claudeAgent"),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: ProviderInstanceId::new("claudeAgent"),
-                    model: "claude-sonnet-4-5".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-                cwd: dir.to_string_lossy().into_owned(),
-            },
-            resume: None,
-            mcp: goat2_engine_api::McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "goat-claude-tok-012345".into(),
-            },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
             instance: Some(target.clone()),
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                ThreadId::from("thr-claude-pre-probe"),
+                goat2_contracts::EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: ProviderInstanceId::new("claudeAgent"),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: ProviderInstanceId::new("claudeAgent"),
+                        model: "claude-sonnet-4-5".into(),
+                        options: None,
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                    cwd: dir.to_string_lossy().into_owned(),
+                },
+                goat2_engine_api::McpEndpoint {
+                    url: "http://127.0.0.1:4242/mcp".into(),
+                    bearer_token: "goat-claude-tok-012345".into(),
+                },
+            )
         };
 
         // Start session BEFORE probe_instance_full runs.
@@ -6066,16 +6048,14 @@ for line in sys.stdin:
         assert!(matches!(probe_out.usage, ProbeUsageUpdate::Snapshot(_)));
 
         // Trigger a sparse live five_hour rate_limit_event on the pre-existing session.
-        let settings = TurnSettings {
-            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-            model_selection: goat2_contracts::ModelSelection {
+        let settings = TurnSettings::new(
+            goat2_contracts::ModelSelection {
                 instance_id: ProviderInstanceId::new("claudeAgent"),
                 model: "claude-sonnet-4-5".into(),
                 options: None,
             },
-            runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-            run_id: None,
-        };
+            goat2_contracts::RuntimeMode::ApprovalRequired,
+        );
         let _ = handle
             .session
             .start_turn(
@@ -6206,31 +6186,25 @@ for line in sys.stdin:
         assert_eq!(probe_out.probe.auth.can_logout, Some(false));
 
         let spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::from("thr-claude-bedrock-route"),
-            engine: goat2_contracts::EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
-                    model: "claude-opus-4-6".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-                cwd: dir.to_string_lossy().into_owned(),
-            },
-            resume: None,
-            mcp: goat2_engine_api::McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "goat-claude-tok-012345".into(),
-            },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
             instance: Some(target),
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                ThreadId::from("thr-claude-bedrock-route"),
+                goat2_contracts::EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
+                        model: "claude-opus-4-6".into(),
+                        options: None,
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                    cwd: dir.to_string_lossy().into_owned(),
+                },
+                goat2_engine_api::McpEndpoint {
+                    url: "http://127.0.0.1:4242/mcp".into(),
+                    bearer_token: "goat-claude-tok-012345".into(),
+                },
+            )
         };
 
         let handle = factory.start(spec).await.expect("start bedrock claude");
@@ -6492,31 +6466,25 @@ for line in sys.stdin:
             server_password: None,
         };
         let spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::from("thr-claude-p2-1"),
-            engine: goat2_contracts::EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::new("claudeAgent"),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: ProviderInstanceId::new("claudeAgent"),
-                    model: "claude-sonnet-4-5".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-                cwd: dir.to_string_lossy().into_owned(),
-            },
-            resume: None,
-            mcp: goat2_engine_api::McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "goat-claude-tok-012345".into(),
-            },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
             instance: Some(target.clone()),
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                ThreadId::from("thr-claude-p2-1"),
+                goat2_contracts::EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: ProviderInstanceId::new("claudeAgent"),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: ProviderInstanceId::new("claudeAgent"),
+                        model: "claude-sonnet-4-5".into(),
+                        options: None,
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                    cwd: dir.to_string_lossy().into_owned(),
+                },
+                goat2_engine_api::McpEndpoint {
+                    url: "http://127.0.0.1:4242/mcp".into(),
+                    bearer_token: "goat-claude-tok-012345".into(),
+                },
+            )
         };
 
         let mut handle = factory.start(spec).await.expect("start fake claude");
@@ -6532,16 +6500,14 @@ for line in sys.stdin:
 
         // Give probe_instance_full a moment to record probe_started_ms, then fire a live event.
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let settings = TurnSettings {
-            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-            model_selection: goat2_contracts::ModelSelection {
+        let settings = TurnSettings::new(
+            goat2_contracts::ModelSelection {
                 instance_id: ProviderInstanceId::new("claudeAgent"),
                 model: "claude-sonnet-4-5".into(),
                 options: None,
             },
-            runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-            run_id: None,
-        };
+            goat2_contracts::RuntimeMode::ApprovalRequired,
+        );
         let _ = handle
             .session
             .start_turn(
@@ -7652,10 +7618,9 @@ for line in sys.stdin:
         options.launch.binary = fake_cli;
         let factory = ClaudeEngineFactory::new(options);
 
-        let spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::from("thr-claude-ctrl"),
-            engine: goat2_contracts::EngineConfig {
+        let spec = SessionSpec::new(
+            ThreadId::from("thr-claude-ctrl"),
+            goat2_contracts::EngineConfig {
                 interaction_mode: None,
                 provider_instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
                 model_selection: goat2_contracts::ModelSelection {
@@ -7666,19 +7631,11 @@ for line in sys.stdin:
                 runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
                 cwd: dir.to_string_lossy().into_owned(),
             },
-            resume: None,
-            mcp: goat2_engine_api::McpEndpoint {
+            goat2_engine_api::McpEndpoint {
                 url: "http://127.0.0.1:4242/mcp".into(),
                 bearer_token: "goat-ctrl-tok-987654".into(),
             },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
-        };
+        );
 
         let (session, _events, _ref) = factory
             .start_claude_session(spec)
@@ -7964,10 +7921,9 @@ for line in sys.stdin:
         opts.boot_timeout = Duration::from_secs(5);
         opts.mcp_registration_timeout = Duration::from_secs(5);
         let factory = ClaudeEngineFactory::new(opts);
-        let spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::from("thread-nonutf8"),
-            engine: goat2_contracts::EngineConfig {
+        let spec = SessionSpec::new(
+            ThreadId::from("thread-nonutf8"),
+            goat2_contracts::EngineConfig {
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("claudeAgent"),
                 model_selection: goat2_contracts::ModelSelection {
@@ -7978,19 +7934,11 @@ for line in sys.stdin:
                 runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
                 cwd: dir.display().to_string(),
             },
-            resume: None,
-            mcp: goat2_engine_api::McpEndpoint {
+            goat2_engine_api::McpEndpoint {
                 url: "http://127.0.0.1:4555/mcp".into(),
                 bearer_token: "test-token".into(),
             },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
-        };
+        );
         let started = factory.start(spec).await;
         let err = match started {
             Ok(handle) => {

@@ -2,7 +2,7 @@
 // dot and next step, the catalog's sections and actions, the first-run list.
 import { describe, expect, it } from "vitest";
 import { DEMO_REGISTRY, demoProviderEntries, firstRunProviderEntries } from "../host/fakeProviders.ts";
-import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, customAcpInstanceId, detected, enableBody, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
+import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, customAcpInstanceId, detected, enableBody, moveProvider, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const AT = "2026-11-29T00:00:00.000Z";
@@ -20,20 +20,37 @@ describe("added providers", () => {
     expect(addedProviders(demo(), [], ["acp-kimi-code"]).map((e) => e.instanceId)).toContain("acp-kimi-code"); // switched on elsewhere: back
     expect(catalog(kimiOff, [], DEMO_REGISTRY, "all", "", ["acp-kimi-code"]).find((i) => i.key === "acp:kimi-code")).toMatchObject({ action: { kind: "registry" } });
   });
+
+  it("follows the person's provider order: listed ones first, new ones after in the built-in order, removed ones skipped (#4257)", () => {
+    const ids = addedProviders(demo(), [], [], ["omo", "pi", "gone-instance", "claudeAgent"]).map((e) => e.instanceId);
+    expect(ids).toEqual(["omo", "pi", "claudeAgent", "codex", "codex-2", "cursor", "opencode", "antigravity", "acp-kimi-code", "acp-kilo"]);
+    // A listed provider that is not added stays out.
+    expect(addedProviders(demo(), [], [], ["muse", "omo"]).map((e) => e.instanceId).slice(0, 2)).toEqual(["omo", "codex"]);
+  });
+
+  it("moves one provider to a new position and leaves an unknown one alone", () => {
+    expect(moveProvider(["a", "b", "c", "d"], "a", 2)).toEqual(["b", "c", "a", "d"]);
+    expect(moveProvider(["a", "b", "c"], "c", 0)).toEqual(["c", "a", "b"]);
+    expect(moveProvider(["a", "b", "c"], "b", 9)).toEqual(["a", "c", "b"]);
+    expect(moveProvider(["a", "b"], "x", 0)).toEqual(["a", "b"]);
+  });
 });
 
 describe("state", () => {
-  it("names the next step with the board colours", () => {
+  it("names the next step with the board colours (setup steps blue, issue 4258)", () => {
     const list = demo();
     expect(providerState(byId(list, "codex"))).toMatchObject({ dot: "green", word: "Ready", need: "none" });
-    expect(providerState(byId(list, "claudeAgent"))).toMatchObject({ dot: "red", word: "Needs sign-in", need: "sign-in" });
-    expect(providerState(byId(list, "antigravity"))).toMatchObject({ dot: "red", need: "sign-in" }); // pending engine sign-in link
+    expect(providerState(byId(list, "claudeAgent"))).toMatchObject({ dot: "blue", word: "Needs sign-in", need: "sign-in" });
+    expect(providerState(byId(list, "antigravity"))).toMatchObject({ dot: "blue", need: "sign-in" }); // pending engine sign-in link
     expect(providerState(byId(list, "omo"))).toMatchObject({ dot: "red", word: "Needs repair", need: "repair" });
     // Real host, Claude without sign-in: status error + unauthenticated -> sign in first.
     expect(providerState({ ...byId(list, "claudeAgent"), probe: { ...byId(list, "claudeAgent").probe, status: "error", message: "Claude Code is not authenticated. Run `claude auth login` and try again." } }))
-      .toMatchObject({ dot: "red", need: "sign-in" });
+      .toMatchObject({ dot: "blue", need: "sign-in" });
     expect(providerState(byId(list, "muse"))).toMatchObject({ dot: "grey", word: "Off" });
     expect(providerState({ ...byId(list, "muse"), enabled: true })).toMatchObject({ dot: "blue", word: "Not installed", need: "install" });
+    // No one-click install either: still "Not installed", never a red "Not found" (issue 4258).
+    expect(providerState({ ...byId(list, "muse"), enabled: true, setup: { canAuthenticate: true, canInstall: false } }))
+      .toMatchObject({ dot: "blue", word: "Not installed", need: "install" });
     expect(providerState(byId(list, "acp-kilo"))).toMatchObject({ busy: "installing", word: "Installing · 62%" });
     expect(providerState({ ...byId(list, "codex"), probe: { ...byId(list, "codex").probe, status: "warning", auth: { status: "unknown" } } }))
       .toMatchObject({ dot: "grey", word: "Status unknown", need: "unknown" });

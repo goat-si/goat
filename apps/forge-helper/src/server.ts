@@ -5,10 +5,11 @@ import {
 } from "./protocol.ts";
 import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
 import { listCursorAt } from "./list-cursor.ts";
-import type { PullRequestListResult } from "@goat2/contracts-rs";
+import type { PullRequestListResult, PullRequestSearchResult } from "@goat2/contracts-rs";
 import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError } from "./pr-writes.ts";
-import { isContents, isDiff, isTimeline, isCheckLog, parseRead, type DiffKey, type ContentsKey, type CheckLogKey } from "./pr-reads.ts";
+import { isContents, isDiff, isTimeline, isCheckLog, isWorkflowRuns, isViewedFiles, parseRead, type DiffKey, type ContentsKey, type CheckLogKey, type WorkflowRunsKey } from "./pr-reads.ts";
 import { isCheckoutInfo } from "./checkout-info.ts";
+import { isSearchResultFor, parsePullRequestSearchRequest, searchCursorAt } from "./search-request.ts";
 import { frameDiff, resumeCursor } from "./diff-frame.ts";
 
 export interface ServerOptions {
@@ -235,11 +236,21 @@ export function createServer(options: ServerOptions) {
             } while (!fits());
           }
           complete({ id, result: page, ...extra });
+        } else if (cause === undefined && method === "pr.search" && result !== undefined && !credentialFence.contains(result)) {
+          const key = parsePullRequestSearchRequest(params).key;
+          let page = result as PullRequestSearchResult;
+          const fits = () => Buffer.byteLength(JSON.stringify({ id, result: page, ...extra }), "utf8") <= MAX_FRAME_LENGTH;
+          while (!fits()) {
+            const items = page.items.slice(0, -1);
+            if (!items.length) throw new ForgeError("payload_too_large");
+            page = { ...page, items, truncated: true, nextCursor: searchCursorAt(key, items) };
+          }
+          complete({ id, result: page, ...extra });
         } else if (cause === undefined && method === "pr.diff" && result !== undefined && isDiff(result) && isObject(params) && !credentialFence.contains(result)) {
           const resume = resumeCursor(params);
           if (credentialFence.contains(resume ? resume.source : params.cursor)) throw new ForgeError("transport");
           complete({ id, result: frameDiff(params, result, id, extra), ...extra });
-        } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info", "pr.check_log"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
+        } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info", "pr.check_log", "pr.workflow_runs"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
           complete({ id, error: errorFrame("payload_too_large"), ...extra });
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry), ...extra }
           : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "transport"), ...extra }
@@ -324,6 +335,23 @@ export function createServer(options: ServerOptions) {
           return result;
         });
       }
+      case "pr.search": {
+        const searchDriver = driver;
+        if (searchDriver === undefined) throw new ForgeError("bad_request");
+        const { key, context } = parsePullRequestSearchRequest(params);
+        hold(context.credential);
+        const run = () => {
+          const operation = searchDriver.searchPullRequests?.(key, signal, context);
+          if (!operation) throw new ForgeError("unavailable");
+          return operation;
+        };
+        return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((page) => {
+          const result: unknown = structuredClone(page);
+          if (!isSearchResultFor(key, result) || !(result as PullRequestSearchResult).items.every(isSummary) ||
+              containsCredential(result, context.credential)) throw new ForgeError("transport");
+          return result;
+        });
+      }
       case "pr.checkout_info": {
         if (driver === undefined) throw new ForgeError("bad_request");
         const checkoutDriver = driver;
@@ -365,7 +393,9 @@ export function createServer(options: ServerOptions) {
           return result;
         });
       }
+      case "pr.workflow_runs":
       case "pr.check_log":
+      case "pr.viewed_files":
       case "pr.timeline":
       case "pr.diff":
       case "pr.diff_file_contents": {
@@ -374,7 +404,7 @@ export function createServer(options: ServerOptions) {
         const { key, context } = parseRead(params, method);
         hold(context.credential);
         const run = (): Promise<unknown> => {
-          const op = method === "pr.check_log" ? readDriver.getPullRequestCheckLog?.(key as CheckLogKey, signal, context) : method === "pr.timeline" ? readDriver.getPullRequestTimeline?.(key, signal, context)
+          const op = method === "pr.viewed_files" ? readDriver.getPullRequestViewedFiles?.(key, signal, context) : method === "pr.workflow_runs" ? readDriver.getPullRequestWorkflowRuns?.(key as WorkflowRunsKey, signal, context) : method === "pr.check_log" ? readDriver.getPullRequestCheckLog?.(key as CheckLogKey, signal, context) : method === "pr.timeline" ? readDriver.getPullRequestTimeline?.(key, signal, context)
             : method === "pr.diff" ? readDriver.getPullRequestDiff?.(key as DiffKey, signal, context)
               : readDriver.getPullRequestDiffFileContents?.(key as ContentsKey, signal, context);
           if (!op) throw new ForgeError("unavailable");
@@ -382,7 +412,7 @@ export function createServer(options: ServerOptions) {
         };
         return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((value) => {
           const result: unknown = structuredClone(value);
-          if (containsCredential(result, context.credential) || !(method === "pr.check_log" ? isCheckLog(result) : method === "pr.timeline" ? isTimeline(result) : method === "pr.diff" ? isDiff(result) : isContents(result))) throw new ForgeError("transport");
+          if (containsCredential(result, context.credential) || !(method === "pr.viewed_files" ? isViewedFiles(result) : method === "pr.workflow_runs" ? isWorkflowRuns(result) : method === "pr.check_log" ? isCheckLog(result) : method === "pr.timeline" ? isTimeline(result) : method === "pr.diff" ? isDiff(result) : isContents(result))) throw new ForgeError("transport");
           return result;
         });
       }
@@ -490,7 +520,7 @@ export function createServer(options: ServerOptions) {
         return;
       }
       const target = pending.get(frame.params.targetId);
-if (target !== undefined && (["pr.get", "pr.detail", "pr.activity", "pr.list", "pr.timeline", "pr.check_log", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
+if (target !== undefined && (["pr.get", "pr.detail", "pr.activity", "pr.list", "pr.search", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
         // One waiting acknowledgement per target keeps reservations bounded by the
         // admission limit; a repeated cancel is refused instead of queued.
         if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }

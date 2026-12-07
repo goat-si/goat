@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import { blankCard, item } from "../../../../host/fakeHost.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import {
   branchMismatchKey,
   clearDismissedBranchMismatchesForTests,
@@ -164,6 +165,112 @@ describe("threadComposerBanners pure derivations", () => {
     expect(shells.map((s) => ({ id: String(s.id), title: s.title, approval: s.hasPendingApprovals }))).toEqual([
       { id: "c1", title: "Approval child", approval: true },
       { id: "c2", title: "Question child", approval: false },
+    ]);
+  });
+
+  it("derives no child input shells when no child needs input, and skips archived children", () => {
+    const cards: Record<string, ThreadCard> = {
+      parent: makeCard("parent"),
+      childOk: makeCard("childOk", { parent: { threadId: "parent", byItemId: "i1" }, status: "running" }),
+      archivedChild: makeCard("archivedChild", {
+        parent: { threadId: "parent", byItemId: "i2" },
+        status: "needs_you",
+        archivedAt: T,
+      }),
+    };
+    expect(deriveChildInputShells({ parentThreadId: "parent", cards })).toEqual([]);
+  });
+
+  it("adds an agent-only waiting child after the waiting child cards, titled from the agent", () => {
+    const cards: Record<string, ThreadCard> = {
+      parent: makeCard("parent"),
+      childA: makeCard("childA", {
+        title: "Database migration worker",
+        parent: { threadId: "parent", byItemId: "i1" },
+        status: "needs_you",
+        openAsks: 1,
+        needsYou: { kind: "approval", summary: "Run schema migration?" },
+      }),
+    };
+    const shells = deriveChildInputShells({
+      parentThreadId: "parent",
+      cards,
+      agents: [
+        { childThreadId: "childB", title: "Docs agent", needsYou: true },
+        { childThreadId: "childC", title: "Idle agent", needsYou: false },
+      ],
+    });
+    expect(shells.map((s) => ({ id: String(s.id), title: s.title, approval: s.hasPendingApprovals }))).toEqual([
+      { id: "childA", title: "Database migration worker", approval: true },
+      // No card to read a kind from: the banner treats it as an approval, as the legacy component did.
+      { id: "childB", title: "Docs agent", approval: true },
+    ]);
+  });
+
+  it("includes remote and launched children once each, deduplicating dual links and their agent entries", () => {
+    const studio = { nodeId: "peer-b", name: "Mac Studio" };
+    const remoteKey = threadKey("remoteTask", studio);
+    const cards: Record<string, ThreadCard> = {
+      parent: makeCard("parent"),
+      [remoteKey]: makeCard("remoteTask", {
+        title: "Remote build worker",
+        machine: studio,
+        // Launched on the Mac Studio by this (origin) machine's parent: the launch names the origin's node id.
+        launchedBy: {
+          kind: "launch",
+          threadId: "parent",
+          environmentId: "peer-a",
+          environmentLabel: "Origin Host",
+          threadTitle: "Parent",
+          via: "delegate_task",
+        },
+        status: "needs_you",
+        openAsks: 1,
+        needsYou: { kind: "approval", summary: "Approve remote deploy?" },
+        updatedAt: "2026-12-03T08:01:00.000Z",
+      }),
+      launchedLane: makeCard("launchedLane", {
+        title: "Launched feature lane",
+        launchedBy: {
+          kind: "launch",
+          threadId: "parent",
+          environmentId: null,
+          environmentLabel: null,
+          threadTitle: "Parent",
+          via: "thread_launch",
+        },
+        status: "needs_you",
+        needsYou: { kind: "question", summary: "Which branch target?" },
+        updatedAt: "2026-12-03T08:02:00.000Z",
+      }),
+      bothLinks: makeCard("bothLinks", {
+        title: "Dual-linked worker",
+        parent: { threadId: "parent", byItemId: "i-both" },
+        launchedBy: {
+          kind: "launch",
+          threadId: "parent",
+          environmentId: null,
+          environmentLabel: null,
+          threadTitle: "Parent",
+          via: "delegate_task",
+        },
+        status: "needs_you",
+        needsYou: { kind: "decision", summary: "Pick migration path" },
+        updatedAt: "2026-12-03T08:03:00.000Z",
+      }),
+    };
+    const shells = deriveChildInputShells({
+      parentThreadId: "parent",
+      cards,
+      agents: [
+        { childThreadId: "remoteTask", viewThreadId: remoteKey, title: "Remote build worker", needsYou: true },
+        { childThreadId: "bothLinks", title: "Dual-linked worker", needsYou: true },
+      ],
+    });
+    expect(shells.map((s) => ({ id: String(s.id), title: s.title, approval: s.hasPendingApprovals }))).toEqual([
+      { id: remoteKey, title: "Remote build worker", approval: true },
+      { id: "launchedLane", title: "Launched feature lane", approval: false },
+      { id: "bothLinks", title: "Dual-linked worker", approval: false },
     ]);
   });
 

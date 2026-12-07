@@ -26,6 +26,9 @@ pub(crate) mod fork;
 pub(crate) mod handoff;
 pub mod inbox_feed;
 pub mod instructions;
+pub mod live_residency;
+#[cfg(test)]
+mod live_residency_tests;
 pub mod mcp_ops;
 #[cfg(all(test, unix))]
 mod mcp_telemetry_tests;
@@ -453,6 +456,10 @@ pub struct HostOptions {
     /// a Stop racing between the dispatch arm and engine channel submission.
     #[doc(hidden)]
     pub after_start_dispatch_arm_hook: Option<StartDispatchHook>,
+    /// Bytes of idle live thread rings the host keeps warm (PERF-P1-03, [live_residency]);
+    /// past it the least recently used idle ones are dropped. Watched and running threads are
+    /// never dropped. Defaults to [live_residency::LIVE_IDLE_BUDGET_BYTES]; tests shrink it.
+    pub live_idle_budget_bytes: u64,
 }
 
 #[doc(hidden)]
@@ -607,6 +614,7 @@ impl HostOptions {
             stop_unresponsive_after: Duration::from_secs(10),
             before_start_dispatch_hook: None,
             after_start_dispatch_arm_hook: None,
+            live_idle_budget_bytes: live_residency::LIVE_IDLE_BUDGET_BYTES,
         }
     }
 
@@ -790,6 +798,9 @@ struct LiveThread {
     /// stream after the item.completed. Cleared with the streams at the run's end
     /// ([Host::stream_clear]); deltas of an ended run are dropped by the actor (turn check).
     ended: std::collections::HashSet<ItemId>,
+    /// Its latest watch or creation ([live_residency::next_use]): idle entries over the budget
+    /// go least recently used first.
+    last_use: u64,
 }
 
 /// Text of an unfinished item, with where its item began: the log head and the time of its first
@@ -1329,6 +1340,42 @@ impl Drop for Inner {
     }
 }
 
+/// Names memory files after the host's projects, threads and bots (MEM-V25-P1). Holds the host
+/// weakly: the memory service it is installed on lives inside it.
+struct HostMemoryLabels(std::sync::Weak<Inner>);
+
+impl crate::memory::MemoryLabelResolver for HostMemoryLabels {
+    fn project_names(&self) -> Vec<(String, String)> {
+        let Some(inner) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        let Ok(projects) = &inner.projects else {
+            return Vec::new();
+        };
+        projects
+            .list(false)
+            .into_iter()
+            .map(|p| (p.id.as_str().to_owned(), p.title.as_str().to_owned()))
+            .collect()
+    }
+
+    fn thread_title(&self, thread_id: &str) -> Option<String> {
+        let inner = self.0.upgrade()?;
+        inner
+            .store
+            .card(&ThreadId::new(thread_id))
+            .map(|card| card.title)
+    }
+
+    fn bot_name(&self, bot_id: &str) -> Option<String> {
+        let inner = self.0.upgrade()?;
+        let bots = inner.bots.lock().unwrap_or_else(|p| p.into_inner());
+        bots.iter()
+            .find(|bot| bot.bot_id.as_str() == bot_id)
+            .map(|bot| bot.name.clone())
+    }
+}
+
 /// The host. Cheap to clone.
 #[derive(Clone)]
 pub struct Host {
@@ -1650,6 +1697,14 @@ impl Host {
                 settings.clone(),
             ))),
         );
+        let forge_settings = settings.clone();
+        forge.set_github_account_choices_getter(Arc::new(move || {
+            forge_settings
+                .get()
+                .github_account_choices
+                .into_iter()
+                .collect()
+        }));
         forge.set_automatic_git_fetch_interval(initial_settings.automatic_git_fetch_interval);
         let usage_ledger_config = opts.usage_ledger_config.clone().unwrap_or_else(|| {
             let home = opts
@@ -2261,6 +2316,7 @@ impl Host {
     /// for their fenced sync over this host's Pen links (P1-03.1).
     pub fn set_fleet_updater(&self, updater: Arc<crate::service::fleet_updater::FleetUpdater>) {
         updater.set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
+        updater.set_member_reader(crate::opencodex_child_sync::PeerMemberReader::new(self));
         *self
             .inner
             .fleet_updater
@@ -2458,6 +2514,12 @@ impl Host {
     /// the memory sampler. Must run inside a tokio runtime.
     /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
     pub async fn start(&self, settled: &[ThreadId]) -> StoreResult<()> {
+        // MEM-V25-P1: Settings > Memory shows project names, thread titles and bot names for
+        // `projects/<id>.md`, `threads/<id>.md` and `bots/<id>/...` (display only). Here, not in
+        // open: its weak reference to the host would end Arc::get_mut(&mut host.inner) right after Host::open.
+        self.inner
+            .memory
+            .set_label_resolver(Arc::new(HostMemoryLabels(Arc::downgrade(&self.inner))));
         self.start_worktree_adoption();
         let started = Instant::now();
         // Capture whether this data dir already held persisted threads BEFORE `load_bots` creates
@@ -2468,6 +2530,9 @@ impl Host {
         // open: its weak reference to the host would end Arc::get_mut(&mut host.inner) right after Host::open.
         self.fleet_updater()
             .set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
+        // The fleet check asks Pen members for their own update report (#4264), set here for the same reason.
+        self.fleet_updater()
+            .set_member_reader(crate::opencodex_child_sync::PeerMemberReader::new(self));
         // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
         self.inner.remote_dispatch.restore_watchers(self);
         crate::mcp::remote_dispatch::start_cancel_retries(self);
@@ -2501,6 +2566,7 @@ impl Host {
             self.inner.screen.set_secret_requests(secrets.clone());
         }
         self.spawn_secret_sweep();
+        self.spawn_live_sweep();
         if let Ok(projects) = &self.inner.projects {
             let live = projects.list(false);
             if let Err(err) = crate::worktree::setup_script::seed_existing_project_approvals_once(
@@ -3994,7 +4060,8 @@ impl Host {
                     LogEvent::ItemCompleted(done) => {
                         live.running_items.remove(&done.item.id);
                     }
-                    LogEvent::RunFinished(_) => live.running_items.clear(),
+                    // A fresh table: a cleared one keeps its allocation while the entry idles.
+                    LogEvent::RunFinished(_) => live.running_items = HashMap::new(),
                     _ => {}
                 }
                 let _ = live.tx.send(ThreadLive::Line(Arc::new(line.clone())));
@@ -4245,7 +4312,7 @@ impl Host {
 
     pub(crate) fn running_items_clear(&self, id: &ThreadId) {
         if let Some(entry) = self.inner.live.lock().expect("live").get_mut(id) {
-            entry.running_items.clear();
+            entry.running_items = HashMap::new();
         }
     }
 
@@ -4254,12 +4321,15 @@ impl Host {
     pub(crate) fn stream_clear(&self, id: &ThreadId) {
         let mut live = self.inner.live.lock().expect("live");
         if let Some(entry) = live.get_mut(id) {
-            entry.running_items.clear();
-            entry.ended.clear();
+            // Fresh tables: cleared ones keep their allocation while the entry idles.
+            entry.running_items = HashMap::new();
+            entry.ended = std::collections::HashSet::new();
             for StreamingText { item_id, .. } in std::mem::take(&mut entry.streaming) {
                 let _ = entry.tx.send(ThreadLive::TextDone { item_id });
             }
         }
+        // The run's end is when an unwatched thread's entry turns idle.
+        live_residency::enforce(&mut live, self.inner.opts.live_idle_budget_bytes);
     }
 
     /// [crate::api::WsHost::live_streams]: a lookup under the live lock, nothing cloned.
@@ -4290,6 +4360,7 @@ impl Host {
     ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
         let mut live = self.inner.live.lock().expect("live");
         let entry = live.entry(id.clone()).or_insert_with(new_live);
+        entry.last_use = live_residency::next_use();
         let snapshot = entry
             .streaming
             .iter()
@@ -4304,7 +4375,11 @@ impl Host {
                 }
             })
             .collect();
-        (entry.tx.subscribe(), snapshot)
+        let rx = entry.tx.subscribe();
+        // A watch is when another thread's entry is most often found idle (its viewer moved on);
+        // this one is hot now (it has a receiver).
+        live_residency::enforce(&mut live, self.inner.opts.live_idle_budget_bytes);
+        (rx, snapshot)
     }
 
     pub fn runtime_update(&self, id: &ThreadId, f: impl FnOnce(&mut Runtime)) {
@@ -6889,10 +6964,11 @@ fn save_held_queues(data_dir: &std::path::Path, held: &HashSet<ThreadId>) -> std
 
 fn new_live() -> LiveThread {
     LiveThread {
-        tx: broadcast::channel(1024).0,
+        tx: broadcast::channel(live_residency::LIVE_RING_CAPACITY).0,
         streaming: Vec::new(),
         running_items: HashMap::new(),
         ended: std::collections::HashSet::new(),
+        last_use: live_residency::next_use(),
     }
 }
 

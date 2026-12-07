@@ -1,0 +1,20 @@
+{
+  "toast.checkpointCancelled": "Demande de point de contrôle annulée",
+  "toast.checkpointConnectionUnavailable": "La connexion au point de contrôle est indisponible",
+  "toast.checkpointHistoryFailed": "Impossible de charger l’historique des points de contrôle.",
+  "toast.checkpointSafetyUnavailable": "Les informations de sécurité du point de contrôle sont indisponibles",
+  "toast.copiedThreadId": "ID de fil de discussion copié",
+  "toast.copyThreadId": "Copier l'ID du fil de discussion",
+  "toast.copyThreadIdFailed": "Impossible de copier l'ID du fil de discussion",
+  "toast.openFileFailed": "Impossible d'ouvrir le fichier",
+  "toast.openInFailed": "Impossible d'ouvrir dans {editor}",
+  "toast.revealFileFailed": "Impossible de révéler le fichier",
+  "toast.rollbackFailed": "Impossible de restaurer le point de contrôle.",
+  "toast.rollbackInProgress": "Une restauration est déjà en cours.",
+  "toast.rollbackTurnUnknown": "Impossible d’identifier le tour cible de ce point de contrôle.",
+  "toast.saveFailed": "La sauvegarde a échoué.",
+  "toast.settingDeviceFailed": "Impossible d'enregistrer les paramètres sur cet appareil. Essayer à nouveau.",
+  "toast.settingMacFailed": "Impossible d'enregistrer sur {thisMachine} : {error}",
+  "toast.themeAppearanceHint": "Basculez entre Système, Clair et Sombre dans Paramètres > Apparence.",
+  "toast.themeUnavailable": "L'éditeur de thème n'est pas encore disponible"
+}

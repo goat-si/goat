@@ -127,6 +127,7 @@ cellStatus: ScreenRunStatus, action: ScreenCellActionKind, engine?: BrowserEngin
  */
 canRetry: boolean, log: string | null, reason?: PreparationFailureReason,
 /**
- * Present when the effective setup script requires a person's approval.
+ * Present when the effective setup script (reason `setup_script`) or the repository's
+ * `post-checkout` hook (reason `worktree_hook`) requires a person's approval.
  */
 setupScriptApproval?: SetupScriptApproval, } | TurnItemBodyUnknown;

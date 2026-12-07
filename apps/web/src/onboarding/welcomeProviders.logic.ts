@@ -14,7 +14,8 @@ export function welcomeRows(entries: readonly ServerProviderEntry[]): WelcomeRow
 export function welcomeStatus(entry: ServerProviderEntry | undefined): "checking" | "connected" | "connect" | "install" | "unknown" {
   if (!entry) return "checking";
   const p = entry.probe;
-  if (p.status === "disabled") return "unknown";
+  // Off: unknown, unless the host switched a built-in off because it is not installed here (issue 4258).
+  if (p.status === "disabled") return !p.installed && p.cli === "missing" ? "install" : "unknown";
   // Antigravity's probe emits no cli value; installed:false/error is its missing-runtime resolve result.
   const antigravityMissing = entry.driver === "antigravity" && !p.installed && p.status === "error" && p.cli == null;
   if (p.cli === "missing" || antigravityMissing) return "install";

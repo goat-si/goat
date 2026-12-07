@@ -89,6 +89,28 @@
           "type": "string"
         }
       ]
+    },
+    "PullRequestSummaryLabel": {
+      "description": "A bounded pull request list label.",
+      "properties": {
+        "color": {
+          "pattern": "^[0-9a-fA-F]{6}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -157,6 +179,13 @@
     },
     "isDraft": {
       "type": "boolean"
+    },
+    "labels": {
+      "items": {
+        "$ref": "#/$defs/PullRequestSummaryLabel"
+      },
+      "maxItems": 20,
+      "type": "array"
     },
     "mergeability": {
       "anyOf": [

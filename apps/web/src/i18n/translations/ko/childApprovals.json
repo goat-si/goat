@@ -1,0 +1,13 @@
+{
+  "childApprovals.defaultTitle": "하위 에이전트 스레드",
+  "childApprovals.open": "열기",
+  "childApprovals.openAria": "{title}을(를) 열어 응답하기",
+  "childApprovals.regionAria": "입력을 기다리는 하위 에이전트 요청",
+  "childApprovals.summary.approval": "승인 대기 중",
+  "childApprovals.summary.decision": "결정 대기 중",
+  "childApprovals.summary.default": "입력 대기 중",
+  "childApprovals.summary.question": "답변 대기 중",
+  "childApprovals.summary.signin": "로그인 필요",
+  "childApprovals.waitingOne": "하위 에이전트 1개가 입력을 기다리고 있어요",
+  "childApprovals.waitingOther": "하위 에이전트 {count}개가 입력을 기다리고 있어요"
+}

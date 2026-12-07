@@ -108,6 +108,10 @@ function withoutAdaptation(source: string): string {
             <TimelineRowContent row={item} />
           </AudioPreviewUnmountContext>`);
   s = cut(s, '{row.kind === "message" && row.message.role === "user" ? <><UserMessageRow row={row} />{row.showMemoryWork ? <UserMessageTurnMemory row={row} /> : null}</> : null}', '{row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}');
+  // GOAT 2 Bot chat (lane BC 2026-12-07): a short conversation starts from the bottom (LegendList alignItemsAtEnd).
+  s = cut(s, "  hideEmptyPlaceholder?: boolean;\n  /** GOAT 2 Bot chat: a short conversation starts from the bottom, right above the composer (LegendList alignItemsAtEnd). */\n  alignItemsAtEnd?: boolean;\n", "  hideEmptyPlaceholder?: boolean;\n");
+  s = cut(s, "  hideEmptyPlaceholder = false,\n  alignItemsAtEnd = false,\n", "  hideEmptyPlaceholder = false,\n");
+  s = cut(s, "              estimatedItemSize={90}\n              alignItemsAtEnd={alignItemsAtEnd}\n", "              estimatedItemSize={90}\n");
   s = cut(s, '      {row.expanded && row.memoryUserRow ? <UserMessageTurnMemory row={row.memoryUserRow} /> : null}\n', "");
   // GOAT 2 adaptation: bind useTimelineEndPin to TimelineViewport, guard initialScrollAtEnd with liveFollowEnabled,
   // and expose data-timeline-ready once LegendList readiness settles.
@@ -172,6 +176,29 @@ function withoutAdaptation(source: string): string {
   s = cut(s, 'import { useWebLocale } from "~/seam/goat2/timeline/webI18n";\n', "");
   s = cut(s, "  const webLocale = useWebLocale();\n", "");
   s = cut(s, "useIncrementalTimelineRows(`${listIdentityKey}\\0${workspaceRoot ?? \"\"}\\0${webLocale}`", "useIncrementalTimelineRows(`${listIdentityKey}\\0${workspaceRoot ?? \"\"}`");
+  // Opening hold (older pages that arrive before LegendList's opening scroll has laid out wait for onLoad).
+  s = cut(s, "  timelineEntries: allTimelineEntries,\n", "  timelineEntries,\n");
+  s = cut(s, `  const [findListReady, setFindListReady] = useState(false);
+  // LegendList 3.3.5 opens at the end by retrying a scroll offset it measured before its first layout. Older
+  // entries prepended in that window (the requests dock and the Inbox detail read older pages as a thread opens)
+  // leave it scrolling back to that stale end, which reads as the reader scrolling up and releases follow. Until
+  // the list has loaded it shows the entries from the one it opened with; the older ones follow on load, and from
+  // then on maintainVisibleContentPosition keeps the visible rows in place.
+  const [openingFirstEntryId, setOpeningFirstEntryId] = useState<TimelineEntry["id"] | null>(null);
+  if (!findListReady && openingFirstEntryId === null && allTimelineEntries.length > 0) {
+    setOpeningFirstEntryId(allTimelineEntries[0]!.id);
+  }
+  const openingStart =
+    findListReady || openingFirstEntryId === null
+      ? 0
+      : allTimelineEntries.findIndex((entry) => entry.id === openingFirstEntryId);
+  const timelineEntries = useMemo(
+    () => (openingStart > 0 ? allTimelineEntries.slice(openingStart) : allTimelineEntries),
+    [allTimelineEntries, openingStart],
+  );
+`, "");
+  s = cut(s, "  const handleListLoad = () => {\n", "  const [findListReady, setFindListReady] = useState(false);\n  const handleListLoad = () => {\n");
+  s = cut(s, "      // A list that mounts again opens again: hold older entries until it loads (openingFirstEntryId).\n      setFindListReady(false);\n      setOpeningFirstEntryId(null);\n", "");
   return s;
 }
 

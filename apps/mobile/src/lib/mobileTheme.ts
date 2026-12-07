@@ -357,8 +357,21 @@ export function createMobileThemeVariables(
     "--color-goat-avatar": semantic.goatAvatar,
     "--color-goat-avatar-border": semantic.goatAvatarBorder,
     "--color-goat-avatar-foreground": semantic.goatAvatarForeground,
-    "--color-goat-bot-message": semantic.goatBotMessage,
-    "--color-goat-person-message": semantic.goatPersonMessage,
+    // Bot chat bubbles (owner 2026-12-07, #4266, Grok reference): in dark each surface keeps a floor of contrast against
+    // the canvas, so on a near-black or pure-black (OLED) canvas the person's pill, the bot's bubble and its 1px edge
+    // still read as shapes (Grok: #3C3C3C pill 1.7:1, #1F1F1F bubble with a #272727 edge on #121212).
+    "--color-goat-bot-message":
+      appearance === "dark"
+        ? themeColorWithContrast(semantic.goatBotMessage, c.canvas, 1.1)
+        : semantic.goatBotMessage,
+    "--color-goat-bot-message-border":
+      appearance === "dark"
+        ? themeColorWithContrast(semantic.goatAvatarBorder, c.canvas, 1.3)
+        : semantic.goatAvatarBorder,
+    "--color-goat-person-message":
+      appearance === "dark"
+        ? themeColorWithContrast(semantic.goatPersonMessage, c.canvas, 1.5)
+        : semantic.goatPersonMessage,
     "--color-goat-person-message-foreground": semantic.goatPersonMessageForeground,
     "--color-screen": c.canvas,
     "--color-sheet": withAlpha(c.chrome, 0.98),

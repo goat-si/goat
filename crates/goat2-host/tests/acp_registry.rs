@@ -1057,6 +1057,7 @@ fn logout(instance: &str) -> ClientFrame {
         req_id: "r".into(),
         client_request_id: key(),
         instance_id: instance.into(),
+        machine: None,
     }
 }
 
@@ -1988,10 +1989,9 @@ async fn a_replaced_launch_goes_when_its_last_session_ends() {
 
 fn probe_like_spec(cwd: &Path) -> goat2_engine_api::SessionSpec {
     use goat2_contracts::{EngineConfig, RuntimeMode};
-    goat2_engine_api::SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: "t1".into(),
-        engine: EngineConfig {
+    goat2_engine_api::SessionSpec::new(
+        "t1".into(),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: "acp-antigravity-acp".into(),
             model_selection: ModelSelection {
@@ -2002,19 +2002,11 @@ fn probe_like_spec(cwd: &Path) -> goat2_engine_api::SessionSpec {
             runtime_mode: RuntimeMode::ApprovalRequired,
             cwd: cwd.to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: goat2_engine_api::McpEndpoint {
+        goat2_engine_api::McpEndpoint {
             url: String::new(),
             bearer_token: String::new(),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    }
+    )
 }
 
 /// P2-M: two windows can pick the same registry instance id for two agents; the second add

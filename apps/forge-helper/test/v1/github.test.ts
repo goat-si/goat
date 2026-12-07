@@ -13,8 +13,8 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
 import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { coreResponse } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
-import { PullRequestActivity as ActivityQuery } from "../../v1/packages/source-control-github/src/server/pullRequestReads.graphql.ts";
-import { toPullRequestActivityPage } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestJson.ts";
+import { PullRequestActivity as ActivityQuery, PullRequestCore } from "../../v1/packages/source-control-github/src/server/pullRequestReads.graphql.ts";
+import { toPullRequestActivityPage, toPullRequestCore } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestJson.ts";
 import { completeReviewThreadTails, makeGitHubAdapter, parseCheckRunPage } from "../../src/drivers/github.ts";
 import { createServer } from "../../src/server.ts";
 import { HostRequestContext, makeHost } from "../../src/host/index.ts";
@@ -98,6 +98,70 @@ test("activity tails preserve truncation and reject repeated or incomplete pages
   assert.equal(await completeReviewThreadTails(truncated, async () => { throw Error("must not read"); }), truncated);
 });
 const credential = (value: string, account = "account"): CredentialSnapshot => ({ provider: "github", origin: "https://github.com", account, sourceFingerprint: "stable-fingerprint", value });
+test("viewed read rejects missing connections and missing continuation cursors", async () => {
+  for (const repository of [null, { pullRequest: null }, { pullRequest: { files: null } }, { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } }, { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: "  " }, nodes: [] } } }]) {
+    const h = harness(() => ({ body: { data: { repository } } }));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      await assert.rejects(adapter.getPullRequestViewedFiles!(key, credential("fixture-token"), signal()));
+    } finally { await h.runtime.dispose(); }
+  }
+});
+test("GitHub viewed write checks the PR file and sends one mutation", async () => {
+  let mutationCount = 0;
+  const h = harness((request) => {
+    if (request.query.includes("PullRequestFilesViewed")) return { body: { data: { repository: { pullRequest: { files: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ path: "src/a.ts", viewerViewedState: "UNVIEWED" }] } } } } } };
+    if (request.query.includes("PullRequestNodeId")) return { body: { data: { repository: { pullRequest: { id: "PR_fixture" } } } } };
+    if (request.query.includes("SetFileViewed")) { mutationCount++; return { body: { data: { markFileAsViewed: mutationCount === 1 ? { clientMutationId: null } : null, unmarkFileAsViewed: mutationCount === 1 ? null : { clientMutationId: null } } } }; }
+    throw new Error("unexpected request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await adapter.writePullRequest!("pr.set_file_viewed", key, { path: "src/a.ts", viewed: true }, credential("fixture-token"), signal());
+    assert.equal(h.requests.filter((request) => request.query.includes("SetFileViewed")).length, 1);
+    const mutation = h.requests.find((request) => request.query.includes("SetFileViewed"));
+    assert.match(mutation?.query ?? "", /markFileAsViewed/);
+    assert.match(mutation?.query ?? "", /unmarkFileAsViewed/);
+    assert.deepEqual(mutation?.variables, { _0_pullRequestId: "PR_fixture", _0_path: "src/a.ts", _0_viewed: true });
+    await assert.rejects(adapter.writePullRequest!("pr.set_file_viewed", key, { path: "other", viewed: true }, credential("fixture-token"), signal()));
+    assert.equal(h.requests.filter((request) => request.query.includes("SetFileViewed")).length, 1);
+    await adapter.writePullRequest!("pr.set_file_viewed", key, { path: "src/a.ts", viewed: false }, credential("fixture-token"), signal());
+    assert.equal(h.requests.filter((request) => request.query.includes("SetFileViewed")).length, 2);
+    assert.deepEqual(h.requests.filter((request) => request.query.includes("SetFileViewed"))[1]?.variables, { _0_pullRequestId: "PR_fixture", _0_path: "src/a.ts", _0_viewed: false });
+    assert.equal(h.noReplay.filter(Boolean).length, 2);
+  } finally { await h.runtime.dispose(); }
+});
+test("viewed write refuses a path beyond the five-page bound without a mutation", async () => {
+  let page = 0;
+  const h = harness((request) => {
+    if (!request.query.includes("PullRequestFilesViewed")) throw new Error("mutation must not be sent");
+    page++;
+    return { body: { data: { repository: { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: `page-${page}` }, nodes: [{ path: `src/${page}.ts`, viewerViewedState: "UNVIEWED" }] } } } } } };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await assert.rejects(adapter.writePullRequest!("pr.set_file_viewed", key, { path: "src/6.ts", viewed: true }, credential("fixture-token"), signal()));
+    assert.equal(page, 5);
+    assert.equal(h.requests.some((request) => request.query.includes("SetFileViewed")), false);
+  } finally { await h.runtime.dispose(); }
+});
+test("GitHub viewed read pages with the admitted credential and reports the bounded tail", async () => {
+  let page = 0;
+  const h = harness((request) => {
+    assert.match(request.query, /PullRequestFilesViewed/);
+    page++;
+    return { body: { data: { repository: { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: `cursor-${page}` }, nodes: [{ path: `src/${page}.ts`, viewerViewedState: page === 1 ? "DISMISSED" : "VIEWED" }] } } } } } };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.getPullRequestViewedFiles!(key, credential("fixture-token"), signal());
+    assert.equal(h.requests.length, 5);
+    assert.ok(h.requests.every((request) => request.authorization === "Bearer fixture-token"));
+    assert.equal(result.truncated, true);
+    assert.equal(result.files[0]?.state, "dismissed");
+    assert.equal(result.files[4]?.state, "viewed");
+  } finally { await h.runtime.dispose(); }
+});
 const node = (title = "Pull request 7") => ({
   number: 7, title, url: "https://github.com/acme/web/pull/7", state: "OPEN", isDraft: false,
   mergeable: "MERGEABLE", reviewDecision: null, additions: 12, deletions: 3, changedFiles: 2,
@@ -135,7 +199,7 @@ test("GitHub routing identity is read with the admitted credential", async () =>
   } finally { await h.runtime.dispose(); }
 });
 
-type Incoming = { url: string; authorization: string | undefined; query: string; method: string };
+type Incoming = { url: string; authorization: string | undefined; query: string; method: string; variables?: unknown };
 type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | "hang";
 function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const requests: Incoming[] = [];
@@ -146,9 +210,9 @@ function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const onStart = new Promise<void>((resolve) => { started = resolve; });
   const client = HttpClient.make((request, url) => {
     const body = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
-    let query = "";
-    if (body) { const parsed = JSON.parse(body); query = parsed.query ?? ""; }
-    const incoming = { url: url.href, authorization: request.headers.authorization, query, method: request.method };
+    let query = "", variables: unknown;
+    if (body) { const parsed = JSON.parse(body); query = parsed.query ?? ""; variables = parsed.variables; }
+    const incoming = { url: url.href, authorization: request.headers.authorization, query, method: request.method, variables };
     requests.push(incoming);
     const reply = answer(incoming);
     if (reply === "hang") {
@@ -190,6 +254,109 @@ const response = (request: Incoming, title = "Pull request 7", extra: Record<str
   throw new Error(`Unexpected request: ${request.query.slice(0, 60)}`);
 };
 
+test("GitHub detail exposes maintainer edit eligibility and current setting", async () => {
+  const h = harness((request) => request.query.includes("PullRequestClosingIssues")
+    ? { body: { data: { repository: { pullRequest: {} } } } }
+    : response(request, "Pull request 7", { state: "OPEN", isCrossRepository: true, viewerDidAuthor: true,
+      maintainerCanModify: false, headRepositoryOwner: { __typename: "User", login: "alice" },
+      headRepository: { nameWithOwner: "alice/web", viewerPermission: "WRITE" }, headRef: { id: "ref-1" } }));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
+    assert.equal(detail.maintainerCanModify, false);
+    assert.equal(detail.canEditMaintainerEdits, true);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("GitHub maintainer edit eligibility fails closed for non-author, non-fork or closed PRs", async () => {
+  for (const override of [{ viewerDidAuthor: false }, { isCrossRepository: false }, { state: "CLOSED" }, { headRepositoryOwner: { __typename: "Organization", login: "acme" } }, { headRef: null }, { headRepository: null }]) {
+    const h = harness((request) => request.query.includes("PullRequestClosingIssues")
+      ? { body: { data: { repository: { pullRequest: {} } } } }
+      : response(request, "Pull request 7", { state: "OPEN", isCrossRepository: true, viewerDidAuthor: true,
+        maintainerCanModify: true, headRepositoryOwner: { __typename: "User", login: "alice" },
+        headRepository: { nameWithOwner: "alice/web", viewerPermission: "WRITE" }, headRef: { id: "ref-1" }, ...override }));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      assert.equal((await adapter.getPullRequestDetail(key, credential("synthetic"), signal())).canEditMaintainerEdits, false);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
+test("detail reads closing issues separately and tolerates unsupported connections", async () => {
+  const issue = { number: 23, title: "Repair cache", state: "OPEN", url: "https://github.com/other/repo/issues/23", repository: { nameWithOwner: "other/repo" } };
+  for (const connection of [{ totalCount: 12, nodes: [issue] }, null, undefined, "unsupported"] as const) {
+    const h = harness((request) => request.query.includes("PullRequestClosingIssues")
+      ? connection === "unsupported" ? { body: { errors: [{ message: "unknown field" }] } } : { body: { data: { repository: { pullRequest: connection === undefined ? {} : { closingIssuesReferences: connection } } } } }
+      : response(request));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
+      assert.deepEqual(detail.closingIssues, connection && connection !== "unsupported" ? { totalCount: 12, issues: [{ number: 23, title: "Repair cache", state: "open", url: issue.url, repository: "other/repo" }] } : undefined);
+      assert.equal(h.requests.filter((r) => r.query.includes("PullRequestClosingIssues")).length, 1);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
+test("a stalled optional closing issues query is cancelled without losing detail", async () => {
+  const h = harness((request) => request.query.includes("PullRequestClosingIssues") ? "hang" : response(request));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const waiters = new Map<number, (frame: any) => void>();
+    const server = createServer({
+      makeDriver: () => ({
+        getPullRequest: (input, abort, context) => adapter.getPullRequest(input, context.credential!, abort),
+        getPullRequestDetail: (input, abort, context) => adapter.getPullRequestDetail(input, context.credential!, abort),
+      }),
+      write: (line, done) => { const frame = JSON.parse(line); waiters.get(frame.id)?.(frame); done(); },
+      diagnostic: () => {}, exit: () => {},
+    });
+    const send = (id: number, method: string, params: unknown) => new Promise<any>((resolve) => {
+      waiters.set(id, resolve); server.handleLine(JSON.stringify({ id, method, params }));
+    });
+    try {
+      await send(1, "initialize", { protocol: 1, driver: "real" });
+      const deadline = AbortSignal.timeout(8000);
+      const timeout = new Promise<never>((_, reject) => deadline.addEventListener("abort", () => reject(new Error("detail deadline exceeded")), { once: true }));
+      const frame = await Promise.race([send(2, "pr.detail", { ...key, credential: credential("synthetic") }), timeout]);
+      assert.equal(frame.result.summary.title, "Pull request 7");
+      assert.equal(frame.result.closingIssues, undefined);
+    } finally { await server.close(); }
+    assert.equal(h.wasInterrupted(), true);
+    assert.equal(h.noReplay.at(-1), true);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("closing issue query refuses redirects and validates and bounds payloads", async () => {
+  const issue = { number: 23, title: "x".repeat(300), state: "OPEN", url: "https://github.com/other/repo/issues/23", repository: { nameWithOwner: "other/repo" } };
+  for (const payload of [{ totalCount: 1, nodes: [issue] }, { totalCount: 11, nodes: Array(11).fill(issue) }, { totalCount: 0, nodes: [issue] }, { totalCount: 1, nodes: [{ ...issue, repository: { nameWithOwner: "../bad" } }] }, 307, 308] as const) {
+    const h = harness((request) => request.query.includes("PullRequestClosingIssues")
+      ? typeof payload === "number" ? { status: payload, headers: { location: "https://api.github.com/other" } } : { body: { data: { repository: { pullRequest: { closingIssuesReferences: payload } } } } }
+      : response(request));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
+      if (typeof payload !== "number" && payload.totalCount === 1 && payload.nodes[0]?.repository.nameWithOwner === "other/repo") {
+        assert.equal(detail.closingIssues?.issues[0]?.title, "x".repeat(255) + "…");
+      } else assert.equal(detail.closingIssues, undefined);
+      assert.equal(h.noReplay.at(-1), true);
+      assert.equal(h.requests.filter((r) => r.query.includes("PullRequestClosingIssues")).length, 1);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
+test("caller cancellation still cancels a stalled optional query", async () => {
+  const h = harness((request) => request.query.includes("PullRequestClosingIssues") ? "hang" : response(request));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const controller = new AbortController();
+    const pending = adapter.getPullRequestDetail(key, credential("synthetic"), controller.signal);
+    await h.onStart;
+    controller.abort();
+    await assert.rejects(pending, { code: "cancelled" });
+    assert.equal(h.wasInterrupted(), true);
+  } finally { await h.runtime.dispose(); }
+});
+
 test("GitHub list uses the admitted credential and retains the scope on an empty page", async () => {
   const h = harness((request) => {
     if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "fixture-viewer" } };
@@ -203,6 +370,24 @@ test("GitHub list uses the admitted credential and retains the scope on an empty
     assert.equal(page.scopeId, "scope");
     assert.deepEqual(page.items, []);
     assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-list"));
+  } finally { await h.runtime.dispose(); }
+});
+
+test("GitHub list carries labels from its GraphQL rows", async () => {
+  const row = { ...node(), __typename: "PullRequest", createdAt: "2026-07-01T00:00:00Z",
+    repository: { nameWithOwner: "acme/web" }, reviewRequests: { nodes: [] },
+    labels: { nodes: [{ name: "bug", color: "ff0000", description: null }] } };
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "fixture-viewer" } };
+    if (request.query.includes("PullRequestSearch")) return { body: { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [row] } } } };
+    if (request.query.includes("PullRequestList")) return { body: { data: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [row] } } } } };
+    if (request.query.includes("PullRequestStackMembership")) return { body: { data: { repository: { pullRequest: null } } } };
+    throw new Error("unexpected list request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.listPullRequests!({ cwd: key.cwd, host: key.host, repository: key.repository, scopeId: "scope", state: "all", involvement: "all", limit: 20 }, credential("synthetic"), signal());
+    assert.deepEqual(result.items[0]?.labels, [{ name: "bug", color: "ff0000" }]);
   } finally { await h.runtime.dispose(); }
 });
 
@@ -291,9 +476,64 @@ test("real driver normalizes summary and detail, including nullable author and h
     assert.equal(detail.summary.title, "Pull request 7"); assert.equal(detail.summary.author, undefined);
     assert.equal(detail.headSha, undefined); assert.equal(detail.body, ""); assert.deepEqual(detail.reviewers, []);
     assert.deepEqual(detail.mergeCapabilities, { merge: true, squash: false, rebase: true });
-    assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-one", "Bearer synthetic-one"]);
+    assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-one", "Bearer synthetic-one", "Bearer synthetic-one"]);
     assert.deepEqual(h.processes, [["gh", "config", "get", "http_unix_socket"]]);
   } finally { await h.runtime.dispose(); }
+});
+
+test("GitHub detail preserves merge state and the base comparison count", async () => {
+  for (const status of ["BEHIND", "BLOCKED", "UNSTABLE", "DIRTY", "HAS_HOOKS", "CLEAN", "UNKNOWN", "DRAFT"]) {
+    const h = harness((request) => response(request, "PR", { state: "OPEN", mergeStateStatus: status, baseRef: { compare: { behindBy: 2 } } }));
+    try {
+      const detail = await (await makeGitHubAdapter(h.runtime)).getPullRequestDetail(key, credential("fixture"), signal());
+      assert.equal(detail.mergeStateStatus, status);
+      assert.equal(detail.behindBy, 2);
+      assert.ok(h.requests.some((request) => request.query.includes("mergeStateStatus") && request.query.includes("behindBy")));
+    } finally { await h.runtime.dispose(); }
+  }
+  for (const [state, baseRef, expected] of [["OPEN", { compare: { behindBy: 0 } }, 0], ["OPEN", null, undefined], ["CLOSED", { compare: { behindBy: 2 } }, undefined]] as const) {
+    const h = harness((request) => response(request, "PR", { state, baseRef }));
+    try {
+      const detail = await (await makeGitHubAdapter(h.runtime)).getPullRequestDetail(key, credential("fixture"), signal());
+      assert.equal(detail.mergeStateStatus, "BLOCKED");
+      assert.equal(detail.behindBy, expected);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
+test("future GitHub merge states survive GraphQL decoding and the detail response", async () => {
+  let status: unknown = "FUTURE_MERGE_STATE";
+  const decoded = Schema.decodeUnknownSync(PullRequestCore.result)(coreResponse({ state: "OPEN", mergeStateStatus: status }).data);
+  assert.equal(toPullRequestCore(decoded)?.viewerAccess.canMergeNow, false);
+  const h = harness((request) => response(request, "PR", { state: "OPEN", mergeStateStatus: status }));
+  let server: ReturnType<typeof createServer> | undefined;
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const waiters = new Map<number, (frame: any) => void>();
+    server = createServer({
+      makeDriver: () => ({
+        getPullRequest: (input, abort, context) => adapter.getPullRequest(input, context.credential!, abort),
+        getPullRequestDetail: (input, abort, context) => adapter.getPullRequestDetail(input, context.credential!, abort),
+      }),
+      write: (line, done) => { const frame = JSON.parse(line); waiters.get(frame.id)?.(frame); done(); },
+      diagnostic: () => {}, exit: () => {},
+    });
+    const send = (id: number, method: string, params: unknown) => new Promise<any>((resolve) => {
+      waiters.set(id, resolve); server!.handleLine(JSON.stringify({ id, method, params }));
+    });
+    await send(1, "initialize", { protocol: 1, driver: "real" });
+    const frame = await send(2, "pr.detail", { ...key, credential: credential("fixture") });
+    assert.equal(frame.result?.mergeStateStatus, "FUTURE_MERGE_STATE");
+    assert.equal(frame.result?.behindBy, 2);
+    for (const [id, invalidStatus] of [[3, null], [4, 42]] as const) {
+      status = invalidStatus;
+      const invalid = await send(id, "pr.detail", { ...key, credential: credential("fixture") });
+      assert.deepEqual(invalid.error, { code: "transport", message: "Forge request failed" });
+    }
+  } finally {
+    await server?.close();
+    await h.runtime.dispose();
+  }
 });
 
 test("checkout info reads the fork through the admitted provider credential", async () => {
@@ -403,6 +643,44 @@ test("quota reserve and rate-limit backoff are separate and scoped to the admitt
   } finally { await h.runtime.dispose(); }
 });
 
+test("missing check log metadata respects exhausted core quota", async () => {
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  const h = harness((request) => {
+    if (request.query.includes("PullRequestCore")) return { body: coreResponse() };
+    if (request.url.includes("/actions/runs?")) return { body: { workflow_runs: [] } };
+    if (request.url.endsWith("/actions/jobs/2")) return { body: { head_sha: "abc123", run_id: 1 }, headers: { "x-ratelimit-resource": "core", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) } };
+    throw new Error("metadata must not be fetched with exhausted quota");
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, { status: 404 });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await assert.rejects(adapter.getPullRequestCheckLog!({ ...key, checkUrl: "https://github.com/acme/web/actions/runs/1/job/2" }, credential("synthetic-quota-check"), signal()), { code: "rate_limited" });
+    assert.equal(h.requests.filter((request) => request.url.includes("/check-runs/")).length, 0);
+  } finally { globalThis.fetch = originalFetch; await h.runtime.dispose(); }
+});
+
+test("missing log metadata uses pinned policy with redirect refusal", async () => {
+  const h = harness((request) => {
+    if (request.query.includes("PullRequestCore")) return { body: coreResponse() };
+    if (request.url.includes("/actions/runs?")) return { body: { workflow_runs: [] } };
+    if (request.url.endsWith("/actions/jobs/2")) return { body: { head_sha: "abc123", run_id: 1 } };
+    if (request.url.endsWith("/check-runs/2")) return { body: { output: { title: "Failure" } } };
+    if (request.url.endsWith("/check-runs/2/annotations?per_page=50")) return { body: [] };
+    throw new Error("unexpected request");
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, { status: 404 });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.getPullRequestCheckLog!({ ...key, checkUrl: "https://github.com/acme/web/actions/runs/1/job/2" }, credential("synthetic-check"), signal());
+    assert.match(result.log ?? "", /Failure/);
+    assert.deepEqual(h.noReplay.slice(-2), [true, true]);
+    assert.equal(h.requests.filter((r) => r.url.includes("/check-runs/")).length, 2);
+    assert.ok(h.requests.every((r) => r.authorization === "Bearer synthetic-check"));
+  } finally { globalThis.fetch = originalFetch; await h.runtime.dispose(); }
+});
+
 test("rejects wrong provider, origin, returned PR identity and non-TLS snapshot before disclosure", async () => {
   const h = harness((request) => {
     const result = response(request) as { body: { data: { repository: { pullRequest: { url: string } } } } };
@@ -477,7 +755,7 @@ test("concurrent detail reads and rotation remain isolated on the same PR", asyn
     assert.equal(a.summary.title, "Bearer synthetic-detail-a"); assert.equal(b.summary.title, "Bearer synthetic-detail-b");
     const rotated = await adapter.getPullRequestDetail(key, credential("synthetic-detail-c", "same"), signal());
     assert.equal(rotated.summary.title, "Bearer synthetic-detail-c");
-    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["Bearer synthetic-detail-a", "Bearer synthetic-detail-b", "Bearer synthetic-detail-c"].sort());
+    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["Bearer synthetic-detail-a", "Bearer synthetic-detail-a", "Bearer synthetic-detail-b", "Bearer synthetic-detail-b", "Bearer synthetic-detail-c", "Bearer synthetic-detail-c"].sort());
   } finally { await h.runtime.dispose(); }
 });
 

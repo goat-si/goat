@@ -493,6 +493,7 @@ async fn remote_options_return_peer_projects_and_enabled_providers() {
                 create_workspace_root_if_missing: None,
                 default_model_selection: None,
                 scripts: None,
+                machine: None,
             })
             .await
             .unwrap();
@@ -877,6 +878,7 @@ async fn remote_list_refs_over_ws_and_two_hosts_returns_peer_branches() {
                 create_workspace_root_if_missing: None,
                 default_model_selection: None,
                 scripts: None,
+                machine: None,
             })
             .await
             .unwrap();
@@ -1416,4 +1418,144 @@ async fn a_remote_start_from_a_caller_whose_authority_ended_creates_nothing() {
         .await
         .expect("allowed start");
     assert_eq!(peer_b.host.store().cards().len(), before + 1);
+}
+
+// Lane RP (owner P0 2026-12-07): Add project on another machine. Two real hosts over the Pen 2 peer stack: the person's
+// host (peer-a) relays browse / open / create to peer-b, the machine New chat runs on, and the project is made there.
+fn on_studio() -> serde_json::Value {
+    serde_json::json!({"nodeId": "peer-b", "name": "Studio"})
+}
+
+#[tokio::test]
+async fn remote_add_project_browses_opens_and_creates_on_the_chosen_machine() {
+    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
+    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer.clone());
+
+    // The person's host tells its UI that peer-b takes Add project, from peer-b's own hello.
+    let options = a.host.command(options("peer-b")).await.unwrap();
+    assert!(options.machine_new_thread_options.unwrap().add_project);
+
+    let existing = b._dir.path().join("existing-app");
+    std::fs::create_dir(&existing).unwrap();
+    let local_before = a.host.watch_projects().unwrap().borrow().len();
+    let (ws_url, _ws_server) = bind_ws(a.host.clone()).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+
+    // Browse lists peer-b's folders (this machine's UI socket routes it before the local browse).
+    let browse = send_and_read_ws(
+        &mut ws,
+        serde_json::json!({
+            "type": "browse_directory", "reqId": "rb", "clientRequestId": "cb",
+            "partialPath": format!("{}/", b._dir.path().display()), "machine": on_studio()
+        }),
+    )
+    .await;
+    assert_eq!(browse["ok"], true, "{browse}");
+    let names: Vec<&str> = browse["value"]["directoryBrowse"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert!(names.contains(&"existing-app"), "{browse}");
+
+    // Opening a folder there makes peer-b's project, never one here.
+    let opened = send_and_read_ws(
+        &mut ws,
+        serde_json::json!({
+            "type": "open_project_folder", "reqId": "ro", "clientRequestId": "co",
+            "workspaceRoot": existing.to_string_lossy(), "machine": on_studio()
+        }),
+    )
+    .await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    assert_eq!(opened["value"]["projectOpened"]["created"], true);
+    let opened_id = opened["value"]["projectOpened"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        b.host
+            .watch_projects()
+            .unwrap()
+            .borrow()
+            .iter()
+            .any(|p| p.id.as_str() == opened_id)
+    );
+
+    // A new folder (Create & Add) is made on peer-b, through the command path too.
+    let fresh = b._dir.path().join("fresh-app");
+    let created = a
+        .host
+        .command(ClientFrame::CreateProject {
+            req_id: "rc".into(),
+            client_request_id: "cc".into(),
+            title: goat2_contracts::ProjectText::parse("fresh-app").unwrap(),
+            workspace_root: Some(
+                goat2_contracts::ProjectText::parse(&fresh.to_string_lossy()).unwrap(),
+            ),
+            create_workspace_root_if_missing: Some(true),
+            default_model_selection: None,
+            scripts: None,
+            machine: Some(MachineRef {
+                node_id: "peer-b".into(),
+                name: "Studio".into(),
+            }),
+        })
+        .await
+        .expect("create on peer-b");
+    let created = created.project_created.expect("projectCreated");
+    assert!(fresh.is_dir(), "the folder is made on peer-b");
+    assert!(
+        b.host
+            .watch_projects()
+            .unwrap()
+            .borrow()
+            .iter()
+            .any(|p| p.id == created.project.id)
+    );
+    assert_eq!(
+        a.host.watch_projects().unwrap().borrow().len(),
+        local_before
+    );
+}
+
+#[tokio::test]
+async fn remote_add_project_is_refused_in_place_for_an_older_machine_before_anything_is_sent() {
+    let a = make_peer("peer-a", &[], FakeScript::default()).await;
+    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    a.host.set_peer_dialer(Arc::new(LegacyDialer {
+        sent: sent.clone(),
+        supports_ui_start: true,
+    }));
+    let err = a
+        .host
+        .command(ClientFrame::OpenProjectFolder {
+            req_id: "r".into(),
+            client_request_id: "c".into(),
+            workspace_root: goat2_contracts::ProjectText::parse("/srv/app").unwrap(),
+            machine: Some(MachineRef {
+                node_id: "peer-b".into(),
+                name: "Studio".into(),
+            }),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "remote_outdated", "{err:?}");
+    assert!(
+        err.message.contains("Studio") && err.message.contains("update it from Fleet"),
+        "{}",
+        err.message
+    );
+    assert!(
+        !sent.load(std::sync::atomic::Ordering::SeqCst),
+        "nothing reaches an older machine"
+    );
+    assert!(
+        a.host.watch_projects().unwrap().borrow().is_empty(),
+        "nothing is added here instead"
+    );
 }

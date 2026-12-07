@@ -413,9 +413,6 @@
       "@goat/shared/assistantCitations": [
         "./src/v1/packages/shared/src/assistantCitations.ts"
       ],
-      "@goat/shared/backgroundActivitySettings": [
-        "./src/v1/packages/shared/src/backgroundActivitySettings.ts"
-      ],
       "@goat/shared/changedFileKind": [
         "./src/v1/packages/shared/src/changedFileKind.ts"
       ],
@@ -472,9 +469,6 @@
       ],
       "@goat/shared/goatBotPreviewText": [
         "./src/v1/packages/shared/src/goatBotPreviewText.ts"
-      ],
-      "@goat/shared/goatConnect": [
-        "./src/v1/packages/shared/src/goatConnect.ts"
       ],
       "@goat/shared/goatMark": [
         "./src/v1/packages/shared/src/goatMark.ts"

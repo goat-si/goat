@@ -138,6 +138,7 @@ fn summary(number: u32, head: &str, state: PullRequestState) -> PullRequestSumma
         checks_state: None,
         mergeability: None,
         rebase_required: None,
+        labels: None,
         viewer_review_requested: None,
         merged_at: None,
         closed_at: None,
@@ -315,7 +316,7 @@ fn isolated(gitea_env: &[(&str, &str)]) -> ForgeHostConfig {
 }
 
 async fn credential_error(host: &ForgeHost, name: &str) -> String {
-    match host.resolve_credential_source(Some(name)).await {
+    match host.resolve_credential_source(Some(name), None).await {
         Ok(_) => panic!("expected no credential for {name}"),
         Err(error) => error.to_string(),
     }
@@ -333,7 +334,7 @@ async fn a_gitea_host_resolves_through_its_login_and_other_hosts_keep_their_hint
         None,
     );
     let (source, host) = forge
-        .resolve_credential_source(Some("git.corp.test:3000"))
+        .resolve_credential_source(Some("git.corp.test:3000"), None)
         .await
         .unwrap();
     assert_eq!(host.as_deref(), Some("git.corp.test:3000"));

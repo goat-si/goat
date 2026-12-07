@@ -184,6 +184,9 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::SetProviderInstance { .. }
             | ClientFrame::DeleteProviderInstance { .. }
             | ClientFrame::RefreshProviders { .. }
+            | ClientFrame::ProviderInstallStart { .. }
+            | ClientFrame::ProviderInstallCancel { .. }
+            | ClientFrame::ProviderAuthLogout { .. }
     )
 }
 
@@ -316,7 +319,10 @@ pub(in crate::ws) fn handle_ui_frame(
                 ClientFrame::UpdateSettings { req_id, .. }
                 | ClientFrame::SetProviderInstance { req_id, .. }
                 | ClientFrame::DeleteProviderInstance { req_id, .. }
-                | ClientFrame::RefreshProviders { req_id, .. } => req_id.clone(),
+                | ClientFrame::RefreshProviders { req_id, .. }
+                | ClientFrame::ProviderInstallStart { req_id, .. }
+                | ClientFrame::ProviderInstallCancel { req_id, .. }
+                | ClientFrame::ProviderAuthLogout { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };
             let refresh_subs = matches!(other, ClientFrame::RefreshProviders { .. })

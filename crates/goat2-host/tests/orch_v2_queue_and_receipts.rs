@@ -483,6 +483,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
                 create_workspace_root_if_missing: Some(false),
                 default_model_selection: None,
                 scripts: None,
+                machine: None,
             })
             .await
             .unwrap();
@@ -589,6 +590,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
             create_workspace_root_if_missing: Some(false),
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .unwrap();
@@ -607,6 +609,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
             create_workspace_root_if_missing: Some(false),
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .unwrap_err();

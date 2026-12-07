@@ -1,0 +1,15 @@
+{
+  "changedFiles.binary": "바이너리",
+  "changedFiles.collapseAllFolders": "모든 폴더 접기",
+  "changedFiles.deleted": "삭제됨",
+  "changedFiles.expandAllFolders": "모든 폴더 펼치기",
+  "changedFiles.headerOne": "파일 {count}개 변경됨",
+  "changedFiles.headerOther": "파일 {count}개 변경됨",
+  "changedFiles.moreFilesOne": "전체 변경 내용에 파일 {count}개 더 있음",
+  "changedFiles.moreFilesOther": "전체 변경 내용에 파일 {count}개 더 있음",
+  "changedFiles.openDiff": "변경 내용 열기",
+  "changedFiles.openFullDiff": "전체 변경 내용 열기",
+  "changedFiles.renamed": "이름 변경됨",
+  "changedFiles.reverted": "되돌림",
+  "changedFiles.showAllFiles": "파일 {count}개 모두 보기"
+}

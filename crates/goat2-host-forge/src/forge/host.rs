@@ -29,6 +29,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{broadcast, watch};
 
+use super::azure_credentials::{AzureCredentialConfig, AzureCredentialProblem, AzureCredentials};
 use super::cli_credentials::{CliCredentialConfig, CliCredentialProblem, CliCredentials};
 use super::credentials::{CredentialSource, CredentialStore};
 use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefreshOutcome};
@@ -40,6 +41,7 @@ use super::git_actions::{
     read_git_status, resolve_common_dir, run_stacked_action_with_text_options,
 };
 use super::gitea_credentials::{GiteaCredentialConfig, GiteaCredentials};
+use super::github_app::{GithubAppCredentials, GithubAppOptions};
 use super::helper::{GitLabCliCredentialSource, HelperBackend, HelperConfig};
 use super::vcs_broadcaster::{
     VcsBranchSubscription, VcsStatusBroadcaster, VcsStatusSubscription, VcsWatcherEventCounts,
@@ -57,6 +59,9 @@ mod gitea;
 mod pr_checkout;
 #[path = "pr_reads.rs"]
 mod pr_reads;
+#[path = "pr_search.rs"]
+mod pr_search;
+pub use pr_search::PullRequestSearchInput;
 #[path = "pr_writes.rs"]
 mod pr_writes;
 #[path = "publish_fence.rs"]
@@ -74,6 +79,14 @@ const GH_DISCOVER_OPEN_PRS_LIMIT: &str = "20";
 const INVALIDATE_CHANNEL_CAP: usize = 64;
 const THREAD_PRS_FILE: &str = "thread-prs.json";
 const LOCAL_EXECUTION_CONTEXT: &str = "local";
+
+#[derive(Debug, thiserror::Error)]
+pub enum PullRequestListError {
+    #[error(transparent)]
+    Forge(#[from] ForgeError),
+    #[error("{0}")]
+    ChosenAccount(String),
+}
 
 pub struct PullRequestListInput {
     pub cwd: PathBuf,
@@ -266,13 +279,23 @@ fn existing_publish_error(
 // Adapted from v1 packages/shared/src/git.ts:157-198 @ 916b5ccc1b2.
 fn parse_origin(remote: &str) -> Option<(String, String)> {
     let remote = remote.trim();
+    if let Some(server) = azure_server_origin(remote) {
+        return Some(server);
+    }
     let (host, path) = if remote.contains("://") {
         let url = url::Url::parse(remote).ok()?;
         if !matches!(url.scheme(), "https" | "http" | "ssh" | "git") {
             return None;
         }
+        let name = url.host_str()?;
+        // A web remote's explicit port is part of the forge host (GitHub Enterprise on :8443); an SSH
+        // remote's port is only the SSH port (ssh://git@gitlab.example.com:2222/...), so it is dropped.
+        let authority = match url.port() {
+            Some(port) if matches!(url.scheme(), "https" | "http") => format!("{name}:{port}"),
+            _ => name.to_owned(),
+        };
         (
-            url.host_str()?.to_ascii_lowercase(),
+            authority.to_ascii_lowercase(),
             url.path().trim_matches('/').to_owned(),
         )
     } else {
@@ -284,6 +307,9 @@ fn parse_origin(remote: &str) -> Option<(String, String)> {
         (host, path.trim_matches('/').to_owned())
     };
     let lower_path = path.to_ascii_lowercase();
+    if let Some(azure) = azure_origin(&host, &lower_path) {
+        return Some(azure);
+    }
     let repository = lower_path
         .strip_suffix(".git")
         .unwrap_or(&lower_path)
@@ -297,6 +323,74 @@ fn parse_origin(remote: &str) -> Option<(String, String)> {
     }
     Some((host, repository))
 }
+/// Azure DevOps Services hosts (the cloud service under both of its names).
+fn is_azure_devops_host(host: &str) -> bool {
+    host == "dev.azure.com" || host.ends_with(".visualstudio.com")
+}
+
+/// Azure DevOps remotes keep v1's repository key: the web path up to and including _git/<name>,
+/// lowercase, a trailing .git kept (v1 source-control-azure-devops shared/definition.ts:35-60,
+/// docs/design/forge-azure-devops.md section 1). SSH spellings map to the web host.
+fn azure_origin(host: &str, path: &str) -> Option<(String, String)> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return None;
+    }
+    match (host, parts.as_slice()) {
+        ("ssh.dev.azure.com", ["v3", org, project, repo]) => Some((
+            "dev.azure.com".to_owned(),
+            format!("{org}/{project}/_git/{repo}"),
+        )),
+        ("vs-ssh.visualstudio.com", ["v3", org, project, repo])
+            if org.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+        {
+            Some((
+                format!("{org}.visualstudio.com"),
+                format!("{project}/_git/{repo}"),
+            ))
+        }
+        _ if is_azure_devops_host(host) && parts.len() >= 2 && parts[parts.len() - 2] == "_git" => {
+            Some((host.to_owned(), path.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+/// Azure DevOps Server runs on any host; its HTTP(S) remotes are known by the _git route
+/// (v1 definition.ts:12, Orca repository-ref.ts parseGitHttpPath). The key keeps the port, since
+/// servers on different ports are different servers (v1 parseChangeRequestUrl).
+fn azure_server_origin(remote: &str) -> Option<(String, String)> {
+    let url = url::Url::parse(remote).ok()?;
+    // HTTPS only: a stored credential is looked up under https://<host> (code review R2 P2).
+    if url.scheme() != "https" || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let name = url.host_str()?.to_ascii_lowercase();
+    if is_azure_devops_host(&name) {
+        return None;
+    }
+    let path = url.path().trim_matches('/').to_ascii_lowercase();
+    let parts: Vec<&str> = path.split('/').collect();
+    // <collection path...>/<project>/_git/<repo>: at least a collection and a project before _git.
+    if parts.len() < 4
+        || parts.len() > 6
+        || parts[parts.len() - 2] != "_git"
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return None;
+    }
+    let host = match url.port() {
+        Some(port) => format!("{name}:{port}"),
+        None => name,
+    };
+    Some((host, path))
+}
+
 /// Maximum number of linked pull request detail fetches executed concurrently.
 pub const THREAD_PR_FETCH_CONCURRENCY: usize = 4;
 /// Default TTL for per-(repo, branch) open-PR discovery cache entries
@@ -358,7 +452,7 @@ impl Drop for InflightDiscoveryGuard {
 /// Explicit allowlist of non-secret environment variables forwarded to the `gh` CLI fallback.
 /// Never forwards `GOAT2_HOST_TOKEN`, `GOAT2_*`, `OPENAI_*`, `ANTHROPIC_*`, `GH_TOKEN`, or
 /// other ambient secrets.
-const GH_ENV_ALLOWLIST: [&str; 13] = [
+pub(super) const GH_ENV_ALLOWLIST: [&str; 25] = [
     "PATH",
     "HOME",
     "USER",
@@ -372,6 +466,20 @@ const GH_ENV_ALLOWLIST: [&str; 13] = [
     "XDG_CACHE_HOME",
     "GH_CONFIG_DIR",
     "GH_HOST",
+    // Windows (forge::child_env): without SystemRoot gh (Go) cannot load Winsock or the crypto DLLs, and it keeps
+    // its config under %AppData% and its token in the credential manager.
+    "SystemRoot",
+    "windir",
+    "SystemDrive",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,9 +513,14 @@ pub struct ForgeHostConfig {
     /// The user's GitHub CLI / GH_TOKEN login, used when the store has no credential for a host.
     /// Production (`ForgeHost::open` without a config) always reads it; test configs opt in here.
     pub cli_credentials: Option<CliCredentialConfig>,
+    /// The user's Azure CLI / AZURE_DEVOPS_EXT_PAT login for Azure DevOps Services hosts, same rule.
+    pub azure_credentials: Option<AzureCredentialConfig>,
     /// The user's tea / Gitea environment login for hosts it names (gitea_credentials.rs). Production
     /// builds it on the forge helper; test configs inject one here.
     pub gitea_credentials: Option<Arc<GiteaCredentials>>,
+    /// GitHub App device sign-in (forge/github_app.rs). Production reads github-app.json and the
+    /// build-time client ID; test configs opt in here with a loopback fake GitHub.
+    pub github_app: Option<GithubAppOptions>,
 }
 
 impl std::fmt::Debug for ForgeHostConfig {
@@ -420,7 +533,9 @@ impl std::fmt::Debug for ForgeHostConfig {
             .field("text_generator", &self.text_generator.is_some())
             .field("poll", &self.poll)
             .field("cli_credentials", &self.cli_credentials.is_some())
+            .field("azure_credentials", &self.azure_credentials.is_some())
             .field("gitea_credentials", &self.gitea_credentials.is_some())
+            .field("github_app", &self.github_app.is_some())
             .finish()
     }
 }
@@ -491,6 +606,7 @@ impl From<GitActionError> for ForgeHostError {
 enum SourceFailure {
     Host(ForgeHostError),
     Cli(CliCredentialProblem),
+    Azure(AzureCredentialProblem),
 }
 
 impl From<ForgeHostError> for SourceFailure {
@@ -639,11 +755,16 @@ impl PrSurfaceLease {
                 let summary = service.read(id).await?;
                 Ok(PullRequestDetail {
                     merge_queue_removal: None,
+                    closing_issues: None,
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
                     summary,
                     body: None,
                     head_sha: None,
                     reviewers: None,
                     checks: None,
+                    merge_state_status: None,
+                    behind_by: None,
                     merge_capabilities: None,
                 })
             }
@@ -669,7 +790,9 @@ pub struct ForgeHost {
     credentials: Option<Arc<CredentialStore>>,
     credential_source: Option<Arc<dyn CredentialSource>>,
     cli_credentials: Option<Arc<CliCredentials>>,
+    azure_credentials: Option<Arc<AzureCredentials>>,
     gitea_credentials: Option<Arc<GiteaCredentials>>,
+    github_app: Option<GithubAppCredentials>,
     secret_reader: Option<Arc<dyn ReferenceReader>>,
     pr_driver: Arc<dyn ForgePrDriver>,
     has_explicit_pr_driver: bool,
@@ -719,6 +842,19 @@ impl ForgeHost {
             cfg.cli_credentials.clone()
         }
         .map(CliCredentials::new);
+        let github_app = if allow_env_helper {
+            Some(GithubAppOptions::default())
+        } else {
+            cfg.github_app.clone()
+        }
+        .zip(credentials.clone())
+        .map(|(options, store)| GithubAppCredentials::new(data_dir.clone(), store, options));
+        let azure_credentials = if allow_env_helper {
+            Some(AzureCredentialConfig::default())
+        } else {
+            cfg.azure_credentials.clone()
+        }
+        .map(AzureCredentials::new);
         let (service, helper) = match (cfg.service, cfg.helper) {
             (Some(svc), helper) => (Some(svc), helper),
             (None, Some(helper)) => (
@@ -746,9 +882,12 @@ impl ForgeHost {
                     GiteaCredentials::new(GiteaCredentialConfig::default(), helper.clone())
                 })
         });
-        let pr_driver = cfg
-            .pr_driver
-            .unwrap_or_else(|| Arc::new(GhCliPrDriver::default()));
+        let pr_driver = cfg.pr_driver.unwrap_or_else(|| {
+            Arc::new(GhCliPrDriver {
+                program: PathBuf::from("gh"),
+                credentials: cli_credentials.clone(),
+            })
+        });
         let thread_prs = load_thread_prs(&data_dir);
         let (pr_invalidated, _) = broadcast::channel(INVALIDATE_CHANNEL_CAP);
         let upstream_fetcher = Arc::new(UpstreamFetchCoordinator::new());
@@ -767,7 +906,9 @@ impl ForgeHost {
             credentials,
             credential_source: cfg.credential_source,
             cli_credentials,
+            azure_credentials,
             gitea_credentials,
+            github_app,
             secret_reader,
             pr_driver,
             has_explicit_pr_driver,
@@ -958,6 +1099,13 @@ impl ForgeHost {
         self.credentials.clone()
     }
 
+    /// GitHub App sign-in for this host (Settings frame `forge_github_app`; lane F's lookup order
+    /// may use [GithubAppCredentials::source_for_host]). None only when the credential store is
+    /// unavailable or a test config leaves it off.
+    pub fn github_app(&self) -> Option<&GithubAppCredentials> {
+        self.github_app.as_ref()
+    }
+
     pub fn subscribe_invalidations(&self) -> broadcast::Receiver<PullRequestRef> {
         self.pr_invalidated.subscribe()
     }
@@ -1047,18 +1195,21 @@ impl ForgeHost {
     async fn resolve_credential_source(
         &self,
         host: Option<&str>,
+        repository: Option<&str>,
     ) -> Result<(Arc<dyn CredentialSource>, Option<String>), ForgeHostError> {
-        self.resolve_credential_source_typed(host)
+        self.resolve_credential_source_typed(host, repository)
             .await
             .map_err(|failure| match failure {
                 SourceFailure::Host(error) => error,
                 SourceFailure::Cli(problem) => ForgeHostError::Unavailable(problem.message()),
+                SourceFailure::Azure(problem) => ForgeHostError::Unavailable(problem.message()),
             })
     }
 
     async fn resolve_credential_source_typed(
         &self,
         host: Option<&str>,
+        repository: Option<&str>,
     ) -> Result<(Arc<dyn CredentialSource>, Option<String>), SourceFailure> {
         if let Some(src) = &self.credential_source {
             return Ok((src.clone(), host.map(str::to_owned)));
@@ -1077,6 +1228,15 @@ impl ForgeHost {
                         Some(host.to_owned()),
                     ));
                 }
+            }
+            // Azure DevOps Services hosts: the Azure login only (docs/design/forge-azure-devops.md);
+            // the organization comes from the PR repository and is checked before any child runs.
+            if is_azure_devops_host(&normalized) {
+                return Ok((
+                    self.azure_credential_source(&normalized, repository)
+                        .await?,
+                    Some(normalized),
+                ));
             }
             // A host the user's tea login or Gitea environment names (gitea_credentials.rs). Other
             // hosts get None here and keep every step below unchanged.
@@ -1171,6 +1331,40 @@ impl ForgeHost {
         };
         cli.resolve(host).await.map_err(SourceFailure::Cli)?;
         Ok(Arc::new(cli.source(host)))
+    }
+
+    /// Supply live host settings for every CLI credential snapshot.
+    pub fn set_github_account_choices_getter(
+        &self,
+        getter: Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>,
+    ) {
+        if let Some(cli) = &self.cli_credentials {
+            cli.set_choices_getter(getter);
+        }
+    }
+
+    /// The user's Azure login for 'host' and the organization 'repository' names. One snapshot is
+    /// read first only to report a missing login with what to run; the returned source reads the
+    /// login again for every snapshot.
+    async fn azure_credential_source(
+        &self,
+        host: &str,
+        repository: Option<&str>,
+    ) -> Result<Arc<dyn CredentialSource>, SourceFailure> {
+        let Some(azure) = &self.azure_credentials else {
+            return Err(ForgeHostError::Unavailable(
+                "No forge credential is configured for this host.".to_owned(),
+            )
+            .into());
+        };
+        let source = azure
+            .source(host, repository)
+            .ok_or(SourceFailure::Azure(AzureCredentialProblem::NotApplicable))?;
+        azure
+            .resolve(host, repository)
+            .await
+            .map_err(SourceFailure::Azure)?;
+        Ok(source)
     }
 
     /// Atomically mutate and persist `thread-prs.json` before committing to in-memory state so a
@@ -1966,14 +2160,15 @@ impl ForgeHost {
                     ForgeHostError::Unavailable("Could not validate the remote name.".into())
                 }
             })?;
-        self.pr_driver.check_publish_ready(&input.cwd).await.map_err(|_| ForgeHostError::Unavailable("GitHub CLI authentication could not be verified. Check gh auth status and network access.".into()))?;
+        self.pr_driver
+            .check_publish_ready(&input.cwd)
+            .await
+            .map_err(ForgeHostError::from)?;
         let account = self
             .pr_driver
             .publish_account(&input.cwd)
             .await
-            .map_err(|_| {
-                ForgeHostError::Unavailable("GitHub CLI account could not be verified.".into())
-            })?;
+            .map_err(ForgeHostError::from)?;
         if !account.eq_ignore_ascii_case(&input.expected_account) {
             return Err(ForgeHostError::Precondition("The active GitHub CLI account changed. Reopen the dialog and review the account before publishing.".into()));
         }
@@ -2468,8 +2663,16 @@ impl ForgeHost {
             ));
         };
         let target_cwd = cwd.unwrap_or_else(|| self.data_dir.clone());
+        let mut gh_accounts = Vec::new();
+        if let Some(cli) = &self.cli_credentials {
+            for host in cli.known_hosts().await {
+                if let Ok(accounts) = cli.list_accounts(&host).await {
+                    gh_accounts.extend(accounts);
+                }
+            }
+        }
         let read = if service.is_scoped() {
-            let (source, authority) = match self.resolve_credential_source(None).await {
+            let (source, authority) = match self.resolve_credential_source(None, None).await {
                 Ok(source) => source,
                 Err(ForgeHostError::Unavailable(message))
                     if message == "No forge credential is configured." =>
@@ -2493,7 +2696,7 @@ impl ForgeHost {
                         status: if auth.account.is_some() { goat2_contracts::ForgeDiscoveryStatus::Available } else { goat2_contracts::ForgeDiscoveryStatus::Unknown("unknown".into()) },
                         version: None, install_hint: "Install and authenticate GitHub CLI.".into(),
                         detail: Some("Other forge provider status is unavailable because no forge credential is configured.".into()),
-                        auth: goat2_contracts::ProviderAuth { status: goat2_contracts::ForgeAuthStatus::KnownUnknown, account: None, host: None, detail: None, accounts: None },
+                        auth: goat2_contracts::ProviderAuth { status: goat2_contracts::ForgeAuthStatus::KnownUnknown, account: None, host: None, detail: None, accounts: Some(gh_accounts) },
                         publish_auth: Some(auth),
                     }]);
                 }
@@ -2555,6 +2758,7 @@ impl ForgeHost {
                     .iter_mut()
                     .find(|provider| provider.kind == "github")
                 {
+                    github.auth.accounts = Some(gh_accounts);
                     let account = Box::pin(self.pr_driver.publish_account(&target_cwd))
                         .await
                         .ok();
@@ -2582,7 +2786,7 @@ impl ForgeHost {
     pub async fn pull_request_list(
         &self,
         input: PullRequestListInput,
-    ) -> Result<goat2_contracts::PullRequestListResult, ForgeError> {
+    ) -> Result<goat2_contracts::PullRequestListResult, PullRequestListError> {
         let PullRequestListInput {
             cwd,
             host,
@@ -2613,30 +2817,50 @@ impl ForgeHost {
                     })?;
                 parse_origin(&remote).ok_or(ForgeError::NoRepository)?
             }
-            _ => return Err(ForgeError::BadRequest),
+            _ => return Err(ForgeError::BadRequest.into()),
         };
         let service = self.service.as_ref().ok_or(ForgeError::Unavailable)?;
         let (source, _) = self
-            .resolve_credential_source_typed(Some(&host))
+            .resolve_credential_source_typed(Some(&host), Some(repository.as_str()))
             .await
-            .map_err(|error| match error {
-                SourceFailure::Host(ForgeHostError::Unavailable(message))
-                    if message == "forge credential unavailable"
-                        || message == "forge credential store is unavailable" =>
-                {
-                    ForgeError::Unavailable
+            .map_err(|error| {
+                match error {
+                    SourceFailure::Cli(
+                        problem @ CliCredentialProblem::ChosenAccountUnavailable { .. },
+                    ) => return PullRequestListError::ChosenAccount(problem.message()),
+                    SourceFailure::Host(ForgeHostError::Unavailable(message))
+                        if message == "forge credential unavailable"
+                            || message == "forge credential store is unavailable" =>
+                    {
+                        ForgeError::Unavailable
+                    }
+                    SourceFailure::Host(_) => ForgeError::Unauthenticated,
+                    SourceFailure::Cli(CliCredentialProblem::InvalidHost) => ForgeError::BadRequest,
+                    SourceFailure::Cli(
+                        CliCredentialProblem::GhMissing { .. }
+                        | CliCredentialProblem::NotSignedIn { .. }
+                        | CliCredentialProblem::Rejected { .. },
+                    ) => ForgeError::Unauthenticated,
+                    SourceFailure::Cli(CliCredentialProblem::Unreachable { .. }) => {
+                        ForgeError::Transport
+                    }
+                    SourceFailure::Cli(CliCredentialProblem::Failed { .. }) => {
+                        ForgeError::Unavailable
+                    }
+                    SourceFailure::Azure(
+                        AzureCredentialProblem::NotApplicable
+                        | AzureCredentialProblem::AzMissing { .. }
+                        | AzureCredentialProblem::NotSignedIn { .. }
+                        | AzureCredentialProblem::Rejected { .. },
+                    ) => ForgeError::Unauthenticated,
+                    SourceFailure::Azure(AzureCredentialProblem::Unreachable { .. }) => {
+                        ForgeError::Transport
+                    }
+                    SourceFailure::Azure(AzureCredentialProblem::Failed { .. }) => {
+                        ForgeError::Unavailable
+                    }
                 }
-                SourceFailure::Host(_) => ForgeError::Unauthenticated,
-                SourceFailure::Cli(CliCredentialProblem::InvalidHost) => ForgeError::BadRequest,
-                SourceFailure::Cli(
-                    CliCredentialProblem::GhMissing { .. }
-                    | CliCredentialProblem::NotSignedIn { .. }
-                    | CliCredentialProblem::Rejected { .. },
-                ) => ForgeError::Unauthenticated,
-                SourceFailure::Cli(CliCredentialProblem::Unreachable { .. }) => {
-                    ForgeError::Transport
-                }
-                SourceFailure::Cli(CliCredentialProblem::Failed { .. }) => ForgeError::Unavailable,
+                .into()
             })?;
         let request = PullRequestListRef {
             cwd,
@@ -2660,7 +2884,7 @@ impl ForgeHost {
             .await?
         {
             ForgeRead::List(page) => Ok(page),
-            _ => Err(ForgeError::Transport),
+            _ => Err(ForgeError::Transport.into()),
         }
     }
 
@@ -2686,7 +2910,9 @@ impl ForgeHost {
         };
         let operation = ForgeOperation::PullRequestActivity;
         let read = if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
+            let (source, _) = self
+                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
+                .await?;
             service
                 .read_fresh_scoped(
                     request,
@@ -2734,7 +2960,9 @@ impl ForgeHost {
             number: pr.number,
         };
         if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
+            let (source, _) = self
+                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
+                .await?;
             let operation = if include_detail {
                 ForgeOperation::PullRequestDetail
             } else {
@@ -2995,7 +3223,9 @@ impl ForgeHost {
             ));
         };
         let surface_id = if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
+            let (source, _) = self
+                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
+                .await?;
             service.open_scoped_surface(
                 request.clone(),
                 ExecutionContext {
@@ -3164,12 +3394,14 @@ fn classify_gh_stderr(raw_stderr: &str) -> GitActionError {
 #[derive(Debug, Clone)]
 pub struct GhCliPrDriver {
     program: PathBuf,
+    credentials: Option<Arc<CliCredentials>>,
 }
 
 impl Default for GhCliPrDriver {
     fn default() -> Self {
         Self {
             program: PathBuf::from("gh"),
+            credentials: None,
         }
     }
 }
@@ -3178,6 +3410,14 @@ impl GhCliPrDriver {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
+            credentials: None,
+        }
+    }
+
+    pub fn with_credentials(program: impl Into<PathBuf>, credentials: Arc<CliCredentials>) -> Self {
+        Self {
+            program: program.into(),
+            credentials: Some(credentials),
         }
     }
 
@@ -3201,6 +3441,28 @@ impl GhCliPrDriver {
         args: &[&str],
         stdin_body: Option<&str>,
     ) -> Result<GhProcessOutput, GitActionError> {
+        let binding = if let Some(cli) = &self.credentials
+            && cli.has_account_choices()
+        {
+            let target = if args.starts_with(&["repo", "create"]) {
+                "github.com".to_owned()
+            } else if let Some(pos) = args.iter().position(|arg| *arg == "--hostname") {
+                args.get(pos + 1)
+                    .ok_or_else(|| {
+                        GitActionError::Unavailable("Could not determine the GitHub host.".into())
+                    })?
+                    .to_string()
+            } else {
+                let remote = Git::default().stdout("forge.action_origin", cwd, &["config", "--local", "--get", "remote.origin.url"]).await.map_err(|_| GitActionError::Unavailable("Could not determine the GitHub host for the selected account. Check the repository origin.".into()))?;
+                parse_origin(&remote).map(|(host, _)| host).ok_or_else(|| GitActionError::Unavailable("Could not determine the GitHub host for the selected account. Check the repository origin.".into()))?
+            };
+            cli.selected_snapshot(&target)
+                .await
+                .map_err(|problem| GitActionError::Unavailable(problem.message()))?
+                .map(|snapshot| (target, snapshot))
+        } else {
+            None
+        };
         let mut cmd = Command::new(&self.program);
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         cmd.no_console_window();
@@ -3213,6 +3475,17 @@ impl GhCliPrDriver {
         }
         if args.starts_with(&["repo", "create"]) {
             cmd.env("GH_HOST", "github.com");
+        }
+        if let Some((host, snapshot)) = &binding {
+            let secret = snapshot.value().ok_or_else(|| {
+                GitActionError::Unavailable("GitHub CLI credential unavailable.".into())
+            })?;
+            if super::cli_credentials::uses_gh_token(host) {
+                cmd.env("GH_TOKEN", secret.expose());
+            } else {
+                cmd.env("GH_HOST", host);
+                cmd.env("GH_ENTERPRISE_TOKEN", secret.expose());
+            }
         }
         cmd.args(args)
             .current_dir(cwd)
@@ -3368,6 +3641,7 @@ impl GhCliPrDriver {
                 checks_state: None,
                 mergeability: None,
                 rebase_required: None,
+                labels: None,
                 viewer_review_requested: None,
                 merged_at,
                 closed_at,
@@ -3592,6 +3866,7 @@ impl ForgePrDriver for GhCliPrDriver {
             checks_state: None,
             mergeability: None,
             rebase_required: None,
+            labels: None,
             viewer_review_requested: None,
             merged_at: None,
             closed_at: None,
@@ -3603,6 +3878,184 @@ impl ForgePrDriver for GhCliPrDriver {
 mod host_config_tests {
     use super::*;
     use std::ffi::OsString;
+
+    #[cfg(unix)]
+    async fn port_origin_action(choice: &str) -> Result<String, GitActionError> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        std::fs::write(&gh, r#"#!/bin/sh
+case "$1 $2" in
+  'auth token') [ "$4" = 'enterprise.example:8443' ] && [ "$6" = bob ] && { printf 'tok-bob\n'; exit 0; }; exit 1;;
+  'api --hostname') [ "$3" = 'enterprise.example:8443' ] && [ "$GH_HOST" = 'enterprise.example:8443' ] && [ "$GH_ENTERPRISE_TOKEN" = tok-bob ] && { printf 'bob\n'; exit 0; }; exit 1;;
+  'pr create') [ "$GH_HOST" = 'enterprise.example:8443' ] && [ "$GH_ENTERPRISE_TOKEN" = tok-bob ] && { printf 'chosen\n'; exit 0; }; printf 'active\n'; exit 0;;
+esac
+exit 1
+"#).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = CliCredentials::new(CliCredentialConfig {
+            gh_program: Some(gh.clone()),
+            env: Some(HashMap::from([
+                ("PATH".into(), dir.path().as_os_str().to_owned()),
+                ("HOME".into(), dir.path().as_os_str().to_owned()),
+            ])),
+            search_dirs: Some(vec![]),
+            timeout: None,
+        });
+        let choice = choice.to_owned();
+        cli.set_choices_getter(Arc::new(move || {
+            HashMap::from([("enterprise.example:8443".into(), choice.clone())])
+        }));
+        assert!(
+            goat2_host_testkit::git()
+                .args(["init", "-q"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            goat2_host_testkit::git()
+                .args([
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://enterprise.example:8443/org/repo.git"
+                ])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        GhCliPrDriver::with_credentials(gh, cli)
+            .run_gh(dir.path(), &["pr", "create"], None)
+            .await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn port_origin_uses_selected_account() {
+        assert_eq!(port_origin_action("bob").await.unwrap().trim(), "chosen");
+    }
+
+    #[test]
+    fn origin_host_keeps_a_web_port_and_drops_an_ssh_port() {
+        let host = |remote: &str| parse_origin(remote).map(|(host, _)| host);
+        assert_eq!(
+            host("https://Enterprise.Example:8443/org/repo.git").as_deref(),
+            Some("enterprise.example:8443")
+        );
+        assert_eq!(
+            host("https://github.com:443/org/repo.git").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            host("ssh://git@gitlab.example.com:2222/group/repo.git").as_deref(),
+            Some("gitlab.example.com")
+        );
+        assert_eq!(
+            host("ssh://git@ssh.github.com:443/org/repo.git").as_deref(),
+            Some("ssh.github.com")
+        );
+        assert_eq!(
+            host("git@github.com:org/repo.git").as_deref(),
+            Some("github.com")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn port_origin_missing_account_fails_closed() {
+        let error = port_origin_action("missing").await.unwrap_err().to_string();
+        assert!(error.contains("missing") && error.contains("enterprise.example:8443"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gh_actions_use_selected_token_and_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        let script = r#"#!/bin/sh
+case "$1 $2" in
+  'auth token') [ "$6" = bob ] && { printf 'tok-bob\n'; exit 0; }; exit 1;;
+  'api --hostname') [ "$GH_TOKEN" = tok-bob ] && { printf 'bob\n'; exit 0; }; exit 1;;
+  'repo create'|'pr create') [ "$GH_TOKEN" = tok-bob ] && { printf 'chosen\n'; exit 0; }; [ -z "$GH_TOKEN" ] && { printf 'active\n'; exit 0; }; exit 1;;
+esac
+exit 1
+"#;
+        std::fs::write(&gh, script).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = CliCredentials::new(CliCredentialConfig {
+            gh_program: Some(gh.clone()),
+            env: Some(HashMap::from([
+                ("PATH".into(), dir.path().as_os_str().to_owned()),
+                ("HOME".into(), dir.path().as_os_str().to_owned()),
+            ])),
+            search_dirs: Some(vec![]),
+            timeout: None,
+        });
+        let choices = Arc::new(std::sync::Mutex::new(HashMap::from([(
+            "github.com".to_owned(),
+            "bob".to_owned(),
+        )])));
+        let shared = choices.clone();
+        cli.set_choices_getter(Arc::new(move || shared.lock().unwrap().clone()));
+        let driver = GhCliPrDriver::with_credentials(gh, cli);
+        assert!(
+            goat2_host_testkit::git()
+                .args(["init", "-q"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            goat2_host_testkit::git()
+                .args(["remote", "add", "origin", "https://github.com/org/repo.git"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(
+            driver
+                .run_gh(dir.path(), &["pr", "create"], None)
+                .await
+                .unwrap()
+                .trim(),
+            "chosen"
+        );
+        assert_eq!(
+            driver
+                .run_gh(dir.path(), &["repo", "create", "org/repo"], None)
+                .await
+                .unwrap()
+                .trim(),
+            "chosen"
+        );
+        choices
+            .lock()
+            .unwrap()
+            .insert("github.com".into(), "missing".into());
+        assert!(
+            driver
+                .run_gh(dir.path(), &["repo", "create", "org/repo"], None)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("missing")
+        );
+        choices.lock().unwrap().clear();
+        assert_eq!(
+            driver
+                .run_gh(dir.path(), &["repo", "create", "org/repo"], None)
+                .await
+                .unwrap()
+                .trim(),
+            "active"
+        );
+    }
 
     fn isolated_cli(env: &[(&str, &str)]) -> ForgeHostConfig {
         ForgeHostConfig {
@@ -3621,7 +4074,7 @@ mod host_config_tests {
     }
 
     async fn credential_error(host: &ForgeHost, name: &str) -> String {
-        match host.resolve_credential_source(Some(name)).await {
+        match host.resolve_credential_source(Some(name), None).await {
             Ok(_) => panic!("expected no credential for {name}"),
             Err(error) => error.to_string(),
         }
@@ -3898,3 +4351,7 @@ mod host_config_tests {
         assert!(!host_default.serves_forge());
     }
 }
+
+#[cfg(test)]
+#[path = "azure_wiring_tests.rs"]
+mod azure_wiring_tests;

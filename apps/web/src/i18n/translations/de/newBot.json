@@ -1,0 +1,10 @@
+{
+  "newBot.create": "Bot erstellen",
+  "newBot.createFailed": "Der Host konnte den Bot nicht erstellen.",
+  "newBot.creating": "Wird erstellt…",
+  "newBot.moreOptions": "Weitere Optionen",
+  "newBot.namePlaceholder": "Recherche, Posteingangs-Helfer…",
+  "newBot.purpose": "Aufgabe",
+  "newBot.purposePlaceholder": "Optional: eine Zeile zu seiner Aufgabe",
+  "newBot.upload": "Hochladen"
+}
