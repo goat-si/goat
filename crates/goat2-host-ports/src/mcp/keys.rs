@@ -1623,7 +1623,9 @@ mod windows_tests {
     }
 
     fn icacls(path: &Path, args: &[&str]) {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let out = std::process::Command::new("icacls")
+            .no_console_window()
             .arg(path)
             .args(args)
             .output()
@@ -1632,7 +1634,9 @@ mod windows_tests {
     }
 
     fn junction(link: &Path, target: &Path) {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let out = std::process::Command::new("cmd")
+            .no_console_window()
             .args(["/C", "mklink", "/J"])
             .arg(link)
             .arg(target)
@@ -1643,7 +1647,9 @@ mod windows_tests {
 
     /// This user's SID (S-1-5-21-...), read with whoami.
     fn user_sid() -> String {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let out = std::process::Command::new("whoami")
+            .no_console_window()
             .args(["/user", "/fo", "csv", "/nh"])
             .output()
             .unwrap();
@@ -2119,7 +2125,9 @@ exit [BlindAcl]::Set($Path, "O:${Sid}D:P(A;OICI;FA;;;${Sid})")
             .unwrap()
             .into_temp_path();
         std::fs::write(&file, script).unwrap();
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let out = std::process::Command::new("powershell")
+            .no_console_window()
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&file)
             .arg(path)

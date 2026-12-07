@@ -3487,6 +3487,7 @@ impl CuaDriver {
         }
 
         let mut command = tokio::process::Command::new(&launch.executable);
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command
             .args([
                 "serve",
@@ -3811,6 +3812,7 @@ impl CuaDriver {
             (pid, Some(lifecycle), overlay_tx, overlay_tasks, client)
         } else {
             let mut command = tokio::process::Command::new(&launch.executable);
+            goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
             command
                 .args(["mcp", "--direct", "--embedded"])
                 .env_clear()
@@ -3843,6 +3845,7 @@ impl CuaDriver {
         #[cfg(all(not(target_os = "macos"), windows))]
         let (pid, overlay_tx, overlay_tasks, client, transport_eof, win_lifecycle) = {
             let mut command = tokio::process::Command::new(&launch.executable);
+            goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
             if launch.helper.is_some() {
                 command
                     .arg("--mcp")
@@ -3918,6 +3921,7 @@ impl CuaDriver {
         #[cfg(all(not(target_os = "macos"), not(windows)))]
         let (pid, overlay_tx, overlay_tasks, client, transport_eof) = {
             let mut command = tokio::process::Command::new(&launch.executable);
+            goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
             if launch.helper.is_some() {
                 command
                     .arg("--mcp")

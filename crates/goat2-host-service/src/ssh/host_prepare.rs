@@ -270,7 +270,9 @@ impl SshTransport for ProcessSshTransport {
         timeout_duration: Duration,
     ) -> Result<SshExecOutput, SshTransportError> {
         super::pin::secure_all_in(self.home.as_deref()).map_err(SshTransportError::Io)?;
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut cmd = Command::new(self.client.program("ssh")?);
+        cmd.no_console_window();
         cmd.args(self.exec_args(host, remote_cmd))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -312,7 +314,9 @@ impl SshTransport for ProcessSshTransport {
     ) -> Result<(), SshTransportError> {
         let scp_target = format_scp_target(host, remote_path);
         super::pin::secure_all_in(self.home.as_deref()).map_err(SshTransportError::Io)?;
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut cmd = Command::new(self.client.program("scp")?);
+        cmd.no_console_window();
         cmd.args(self.scp_args(local_path, &scp_target))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

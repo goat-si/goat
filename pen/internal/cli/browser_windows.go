@@ -13,5 +13,7 @@ func openInBrowser(path string) error {
 	if windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session) == nil && session == 0 {
 		return errNoDesktop
 	}
-	return exec.Command("rundll32", "url.dll,FileProtocolHandler", path).Run()
+	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", path)
+	hideWindow(cmd)
+	return cmd.Run()
 }

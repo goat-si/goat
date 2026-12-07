@@ -873,6 +873,7 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn helper_command(executable: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(executable);
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     command
         .env_clear()
         .envs(std::env::vars().filter(|(k, _)| {

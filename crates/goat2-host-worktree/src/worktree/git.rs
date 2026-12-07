@@ -280,6 +280,8 @@ impl Git {
             exit_code,
         };
         let mut cmd = Command::new(&self.program);
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        cmd.no_console_window();
         cmd.args(&args).current_dir(cwd);
         for name in REPOSITORY_SELECTORS {
             cmd.env_remove(name);

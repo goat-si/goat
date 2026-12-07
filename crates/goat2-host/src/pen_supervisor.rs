@@ -359,7 +359,9 @@ impl Default for RealProcessSpawner {
 
 impl ProcessSpawner for RealProcessSpawner {
     fn spawn(&self, config: &SupervisorConfig) -> Result<Box<dyn PenProcess>, String> {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut cmd = tokio::process::Command::new(&config.binary);
+        cmd.no_console_window();
         if self.pen_subcommand {
             cmd.args(["up", "--foreground", "--service", "--zero-relay-anonymous"]);
         }
@@ -653,7 +655,9 @@ async fn resolve_bundled_version(config: &SupervisorConfig) -> Option<String> {
     if let Some(ref v) = config.bundled_version {
         return Some(v.clone());
     }
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
     let mut cmd = tokio::process::Command::new(&config.binary);
+    cmd.no_console_window();
     cmd.arg("version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

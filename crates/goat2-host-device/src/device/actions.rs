@@ -491,6 +491,8 @@ pub(crate) async fn run_direct_command(
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
     let mut cmd = Command::new(program);
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    cmd.no_console_window();
     cmd.args(args)
         .envs(device_host_env_overrides_os())
         .stdout(Stdio::piped())

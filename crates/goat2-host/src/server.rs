@@ -2866,7 +2866,10 @@ mod stop_tests {
         #[cfg(unix)]
         let mut child = std::process::Command::new("true").spawn().unwrap();
         #[cfg(windows)]
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        #[cfg(windows)]
         let mut child = std::process::Command::new("cmd")
+            .no_console_window()
             .args(["/C", "exit", "0"])
             .spawn()
             .unwrap();

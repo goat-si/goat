@@ -1,6 +1,8 @@
 //! `goat2-host`: started by GOAT 2's Electron main (lane G), or `goat2-host serve` as this
 //! machine's service. See README.md.
 
+#[cfg(windows)]
+mod service_console;
 mod shell_environment;
 
 use std::io::Read;
@@ -43,6 +45,11 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     match goat2_host::service::env::take_service_unit(&mut args) {
         Ok(Some(unit)) => {
+            #[cfg(windows)]
+            if let Err(error) = service_console::detach_private_console() {
+                eprintln!("goat2-host: cannot detach service console: {error}");
+                std::process::exit(1);
+            }
             // SAFETY: startup runs before the runtime or any other threads are created.
             unsafe { std::env::set_var("GOAT2_SERVICE_UNIT", unit) };
         }

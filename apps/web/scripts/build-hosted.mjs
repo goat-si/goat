@@ -147,6 +147,7 @@ function injectIntegrity(html) {
 function main() {
   const viteBin = path.join(webDir, "node_modules", ".bin", process.platform === "win32" ? "vite.cmd" : "vite");
   const build = spawnSync(viteBin, ["build", "--outDir", "dist-hosted"], {
+    windowsHide: true,
     cwd: webDir,
     stdio: "inherit",
     env: {

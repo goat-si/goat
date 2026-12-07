@@ -3060,6 +3060,8 @@ impl GhCliPrDriver {
         stdin_body: Option<&str>,
     ) -> Result<GhProcessOutput, GitActionError> {
         let mut cmd = Command::new(&self.program);
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        cmd.no_console_window();
         // Clear ambient host environment completely; forward only the non-secret allowlist.
         cmd.env_clear();
         for key in GH_ENV_ALLOWLIST {

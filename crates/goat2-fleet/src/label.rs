@@ -40,6 +40,8 @@ fn run_label_command(command: &str, args: &[&str]) -> Option<String> {
     // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard): its stdout pipe is made
     // there, so no guarded spawn on another thread inherits it. The bounded wait runs outside the lock.
     let mut cmd = Command::new(command);
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    cmd.no_console_window();
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

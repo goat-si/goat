@@ -871,7 +871,9 @@ impl PinnedFolder {
         program: &Path,
         args: &[&std::ffi::OsStr],
     ) -> std::io::Result<(GitChild, std::process::ChildStderr)> {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut child = std::process::Command::new(program)
+            .no_console_window()
             .args(args)
             .current_dir(&self.path)
             .env_clear()

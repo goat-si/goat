@@ -280,7 +280,9 @@ pub(crate) async fn open_with_gate(
         return Err(OpenError::Invalid("noise key"));
     }
     node.check_channel()?;
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
     let mut pipe = Command::new(binary);
+    pipe.no_console_window();
     pipe.arg("pipe")
         .arg("--node")
         .arg(&target.node_id)

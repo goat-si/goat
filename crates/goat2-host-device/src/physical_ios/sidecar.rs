@@ -26,6 +26,13 @@ use tokio::{
 };
 use uuid::Uuid;
 
+fn sidecar_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let mut cmd = Command::new(program);
+    cmd.no_console_window();
+    cmd
+}
+
 pub const PYMOBILEDEVICE3_PIN: &str = "pymobiledevice3==11.69.1";
 pub const PMD_PYTCP_PIN: &str = "pmd-pytcp==0.3.9";
 pub const PILLOW_PIN: &str = "pillow==11.2.1";
@@ -480,6 +487,8 @@ impl SidecarBackend {
         if gate.sealed || self.stop_epoch.load(Ordering::Acquire) != epoch {
             return Err(unavailable("Sidecar stopped during startup"));
         }
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        cmd.no_console_window();
         let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
             .map_err(|_| unavailable(err))?;
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
@@ -688,7 +697,7 @@ impl SidecarBackend {
         };
         let mut selected = None;
         for name in candidates {
-            let mut check = Command::new(name);
+            let mut check = sidecar_command(name);
             check.args([
                 "-c",
                 "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)",
@@ -706,7 +715,7 @@ impl SidecarBackend {
         }
         let used_uv = if let Some(python) = selected {
             self.execute(
-                Command::new(python).args(["-m", "venv"]).arg(stage),
+                sidecar_command(python).args(["-m", "venv"]).arg(stage),
                 start_epoch,
                 rx,
                 SIDECAR_VENV_TIMEOUT,
@@ -716,7 +725,7 @@ impl SidecarBackend {
         } else {
             let status = self
                 .run_cancellable(
-                    Command::new("uv").arg("--version"),
+                    sidecar_command("uv").arg("--version"),
                     start_epoch,
                     rx,
                     SIDECAR_PROBE_TIMEOUT,
@@ -729,7 +738,7 @@ impl SidecarBackend {
                 return Err(unavailable("Compatible Python 3.10+ or uv not found"));
             }
             self.execute(
-                Command::new("uv")
+                sidecar_command("uv")
                     .args(["venv", "--no-python-downloads", "--python", ">=3.10"])
                     .arg(stage),
                 start_epoch,
@@ -740,12 +749,12 @@ impl SidecarBackend {
             true
         };
         let mut pip = if used_uv {
-            let mut c = Command::new("uv");
+            let mut c = sidecar_command("uv");
             c.args(["pip", "install", "--python"])
                 .arg(venv_python(stage));
             c
         } else {
-            let mut c = Command::new(venv_python(stage));
+            let mut c = sidecar_command(venv_python(stage));
             c.args(["-m", "pip", "install"]);
             c
         };
@@ -794,7 +803,7 @@ impl SidecarBackend {
             .unwrap_or_else(|| self.tools_dir().join("bridge_script.py"));
         let token = SidecarTokenFile::new(&self.tools_dir())?;
         let nonce = random_secret();
-        let mut cmd = Command::new(python);
+        let mut cmd = sidecar_command(python);
         goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
         cmd.arg("-u")
             .arg(script)

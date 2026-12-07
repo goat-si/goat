@@ -112,6 +112,7 @@ function Start-App([string]$Path) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $Path
     $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
     $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Path)
     $started = [System.Diagnostics.Process]::Start($info)
     Write-Log "started $Path (pid $($started.Id))"
@@ -234,6 +235,7 @@ try {
   $info.FileName = $SetupPath
   $info.Arguments = '/S'
   $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
   $info.WorkingDirectory = $neutralDir
   $installer = [System.Diagnostics.Process]::Start($info)
   if (-not $installer.WaitForExit($InstallerTimeoutSeconds * 1000)) {
@@ -418,6 +420,7 @@ export async function startWindowsUpdateInstall(
   try {
     helperPid = await deps.spawnDetached(resolveWindowsPowerShell(request.env), args, request.env);
   } catch (error) {
+    if (error instanceof UpdateDiagnostic) throw error;
     fail("could not start the update helper: " + (error instanceof Error ? error.message : String(error)));
   }
   try {
