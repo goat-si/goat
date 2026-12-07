@@ -10,7 +10,7 @@ GOAT_V1_LIFT_SOURCE=<git dir> reads V1_REF from another checkout instead (CI: th
 Every import of a lifted file is classified LIFT (target lifted), BRIDGE (seam module apps/web/src/v1/seam/<v1 path>,
 reached through a one-line re-export at the mirrored path or an alias) or EXTERNAL (npm package, v1 lock version).
 """
-import hashlib, json, os, re, subprocess, sys
+import fnmatch, hashlib, json, os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 V1 = os.path.expanduser(os.environ.get("GOAT_V1_LIFT_SOURCE") or "~/Developer/goat")
@@ -159,23 +159,32 @@ def resolve_seam(base, spec):
 
 BRIDGE_HEADERS = (b"// Bridge: v1 ", b"/* Bridge: v1 ")
 SPEC_RE = re.compile(r"""(?:from|import)\s*\(?\s*["']([^"']+)["']""")
+GLOB_RE = re.compile(r"""import\.meta\.glob(?:Eager)?\s*(?:<[^>]*>)?\s*\(\s*(\[[^\]]*\]|["'][^"']+["'])""")
 
 def tree_importers(targets):
-    """{target: {importer}} for the files under apps/web/src/v1/ whose relative or ~/ imports land on a target. Generated
-    re-exports exist for lifted files only; any other code imports the seam module by its seam/ path."""
+    """{target: {importer}} for the apps/web sources (src/ and the config files beside it) whose relative or ~/ imports,
+    or import.meta.glob patterns, land on a target. Generated re-exports exist for lifted files only; any other code
+    imports the seam module by its seam/ path."""
     found = {}
-    for d, _, names in os.walk(OUT):
-        for n in names:
-            if not n.endswith((".ts", ".tsx")): continue
-            p = os.path.join(d, n)
-            if p in targets: continue
-            for spec in SPEC_RE.findall(open(p, encoding="utf-8", errors="replace").read()):
-                spec = spec.partition("?")[0]
-                if spec.startswith("~/"): cand = os.path.join(OUT, spec[2:])
-                elif spec.startswith("."): cand = os.path.normpath(os.path.join(d, spec))
-                else: continue
-                for ext in ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]:
-                    if cand + ext in targets: found.setdefault(cand + ext, set()).add(os.path.relpath(p, ROOT))
+    sources = [os.path.join(WEB, n) for n in os.listdir(WEB) if n.endswith((".ts", ".mts"))]
+    for d, dirs, names in os.walk(os.path.join(WEB, "src")):
+        sources += [os.path.join(d, n) for n in names if n.endswith((".ts", ".tsx", ".mts"))]
+    for p in sources:
+        if p in targets: continue
+        d = os.path.dirname(p)
+        text = open(p, encoding="utf-8", errors="replace").read()
+        for spec in SPEC_RE.findall(text):
+            spec = spec.partition("?")[0]
+            if spec.startswith("~/"): cand = os.path.join(OUT, spec[2:])
+            elif spec.startswith("."): cand = os.path.normpath(os.path.join(d, spec))
+            else: continue
+            for ext in ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]:
+                if cand + ext in targets: found.setdefault(cand + ext, set()).add(os.path.relpath(p, ROOT))
+        for group in GLOB_RE.findall(text):
+            for pattern in re.findall(r"""["'](\.{1,2}/[^"']+|~/[^"']+)["']""", group):
+                full = os.path.join(OUT, pattern[2:]) if pattern.startswith("~/") else os.path.normpath(os.path.join(d, pattern))
+                for t in targets:
+                    if fnmatch.fnmatch(t, full): found.setdefault(t, set()).add(os.path.relpath(p, ROOT))
     return found
 
 def bridge_mirrors():
@@ -332,7 +341,7 @@ def main(check):
     importers = tree_importers(orphans) if orphans else {}
     for orphan in sorted(orphans):
         shown = os.path.relpath(orphan, ROOT)
-        if orphan in importers:  # GOAT 2 code reached a generated file: it must import the seam module itself
+        if orphan in importers:  # code outside the lift reaches a generated file: it must import the seam module itself
             problems.append(f"bridge re-export no lifted file needs is imported by {', '.join(sorted(importers[orphan]))}: "
                             f"import seam/{os.path.relpath(orphan, OUT)} there, then rerun scripts/v1-lift.py ({shown})")
         elif check: problems.append(f"orphan bridge re-export (no lifted file imports it): {shown}: rerun scripts/v1-lift.py")

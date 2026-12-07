@@ -60,7 +60,15 @@ printf 'export type { Orphan } from "~/goat2/orphan";\n' >"$tree/apps/web/src/v1
 if lift --check; then fail "--check passes with an imported orphan"; else grep -q "imported by apps/web/src/v1/seam/goat2/usesOrphan.ts" "$out" || fail "--check names the orphan's importer"; fi
 if lift; then fail "write mode exits 0 with an imported orphan"; fi
 [ -e "$tree/$orphan" ] || fail "write mode removed an orphan GOAT 2 code imports"
-rm "$tree/$orphan" "$tree/apps/web/src/v1/seam/goat2/usesOrphan.ts"
+rm "$tree/apps/web/src/v1/seam/goat2/usesOrphan.ts"
+# The same from GOAT 2 source outside the v1 tree, and through an import.meta.glob pattern.
+printf 'export type { Orphan } from "./v1/goat2/orphan.ts";\n' >"$tree/apps/web/src/usesOrphan.ts"
+if lift --check; then fail "--check passes with an orphan imported from outside v1"; else grep -q "imported by apps/web/src/usesOrphan.ts" "$out" || fail "--check names the importer outside v1"; fi
+rm "$tree/apps/web/src/usesOrphan.ts"
+printf 'export const all = import.meta.glob("./goat2/*.ts");\n' >"$tree/apps/web/src/v1/globsOrphan.ts"
+if lift; then fail "write mode exits 0 with an orphan a glob reaches"; fi
+[ -e "$tree/$orphan" ] || fail "write mode removed an orphan an import.meta.glob reaches"
+rm "$tree/$orphan" "$tree/apps/web/src/v1/globsOrphan.ts"
 
 # First app bridge in the inventory's bridge table; its re-export lives at apps/web/src/v1/<path under src/>.
 needed="$(sed -n '/^| apps\/web\/src\/components\/[^ ]* | /{s/^| apps\/web\/src\/\([^ ]*\) | .*/\1/p;q;}' "$tree/docs/v1-lift-inventory.md")"

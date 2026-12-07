@@ -137,3 +137,26 @@ Decisions made while building (observed):
 - The `settings-section` planned entry and the i18n keys `planned.settings-section` and
   `settings.planned.description` (9 languages) left with `PlannedSettingsPage`; every other planned entry is shown
   by live UI and stays.
+
+## Code review (Terra gpt-6.1-terra xhigh)
+
+Round 1 on `5cadefbd2d`: PASS, no P0/P1. One P2, fixed before the push: the orphan guard only scanned literal imports
+inside `apps/web/src/v1/`. It now scans every `apps/web/src` source and the `apps/web` config files, and
+`import.meta.glob` patterns; the regression test adds an importer outside the v1 tree and a glob (both fail on the
+round-1 script, pass now).
+
+## Check (2026-12-08, observed)
+
+Diff by category on `5cadefbd2d` (`git show --numstat`): production code +14 / -1963, generated bridge re-exports
+-32, tests +92 / -1070, i18n catalogs -18, lift tooling and CI +99 / -31, docs +192 / -77 (this entry included).
+
+- `python3 -B scripts/v1-lift.py --check`: 1443 lifted, 225 bridges, 56 externals, 0 problems.
+- `bash scripts/test-v1-lift.sh`: ok (the baseline script fails 7 of its cases, the round-1 script 3).
+- `pnpm -r typecheck`: pass. `pnpm check:ratchets`: pass. `pnpm check:i18n`: 0 missing, 0 problems, 0 stale.
+- `node scripts/check-discipline.ts`: 0 findings. `scripts/check-layers.py` (cargo metadata) and `--manifests`: ok.
+- `apps/web` unit: 778 files, 5331 passed, 1 skipped. `packages/v1/client-runtime` `pnpm test`: pass.
+  `apps/mobile` `pnpm test` (unit + react): pass.
+- `expo export` iOS and Android: both exported.
+
+NOT RUN: the web browser suite, Playwright e2e, the desktop app, a simulator or device run of the mobile app (the
+removed code is unreachable, so there is no visual change), the CI step on Ubuntu (runs on the PR).
