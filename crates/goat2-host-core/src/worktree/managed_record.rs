@@ -59,13 +59,54 @@ enum Stored {
     Legacy(Vec<ManagedRecord>),
 }
 
+/// The folder itself (never through a link): its device, file number and birth time.
 #[cfg(unix)]
-fn identity(path: &Path) -> io::Result<Identity> {
+fn folder_id(path: &Path) -> io::Result<(u64, u64, Option<u64>)> {
     use std::os::unix::fs::MetadataExt;
     let metadata = std::fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(io::Error::other("worktree is not a real directory"));
     }
+    Ok((metadata.dev(), metadata.ino(), born_ns(&metadata)))
+}
+
+/// The folder itself, opened without following a reparse point (symlink or junction): its
+/// volume serial number and file index (`GetFileInformationByHandle`) and birth time.
+#[cfg(windows)]
+fn folder_id(path: &Path) -> io::Result<(u64, u64, Option<u64>)> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let metadata = opened.metadata()?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other("worktree is not a real directory"));
+    }
+    let (volume, index) = crate::mcp::remote_dispatch::artifact_transfer::windows_file_id(&opened)?;
+    Ok((u64::from(volume), index, born_ns(&metadata)))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn folder_id(_path: &Path) -> io::Result<(u64, u64, Option<u64>)> {
+    Err(io::Error::other(
+        "managed worktree identity is unsupported on this platform",
+    ))
+}
+
+fn born_ns(metadata: &std::fs::Metadata) -> Option<u64> {
+    metadata
+        .created()
+        .ok()
+        .and_then(|born| born.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|since| u64::try_from(since.as_nanos()).ok())
+}
+
+fn identity(path: &Path) -> io::Result<Identity> {
+    let (device, inode, born_ns) = folder_id(path)?;
     let gitfile = path.join(".git");
     if !std::fs::symlink_metadata(&gitfile)?.file_type().is_file() {
         return Err(io::Error::other("worktree .git is not a regular file"));
@@ -82,22 +123,11 @@ fn identity(path: &Path) -> io::Result<Identity> {
         return Err(io::Error::other("worktree gitdir does not point back"));
     }
     Ok(Identity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
+        device,
+        inode,
         admin_dir,
-        born_ns: metadata
-            .created()
-            .ok()
-            .and_then(|born| born.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|since| u64::try_from(since.as_nanos()).ok()),
+        born_ns,
     })
-}
-
-#[cfg(not(unix))]
-fn identity(_path: &Path) -> io::Result<Identity> {
-    Err(io::Error::other(
-        "managed worktree identity is unsupported on this platform",
-    ))
 }
 
 pub(crate) fn matches_path(record: &ManagedRecord, path: &Path) -> bool {
@@ -319,7 +349,7 @@ pub fn retire(data: &Path, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::{ManagedRecord, identity, owns};
 
