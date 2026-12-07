@@ -4,7 +4,7 @@ import {
   MachineInterestCoordinator,
   type MachineInterestHoldOptions,
   type MachineInterestSink,
-} from "./machineInterest.ts";
+} from "@goat2/client";
 
 export interface MobileFleetSnapshot {
   readonly environmentId: string;
@@ -148,7 +148,8 @@ export class FleetInterestSession {
   constructor(environmentId: string, localNodeId: string, sink: MachineInterestSink) {
     this.environmentId = environmentId;
     this.localNodeId = localNodeId;
-    this.coordinator = new MachineInterestCoordinator(sink, { initialHidden: hidden });
+    // The phone opens a machine once per connection: coming back from the background restores its level only.
+    this.coordinator = new MachineInterestCoordinator(sink, { initialHidden: hidden, openMachineOnce: "per-connection" });
     sessions.add(this);
     this.coordinator.onOpen();
     for (const hold of screenHolds) this.applyScreenHold(hold);
