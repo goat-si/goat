@@ -24,6 +24,7 @@ export interface ProviderStatusRequest {
  * throws ForgeError("unavailable") from every read.
  */
 export interface ProviderAdapter {
+  getIssue?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<import("./github-issue.ts").IssueDetail>;
   getPullRequestViewedFiles?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<import("../pr-reads.ts").ViewedFiles>;
   getCheckoutInfo?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<CheckoutInfo>;
   writePullRequest?(method: import("../pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, credential: CredentialSnapshot, signal: AbortSignal): Promise<unknown>;

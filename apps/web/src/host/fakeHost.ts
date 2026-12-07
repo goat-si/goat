@@ -2256,6 +2256,7 @@ export class FakeHost implements Transport {
         }
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       }
+      case "issue_get": return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "pull_request_workflow_runs": {
         if (!this.world.forgePullRequests) return this.fail("not_available", "Forge is not available in this demo.");
         if (frame.includeWorkflows) return this.ok({ pullRequestWorkflowRuns: { runs: [], jobs: [], truncated: false, workflows: [{ id: 11, name: "Deploy", inputs: [{ name: "target", description: "Target", type: "choice", required: true, options: ["staging", "production"] }, { name: "dry_run", description: "Dry run", type: "boolean", required: false, defaultValue: "false" }] }] } });

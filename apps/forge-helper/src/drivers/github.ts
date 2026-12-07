@@ -22,6 +22,7 @@ import { toDetail, toSummary } from "./mapping.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
+import { parseGitHubIssue } from "./github-issue.ts";
 import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError, PartialRerunUnknown, isMutationMethod } from "../pr-writes.ts";
 import { ConditionalRestCache } from "./github-conditional-cache.ts";
 import type { ProviderAdapter } from "./types.ts";
@@ -625,6 +626,21 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         auth: { status: auth, account, host, detail: null },
         ...(tokenDiagnostics ? { tokenDiagnostics } : {}),
       };
+    },
+    async getIssue(key, credential, signal) {
+      const parts = key.repository.split("/");
+      if (parts.length !== 2 || parts.some((part) => !/^[A-Za-z0-9_.-]+$/u.test(part) || part === "." || part === "..")) throw new ForgeError("bad_request");
+      const mapFailure = (error: { readonly reason?: string; readonly retryAt?: number }) => {
+        const tag = (error as { readonly _tag?: string })._tag;
+        if (tag === "GitHubApiNotFoundError") return new ForgeError("not_found");
+        if (tag === "GitHubApiRateLimitError" || tag === "SourceControlRateLimitPausedError") return new ForgeError("rate_limited", error.retryAt);
+        if (tag === "GitHubApiAuthenticationError" || tag === "GitHubNotSignedInError") return new ForgeError("unauthenticated");
+        return fixedFailure(error);
+      };
+      const result = await read(instance.rest.rest({ host: key.host, operation: "getIssue", path: `repos/${parts.map(encodeURIComponent).join("/")}/issues/${key.number}`, maxResponseBytes: 262144 }), key, credential, signal, mapFailure, true);
+      if (result.status !== 200 || result.truncated || result.invalidUtf8) throw new ForgeError("transport");
+      let value: unknown; try { value = JSON.parse(result.body); } catch { throw new ForgeError("transport"); }
+      return parseGitHubIssue(value, key);
     },
     async getPullRequest(key, credential, signal) {
       const result = await read(summary(key), key, credential, signal);

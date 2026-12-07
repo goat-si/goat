@@ -4754,3 +4754,10 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 | `apps/forge-helper/src/drivers/github-workflow-dispatch.ts`, `github.ts` | GitHub Actions REST workflow list, contents, branch reference and dispatch endpoints; GOAT 2 `github-cancel-run.ts` at `d5c2eec39a4b0828a91abc107efc15af71a4fbec` | New bounded YAML schema parsing and pinned-head dispatch flow; reuse admitted credential, no-replay transport and fresh action permission path. |
 | `apps/web/src/v1/seam/goat2/forge/WorkflowDispatch.tsx`, `WorkflowRuns.tsx` | GOAT 2 workflow runs panel at `d5c2eec39a4b0828a91abc107efc15af71a4fbec` | New typed input form and confirmation within the existing workflow section. |
 | `crates/goat2-contracts`, `crates/goat2-host-forge`, `crates/goat2-host-ports` | GOAT 2 `pull_request_workflow_runs` and `pull_request_run_action` paths at `d5c2eec39a4b0828a91abc107efc15af71a4fbec` | Append-only opt-in workflow definitions and guarded action on the existing peer-routed frames. |
+
+## GitHub issue read foundation (GH-35a)
+
+| GOAT 2 path | Source | Treatment |
+|---|---|---|
+| `apps/forge-helper/src/drivers/github-issue.ts`, `github.ts` | T3 Code `packages/source-control-github/src/server/GitHubIssueTracker.ts:266-390`, `gitHubIssueJson.ts` @ `1516df5c74da` (MIT, Copyright (c) 2026 T3 Tools Inc.); Orca `src/main/github/issues/issue-work-item-details.ts` @ `1ff2ea4ccf43` | Adapt the issue detail fields and normalization to a bounded credential-scoped REST read; linked PRs and issue history remain later slices. Returned issue identity and URLs are independently fenced. |
+| `crates/goat2-contracts/src/forge.rs`, host forge/ports/peer issue paths, `apps/web/src/v1/seam/goat2/forge/forgePort.ts` | GOAT 2 scoped PR read and remote panel paths at `71ff7ddfb228644795684d1cfe9aed82e4c6ac11` | New closed issue frame and detail contract, scoped host handler, explicit peer capability and capability-gated web port. |

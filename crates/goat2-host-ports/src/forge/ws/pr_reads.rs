@@ -2,6 +2,7 @@
 use super::*;
 
 pub enum PrRead {
+    Issue(goat2_contracts::PullRequestRef),
     Timeline(goat2_contracts::PullRequestRef),
     ViewedFiles(goat2_contracts::PullRequestRef),
     CheckLog(goat2_contracts::PullRequestRef, String),
@@ -14,6 +15,20 @@ pub enum PrRead {
 #[allow(clippy::result_large_err)]
 pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
     let (req_id, key, cwd, thread_id, read) = match frame {
+        ClientFrame::IssueGet {
+            req_id,
+            client_request_id,
+            cwd,
+            issue,
+            thread_id,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            PrRead::Issue(issue.into()),
+        ),
         ClientFrame::PullRequestWorkflowRuns {
             req_id,
             client_request_id,
@@ -160,6 +175,14 @@ pub async fn execute(
     validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
     let mut result = CommandValue::default();
     match read {
+        PrRead::Issue(reference) => {
+            result.issue = Some(Box::new(
+                forge
+                    .issue_get(cwd, reference)
+                    .await
+                    .map_err(map_forge_error)?,
+            ));
+        }
         PrRead::WorkflowRuns(reference, run_id, include_workflows) => {
             result.pull_request_workflow_runs = Some(Box::new(
                 forge

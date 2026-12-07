@@ -1697,6 +1697,7 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_panels: bool,
     supports_ui_review_hunks: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE].
+    supports_ui_issue_get: bool,
     supports_ui_remote_pr_worktree: bool,
     supports_ui_remote_settings: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT] (lane RP).
@@ -2059,6 +2060,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REVIEW_HUNKS),
+        supports_ui_issue_get: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ISSUE_GET),
         supports_ui_remote_pr_worktree: hello
             .hello
             .capabilities

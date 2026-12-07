@@ -254,6 +254,19 @@ macro_rules! client_frame_forge_search {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Read one issue using the target host's admitted forge credential.
+            #[serde(deserialize_with = "closed_issue_get")]
+            #[schemars(extend("additionalProperties" = false))]
+            IssueGet {
+                #[serde(deserialize_with = "client_frame_id")] #[schemars(length(min = 1, max = 256))] req_id: String,
+                #[serde(deserialize_with = "client_frame_id")] #[schemars(length(min = 1, max = 256))] client_request_id: String,
+                cwd: crate::ProjectText,
+                issue: crate::IssueRef,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
+                #[ts(optional)] #[schemars(with = "ThreadId")] thread_id: Option<ThreadId>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+                #[ts(optional)] #[schemars(with = "ClosedMachineRef")] machine: Option<crate::MachineRef>,
+            },
             /// Read a thread's linked pull request summary (and optional detail), refreshing when asked
             /// (P3-G; PR chip in thread header). Answer: `command_result` with `threadPullRequest`.
             /// Read outside the command lock.
