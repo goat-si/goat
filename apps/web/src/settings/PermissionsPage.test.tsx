@@ -42,8 +42,7 @@ describe("permissions", () => {
     expect(grantLabel(undefined)).toBe("Not checked yet");
     expect(grantLabel("missing")).toBe("Not granted");
     expect(grantLabel("granted")).toBe("Granted");
-    expect(notificationLabel("default")).toBe("Not asked");
-    expect(notificationLabel("denied")).toBe("Denied");
+    expect(notificationLabel()).toBe("Set in your computer's notification settings");
   });
   it("does not send a command without an advertised capability", async () => {
     const send = vi.fn();
@@ -189,11 +188,16 @@ describe("permissions", () => {
     await act(async () => root.render(<PermissionsSettingsMain />));
     expect(el.textContent?.match(/Not checked yet/g)).toHaveLength(2);
     expect(command).not.toHaveBeenCalled();
-    const notification = { permission: "default" };
+    // The desktop app's Notification.permission comes from Electron's session, never from the OS
+    // (docs/design/macos-first-run-update.md finding 5): the page never repeats it as the OS answer.
+    const notification = { permission: "granted" };
     vi.stubGlobal("Notification", notification);
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(el.textContent).toContain("Set in your computer's notification settings");
+    expect(el.textContent).not.toContain("Granted");
     notification.permission = "denied";
     await act(async () => window.dispatchEvent(new Event("focus")));
-    expect(el.textContent).toContain("Denied");
+    expect(el.textContent).not.toContain("Denied");
     await act(async () => root.unmount());
     notification.permission = "granted";
     window.dispatchEvent(new Event("focus"));
