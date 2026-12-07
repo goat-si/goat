@@ -1576,6 +1576,48 @@ async fn extended_detail_survives_cached_and_fresh_scoped_reads() {
 }
 
 #[tokio::test]
+async fn pull_request_get_returns_required_contexts() {
+    use super::host::{ForgeHost, ForgeHostConfig};
+    let data = tempfile::tempdir().unwrap();
+    let backend = Arc::new(ExtendedDetailBackend(DetailBackend {
+        calls: AtomicUsize::new(0),
+        merged: false,
+    }));
+    let source = Arc::new(FixedSnapshot(
+        Mutex::new(
+            CredentialSnapshot::external(metadata("account-a"), SecretValue::new("test-secret"))
+                .unwrap(),
+        ),
+        AtomicUsize::new(0),
+    ));
+    let host = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend)),
+            credential_source: Some(source),
+            ..Default::default()
+        }),
+        None,
+    );
+    let req = request();
+    let pr = goat2_contracts::PullRequestRef {
+        host: req.host,
+        repository: req.repository,
+        number: req.number,
+    };
+    for refresh in [false, true] {
+        let (_, detail) = host
+            .pull_request_get(data.path().to_path_buf(), pr.clone(), true, refresh)
+            .await
+            .unwrap();
+        assert_eq!(
+            detail.unwrap().required_contexts.as_deref().unwrap(),
+            &["build", "deploy"]
+        );
+    }
+}
+
+#[tokio::test]
 async fn detail_cache_obeys_open_and_merged_ttl_with_account_scopes() {
     for (merged, ttl) in [(false, 60), (true, 600)] {
         let scratch = crate::forge::test_home().join(".cache/goat2/scratch/forge");
