@@ -720,7 +720,7 @@ export function V1PullRequestsScreen({
         <ScrollArea className="min-h-0 flex-1">
           <WorkspacePageContainer width="expanded" className="min-h-full gap-4 pt-5 pb-10">
             <V1PullRequestsToolbar
-              filters={scopedFilters}
+              filters={scopedFilters} supportsListInvolvement={port.supportsPullRequestListInvolvement?.() === true}
               workspaceProjects={workspaceProjects}
               availableHosts={availableHosts}
               availableAuthors={availableAuthors}
@@ -732,7 +732,7 @@ export function V1PullRequestsScreen({
               onSubmitQuery={setSubmittedQuery}
               onRefresh={() => setRefreshTick((tick) => tick + 1)}
               scope={search.scope}
-              onScopeChange={search.setScope}
+              onScopeChange={(scope) => { if (scope === "github" && (filters.involvement === "assigned" || filters.involvement === "mentions")) updateFilters({ involvement: "all" }); search.setScope(scope); }}
             />
             {labelsUnavailable ? <p data-pulls-label-unavailable="" role="status" className="text-sm text-muted-foreground">{webT("pulls.filter.labelUnavailable")}</p> : null}
             {search.unresolved.length > 0 ? (

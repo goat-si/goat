@@ -170,6 +170,7 @@ export interface ForgePort extends PrActionsPort {
   supportsPullRequestLabels?(): boolean;
   supportsPullRequestListFilters?(): boolean;
   supportsPullRequestAdvancedListFilters?(): boolean;
+  supportsPullRequestListInvolvement?(): boolean;
   listPullRequestLabels?(input: {
     readonly cwd: string;
     readonly pullRequest: PullRequestRef;
@@ -624,6 +625,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     async listPullRequests(input) {
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      if ((input.involvement === "assigned" || input.involvement === "mentions") && (machineNodeId !== undefined || !prWriteMethods.has("pull_request_list_involvement"))) throw unavailableError();
       // Host status describes the connected host, not an independently versioned peer.
       const { author, draft, review, checks, labels, ...base } = input;
       const forwardFilters = machineNodeId === undefined && prWriteMethods.has("pull_request_list_filters");
@@ -697,6 +699,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     supportsPullRequestLabels: () => enabled && prWriteMethods.has("pull_request_label_candidates"),
     supportsPullRequestListFilters: () => enabled && prWriteMethods.has("pull_request_list_filters"),
     supportsPullRequestAdvancedListFilters: () => enabled && prWriteMethods.has("pull_request_list_advanced_filters_v2"),
+    supportsPullRequestListInvolvement: () => enabled && prWriteMethods.has("pull_request_list_involvement"),
     async listPullRequestLabels(input) {
       if (!enabled || !prWriteMethods.has("pull_request_label_candidates")) return [];
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);

@@ -73,7 +73,7 @@ export function matchesUnsortedListing(
   item: GitHubPullRequestListItem,
   input: {
     readonly state: PullRequestListState;
-    readonly involvement: PullRequestInvolvement;
+    readonly involvement: PullRequestInvolvement | "assigned" | "mentions";
     readonly viewer: string;
     readonly filters?: PullRequestListFilters | undefined;
   },
@@ -81,7 +81,7 @@ export function matchesUnsortedListing(
   const matchesState = input.state === "all" || item.state === input.state;
   const viewer = input.viewer.toLowerCase();
   const matchesInvolvement =
-    input.involvement === "all" ||
+    input.involvement === "all" || input.involvement === "assigned" || input.involvement === "mentions" ||
     (input.involvement === "authored"
       ? item.author?.login.toLowerCase() === viewer
       : item.hasTeamReviewRequest ||
@@ -95,7 +95,7 @@ const SEARCH_REPOSITORY = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 export function searchQuery(input: {
   readonly repositories: ReadonlyArray<string>;
   readonly state: PullRequestListState;
-  readonly involvement: PullRequestInvolvement;
+  readonly involvement: PullRequestInvolvement | "assigned" | "mentions";
   readonly viewer: string;
   readonly query?: string | undefined;
   readonly cursor?: Pick<ProviderListCursor, "updatedBefore"> | undefined;
@@ -112,6 +112,8 @@ export function searchQuery(input: {
     ...(input.state === "merged" ? ["is:merged"] : []),
     ...(input.involvement === "authored" ? [`author:${input.viewer}`] : []),
     ...(input.involvement === "reviewing" ? [`review-requested:${input.viewer}`] : []),
+    ...(input.involvement === "assigned" ? ["assignee:@me"] : []),
+    ...(input.involvement === "mentions" ? ["mentions:@me"] : []),
     ...(query.length === 0 ? [] : [searchPhrase(query)]),
     ...(input.cursor === undefined ? [] : [`updated:<=${input.cursor.updatedBefore}`]),
     ...filterQualifiers(input.filters, input.viewer),

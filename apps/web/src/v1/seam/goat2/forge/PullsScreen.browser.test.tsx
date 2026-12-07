@@ -136,9 +136,9 @@ describe("PullsScreen (Chromium browser)", () => {
     await page.viewport(1440, 900);
     let labelReads = 0;
     let supportsFilters = false;
-    const requests: Array<{ author?: string; draft?: boolean; review?: string; checks?: string; labels?: string[] }> = [];
+    const requests: Array<{ author?: string; draft?: boolean; review?: string; checks?: string; labels?: string[]; involvement?: string }> = [];
     const base = makeBrowserForgePort();
-    installForgePort({ ...base, supportsPullRequestListFilters: () => supportsFilters, supportsPullRequestAdvancedListFilters: () => supportsFilters,
+    installForgePort({ ...base, supportsPullRequestListFilters: () => supportsFilters, supportsPullRequestAdvancedListFilters: () => supportsFilters, supportsPullRequestListInvolvement: () => supportsFilters,
       listPullRequests: async (input) => { requests.push(input); const page = await base.listPullRequests!(input); const serverFilteredFields = (["review", "checks", "labels"] as const).filter((field) => input[field] !== undefined); return { ...page, ...(serverFilteredFields.length ? { serverFilteredFields } : {}) }; },
       listPullRequestLabels: async () => { labelReads++; return []; } });
     const world = demoWorld();
@@ -243,6 +243,10 @@ describe("PullsScreen (Chromium browser)", () => {
       await page.getByRole("combobox", { name: "Checks" }).click();
       await page.getByRole("option", { name: "Pending" }).click();
       await expect.poll(() => requests.some((request) => request.checks === "pending")).toBe(true);
+      await page.getByRole("tab", { name: "Assigned to me" }).click();
+      await expect.poll(() => requests.some((request) => request.involvement === "assigned")).toBe(true);
+      await page.getByRole("tab", { name: "Mentions me" }).click();
+      await expect.poll(() => requests.some((request) => request.involvement === "mentions")).toBe(true);
     } finally {
       root.unmount();
       client.close();

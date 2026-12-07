@@ -3745,6 +3745,13 @@ async fn repository_list_uses_origin_without_project_identity() {
     send_json(&mut ws, json!({"type":"pull_request_list","reqId":"pending","clientRequestId":"pending","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","checks":"pending"})).await;
     let pending = recv_until(&mut ws, |v| v["reqId"] == "pending").await;
     assert_eq!(pending["ok"], true, "{pending}");
+    for involvement in ["assigned", "mentions"] {
+        let before = backend.calls.load(Ordering::SeqCst);
+        send_json(&mut ws, json!({"type":"pull_request_list","reqId":involvement,"clientRequestId":involvement,"cwd":work.to_string_lossy(),"state":"all","involvement":involvement,"limit":20})).await;
+        let result = recv_until(&mut ws, |v| v["reqId"] == involvement).await;
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(backend.calls.load(Ordering::SeqCst), before + 1);
+    }
     host.shutdown().await;
     server.abort();
 }
@@ -4165,6 +4172,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "pull_request_linked_threads",
         "pull_request_list_filters",
         "pull_request_list_advanced_filters_v2",
+        "pull_request_list_involvement",
     ] {
         assert!(
             hs_on["pullRequestMethods"]

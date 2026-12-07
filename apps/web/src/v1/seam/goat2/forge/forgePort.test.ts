@@ -92,6 +92,20 @@ function makeHarness() {
 }
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("never sends new involvement values to an unknown peer or older host", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const status = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (status?.type !== "subscribe_host_status") throw new Error("missing status");
+    h.emit({ type: "host_status", subId: status.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_list_involvement"] } as HostFrame);
+    await expect(port.listPullRequests!({ cwd: "/repo", state: "all", involvement: "assigned", limit: 20, machine: { nodeId: "peer", name: "Peer" } })).rejects.toThrow();
+    expect(h.sent.filter((entry) => entry.type === "pull_request_list")).toHaveLength(0);
+    h.emit({ type: "host_status", subId: status.subId, forge: true, remotePanels: true, pullRequestMethods: [] } as HostFrame);
+    await expect(port.listPullRequests!({ cwd: "/repo", state: "all", involvement: "mentions", limit: 20 })).rejects.toThrow();
+    expect(h.sent.filter((entry) => entry.type === "pull_request_list")).toHaveLength(0);
+    stop();
+  });
   it("omits list filters for a peer whose capability is unknown", async () => {
     const h = makeHarness(); h.open();
     const port = createHostForgePort(h.client);

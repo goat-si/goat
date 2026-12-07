@@ -50,3 +50,20 @@ test("GitHub list requires every selected label", async () => {
     assert.match(query, /label:"needs review"/);
   } finally { await h.runtime.dispose(); }
 });
+
+test("GitHub list scopes assigned and mentions involvement to the repository", async () => {
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "viewer" } };
+    if (request.query.includes("PullRequestSearch")) return { body: { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } };
+    throw new Error("unexpected request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    for (const involvement of ["assigned", "mentions"] as const) {
+      await adapter.listPullRequests!({ cwd: key.cwd, host: key.host, repository: key.repository, scopeId: "scope", state: "all", involvement, limit: 20 }, credential("synthetic"), signal());
+      const query = String(h.requests.filter((r) => r.query.includes("PullRequestSearch")).at(-1)?.variables?.q);
+      assert.match(query, new RegExp(`${involvement === "assigned" ? "assignee" : "mentions"}:@me`));
+      assert.match(query, /repo:acme\/web/);
+    }
+  } finally { await h.runtime.dispose(); }
+});

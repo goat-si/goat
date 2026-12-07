@@ -142,7 +142,7 @@ export const DEFAULT_PULL_REQUEST_FILTERS: PullRequestScreenFilters = {
 
 const SORT_VALUES: ReadonlyArray<PullRequestSortOption> = ["ready", "blocked", "updated", "newest", "oldest", "largest", "smallest"];
 const STATE_VALUES: ReadonlyArray<PullRequestListState> = ["all", "open", "closed", "merged"];
-const INVOLVEMENT_VALUES: ReadonlyArray<PullRequestInvolvement> = ["all", "reviewing", "authored"];
+const INVOLVEMENT_VALUES: ReadonlyArray<PullRequestInvolvement> = ["all", "reviewing", "authored", "assigned", "mentions"];
 const DRAFT_VALUES: ReadonlyArray<PullRequestDraftFilter> = ["all", "only", "hide"];
 const REVIEW_VALUES: ReadonlyArray<PullRequestReviewFilter> = ["all", "approved", "changes-requested", "review-required", "none"];
 const CHECKS_VALUES: ReadonlyArray<PullRequestChecksFilter> = ["all", "passing", "failing", "pending"];
