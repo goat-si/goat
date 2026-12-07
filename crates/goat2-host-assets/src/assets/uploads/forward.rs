@@ -22,6 +22,8 @@ pub struct KeyedUploads {
     pub open_key: Option<String>,
     /// Keys under the prefix so far (the next free number when keys are numbered from 0).
     pub taken: usize,
+    /// A finished upload under the prefix holds other bytes than the asked digest.
+    pub stored_other: bool,
 }
 
 /// One draft upload's bytes as a send to another machine reads them.
@@ -125,6 +127,8 @@ impl AttachmentUploads {
                 && let Some(attachment) = upload.attachment(id)
             {
                 out.stored.get_or_insert((id.clone(), attachment));
+            } else if upload.sha256.is_some() && upload.discarded_at.is_none() {
+                out.stored_other = true;
             } else if upload.blob.is_none()
                 && upload.swept_at.is_none()
                 && upload.discarded_at.is_none()

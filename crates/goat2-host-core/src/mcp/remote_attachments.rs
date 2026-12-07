@@ -105,15 +105,20 @@ impl Grant {
         manifest: Vec<goat2_host_peer::rpc::AgentAttachmentManifestEntry>,
         target: Option<ThreadId>,
     ) -> Self {
-        let op_json = serde_json::to_string(&op).unwrap_or_default();
+        // The operation's identity without a launch's correlation id (each attempt has its own):
+        // a retry of the same launch key gets the same scope, so it finds what it staged.
+        let op_id = match &op {
+            goat2_host_peer::rpc::AgentAttachmentOp::Send { thread_id } => {
+                format!("send:{thread_id}")
+            }
+            goat2_host_peer::rpc::AgentAttachmentOp::Launch { .. } => "launch".to_owned(),
+            goat2_host_peer::rpc::AgentAttachmentOp::Report {
+                correlation_id,
+                remote_thread_id,
+            } => format!("report:{correlation_id}:{remote_thread_id}"),
+        };
         let scope = hex(&Sha256::digest(
-            format!(
-                "{peer}
-{caller}
-{op_json}
-{key}"
-            )
-            .as_bytes(),
+            format!("{peer}\n{caller}\n{op_id}\n{key}").as_bytes(),
         ))[..32]
             .to_owned();
         Self {
@@ -162,19 +167,28 @@ impl Receiver {
     pub(crate) fn issue(&self, grant: Grant) -> Option<String> {
         let mut grants = self.grants.lock().unwrap_or_else(|p| p.into_inner());
         grants.retain(|_, g| g.used.elapsed() < GRANT_IDLE);
-        // The same operation asked again (a retry): the grant it already has.
-        if let Some((id, existing)) = grants.iter_mut().find(|(_, g)| {
-            g.peer == grant.peer
-                && g.caller == grant.caller
-                && g.op == grant.op
-                && g.key == grant.key
-                && g.manifest == grant.manifest
-        }) {
+        // The same operation asked again (a retry, a lost answer): its grant, with this attempt's
+        // manifest and operation (a changed file is refused at its offer, by its stored bytes).
+        if let Some((id, existing)) = grants
+            .iter_mut()
+            .find(|(_, g)| g.peer == grant.peer && g.scope == grant.scope)
+        {
+            existing.manifest = grant.manifest;
+            existing.op = grant.op;
             existing.used = std::time::Instant::now();
             return Some(id.clone());
         }
-        if grants.values().filter(|g| g.peer == grant.peer).count() >= GRANTS_PER_PEER {
-            return None;
+        // A peer at its limit gives up its least recently used grant (its uploads stay until the
+        // upload sweep), so abandoned transfers never lock it out.
+        let held: Vec<(String, std::time::Instant)> = grants
+            .iter()
+            .filter(|(_, g)| g.peer == grant.peer)
+            .map(|(id, g)| (id.clone(), g.used))
+            .collect();
+        if held.len() >= GRANTS_PER_PEER
+            && let Some((oldest, _)) = held.iter().min_by_key(|(_, used)| *used)
+        {
+            grants.remove(oldest);
         }
         let id = crate::util::new_id("grant");
         grants.insert(id.clone(), grant);
@@ -395,6 +409,7 @@ pub(crate) async fn offer(
         format!("mesh-{base}."),
         meta,
         sha256,
+        false,
     )
     .await
 }
@@ -410,6 +425,7 @@ async fn offer_into(
     prefix: String,
     meta: UiAttachmentMeta,
     sha256: String,
+    strict: bool,
 ) -> SurfaceResult {
     use crate::assets::uploads::CreateError;
     if !valid_sha256(&sha256) {
@@ -464,6 +480,15 @@ async fn offer_into(
             true,
         );
     };
+    // An agent's file under keys that already hold other bytes: a changed retry (lane AT).
+    if strict && scan.stored.is_none() && scan.stored_other {
+        return err(
+            ErrorCode::Conflict,
+            "idempotency_conflict",
+            "this call already sent other bytes for this file; use a new clientRequestId",
+            false,
+        );
+    }
     if let Some((attachment_id, attachment)) = scan.stored {
         return ok(UiAttachmentOffered {
             attachment_id,
@@ -587,7 +612,7 @@ pub(crate) async fn agent_offer(
         );
     }
     let prefix = format!("{}{index}.", grant.key_prefix());
-    offer_into(host, peer, grant.target, prefix, meta, sha256).await
+    offer_into(host, peer, grant.target, prefix, meta, sha256, true).await
 }
 
 /// `agent_attachment_chunk` on the owner: the next bytes of a granted file.
@@ -622,12 +647,26 @@ pub(crate) fn granted(host: &Host, grant: &Grant, attachments: &[ChatAttachment]
         .clone()
         .unwrap_or_else(crate::assets::uploads::draft_thread_id);
     let prefix = grant.key_prefix();
-    attachments.iter().all(|a| {
-        host.inner
-            .uploads
-            .upload_key(&record, &a.id)
-            .is_some_and(|key| key.starts_with(&prefix))
-    })
+    // One upload per manifest entry, in order: each made under its own index's keys, holding the
+    // entry's name, size and bytes.
+    attachments.len() == grant.manifest.len()
+        && attachments
+            .iter()
+            .zip(&grant.manifest)
+            .enumerate()
+            .all(|(index, (a, entry))| {
+                let uploads = &host.inner.uploads;
+                uploads
+                    .upload_key(&record, &a.id)
+                    .is_some_and(|key| key.starts_with(&format!("{prefix}{index}.")))
+                    && uploads
+                        .stored_upload(&record, &a.id)
+                        .is_some_and(|(stored, digest)| {
+                            stored.name == entry.name
+                                && stored.size_bytes == entry.size_bytes
+                                && digest == entry.sha256
+                        })
+            })
 }
 
 /// A new transfer into the upload behind `token`: its bytes stream into the same PUT an HTTP
