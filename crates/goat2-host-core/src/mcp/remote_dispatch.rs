@@ -9754,6 +9754,30 @@ async fn handle_remote_launch(
     .await
 }
 
+/// The refusal of a worktree launch without cwd or projectId, unless this host's default folder
+/// is inside a Git repository. A default folder that cannot be read (an unmounted or stalled
+/// volume, a privacy refusal) is named as such, never as "not a Git repository" (#4106).
+async fn default_folder_refusal(default_cwd: &std::path::Path) -> Option<SurfaceResult> {
+    let refuse = |why: String| {
+        Some(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "target_required",
+            format!("A worktree launch on this host needs cwd or projectId: {why}"),
+            false,
+        ))
+    };
+    if let Err(problem) = goat2_host_worktree::folder_access::probe_folder(default_cwd).await {
+        return refuse(problem.describe(&format!("its default folder {}", default_cwd.display())));
+    }
+    if default_cwd.ancestors().any(|d| d.join(".git").exists()) {
+        return None;
+    }
+    refuse(format!(
+        "its default folder {} is not a Git repository.",
+        default_cwd.display()
+    ))
+}
+
 /// A launch result's `cwd` (MCP-T3 S6): where the thread works, absent while its worktree is still
 /// being prepared or failed.
 async fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &mut Value) {
@@ -9846,17 +9870,9 @@ async fn execute_remote_launch(
     if wants_worktree
         && bound_project_id.is_none()
         && cwd.is_none()
-        && !default_cwd.ancestors().any(|d| d.join(".git").exists())
+        && let Some(refusal) = default_folder_refusal(default_cwd).await
     {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "target_required",
-            format!(
-                "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
-                default_cwd.display()
-            ),
-            false,
-        );
+        return refusal;
     }
     let mut resolved_cwd = cwd;
     if let Some(pid) = &bound_project_id
@@ -12078,14 +12094,17 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
                     // it (GOAT 1 PR #4031, `preparationAttempt`).
                     LogEvent::ItemCompleted(completed) => match &completed.item.body {
                         TurnItemBody::WorkspacePreparation {
-                            error, can_retry, ..
+                            error,
+                            can_retry,
+                            reason,
+                            ..
                         } => {
                             deliver_remote_wake(
                                 &watched_host,
                                 &binding,
                                 Some(completed.run_id.clone()),
                                 OriginReportStatus::Failed,
-                                preparation_failure_summary(error, *can_retry),
+                                preparation_failure_summary(error, *can_retry, reason.as_ref()),
                                 Some(format!("preparation:{}", completed.run_id)),
                                 None,
                             )
@@ -12211,16 +12230,26 @@ fn legacy_resume_seq(host: &Host, thread_id: &ThreadId) -> Option<u64> {
     })
 }
 
-/// What the origin reads when a delegated task's workspace preparation failed on this machine.
-fn preparation_failure_summary(error: &str, can_retry: bool) -> String {
+/// What the origin reads when a delegated task's workspace preparation failed on this machine: the
+/// reason (`folder_io_error` for a stalled volume, #4106), the error and whether Retry can help.
+fn preparation_failure_summary(
+    error: &str,
+    can_retry: bool,
+    reason: Option<&goat2_contracts::PreparationFailureReason>,
+) -> String {
+    let failed = match reason {
+        Some(reason) => format!(
+            "Workspace preparation failed ({}): {error}",
+            reason.as_str()
+        ),
+        None => format!("Workspace preparation failed: {error}"),
+    };
     if can_retry {
         format!(
-            "Workspace preparation failed: {error}\nNothing was sent to the agent. Retry on this machine prepares it again and runs the same task; its run end is reported then."
+            "{failed}\nNothing was sent to the agent. Retry on this machine prepares it again and runs the same task; its run end is reported then."
         )
     } else {
-        format!(
-            "Workspace preparation failed: {error}\nNothing was sent to the agent, and this preparation cannot be retried."
-        )
+        format!("{failed}\nNothing was sent to the agent, and this preparation cannot be retried.")
     }
 }
 
@@ -12721,6 +12750,94 @@ fn status_json(host: &Host, card: ThreadCard) -> Value {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    /// #4106: the origin of a remote worktree launch reads which folder problem stopped the
+    /// preparation and that Retry on that machine can still run the task.
+    #[test]
+    fn a_remote_preparation_failure_names_its_reason_and_whether_retry_helps() {
+        use goat2_contracts::PreparationFailureReason as R;
+        let error = "Project \"goat2\" (/Volumes/SSD/goat2) could not be read (git: Unable to read current working directory: Interrupted system call).";
+        let summary = preparation_failure_summary(error, true, Some(&R::FolderIoError));
+        assert!(
+            summary.starts_with(&format!(
+                "Workspace preparation failed (folder_io_error): {error}\n"
+            )),
+            "{summary}"
+        );
+        assert!(summary.contains("Retry on this machine"), "{summary}");
+        assert!(!summary.contains("cannot be retried"), "{summary}");
+        for (reason, code) in [
+            (R::FolderMissing, "folder_missing"),
+            (R::FolderPermissionDenied, "folder_permission_denied"),
+        ] {
+            let summary = preparation_failure_summary("x", true, Some(&reason));
+            assert!(
+                summary.starts_with(&format!("Workspace preparation failed ({code}): x\n")),
+                "{summary}"
+            );
+        }
+        let summary = preparation_failure_summary(
+            "Project \"p\" (/p) is not a Git repository.",
+            false,
+            Some(&R::InvalidInput),
+        );
+        assert!(
+            summary.starts_with("Workspace preparation failed (invalid_input): Project"),
+            "{summary}"
+        );
+        assert!(summary.ends_with("cannot be retried."), "{summary}");
+        // An item without a reason (an older host wrote it) reads as before.
+        assert!(
+            preparation_failure_summary("x", true, None)
+                .starts_with("Workspace preparation failed: x\n")
+        );
+    }
+
+    /// #4106: a worktree launch without cwd or projectId on a host whose default folder cannot be
+    /// read says so, instead of calling that folder "not a Git repository".
+    #[tokio::test]
+    async fn a_default_folder_that_cannot_be_read_is_not_called_a_non_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("Volumes/SSD/home");
+        let refusal = default_folder_refusal(&missing).await.expect("refused");
+        assert_eq!(refusal_reason(&refusal), "target_required");
+        let text = refusal_message(&refusal);
+        assert!(text.contains("cannot be found"), "{text}");
+        assert!(!text.contains("is not a Git repository"), "{text}");
+
+        let plain = dir.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        let refusal = default_folder_refusal(&plain).await.expect("refused");
+        assert!(refusal_message(&refusal).contains("is not a Git repository"));
+
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        assert!(
+            default_folder_refusal(&checkout.join("sub"))
+                .await
+                .is_some()
+        );
+        std::fs::create_dir(checkout.join("sub")).unwrap();
+        assert!(
+            default_folder_refusal(&checkout.join("sub"))
+                .await
+                .is_none()
+        );
+    }
+
+    fn refusal_reason(result: &SurfaceResult) -> String {
+        match result {
+            SurfaceResult::Error { error } => error.reason.clone(),
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    fn refusal_message(result: &SurfaceResult) -> String {
+        match result {
+            SurfaceResult::Error { error } => error.message.clone(),
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
 
     /// S1b: the pending-cancel book a narrowed bot's remote work goes through.
     #[test]
