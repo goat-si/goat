@@ -7935,6 +7935,19 @@
           "maxItems": 128,
           "type": "array"
         },
+        "pullRequestWatchPolicy": {
+          "$ref": "#/$defs/PullRequestWatchPolicy",
+          "default": {
+            "allowedBotLogins": [],
+            "botRemarks": "ignore",
+            "checksFailed": "react",
+            "checksPassed": "react",
+            "conflictMaxIdleDays": 3,
+            "conflicts": "react",
+            "humanRemarks": "react"
+          },
+          "description": "Policy for watched pull request events."
+        },
         "showAgentCursor": {
           "default": true,
           "description": "Whether the agent cursor overlay is shown during screen automation (default true).",
@@ -16957,6 +16970,60 @@
         "requestReviewers"
       ],
       "type": "object"
+    },
+    "PullRequestWatchPolicy": {
+      "additionalProperties": false,
+      "description": "Per-event watch policy. Defaults preserve the existing watch behavior.",
+      "properties": {
+        "allowedBotLogins": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "botRemarks": {
+          "$ref": "#/$defs/PullRequestWatchWakeMode",
+          "default": "ignore"
+        },
+        "checksFailed": {
+          "$ref": "#/$defs/PullRequestWatchWakeMode",
+          "default": "react"
+        },
+        "checksPassed": {
+          "$ref": "#/$defs/PullRequestWatchWakeMode",
+          "default": "react"
+        },
+        "conflictMaxIdleDays": {
+          "default": 3,
+          "format": "uint8",
+          "maximum": 90,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "conflicts": {
+          "$ref": "#/$defs/PullRequestWatchWakeMode",
+          "default": "react"
+        },
+        "humanRemarks": {
+          "$ref": "#/$defs/PullRequestWatchWakeMode",
+          "default": "react"
+        }
+      },
+      "type": "object"
+    },
+    "PullRequestWatchWakeMode": {
+      "description": "What a watched pull request event does to its thread (v1 settings.ts:907-948).",
+      "enum": [
+        "react",
+        "keep_as_context",
+        "ignore"
+      ],
+      "type": "string"
     },
     "PullRequestWorkflowRuns": {
       "additionalProperties": false,

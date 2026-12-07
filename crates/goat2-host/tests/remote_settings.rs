@@ -82,6 +82,7 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
             "clientRequestId": "upd-key-1",
             "computerUseEnabled": false,
             "newWorktreesStartFromOrigin": false,
+            "pullRequestWatchPolicy": {"checksFailed":"keep_as_context","botRemarks":"react","allowedBotLogins":["ci-bot"],"conflictMaxIdleDays":7},
             "machine": remote_machine()
         }),
     )
@@ -118,6 +119,17 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
     assert!(local_settings.new_worktrees_start_from_origin);
     assert!(!remote_settings.computer_use_enabled);
     assert!(!remote_settings.new_worktrees_start_from_origin);
+    assert_eq!(
+        remote_settings.pull_request_watch_policy.allowed_bot_logins,
+        vec!["ci-bot"]
+    );
+    assert_eq!(
+        remote_settings
+            .pull_request_watch_policy
+            .conflict_max_idle_days,
+        Some(7)
+    );
+    assert_eq!(local_settings.pull_request_watch_policy, Default::default());
 
     // Idempotent retry with the same clientRequestId succeeds cleanly.
     send_json(
@@ -128,6 +140,7 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
             "clientRequestId": "upd-key-1",
             "computerUseEnabled": false,
             "newWorktreesStartFromOrigin": false,
+            "pullRequestWatchPolicy": {"checksFailed":"keep_as_context","botRemarks":"react","allowedBotLogins":["ci-bot"],"conflictMaxIdleDays":7},
             "machine": remote_machine()
         }),
     )
@@ -1058,6 +1071,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
         .command(ClientFrame::UpdateSettings {
             github_account_choices: None,
             github_account_choice_patch: None,
+            pull_request_watch_policy: None,
             req_id: "local-b-after-downgrade".into(),
             client_request_id: "local-b-after-downgrade".into(),
             provider_order: None,

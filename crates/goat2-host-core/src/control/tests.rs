@@ -2051,6 +2051,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             source_control_writing_style,
             github_account_choices: _,
             github_account_choice_patch: _,
+            pull_request_watch_policy: _,
             source_control_custom_instructions,
             follow_change_request_templates,
             thread_title_instructions,

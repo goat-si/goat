@@ -201,6 +201,51 @@ fn watches_file(host: &Host) -> std::path::PathBuf {
 }
 
 #[tokio::test]
+async fn watch_context_waits_for_a_later_wake_without_repeating() {
+    use goat2_contracts::PullRequestWatchWakeMode;
+    let prs = Prs::default();
+    prs.add(7);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let cwd = dir.path().display().to_string();
+    let (tid, caller) = start_thread_with_mode(
+        &host,
+        &codex,
+        "watch-context",
+        &cwd,
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    host.inner
+        .settings
+        .update(|settings| {
+            settings.pull_request_watch_policy.human_remarks =
+                PullRequestWatchWakeMode::KeepAsContext
+        })
+        .unwrap();
+    watch(&host, &caller, 7).await;
+    prs.edit(7, |_, activity| {
+        activity
+            .comments
+            .push(comment("held", "Please consider this."))
+    });
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    assert!(watch_inputs(&host, &tid).is_empty());
+    let persisted = std::fs::read_to_string(watches_file(&host)).unwrap();
+    assert_eq!(persisted.matches("Please consider this.").count(), 1);
+    prs.edit(7, |detail, _| detail.checks = Some(vec![check("success")]));
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    assert!(codex.finish_turn(&tid, "done"));
+    wait_for_watch_inputs(&host, &tid, 1).await;
+    let inputs = watch_inputs(&host, &tid);
+    assert_eq!(inputs.len(), 1);
+    assert!(inputs[0].1.contains("All 1 required check passed"));
+    assert_eq!(inputs[0].1.matches("Please consider this.").count(), 1);
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    assert_eq!(watch_inputs(&host, &tid).len(), 1);
+}
+
+#[tokio::test]
 async fn watch_updates_wait_for_the_turn_and_arrive_as_one_block_with_the_newest_state() {
     let prs = Prs::default();
     for number in [7, 8, 9] {

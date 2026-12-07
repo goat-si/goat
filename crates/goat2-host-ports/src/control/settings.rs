@@ -41,7 +41,8 @@ pub const AGENT_WRITABLE_KEYS: [&str; 18] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 22] = [
+pub const PERSON_ONLY_KEYS: [&str; 23] = [
+    "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
     "goatBotAlerts",
@@ -66,7 +67,8 @@ pub const PERSON_ONLY_KEYS: [&str; 22] = [
     "providerOrder",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 40] = [
+pub const ALL_KNOWN_KEYS: [&str; 41] = [
+    "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
     "cuaStrictInputGuards",
@@ -119,7 +121,13 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 40] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 41] = [
+    SettingDescriptor {
+        key: "pullRequestWatchPolicy",
+        value_type: "object",
+        agent_writable: false,
+        description: "Policy for watched pull request events.",
+    },
     SettingDescriptor {
         key: "githubAccountChoices",
         value_type: "object",
@@ -931,6 +939,7 @@ pub fn build_update_frame(
         source_control_writing_style,
         github_account_choices: None,
         github_account_choice_patch: None,
+        pull_request_watch_policy: None,
         source_control_custom_instructions,
         follow_change_request_templates,
         thread_title_instructions,
@@ -1014,6 +1023,11 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
 
 pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<SurfaceError>> {
     match key {
+        "pullRequestWatchPolicy" => {
+            serde_json::from_value::<goat2_contracts::PullRequestWatchPolicy>(value.clone())
+                .map_err(|_| invalid_value_error(key))?;
+            Ok(())
+        }
         "githubAccountChoices" => {
             serde_json::from_value::<BTreeMap<String, String>>(value.clone())
                 .map_err(|_| invalid_value_error(key))?;
@@ -1177,6 +1191,7 @@ pub fn build_human_update_frame(
     let mut text_generation_model_selection = None;
     let mut source_control_writing_style = None;
     let mut github_account_choices = None;
+    let mut pull_request_watch_policy = None;
     let mut source_control_custom_instructions = None;
     let mut follow_change_request_templates = None;
     let mut thread_title_instructions = None;
@@ -1272,6 +1287,11 @@ pub fn build_human_update_frame(
                     serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?,
                 );
             }
+            "pullRequestWatchPolicy" => {
+                pull_request_watch_policy = Some(
+                    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?,
+                );
+            }
             "githubAccountChoices" => {
                 github_account_choices = Some(
                     serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?,
@@ -1345,6 +1365,7 @@ pub fn build_human_update_frame(
         source_control_writing_style,
         github_account_choices,
         github_account_choice_patch: None,
+        pull_request_watch_policy,
         source_control_custom_instructions,
         follow_change_request_templates,
         thread_title_instructions,
@@ -1537,6 +1558,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "memoryEpisodicRetention" => Value::String(raw.to_owned()),
             "textGenerationModelSelection"
             | "githubAccountChoices"
+            | "pullRequestWatchPolicy"
             | "disabledGlobalSkills"
             | "disabledBuiltInSkills"
             | "storageCleanup"
@@ -1561,6 +1583,7 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
         "textGenerationModelSelection" => Some(json!(settings.text_generation_model_selection)),
         "sourceControlWritingStyle" => Some(json!(settings.source_control_writing_style)),
         "githubAccountChoices" => Some(json!(settings.github_account_choices)),
+        "pullRequestWatchPolicy" => Some(json!(settings.pull_request_watch_policy)),
         "sourceControlCustomInstructions" => {
             Some(json!(settings.source_control_custom_instructions))
         }

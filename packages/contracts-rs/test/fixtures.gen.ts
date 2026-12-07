@@ -7492,6 +7492,15 @@ export const host_frame__settings = {
     "memorySyncEnabled": false,
     "newWorktreesStartFromOrigin": true,
     "providerOrder": [],
+    "pullRequestWatchPolicy": {
+      "allowedBotLogins": [],
+      "botRemarks": "ignore",
+      "checksFailed": "react",
+      "checksPassed": "react",
+      "conflictMaxIdleDays": 3,
+      "conflicts": "react",
+      "humanRemarks": "react"
+    },
     "showAgentCursor": true,
     "sidebarAutoSettleKeepPullRequests": false,
     "sidebarAutoSettleOnMerge": true,
@@ -8144,6 +8153,15 @@ export const host_settings_file__example = {
     "memorySyncEnabled": false,
     "newWorktreesStartFromOrigin": false,
     "providerOrder": [],
+    "pullRequestWatchPolicy": {
+      "allowedBotLogins": [],
+      "botRemarks": "ignore",
+      "checksFailed": "react",
+      "checksPassed": "react",
+      "conflictMaxIdleDays": 3,
+      "conflicts": "react",
+      "humanRemarks": "react"
+    },
     "showAgentCursor": true,
     "sidebarAutoSettleKeepPullRequests": false,
     "sidebarAutoSettleOnMerge": true,
@@ -8242,6 +8260,15 @@ export const host_settings_file__future_values = {
     "memorySyncEnabled": false,
     "newWorktreesStartFromOrigin": false,
     "providerOrder": [],
+    "pullRequestWatchPolicy": {
+      "allowedBotLogins": [],
+      "botRemarks": "ignore",
+      "checksFailed": "react",
+      "checksPassed": "react",
+      "conflictMaxIdleDays": 3,
+      "conflicts": "react",
+      "humanRemarks": "react"
+    },
     "showAgentCursor": true,
     "sidebarAutoSettleKeepPullRequests": false,
     "sidebarAutoSettleOnMerge": true,

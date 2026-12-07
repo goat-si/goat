@@ -53,6 +53,77 @@ pub enum SourceControlWritingStyle {
     Custom,
 }
 
+/// What a watched pull request event does to its thread (v1 settings.ts:907-948).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PullRequestWatchWakeMode {
+    #[default]
+    React,
+    KeepAsContext,
+    Ignore,
+}
+
+/// Per-event watch policy. Defaults preserve the existing watch behavior.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestWatchPolicy {
+    #[serde(default)]
+    pub checks_failed: PullRequestWatchWakeMode,
+    #[serde(default)]
+    pub checks_passed: PullRequestWatchWakeMode,
+    #[serde(default)]
+    pub human_remarks: PullRequestWatchWakeMode,
+    #[serde(default = "watch_ignore")]
+    pub bot_remarks: PullRequestWatchWakeMode,
+    #[serde(default, deserialize_with = "watch_bot_logins")]
+    #[schemars(length(max = 100))]
+    pub allowed_bot_logins: Vec<String>,
+    #[serde(default)]
+    pub conflicts: PullRequestWatchWakeMode,
+    #[serde(default = "watch_idle_default", deserialize_with = "watch_idle")]
+    #[schemars(range(min = 1, max = 90))]
+    pub conflict_max_idle_days: Option<u8>,
+}
+fn watch_ignore() -> PullRequestWatchWakeMode {
+    PullRequestWatchWakeMode::Ignore
+}
+fn watch_idle_default() -> Option<u8> {
+    Some(3)
+}
+fn watch_idle<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    let value = Option::<u8>::deserialize(d)?;
+    if value.is_some_and(|n| !(1..=90).contains(&n)) {
+        return Err(serde::de::Error::custom(
+            "watch idle days must be between 1 and 90",
+        ));
+    }
+    Ok(value)
+}
+fn watch_bot_logins<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let values = Vec::<String>::deserialize(d)?;
+    if values.len() > 100
+        || values
+            .iter()
+            .any(|v| v.trim().is_empty() || v.trim().len() > 100 || v.chars().any(char::is_control))
+    {
+        return Err(serde::de::Error::custom("invalid watch bot allowlist"));
+    }
+    Ok(values.into_iter().map(|v| v.trim().to_owned()).collect())
+}
+impl Default for PullRequestWatchPolicy {
+    fn default() -> Self {
+        Self {
+            checks_failed: PullRequestWatchWakeMode::React,
+            checks_passed: PullRequestWatchWakeMode::React,
+            human_remarks: PullRequestWatchWakeMode::React,
+            bot_remarks: PullRequestWatchWakeMode::Ignore,
+            allowed_bot_logins: Vec::new(),
+            conflicts: PullRequestWatchWakeMode::React,
+            conflict_max_idle_days: Some(3),
+        }
+    }
+}
+
 /// Connections on this network as `host_status` shows them (docs/design/pen-lan-off.md). Present only on a host
 /// that drives Pen's switch; the UI shows the switch only then.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -323,6 +394,10 @@ pub struct HostSettings {
     #[ts(as = "Option<Vec<String>>", optional)]
     #[schemars(length(max = 128))]
     pub provider_order: Vec<String>,
+    /// Policy for watched pull request events.
+    #[serde(default)]
+    #[ts(as = "Option<PullRequestWatchPolicy>", optional)]
+    pub pull_request_watch_policy: PullRequestWatchPolicy,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -422,6 +497,7 @@ impl Default for HostSettings {
             goat_bot_alerts: default_goat_bot_alerts(),
             new_worktrees_start_from_origin: true,
             text_generation_model_selection: default_text_generation_model_selection(),
+            pull_request_watch_policy: Default::default(),
             source_control_writing_style: Default::default(),
             github_account_choices: BTreeMap::new(),
             source_control_custom_instructions: String::new(),
@@ -569,12 +645,15 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cli_proxy_endpoint: Option<String>,
         #[serde(default, deserialize_with = "provider_order::deserialize_file")]
         provider_order: Vec<String>,
+        #[serde(default)]
+        pull_request_watch_policy: PullRequestWatchPolicy,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
         goat_bot_alerts: f.goat_bot_alerts,
         new_worktrees_start_from_origin: f.new_worktrees_start_from_origin,
         text_generation_model_selection: f.text_generation_model_selection,
+        pull_request_watch_policy: f.pull_request_watch_policy,
         source_control_writing_style: f.source_control_writing_style,
         github_account_choices: f.github_account_choices,
         source_control_custom_instructions: f.source_control_custom_instructions,

@@ -371,7 +371,16 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 40] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 41] = [
+    SettingSchemaSpec {
+        key: "pullRequestWatchPolicy",
+        value_type: "object",
+        description: "Policy for watched pull request events.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person chooses when watched pull requests wake their threads."),
+    },
     // Agent-writable keys match control/settings.rs.
     SettingSchemaSpec {
         key: "computerUseEnabled",

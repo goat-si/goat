@@ -90,7 +90,16 @@
       "sourceControlWritingStyle": "repo_conventions",
       "sourceControlCustomInstructions": "",
       "followChangeRequestTemplates": true,
-      "githubAccountChoices": {}
+      "githubAccountChoices": {},
+      "pullRequestWatchPolicy": {
+        "checksFailed": "react",
+        "checksPassed": "react",
+        "humanRemarks": "react",
+        "botRemarks": "ignore",
+        "allowedBotLogins": [],
+        "conflicts": "react",
+        "conflictMaxIdleDays": 3
+      }
     }
   }
 }

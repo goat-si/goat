@@ -68,7 +68,9 @@ const AGENT_WRITABLE_SETTINGS: [&str; 18] = [
     "automaticGitFetchInterval",
 ];
 
-const PERSON_ONLY_SETTINGS: [&str; 21] = [
+const PERSON_ONLY_SETTINGS: [&str; 23] = [
+    "githubAccountChoices",
+    "pullRequestWatchPolicy",
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
@@ -622,11 +624,11 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     .await;
     assert_eq!(all["status"], "ok", "{all}");
     // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1)
-    // + githubAccountChoices (#4224) + providerOrder (#4257) = 40 total (18 agent-writable,
-    // 22 person-only).
-    assert_eq!(all["value"]["total"], 40);
+    // + githubAccountChoices (#4224) + providerOrder (#4257) = 41 total (18 agent-writable,
+    // 23 person-only, including pullRequestWatchPolicy).
+    assert_eq!(all["value"]["total"], 41);
     assert_eq!(all["value"]["agentWritableCount"], 18);
-    assert_eq!(all["value"]["personOnlyCount"], 22);
+    assert_eq!(all["value"]["personOnlyCount"], 23);
 
     let entries = all["value"]["settings"].as_array().unwrap();
     let by_key: BTreeMap<&str, &Value> = entries
@@ -678,9 +680,9 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(person_only["status"], "ok");
-    assert_eq!(person_only["value"]["total"], 22);
+    assert_eq!(person_only["value"]["total"], 23);
     assert_eq!(person_only["value"]["agentWritableCount"], 0);
-    assert_eq!(person_only["value"]["personOnlyCount"], 22);
+    assert_eq!(person_only["value"]["personOnlyCount"], 23);
 
     // Filter by explicit keys
     let subset = goat_call(

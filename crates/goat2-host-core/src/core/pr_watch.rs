@@ -67,6 +67,8 @@ struct Cursor {
     approval_head: Option<String>,
     #[serde(default)]
     approval_checks: Option<Vec<String>>,
+    #[serde(default)]
+    context: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Pending {
@@ -477,6 +479,7 @@ fn cursor(
                 c.workflow_approvals_required
             }
         }),
+        context: old.map_or_else(Vec::new, |c| c.context.clone()),
         conflicting: match detail.summary.mergeability {
             Some(PullRequestMergeability::Conflicting) => true,
             Some(PullRequestMergeability::Mergeable) => false,
@@ -952,13 +955,53 @@ pub(crate) async fn unregister(
     }
     Ok(removed)
 }
-fn changes(
+#[derive(Default)]
+struct WatchChanges {
+    react: Vec<String>,
+    context: Vec<String>,
+}
+impl WatchChanges {
+    fn add(&mut self, mode: goat2_contracts::PullRequestWatchWakeMode, lines: Vec<String>) {
+        use goat2_contracts::PullRequestWatchWakeMode::*;
+        match mode {
+            React => self.react.extend(lines),
+            KeepAsContext => self.context.extend(lines),
+            Ignore => {}
+        }
+    }
+}
+
+fn remark_mode(
+    remark: &PullRequestRemark,
+    policy: &goat2_contracts::PullRequestWatchPolicy,
+) -> goat2_contracts::PullRequestWatchWakeMode {
+    let Some(author) = remark.author.as_ref() else {
+        return policy.human_remarks;
+    };
+    let login = author.login.to_ascii_lowercase();
+    let bot = author.is_bot == Some(true) || login.ends_with("[bot]");
+    let canonical = login.strip_suffix("[bot]").unwrap_or(&login);
+    let allowed = policy.allowed_bot_logins.iter().any(|entry| {
+        let entry = entry.to_ascii_lowercase();
+        entry.strip_suffix("[bot]").unwrap_or(&entry) == canonical
+    });
+    if bot && !allowed {
+        policy.bot_remarks
+    } else {
+        policy.human_remarks
+    }
+}
+
+fn changes_with_policy(
     w: &Watch,
     detail: &PullRequestDetail,
     activity: Option<&PullRequestActivity>,
     next: &Cursor,
-) -> Result<Vec<String>, String> {
-    let mut lines = Vec::new();
+    policy: &goat2_contracts::PullRequestWatchPolicy,
+    conflict_allowed: bool,
+) -> Result<WatchChanges, String> {
+    use goat2_contracts::PullRequestWatchWakeMode as Mode;
+    let mut result = WatchChanges::default();
     if let Some(removal) = detail.merge_queue_removal.as_ref()
         && w.pr.host.eq_ignore_ascii_case("github.com")
         && Some(&removal.id) != w.cursor.merge_queue_removal.as_ref()
@@ -970,14 +1013,17 @@ fn changes(
                 .zip(time(&removal.removed_at).ok())
                 .is_some_and(|(started, removed)| removed.timestamp() >= started.timestamp()))
     {
-        lines.push(format!(
-            "- It was removed from the merge queue without merging{}.",
-            removal
-                .reason
-                .as_ref()
-                .map(|reason| format!(": {reason}"))
-                .unwrap_or_default()
-        ));
+        result.add(
+            Mode::React,
+            vec![format!(
+                "- It was removed from the merge queue without merging{}.",
+                removal
+                    .reason
+                    .as_ref()
+                    .map(|reason| format!(": {reason}"))
+                    .unwrap_or_default()
+            )],
+        );
     }
     let commit = next
         .head
@@ -1005,7 +1051,7 @@ fn changes(
             .filter(|check| head_moved || !previous.contains(&check.name))
             .collect();
         if !fresh.is_empty() {
-            lines.push(format!("- Checks failed{commit}:"));
+            let mut lines = vec![format!("- Checks failed{commit}:")];
             lines.extend(fresh.iter().map(|check| {
                 format!(
                     "  - {} ({}){}",
@@ -1022,13 +1068,14 @@ fn changes(
                         .unwrap_or_default()
                 )
             }));
+            result.add(policy.checks_failed, lines);
         }
     }
     if let Some(line) = approval_change(
         w.cursor.workflow_approvals_required,
         next.workflow_approvals_required,
     ) {
-        lines.push(line);
+        result.add(policy.checks_failed, vec![line]);
     }
     if next.checks.is_some() && (next.head != w.cursor.head || next.checks != w.cursor.checks) {
         let checks = detail
@@ -1046,17 +1093,20 @@ fn changes(
                 PullRequestCheckStatus::Failure | PullRequestCheckStatus::Cancelled
             )
         }) {
-            lines.push(format!(
-                "- All {} {}{} passed{}.",
-                selected.len(),
-                if required { "required " } else { "" },
-                if selected.len() == 1 {
-                    "check"
-                } else {
-                    "checks"
-                },
-                commit
-            ));
+            result.add(
+                policy.checks_passed,
+                vec![format!(
+                    "- All {} {}{} passed{}.",
+                    selected.len(),
+                    if required { "required " } else { "" },
+                    if selected.len() == 1 {
+                        "check"
+                    } else {
+                        "checks"
+                    },
+                    commit
+                )],
+            );
         }
     }
     let through = time(&w.cursor.remarks_through)?;
@@ -1070,60 +1120,81 @@ fn changes(
                         return false;
                     };
                     (at > through || (at == through && !w.cursor.remark_ids.contains(&r.id)))
-                        && r.author.as_ref().is_none_or(|a| {
-                            // GOAT 1 pullRequestWatch.ts:81-93 ignores bots by default.
-                            !a.login.eq_ignore_ascii_case(&activity.viewer)
-                                && a.is_bot != Some(true)
-                                && !a.login.to_ascii_lowercase().ends_with("[bot]")
-                        })
+                        && r.author
+                            .as_ref()
+                            .is_none_or(|a| !a.login.eq_ignore_ascii_case(&activity.viewer))
                 })
                 .collect()
         })
         .unwrap_or_default();
-    if !fresh.is_empty() {
-        lines.push(format!(
-            "- {} new {}:",
-            fresh.len(),
-            if fresh.len() == 1 {
-                "comment"
-            } else {
-                "comments"
-            }
-        ));
-        lines.extend(fresh.iter().map(|r| {
-            format!(
-                "  - {}: {}{}",
-                r.author
-                    .as_ref()
-                    .map(|a| a.login.as_str())
-                    .unwrap_or("someone"),
-                if r.body.trim().is_empty() {
-                    r.review_state.as_deref().unwrap_or("reviewed").to_owned()
+    for mode in [Mode::React, Mode::KeepAsContext] {
+        let remarks: Vec<_> = fresh
+            .iter()
+            .filter(|r| remark_mode(r, policy) == mode)
+            .collect();
+        if !remarks.is_empty() {
+            let mut lines = vec![format!(
+                "- {} new {}:",
+                remarks.len(),
+                if remarks.len() == 1 {
+                    "comment"
                 } else {
-                    r.body.chars().take(300).collect()
-                },
-                r.url.as_ref().map(|u| format!(" {u}")).unwrap_or_default()
-            )
-        }));
+                    "comments"
+                }
+            )];
+            lines.extend(remarks.iter().map(|r| {
+                format!(
+                    "  - {}: {}{}",
+                    r.author
+                        .as_ref()
+                        .map(|a| a.login.as_str())
+                        .unwrap_or("someone"),
+                    if r.body.trim().is_empty() {
+                        r.review_state.as_deref().unwrap_or("reviewed").to_owned()
+                    } else {
+                        r.body.chars().take(300).collect()
+                    },
+                    r.url.as_ref().map(|u| format!(" {u}")).unwrap_or_default()
+                )
+            }));
+            result.add(mode, lines);
+        }
     }
     let head_moved = w.cursor.head.is_some() && next.head != w.cursor.head;
-    if next.conflicting && (!w.cursor.conflicting || head_moved) {
-        lines.push(format!(
-            "- The branch now conflicts with {}.",
-            detail.summary.base_branch
-        ));
-    } else if !next.conflicting
+    if conflict_allowed && next.conflicting && (!w.cursor.conflicting || head_moved) {
+        result.add(
+            policy.conflicts,
+            vec![format!(
+                "- The branch now conflicts with {}.",
+                detail.summary.base_branch
+            )],
+        );
+    } else if conflict_allowed
+        && !next.conflicting
         && next.rebase_required == Some(true)
         && (!w.cursor.rebase_notified || head_moved)
         && (w.cursor.rebase_required == Some(false)
             || (head_moved && w.cursor.rebase_required.is_some()))
     {
-        lines.push(format!(
-            "- The branch requires a rebase onto {}.",
-            detail.summary.base_branch
-        ));
+        result.add(
+            policy.conflicts,
+            vec![format!(
+                "- The branch requires a rebase onto {}.",
+                detail.summary.base_branch
+            )],
+        );
     }
-    Ok(lines)
+    Ok(result)
+}
+
+#[cfg(test)]
+fn changes(
+    w: &Watch,
+    detail: &PullRequestDetail,
+    activity: Option<&PullRequestActivity>,
+    next: &Cursor,
+) -> Result<Vec<String>, String> {
+    Ok(changes_with_policy(w, detail, activity, next, &Default::default(), true)?.react)
 }
 /// The closing note of a progress update (one per block when several PRs report together).
 pub(super) const PROGRESS_NOTE: &str = "Look into each item and act on it as your task requires. This PR stays linked and watched, so do not link, watch, or list it again. End your turn when you are done, and GOAT wakes you on the next change. When you hand the work back to the user, call goat_pull_request_unwatch first so the thread returns to their inbox.";
@@ -1193,25 +1264,40 @@ async fn apply(
             next.approval_checks = Some(states);
         }
     }
-    let mut lines = if terminal {
-        Vec::new()
+    let policy = host.inner.settings.get().pull_request_watch_policy;
+    let conflict_allowed = policy.conflict_max_idle_days.is_none_or(|days| {
+        host.store()
+            .card(&watches[index].thread_id)
+            .as_ref()
+            .and_then(|card| time(&card.updated_at).ok())
+            .is_none_or(|updated| {
+                chrono::Utc::now()
+                    .signed_duration_since(updated)
+                    .num_seconds()
+                    <= i64::from(days) * 24 * 60 * 60
+            })
+    });
+    let events = if terminal {
+        WatchChanges::default()
     } else {
-        changes(&watches[index], &detail, activity.as_ref(), &next)?
+        changes_with_policy(
+            &watches[index],
+            &detail,
+            activity.as_ref(),
+            &next,
+            &policy,
+            conflict_allowed,
+        )?
     };
-    // GOAT 1 defaults to dropping conflict and rebase news on threads idle for three days.
-    if host
-        .store()
-        .card(&watches[index].thread_id)
-        .as_ref()
-        .and_then(|card| time(&card.updated_at).ok())
-        .is_some_and(|updated| {
-            chrono::Utc::now()
-                .signed_duration_since(updated)
-                .num_seconds()
-                > 3 * 24 * 60 * 60
-        })
-    {
-        lines.retain(|line| !line.starts_with("- The branch "));
+    let mut lines = events.react;
+    next.context.extend(events.context);
+    if next.context.len() > 100 {
+        let remove = next.context.len() - 99;
+        next.context.drain(..remove);
+        next.context.insert(
+            0,
+            "- Earlier retained watch events were omitted after reaching the limit.".to_owned(),
+        );
     }
     // GOAT 1 pullRequestWatch.ts:251-273,521-523 reports a head with no checks once.
     if !terminal
@@ -1232,13 +1318,28 @@ async fn apply(
                     .as_ref()
                     .map(|sha| format!(" on {}", sha.chars().take(7).collect::<String>()))
                     .unwrap_or_default();
-                lines.push(format!("- No checks have reported{commit} after {} minutes. None may be configured to run on this change.", (now - since) / 60_000));
+                let notice = format!(
+                    "- No checks have reported{commit} after {} minutes. None may be configured to run on this change.",
+                    (now - since) / 60_000
+                );
+                match policy.checks_passed {
+                    goat2_contracts::PullRequestWatchWakeMode::React => lines.push(notice),
+                    goat2_contracts::PullRequestWatchWakeMode::KeepAsContext => {
+                        next.context.push(notice)
+                    }
+                    goat2_contracts::PullRequestWatchWakeMode::Ignore => {}
+                }
                 w.no_checks_reported = true;
             }
         } else {
             w.checks_waiting_since_ms = None;
             w.no_checks_reported = true;
         }
+    }
+    // Retained context rides with the next wake and is cleared only in that pending cursor.
+    if (terminal || !lines.is_empty()) && !next.context.is_empty() {
+        lines.push("- Earlier watch events retained as context:".to_owned());
+        lines.append(&mut next.context);
     }
     // GOAT 1 pullRequestWatch.ts:350-352,380: progress resets the comment loop limit.
     let comments_only = lines
@@ -1263,8 +1364,13 @@ async fn apply(
     watches[index].checks_pending =
         compute_checks_pending(&detail, watches[index].no_checks_reported);
     let text = if terminal {
+        let retained = if lines.is_empty() {
+            String::new()
+        } else {
+            format!("\n{}", lines.join("\n"))
+        };
         format!(
-            "Pull request #{} ({}) was {}, so GOAT stopped watching it.",
+            "Pull request #{} ({}) was {}, so GOAT stopped watching it.{retained}",
             watches[index].pr.number,
             watches[index].url,
             if detail.summary.state == PullRequestState::Merged {
@@ -1559,6 +1665,7 @@ mod tests {
                 workflow_approvals_required: None,
                 approval_head: None,
                 approval_checks: None,
+                context: Vec::new(),
             },
             pending: None,
             failures: 0,
@@ -1699,6 +1806,77 @@ mod tests {
         let restored: Cursor = serde_json::from_value(old).unwrap();
         assert!(restored.failed_checks.is_none());
         assert!(restored.workflow_approvals_required.is_none());
+    }
+
+    #[test]
+    fn policy_sorts_checks_and_bot_remarks_and_normalizes_allowlist() {
+        use goat2_contracts::PullRequestWatchWakeMode as Mode;
+        let mut w = watch();
+        let mut d = detail("pending");
+        w.cursor = cursor(&d, Some(&activity()), None).unwrap();
+        w.cursor.remarks_through = "2026-01-01T00:00:00Z".into();
+        d.checks.as_mut().unwrap()[0].status = PullRequestCheckStatus::Failure;
+        let mut a = activity();
+        a.comments = serde_json::from_value(json!([{"id":"bot", "kind":"issue-comment", "author":{"login":"Build[bot]", "isBot":true, "name":null, "avatarUrl":null}, "body":"coverage", "createdAt":"2026-01-01T00:00:01Z", "editedAt":null, "url":null, "path":null, "reviewState":null}])).unwrap();
+        let next = cursor(&d, Some(&a), Some(&w.cursor)).unwrap();
+        let mut policy = goat2_contracts::PullRequestWatchPolicy {
+            checks_failed: Mode::KeepAsContext,
+            ..Default::default()
+        };
+        let mut next = next;
+        next.workflow_approvals_required = Some(2);
+        let events = changes_with_policy(&w, &d, Some(&a), &next, &policy, true).unwrap();
+        assert!(events.react.is_empty());
+        assert!(
+            events
+                .context
+                .join("\n")
+                .contains("2 workflow runs are awaiting approval")
+        );
+        assert!(events.context.join("\n").contains("Checks failed"));
+        assert!(!events.context.join("\n").contains("coverage"));
+        policy.allowed_bot_logins.push("BUILD".into());
+        let events = changes_with_policy(&w, &d, Some(&a), &next, &policy, true).unwrap();
+        assert!(events.react.join("\n").contains("coverage"));
+        policy.allowed_bot_logins.clear();
+        policy.bot_remarks = Mode::KeepAsContext;
+        let events = changes_with_policy(&w, &d, Some(&a), &next, &policy, true).unwrap();
+        assert!(events.context.join("\n").contains("coverage"));
+        policy.checks_failed = Mode::Ignore;
+        let events = changes_with_policy(&w, &d, Some(&a), &next, &policy, true).unwrap();
+        assert!(!events.context.join("\n").contains("Checks failed"));
+        let mut retained = next;
+        retained.context = events.context;
+        let restored: Cursor =
+            serde_json::from_str(&serde_json::to_string(&retained).unwrap()).unwrap();
+        assert!(restored.context.join("\n").contains("coverage"));
+    }
+
+    #[test]
+    fn conflict_policy_respects_idle_limit() {
+        use goat2_contracts::PullRequestWatchWakeMode as Mode;
+        let mut w = watch();
+        let mut d = detail("success");
+        w.cursor = cursor(&d, Some(&activity()), None).unwrap();
+        d.summary.mergeability = Some(PullRequestMergeability::Conflicting);
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        let policy = goat2_contracts::PullRequestWatchPolicy {
+            conflicts: Mode::KeepAsContext,
+            ..Default::default()
+        };
+        assert!(
+            changes_with_policy(&w, &d, None, &next, &policy, false)
+                .unwrap()
+                .context
+                .is_empty()
+        );
+        assert!(
+            changes_with_policy(&w, &d, None, &next, &policy, true)
+                .unwrap()
+                .context
+                .join("\n")
+                .contains("conflicts")
+        );
     }
 
     #[test]

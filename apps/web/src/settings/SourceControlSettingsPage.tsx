@@ -2,6 +2,8 @@
 // remote-origin toggle (`newWorktreesStartFromOrigin`), and read-only PR panel pointer.
 import { useEffect, useRef, useState } from "react";
 import type { ForgeProviderStatus } from "../host/wire.ts";
+import type { PullRequestWatchPolicy } from "@goat2/contracts-rs";
+import { DEFAULT_WATCH_POLICY, PullRequestWatchPolicyCard } from "./PullRequestWatchPolicyCard.tsx";
 import { useClient } from "../host/HostProvider.tsx";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { useWebT } from "../i18n/index.ts";
@@ -40,6 +42,8 @@ export function SourceControlSettingsMain() {
   const [forgeLoading, setForgeLoading] = useState(true);
   const [forgeError, setForgeError] = useState<string | null>(null);
 
+  const [savingWatch, setSavingWatch] = useState(false);
+  const [watchError, setWatchError] = useState<string | null>(null);
   const [savingOrigin, setSavingOrigin] = useState(false);
   const [originError, setOriginError] = useState<string | null>(null);
   const [savingAccount, setSavingAccount] = useState(false);
@@ -60,6 +64,8 @@ export function SourceControlSettingsMain() {
     savePatch,
   } = useScopedHostSettingsFeed({
     onReset: () => {
+      setSavingWatch(false);
+      setWatchError(null);
       setSavingOrigin(false);
       setOriginError(null);
       setSavingAccount(false);
@@ -132,6 +138,23 @@ export function SourceControlSettingsMain() {
 
   const startFromOrigin = hostSettings?.newWorktreesStartFromOrigin ?? true;
   const hostLive = settingsStatus === "live" && hostSettings !== null;
+
+  const saveWatchPolicy = (policy: PullRequestWatchPolicy) => {
+    if (!hostLive || savingWatch || isAllEnvironments) return;
+    const generation = scopeGenRef.current;
+    setSavingWatch(true);
+    setWatchError(null);
+    void savePatch({ pullRequestWatchPolicy: policy }).then((result) => {
+      if (!mountedRef.current || scopeGenRef.current !== generation) return;
+      setSavingWatch(false);
+      if (result.ok) setHostSettings((previous) => previous ? { ...previous, pullRequestWatchPolicy: policy } : previous);
+      else setWatchError(result.error || webT("app.hostRefused"));
+    }).catch(() => {
+      if (!mountedRef.current || scopeGenRef.current !== generation) return;
+      setSavingWatch(false);
+      setWatchError(webT("app.hostRefused"));
+    });
+  };
 
   const chooseAccount = (host: string, login: string) => {
     if (!hostLive || savingAccount || !hostSettings || isAllEnvironments) return;
@@ -211,6 +234,9 @@ export function SourceControlSettingsMain() {
           <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.sourceControl.subtitle")}</p>
         </header>
         <SettingsScopeSentence compact />
+
+        <PullRequestWatchPolicyCard value={hostSettings?.pullRequestWatchPolicy ?? DEFAULT_WATCH_POLICY}
+          disabled={!hostLive || savingWatch || isAllEnvironments} save={saveWatchPolicy} error={watchError} />
 
         {/* Live Forge Providers */}
         <section aria-label={webT("settings.sourceControl.forgeTitle")} data-forge-providers-card="" style={CARD_STYLE}>

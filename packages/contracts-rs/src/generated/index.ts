@@ -761,6 +761,8 @@ export type * from "./PullRequestViewedFile.ts";
 export type * from "./PullRequestViewedFiles.ts";
 export type * from "./PullRequestViewedState.ts";
 export type * from "./PullRequestViewerPermissions.ts";
+export type * from "./PullRequestWatchPolicy.ts";
+export type * from "./PullRequestWatchWakeMode.ts";
 export type * from "./PullRequestWorkflowRuns.ts";
 export type * from "./QueuedInput.ts";
 export type * from "./RemoteCardCursor.ts";
