@@ -260,7 +260,7 @@ export function V1PullRequestDetailSurface({
   const canWriteSource = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthSourceControlWriteScope);
   const canOperate = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthOrchestrationOperateScope);
   // Asked only while the Check out dialog is open: whether the owning machine prepares PR worktrees.
-  const machineWorktree = useMachinePrWorktree(checkoutScope === actionScopeKey ? machine : null);
+  const machineWorktree = useMachinePrWorktree(client, checkoutScope === actionScopeKey ? machine : null);
   const checkout = usePrCheckout(client, port, actionScopeKey, cwd, threadId, machine, summary, onOpenThread, machineWorktree === "yes");
   const review = usePrReview({ port, scopeKey: actionScopeKey, cwd, threadId, reference, headSha: activeDetail?.headSha, summaryUrl: summary?.url, permissions: prActions.permissions, visible: visible && !!activeDetail, version, discussion });
   const statePresentation = summary
