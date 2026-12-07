@@ -852,7 +852,7 @@ impl Bridge {
         }
         if matches!(
             pending.method.as_str(),
-            "select_tab" | "open_tab" | "bind_app" | "launch_app"
+            "select_tab" | "open_tab" | "bind_app" | "launch_app" | "phone_bind"
         ) {
             // Keys are passed as JS numbers and must remain exactly representable.
             if self.bindings.len() >= MAX_BINDINGS || self.next_binding >= (1u64 << 53) - 1 {
@@ -864,7 +864,7 @@ impl Bridge {
             Some(key)
         } else if matches!(
             pending.method.as_str(),
-            "observe" | "get_accessibility_tree"
+            "observe" | "get_accessibility_tree" | "phone_observe"
         ) {
             let key = pending.binding?;
             let old = self.bindings.get_mut(&key)?;
@@ -1849,14 +1849,32 @@ fn evaluate(
                     // Triple uncatchable abort: mark sticky abort flag, never dispatch into JS,
                     // drop saver without running save_after(), and exit immediately.
                     engine.aborted.set(true);
-                    aborted_info = Some((
-                        reply
-                            .get("reason")
-                            .and_then(Json::as_str)
-                            .unwrap_or("aborted")
-                            .to_owned(),
-                        reply.get("callId").and_then(Json::as_u64),
-                    ));
+                    let abort_reason = reply
+                        .get("reason")
+                        .and_then(Json::as_str)
+                        .unwrap_or("aborted")
+                        .to_owned();
+                    let abort_call_id = reply.get("callId").and_then(Json::as_u64);
+                    if let Some(error) = reply.get("error") {
+                        let mut b = engine.bridge.borrow_mut();
+                        if let Some(cid) = abort_call_id
+                            && let Some(pending) = b.pending.remove(&cid)
+                        {
+                            b.record_journal(cid, &pending.method, false, Some(error));
+                        }
+                        b.host_errors_may_have_landed |= host_error_may_have_landed(error);
+                        let size = serde_json::to_vec(error).map_or(usize::MAX, |v| v.len());
+                        if size <= (16 * 1024usize).saturating_sub(b.host_error_bytes) {
+                            b.host_error_bytes += size;
+                            b.host_errors.push(error.clone());
+                        } else {
+                            b.host_errors_truncated = true;
+                        }
+                        b.last_host_error = Some(error.clone());
+                    } else if matches!(abort_reason.as_str(), "taint_abort" | "unknown_outcome") {
+                        engine.bridge.borrow_mut().host_errors_may_have_landed = true;
+                    }
+                    aborted_info = Some((abort_reason, abort_call_id));
                     return Ok(None);
                 }
                 if reply["t"] != "reply" {
@@ -1929,10 +1947,11 @@ fn evaluate(
                     continue;
                 };
                 if let Some(error) = reply.get("error") {
+                    let may_have_landed = host_error_may_have_landed(error);
                     {
                         let mut b = engine.bridge.borrow_mut();
                         b.record_journal(call_id, &pending.method, false, Some(error));
-                        b.host_errors_may_have_landed |= host_error_may_have_landed(error);
+                        b.host_errors_may_have_landed |= may_have_landed;
                         let size = serde_json::to_vec(error)
                             .map_err(|_| rquickjs::Error::Unknown)?
                             .len();
@@ -1943,6 +1962,11 @@ fn evaluate(
                             b.host_errors_truncated = true;
                         }
                         b.last_host_error = Some(error.clone());
+                    }
+                    if pending.method.starts_with("phone_") && may_have_landed {
+                        engine.aborted.set(true);
+                        aborted_info = Some(("taint_abort".to_owned(), Some(call_id)));
+                        return Ok(None);
                     }
                     engine
                         .dispatch
@@ -2019,6 +2043,13 @@ fn evaluate(
         engine.aborted.set(true);
         let mut b = engine.bridge.borrow_mut();
         let unawaited: Vec<u64> = b.pending.keys().copied().collect();
+        let abort_error = if reason == "taint_abort" {
+            b.last_host_error.clone().unwrap_or_else(
+                || json!({"name": "AbortError", "message": "Cell aborted by host."}),
+            )
+        } else {
+            json!({"name": "AbortError", "message": "Cell aborted by host."})
+        };
         let mut aborted_result = json!({
             "t": "result",
             "cellId": id,
@@ -2026,7 +2057,7 @@ fn evaluate(
             "abortReason": reason,
             "abortCallId": call_id,
             "poisoned": true,
-            "error": {"name": "AbortError", "message": "Cell aborted by host."},
+            "error": abort_error,
             "unawaitedCallIds": unawaited,
             "console": b.console,
             "consoleTruncated": b.console_truncated,
@@ -3295,6 +3326,192 @@ mod tests {
         assert_eq!(
             out["value"],
             json!({"bound": true, "bogusCode": "invalid_argument"}),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn screen_phone_surface_is_frozen_updates_generation_and_rejects_copied_handles() {
+        let mut engine = Engine::new(0).unwrap();
+        let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+        let phone_ref_g1 = json!({
+            "kind": "phone",
+            "environmentId": "env",
+            "runId": "r1",
+            "turnId": "t1",
+            "id": "phone-1",
+            "generation": 1
+        });
+        let phone_ref_g2 = json!({
+            "kind": "phone",
+            "environmentId": "env",
+            "runId": "r1",
+            "turnId": "t1",
+            "id": "phone-1",
+            "generation": 2
+        });
+        let replies = format!(
+            "{}\n{}\n{}\n",
+            json!({"t":"reply","cellId":"c-phone","callId":1,"result":{"v":{"deviceId":"mock-ios-01","targetRef":phone_ref_g1}}}),
+            json!({"t":"reply","cellId":"c-phone","callId":2,"result":{"v":{"deviceId":"mock-ios-01","snapshotId":"snap-1","targetRef":phone_ref_g2,"elements":[{"elementRef":{"snapshotId":"snap-1","refId":"@e1"},"role":"button","label":"Continue"}]}}}),
+            json!({"t":"reply","cellId":"c-phone","callId":3,"result":{"v":{"verdict":"confirmed","refId":"@e1"}}}),
+        );
+        let mut input = Input::from_bytes(replies.into_bytes());
+        let frame = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c-phone",
+            "code": r#"
+                const phone = await screen.phone('mock-ios-01');
+                const frozen = Object.isFrozen(phone);
+                const genBefore = phone.generation;
+                const obs = await phone.observe();
+                const genAfter = phone.generation;
+                const realHandle = obs.ref(1);
+                const copiedHandle = { ...realHandle };
+                let copyErr = null;
+                try { await phone.tap(copiedHandle); } catch (e) { copyErr = { code: e.code, nothingSent: e.nothingSent }; }
+                let forgedRefErr = null;
+                try { await screen.phone_tap({ targetRef: { ...phone.targetRef }, ref: '@e1' }); } catch (e) { forgedRefErr = { code: e.code, nothingSent: e.nothingSent }; }
+                const tapRes = await phone.tap(realHandle);
+                return { frozen, kind: phone.kind, deviceId: phone.deviceId, genBefore, genAfter, copyErr, forgedRefErr, tapRes };
+            "#,
+            "deadlineMs": now_ms() + 5000
+        });
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["status"], "completed", "{out}");
+        assert_eq!(
+            out["value"],
+            json!({
+                "frozen": true,
+                "kind": "phone",
+                "deviceId": "mock-ios-01",
+                "genBefore": 1,
+                "genAfter": 2,
+                "copyErr": { "code": "stale_reference", "nothingSent": true },
+                "forgedRefErr": { "code": "stale_reference", "nothingSent": true },
+                "tapRes": { "verdict": "confirmed", "refId": "@e1" }
+            }),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn screen_phone_unknown_effect_triggers_taint_abort_piercing_try_catch() {
+        let mut engine = Engine::new(0).unwrap();
+        let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+        let phone_ref = json!({
+            "kind": "phone",
+            "environmentId": "env",
+            "runId": "r1",
+            "turnId": "t1",
+            "id": "phone-1",
+            "generation": 1
+        });
+        let replies = format!(
+            "{}\n{}\n",
+            json!({"t":"reply","cellId":"c-phone-taint","callId":1,"result":{"v":{"deviceId":"mock-ios-01","targetRef":phone_ref}}}),
+            json!({"t":"reply","cellId":"c-phone-taint","callId":2,"error":{"code":"unknown_outcome","message":"wire dropped","effectStarted":true,"safety":{"possibleCommit":true}}}),
+        );
+        let mut input = Input::from_bytes(replies.into_bytes());
+        let frame = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c-phone-taint",
+            "code": r#"
+                const phone = await screen.phone();
+                let caught = false;
+                try {
+                    await phone.tap('@e1');
+                } catch (e) {
+                    caught = true;
+                }
+                return { caught };
+            "#,
+            "deadlineMs": now_ms() + 5000
+        });
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["status"], "aborted", "{out}");
+        assert_eq!(out["abortReason"], "taint_abort", "{out}");
+        assert_eq!(out["abortCallId"], 2, "{out}");
+        assert_eq!(out["poisoned"], true, "{out}");
+        assert_eq!(out["hostErrorsMayHaveLanded"], true, "{out}");
+        assert!(
+            out.get("value").is_none(),
+            "guest catch must not return: {out}"
+        );
+    }
+
+    #[test]
+    fn screen_phone_claim_control_rejects_any_arguments_including_preempt_and_owner() {
+        let mut engine = Engine::new(0).unwrap();
+        let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+        let phone_ref = json!({
+            "kind": "phone",
+            "environmentId": "env",
+            "runId": "r1",
+            "turnId": "t1",
+            "id": "phone-1",
+            "generation": 1
+        });
+        let replies = format!(
+            "{}\n{}\n",
+            json!({"t":"reply","cellId":"c-phone-claim","callId":1,"result":{"v":{"deviceId":"mock-ios-01","targetRef":phone_ref}}}),
+            json!({"t":"reply","cellId":"c-phone-claim","callId":2,"result":{"v":{"deviceId":"mock-ios-01","owner":"screen-cell:t1","controlEpoch":2}}}),
+        );
+        let mut input = Input::from_bytes(replies.into_bytes());
+        let frame = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c-phone-claim",
+            "code": r#"
+                const phone = await screen.phone();
+                let preemptErr = null;
+                try { await phone.claimControl({ preempt: true }); }
+                catch (e) { preemptErr = { code: e.code, nothingSent: e.nothingSent }; }
+                let ownerErr = null;
+                try { await phone.claimControl({ owner: 'spoof' }); }
+                catch (e) { ownerErr = { code: e.code, nothingSent: e.nothingSent }; }
+                let emptyObjErr = null;
+                try { await phone.claimControl({}); }
+                catch (e) { emptyObjErr = { code: e.code, nothingSent: e.nothingSent }; }
+                let extraArgErr = null;
+                try { await phone.claimControl(undefined, { preempt: true }); }
+                catch (e) { extraArgErr = { code: e.code, nothingSent: e.nothingSent }; }
+                const lease = await phone.claimControl();
+                return { preemptErr, ownerErr, emptyObjErr, extraArgErr, epoch: lease.controlEpoch };
+            "#,
+            "deadlineMs": now_ms() + 5000
+        });
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["status"], "completed", "{out}");
+        assert_eq!(
+            out["value"],
+            json!({
+                "preemptErr": { "code": "invalid_argument", "nothingSent": true },
+                "ownerErr": { "code": "invalid_argument", "nothingSent": true },
+                "emptyObjErr": { "code": "invalid_argument", "nothingSent": true },
+                "extraArgErr": { "code": "invalid_argument", "nothingSent": true },
+                "epoch": 2,
+            }),
             "{out}"
         );
     }

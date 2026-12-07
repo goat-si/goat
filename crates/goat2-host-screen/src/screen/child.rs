@@ -299,6 +299,31 @@ fn serialize_app_error(error: &super::app_port::AppError) -> Value {
     json!({"error": Value::Object(err)})
 }
 
+/// Serializes a [super::phone_port::PhoneError] into a JSON-RPC error frame, preserving PII-safe
+/// structured metadata (`detail`, `rawCode`, `recoveryAction`) and conservative effect flags.
+fn serialize_phone_error(error: &super::phone_port::PhoneError) -> Value {
+    let landed = error.effect().may_have_landed();
+    let mut err = serde_json::Map::new();
+    err.insert("code".into(), json!(error.code()));
+    err.insert("message".into(), json!(error.message()));
+    if let Some(next_step) = error.next_step() {
+        err.insert("nextStep".into(), json!(next_step));
+    }
+    err.insert("effectStarted".into(), json!(landed));
+    err.insert("nothingSent".into(), json!(!landed));
+    err.insert("safety".into(), json!({"possibleCommit": landed}));
+    if let Some(detail) = error.detail() {
+        err.insert("detail".into(), json!(detail.as_str()));
+    }
+    if let Some(raw_code) = error.raw_code() {
+        err.insert("rawCode".into(), json!(raw_code.as_str()));
+    }
+    if let Some(action) = error.recovery_action() {
+        err.insert("recoveryAction".into(), json!(action));
+    }
+    json!({"error": Value::Object(err)})
+}
+
 /// Outcome of hoisting an [super::app_port::AppReply] into the cell wire envelope (`c`/`w`/`e`/`r`).
 struct FormattedAppReply {
     response: Value,
@@ -508,12 +533,22 @@ impl CallBudget {
 pub(super) struct Bindings {
     pub(super) turn: String,
     refs: std::collections::HashMap<String, StoredRef>,
+    /// Phone targetRefs minted this turn ([super::phone_port]).
+    phones: std::collections::HashMap<String, StoredPhoneRef>,
     /// Tab targetRefs minted this turn ([super::tabs]).
     pub(super) tabs: std::collections::HashMap<String, super::tabs::StoredTab>,
     /// Maps minted tab targetRef id -> desktop tabId for `ScreenTargetLabel.tab_id` attribution.
     tab_ids: std::collections::HashMap<String, String>,
     /// Cursor targets touched in the active turn for cell settlement and run cancellation cleanup.
     pub(super) cursor_targets: Vec<crate::cursor::ScreenTargetRef>,
+}
+
+/// A host-minted phone targetRef. Kept separate from app and tab bindings so all three surfaces
+/// coexist cleanly inside one cell without target-id collisions.
+struct StoredPhoneRef {
+    minted: Value,
+    binding: super::phone_port::PhoneBinding,
+    highest_generation: u64,
 }
 
 /// A host-minted app targetRef. The host is the only validator: a cell ref is accepted when
@@ -622,6 +657,77 @@ impl Bindings {
             }
         }
     }
+
+    fn mint_phone(&mut self, id: String, minted: Value, binding: super::phone_port::PhoneBinding) {
+        let highest_generation = generation(&minted).unwrap_or(1);
+        self.phones.insert(
+            id,
+            StoredPhoneRef {
+                minted,
+                binding,
+                highest_generation,
+            },
+        );
+    }
+
+    fn resolve_phone(
+        &self,
+        turn: &str,
+        target: Option<&Value>,
+        argument: Option<&Value>,
+    ) -> Option<super::phone_port::PhoneBinding> {
+        let reference = target?;
+        if self.turn != turn || argument != Some(reference) {
+            return None;
+        }
+        let id = reference.get("id")?.as_str()?;
+        let stored = self.phones.get(id)?;
+        let wanted = generation(reference)?;
+        let minted = generation(&stored.minted)?;
+        (without_generation(reference)? == without_generation(&stored.minted)?
+            && (minted..=stored.highest_generation).contains(&wanted))
+        .then(|| stored.binding.clone())
+    }
+
+    fn update_phone_epoch(&mut self, accepted: Option<&Value>, control_epoch: Option<u64>) {
+        let Some(accepted_id) = accepted
+            .and_then(|reference| reference.get("id"))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        if let Some(stored) = self.phones.get_mut(accepted_id) {
+            stored.binding.control_epoch = control_epoch;
+        }
+    }
+
+    fn learn_phone(&mut self, accepted: Option<&Value>, value: &Value) {
+        let Some(accepted_id) = accepted
+            .and_then(|reference| reference.get("id"))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        let Some(reference) = value.get("targetRef") else {
+            return;
+        };
+        let (Some(id), Some(seen), Some(shape)) = (
+            reference.get("id").and_then(Value::as_str),
+            generation(reference),
+            without_generation(reference),
+        ) else {
+            return;
+        };
+        if id != accepted_id {
+            return;
+        }
+        if let Some(stored) = self.phones.get_mut(id)
+            && without_generation(&stored.minted).as_ref() == Some(&shape)
+            && seen > stored.highest_generation
+        {
+            stored.highest_generation = seen;
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -679,6 +785,7 @@ pub struct ScreenChild {
     #[cfg(windows)]
     output: BufReader<tokio::fs::File>,
     site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
+    phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
 }
 
 /// Per-run secret-vault policy enforced structurally at the host screen-cell dispatch boundary.
@@ -1240,6 +1347,7 @@ impl ScreenChild {
                 input,
                 output,
                 site_notes: None,
+                phone_engine: None,
             }
         };
         #[cfg(windows)]
@@ -1254,6 +1362,7 @@ impl ScreenChild {
                 input: spawned.stdin,
                 output: BufReader::new(spawned.stdout),
                 site_notes: None,
+                phone_engine: None,
             }
         };
         let handshake = async {
@@ -1350,6 +1459,13 @@ impl ScreenChild {
         site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
     ) {
         self.site_notes = site_notes;
+    }
+
+    pub(super) fn set_phone_engine(
+        &mut self,
+        phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
+    ) {
+        self.phone_engine = phone_engine;
     }
 
     /// Start the wall budget only after the child has completed its handshake.
@@ -1477,6 +1593,7 @@ impl ScreenChild {
             })
         };
         let mut readiness: Option<super::app_port::AppReadiness> = None;
+        let mut phone_readiness: Option<super::phone_port::PhoneReadiness> = None;
 
         let code_limits = super::goat_port::CodeCellLimits::from_limits_json(&limits);
 
@@ -1533,6 +1650,7 @@ impl ScreenChild {
                 if table.turn != turn_id {
                     table.turn = turn_id.into();
                     table.refs.clear();
+                    table.phones.clear();
                     table.tabs.clear();
                     table.tab_ids.clear();
                     std::mem::take(&mut table.cursor_targets)
@@ -1576,6 +1694,7 @@ impl ScreenChild {
         let input = &mut self.input;
         let output = &mut self.output;
         let site_notes = self.site_notes.as_deref();
+        let phone_engine = self.phone_engine.clone();
         let work = async {
             let mut cell_frame = json!({
                 "t": "cell",
@@ -2199,6 +2318,7 @@ impl ScreenChild {
                                             | "tab_fill_login"
                                             | "tab_fill_card"
                                             | "tab_fill_one_time_code"
+                                            | "phone_fill_secret"
                                     )
                                 {
                                     let err_obj = json!({
@@ -2370,6 +2490,347 @@ impl ScreenChild {
                                         call_started,
                                     );
                                     send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"unsupported","message":"This tab method is not connected yet; nothing was sent.","nextStep":"Use goto, back, forward, observe, logs or close on a tab for now.","effectStarted":false}})).await?;
+                                    continue;
+                                }
+                                let phone = frame["method"]
+                                    .as_str()
+                                    .and_then(super::phone_port::PhoneMethod::from_wire);
+                                if let Some(method) = phone {
+                                    let Some(phone_engine) = phone_engine.as_ref() else {
+                                        let error = json!({
+                                            "code": "phone_unavailable",
+                                            "message": "Phone automation engine is not configured on this host.",
+                                            "nextStep": "Attach a phone automation engine on this host.",
+                                            "effectStarted": false,
+                                            "nothingSent": true,
+                                            "safety": {"possibleCommit": false}
+                                        });
+                                        let resp = json!({"error": error});
+                                        send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":error})).await?;
+                                        record_screen_call(&actions, &frame, &resp, call_started);
+                                        continue;
+                                    };
+                                    actions.lock().unwrap().note_phone(method);
+                                    if method.is_effecting()
+                                        && method
+                                            != super::phone_port::PhoneMethod::PhoneEmergencyStop
+                                        && let Some(halted_id) = cell_halted_by
+                                    {
+                                        let response = not_run_response(halted_id);
+                                        let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
+                                        reply
+                                            .as_object_mut()
+                                            .unwrap()
+                                            .extend(response.as_object().unwrap().clone());
+                                        send_frame(input, &reply).await?;
+                                        record_screen_call(
+                                            &actions,
+                                            &frame,
+                                            &response,
+                                            call_started,
+                                        );
+                                        continue;
+                                    }
+                                    use super::phone_port::{
+                                        Effect as PhoneEffect, PhoneBinding, PhoneCallCtx,
+                                        PhoneMethod, PhoneReadiness,
+                                    };
+                                    let thread_id = goat2_contracts::ThreadId::new(thread);
+                                    let ready = match &phone_readiness {
+                                        Some(value) => value.clone(),
+                                        None => {
+                                            let value = phone_engine.readiness(&thread_id).await;
+                                            phone_readiness = Some(value.clone());
+                                            value
+                                        }
+                                    };
+                                    let response = match ready {
+                                        PhoneReadiness::NotReady { code, next_step } => {
+                                            json!({"error":{"code":code,"message":next_step,"nextStep":next_step,"effectStarted":false,"nothingSent":true,"safety":{"possibleCommit":false}}})
+                                        }
+                                        PhoneReadiness::Ready => {
+                                            let mut args = frame["args"]
+                                                .as_array()
+                                                .and_then(|a| a.first())
+                                                .cloned()
+                                                .unwrap_or_else(|| json!({}));
+                                            let target = frame.get("targetRef");
+                                            let argument_target = args.get("targetRef");
+                                            let binding = bindings.lock().unwrap().resolve_phone(
+                                                turn_id,
+                                                target,
+                                                argument_target,
+                                            );
+                                            let targetless = matches!(
+                                                method,
+                                                PhoneMethod::PhoneBind
+                                                    | PhoneMethod::PhoneEmergencyStop
+                                            );
+                                            if ((target.is_some() || argument_target.is_some())
+                                                && binding.is_none())
+                                                || (target.is_none() && !targetless)
+                                            {
+                                                let resp = json!({"error":{"code":"stale_reference","message":"The phone target is no longer valid.","effectStarted":false,"nothingSent":true,"safety":{"possibleCommit":false}}});
+                                                record_screen_call(
+                                                    &actions,
+                                                    &frame,
+                                                    &resp,
+                                                    call_started,
+                                                );
+                                                send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":resp["error"]})).await?;
+                                                continue;
+                                            }
+                                            if let Some(args) = args.as_object_mut() {
+                                                args.remove("targetRef");
+                                                args.remove("debug");
+                                            }
+                                            let accepted = binding.as_ref().and(target.cloned());
+                                            let call_id = frame["callId"]
+                                                .as_u64()
+                                                .ok_or(ChildError::Protocol)?;
+                                            let ctx = PhoneCallCtx {
+                                                thread: thread_id,
+                                                run_id: goat2_contracts::RunId::new(run_id),
+                                                turn_id: turn_id.into(),
+                                                cell_id: cell_id.into(),
+                                                call_id,
+                                                binding,
+                                                target_ref: accepted.clone(),
+                                                limits: app_limits,
+                                                deadline,
+                                            };
+                                            if method.is_effecting() {
+                                                landed.lock().unwrap().insert(call_id);
+                                            }
+                                            let result = phone_engine.call(ctx, method, args).await;
+                                            let effect = match &result {
+                                                Ok(reply) => reply.effect,
+                                                Err(error) => error.effect(),
+                                            };
+                                            if effect.may_have_landed() {
+                                                landed.lock().unwrap().insert(call_id);
+                                            } else {
+                                                landed.lock().unwrap().remove(&call_id);
+                                            }
+                                            match result {
+                                                Ok(mut reply) => {
+                                                    if reply.effect == PhoneEffect::Unknown {
+                                                        let err_obj = json!({
+                                                            "code": "unknown_outcome",
+                                                            "message": "Phone action outcome is unverifiable; physical input may have committed.",
+                                                            "nextStep": "Observe the phone in a new cell and clear taint before retrying.",
+                                                            "effectStarted": true,
+                                                            "nothingSent": false,
+                                                            "safety": {"possibleCommit": true}
+                                                        });
+                                                        record_screen_call(
+                                                            &actions,
+                                                            &frame,
+                                                            &json!({"error": err_obj}),
+                                                            call_started,
+                                                        );
+                                                        read_set.abort_all();
+                                                        write_queue.clear();
+                                                        if let Some(w) = write_inflight.take() {
+                                                            w.handle.abort();
+                                                        }
+                                                        let _ = send_frame(input, &json!({"t":"abort","cellId":cell_id,"callId":call_id,"reason":"taint_abort","error":err_obj})).await;
+                                                        let mut abort_frame = timeout(NEEDS_HUMAN_ABORT_WAIT, async {
+                                                            loop {
+                                                                let f = read_frame_cancel_safe(output, &mut read_buf).await?;
+                                                                if f["cellId"] == cell_id && f["t"] == "result" {
+                                                                    return Ok::<Value, ChildError>(f);
+                                                                }
+                                                            }
+                                                        })
+                                                        .await
+                                                        .ok()
+                                                        .and_then(Result::ok)
+                                                        .unwrap_or_else(|| json!({"t":"result","cellId":cell_id,"status":"aborted","abortReason":"taint_abort","abortCallId":call_id,"poisoned":true,"error":err_obj,"console":[]}));
+                                                        if notifications_truncated {
+                                                            abort_frame["notificationsTruncated"] =
+                                                                json!(true);
+                                                        }
+                                                        return Ok(ChildRunOutput {
+                                                            frame: abort_frame,
+                                                            needs_human: None,
+                                                            unknown_outcome: Some((
+                                                                next_step_index,
+                                                                method.wire_name().to_owned(),
+                                                            )),
+                                                            poisoned: true,
+                                                        });
+                                                    }
+                                                    if method == PhoneMethod::PhoneBind {
+                                                        let parsed =
+                                                            serde_json::from_value::<PhoneBinding>(
+                                                                reply
+                                                                    .value
+                                                                    .get("binding")
+                                                                    .unwrap_or(&reply.value)
+                                                                    .clone(),
+                                                            );
+                                                        match parsed {
+                                                            Ok(phone_binding) => {
+                                                                let id =
+                                                                    crate::util::new_id("phone");
+                                                                let reference = json!({"kind":"phone","environmentId":thread,"runId":run_id,"turnId":turn_id,"id":id,"generation":1});
+                                                                bindings
+                                                                    .lock()
+                                                                    .unwrap()
+                                                                    .mint_phone(
+                                                                        id,
+                                                                        reference.clone(),
+                                                                        phone_binding,
+                                                                    );
+                                                                if let Some(object) =
+                                                                    reply.value.as_object_mut()
+                                                                {
+                                                                    object.insert(
+                                                                        "targetRef".into(),
+                                                                        reference,
+                                                                    );
+                                                                }
+                                                            }
+                                                            Err(_) => {
+                                                                let resp = json!({"error":{"code":"invalid_binding","message":"The phone engine returned an invalid binding.","effectStarted":reply.effect.may_have_landed(),"nothingSent":!reply.effect.may_have_landed(),"safety":{"possibleCommit":reply.effect.may_have_landed()}}});
+                                                                record_screen_call(
+                                                                    &actions,
+                                                                    &frame,
+                                                                    &resp,
+                                                                    call_started,
+                                                                );
+                                                                send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":resp["error"]})).await?;
+                                                                continue;
+                                                            }
+                                                        }
+                                                    } else {
+                                                        let mut table = bindings.lock().unwrap();
+                                                        table.learn_phone(
+                                                            accepted.as_ref(),
+                                                            &reply.value,
+                                                        );
+                                                        if method == PhoneMethod::PhoneClaimControl
+                                                        {
+                                                            if let Some(epoch) = reply
+                                                                .value
+                                                                .get("controlEpoch")
+                                                                .and_then(Value::as_u64)
+                                                            {
+                                                                table.update_phone_epoch(
+                                                                    accepted.as_ref(),
+                                                                    Some(epoch),
+                                                                );
+                                                            }
+                                                        } else if method
+                                                            == PhoneMethod::PhoneReleaseControl
+                                                        {
+                                                            table.update_phone_epoch(
+                                                                accepted.as_ref(),
+                                                                None,
+                                                            );
+                                                        }
+                                                    }
+                                                    let wire_resp =
+                                                        json!({"result": {"v": reply.value}});
+                                                    let size = serde_json::to_vec(&wire_resp)
+                                                        .map_or(usize::MAX, |bytes| bytes.len());
+                                                    if size > app_limits.return_bytes as usize {
+                                                        let landed_flag =
+                                                            reply.effect.may_have_landed();
+                                                        json!({"error":{"code":"reply_too_large","message":"The phone engine reply exceeded the cell's return limit.","effectStarted":landed_flag,"nothingSent":!landed_flag,"safety":{"possibleCommit":landed_flag}}})
+                                                    } else if let Some(image) = reply.image.take() {
+                                                        let landed_flag =
+                                                            reply.effect.may_have_landed();
+                                                        let mut held = images.lock().unwrap();
+                                                        let total: usize = held
+                                                            .iter()
+                                                            .map(|i| i.bytes.len())
+                                                            .sum();
+                                                        let named = reply
+                                                            .value
+                                                            .get("imageRef")
+                                                            .and_then(Value::as_str)
+                                                            == Some(image.image_ref.as_str());
+                                                        let repeated = held.iter().any(|i| {
+                                                            i.image_ref == image.image_ref
+                                                        });
+                                                        if !image.well_formed()
+                                                            || !named
+                                                            || repeated
+                                                        {
+                                                            json!({"error":{"code":"invalid_image","message":"The phone engine returned an image that does not match its reply.","effectStarted":landed_flag,"nothingSent":!landed_flag,"safety":{"possibleCommit":landed_flag}}})
+                                                        } else if total
+                                                            .saturating_add(image.bytes.len())
+                                                            > app_limits.image_bytes as usize
+                                                        {
+                                                            json!({"error":{"code":"image_too_large","message":"The phone screenshot exceeded the cell's image limit.","effectStarted":landed_flag,"nothingSent":!landed_flag,"safety":{"possibleCommit":landed_flag}}})
+                                                        } else {
+                                                            held.push(image);
+                                                            wire_resp
+                                                        }
+                                                    } else {
+                                                        wire_resp
+                                                    }
+                                                }
+                                                Err(error) => {
+                                                    let err_resp = serialize_phone_error(&error);
+                                                    if error.effect() == PhoneEffect::Unknown {
+                                                        record_screen_call(
+                                                            &actions,
+                                                            &frame,
+                                                            &err_resp,
+                                                            call_started,
+                                                        );
+                                                        read_set.abort_all();
+                                                        write_queue.clear();
+                                                        if let Some(w) = write_inflight.take() {
+                                                            w.handle.abort();
+                                                        }
+                                                        let _ = send_frame(input, &json!({"t":"abort","cellId":cell_id,"callId":call_id,"reason":"taint_abort","error":err_resp["error"]})).await;
+                                                        let mut abort_frame = timeout(NEEDS_HUMAN_ABORT_WAIT, async {
+                                                            loop {
+                                                                let f = read_frame_cancel_safe(output, &mut read_buf).await?;
+                                                                if f["cellId"] == cell_id && f["t"] == "result" {
+                                                                    return Ok::<Value, ChildError>(f);
+                                                                }
+                                                            }
+                                                        })
+                                                        .await
+                                                        .ok()
+                                                        .and_then(Result::ok)
+                                                        .unwrap_or_else(|| json!({"t":"result","cellId":cell_id,"status":"aborted","abortReason":"taint_abort","abortCallId":call_id,"poisoned":true,"error":err_resp["error"],"console":[]}));
+                                                        if notifications_truncated {
+                                                            abort_frame["notificationsTruncated"] =
+                                                                json!(true);
+                                                        }
+                                                        return Ok(ChildRunOutput {
+                                                            frame: abort_frame,
+                                                            needs_human: None,
+                                                            unknown_outcome: Some((
+                                                                next_step_index,
+                                                                method.wire_name().to_owned(),
+                                                            )),
+                                                            poisoned: true,
+                                                        });
+                                                    }
+                                                    if method.is_effecting()
+                                                        && error.effect().may_have_landed()
+                                                    {
+                                                        cell_halted_by = Some(call_id);
+                                                    }
+                                                    err_resp
+                                                }
+                                            }
+                                        }
+                                    };
+                                    let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
+                                    reply
+                                        .as_object_mut()
+                                        .unwrap()
+                                        .extend(response.as_object().unwrap().clone());
+                                    send_frame(input, &reply).await?;
+                                    record_screen_call(&actions, &frame, &response, call_started);
                                     continue;
                                 }
                                 let app = frame["method"]

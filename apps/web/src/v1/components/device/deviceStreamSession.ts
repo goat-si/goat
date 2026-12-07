@@ -14,8 +14,10 @@ import { Atom } from "effect/reactivity";
 import { createHevcStreamClient } from "~/seam/goat2/device/hevcStreamClient";
 import {
   devicePhysicalAct,
+  devicePhysicalInputTicket,
   refreshDeviceHubAccess,
   type PhysicalIosInputCommand,
+  type PhysicalIosOrientation,
 } from "~/state/device";
 
 export interface DeviceStreamState {
@@ -60,6 +62,17 @@ export interface DeviceStreamKey {
 const PHYSICAL_TAP_THRESHOLD = 0.015;
 const PHYSICAL_SWIPE_MIN_MS = 80;
 const PHYSICAL_SWIPE_MAX_MS = 1200;
+const PHYSICAL_INPUT_RECONNECT_BASE_MS = 500;
+const PHYSICAL_INPUT_RECONNECT_MAX_MS = 8_000;
+const PHYSICAL_TRANSIENT_WS_REFUSAL_CODES = new Set([
+  "control_disabled",
+  "device_locked",
+  "incoming_call_active",
+  "blocked_bundle",
+  "device_paused",
+  "control_lock_held",
+  "stale_screen",
+]);
 
 function physicalIosWsOrigin(wsBase: string): string {
   try {
@@ -76,6 +89,26 @@ export function buildPhysicalIosHevcUrl(access: DeviceHubAccess, deviceId: strin
   if (wsTicket) params.set("wsTicket", wsTicket);
   return `${origin}/api/device/physical-ios/${encodeURIComponent(deviceId)}/stream.hevc?${params.toString()}`;
 }
+
+export function buildPhysicalIosInputUrl(
+  access: DeviceHubAccess,
+  deviceId: string,
+  inputTicket?: string,
+): string {
+  const origin = physicalIosWsOrigin(access.wsBase);
+  const base = `${origin}/api/device/physical-ios/${encodeURIComponent(deviceId)}/input`;
+  return inputTicket ? `${base}?inputTicket=${encodeURIComponent(inputTicket)}` : base;
+}
+
+const PHYSICAL_IOS_BUTTON_NAMES: Readonly<Partial<Record<DeviceHardwareButton, string>>> = {
+  home: "home",
+  power: "lock",
+  volumeUp: "volume-up",
+  volumeDown: "volume-down",
+  appSwitcher: "app-switcher",
+  controlCenter: "control-center",
+  notificationCenter: "notification-center",
+};
 
 function mapPhysicalIosKey(event: KeyboardEvent): PhysicalIosInputCommand | null {
   const modifiers: string[] = [];
@@ -123,8 +156,174 @@ function createPhysicalIosStreamClient(
   let streaming = false;
   let refreshedTicket = false;
   let lastSize: { width: number; height: number } | null = null;
+  let currentOrientation: PhysicalIosOrientation = "portrait";
   let activeTouch: { startX: number; startY: number; curX: number; curY: number; startedAt: number } | null =
     null;
+  let activeWsTouch = false;
+  let inputSocket: WebSocket | null = null;
+  let inputConnectGen = 0;
+  let inputTicketAbort: AbortController | null = null;
+  let inputConnecting = false;
+  let inputReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let inputReconnectAttempt = 0;
+  let pendingTouchMove: { x: number; y: number } | null = null;
+  let pendingTouchMoveRaf: number | null = null;
+
+  const clearPendingTouchMove = () => {
+    if (pendingTouchMoveRaf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pendingTouchMoveRaf);
+    }
+    pendingTouchMoveRaf = null;
+    pendingTouchMove = null;
+  };
+
+  const clearInputReconnectTimer = () => {
+    if (inputReconnectTimer !== null) {
+      clearTimeout(inputReconnectTimer);
+      inputReconnectTimer = null;
+    }
+  };
+
+  const closeInputSocket = () => {
+    inputConnectGen++;
+    inputConnecting = false;
+    clearInputReconnectTimer();
+    if (inputTicketAbort !== null) {
+      inputTicketAbort.abort();
+      inputTicketAbort = null;
+    }
+    const ws = inputSocket;
+    inputSocket = null;
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      try {
+        ws.close();
+      } catch {
+        // Ignore close errors during teardown.
+      }
+    }
+  };
+
+  const isInputWsOpen = (): boolean =>
+    !stopped &&
+    inputSocket !== null &&
+    typeof WebSocket === "function" &&
+    inputSocket.readyState === WebSocket.OPEN;
+
+  const scheduleInputReconnect = () => {
+    if (stopped || inputReconnectTimer !== null || inputConnecting || isInputWsOpen()) return;
+    const exponent = Math.min(inputReconnectAttempt, 4);
+    const delayMs = Math.min(
+      PHYSICAL_INPUT_RECONNECT_MAX_MS,
+      PHYSICAL_INPUT_RECONNECT_BASE_MS * 2 ** exponent,
+    );
+    inputReconnectAttempt = Math.min(inputReconnectAttempt + 1, 10);
+    inputReconnectTimer = setTimeout(() => {
+      inputReconnectTimer = null;
+      if (!stopped) openInputSocket();
+    }, delayMs);
+  };
+
+  const sendInputWs = (payload: unknown): boolean => {
+    if (!isInputWsOpen() || inputSocket === null) return false;
+    try {
+      inputSocket.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const openInputSocket = () => {
+    if (stopped || typeof WebSocket !== "function") return;
+    closeInputSocket();
+    const gen = ++inputConnectGen;
+    inputConnecting = true;
+    const abort = typeof AbortController === "function" ? new AbortController() : null;
+    inputTicketAbort = abort;
+
+    const connectWithTicket = (ticket?: string) => {
+      if (stopped || gen !== inputConnectGen) return;
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(buildPhysicalIosInputUrl(key.access, key.deviceId, ticket));
+      } catch {
+        inputConnecting = false;
+        scheduleInputReconnect();
+        return;
+      }
+      inputSocket = ws;
+      ws.onopen = () => {
+        if (stopped || inputSocket !== ws) return;
+        inputConnecting = false;
+        inputReconnectAttempt = 0;
+        clearInputReconnectTimer();
+        callbacks.onInputConnected(true);
+      };
+      ws.onmessage = (event) => {
+        if (stopped || inputSocket !== ws || typeof event.data !== "string") return;
+        try {
+          const parsed: unknown = JSON.parse(event.data);
+          if (typeof parsed !== "object" || parsed === null) return;
+          const record = parsed as Record<string, unknown>;
+          if (record.ok === true) {
+            callbacks.onInputConnected(true);
+            return;
+          }
+          if (record.ok === false) {
+            const code = typeof record.code === "string" ? record.code.trim() : "";
+            const message =
+              typeof record.message === "string" && record.message.trim().length > 0
+                ? record.message
+                : typeof record.error === "string" && record.error.trim().length > 0
+                  ? record.error
+                  : "Physical device input failed.";
+            if (code === "control_disabled" || /control_disabled|control is disabled/iu.test(message)) {
+              callbacks.onInputConnected(true, "control_disabled");
+            } else if (PHYSICAL_TRANSIENT_WS_REFUSAL_CODES.has(code)) {
+              callbacks.onInputConnected(true, code || message);
+            } else {
+              callbacks.onInputConnected(false, message);
+            }
+          }
+        } catch {
+          // Ignore malformed WS responses.
+        }
+      };
+      ws.onerror = () => {
+        if (inputSocket !== ws) return;
+        // Stay on HTTP fallback if the WS transport fails.
+      };
+      ws.onclose = () => {
+        if (inputSocket !== ws) return;
+        inputSocket = null;
+        inputConnecting = false;
+        clearPendingTouchMove();
+        if (!stopped) scheduleInputReconnect();
+      };
+    };
+
+    void devicePhysicalInputTicket(key.deviceId, abort?.signal)
+      .then((res) => {
+        if (inputTicketAbort === abort) inputTicketAbort = null;
+        if (stopped || gen !== inputConnectGen) return;
+        if (typeof res?.ticket === "string" && res.ticket.length > 0) {
+          connectWithTicket(res.ticket);
+        } else {
+          inputConnecting = false;
+          scheduleInputReconnect();
+        }
+      })
+      .catch(() => {
+        if (inputTicketAbort === abort) inputTicketAbort = null;
+        if (stopped || gen !== inputConnectGen) return;
+        inputConnecting = false;
+        scheduleInputReconnect();
+      });
+  };
 
   const trackedSink: DeviceFrameSink = {
     present(source, width, height) {
@@ -132,10 +331,11 @@ function createPhysicalIosStreamClient(
       if (ok && width > 0 && height > 0) {
         if (!lastSize || lastSize.width !== width || lastSize.height !== height) {
           lastSize = { width, height };
+          currentOrientation = width > height ? "landscape_left" : "portrait";
           callbacks.onScreen({
             width,
             height,
-            orientation: width > height ? "landscape_left" : "portrait",
+            orientation: currentOrientation,
           });
         }
         if (!streaming) {
@@ -182,11 +382,25 @@ function createPhysicalIosStreamClient(
     },
   });
 
-  const dispatchCommand = (command: PhysicalIosInputCommand) => {
+  const dispatchCommand = (
+    command: PhysicalIosInputCommand,
+    orientation?: PhysicalIosOrientation,
+  ) => {
     if (stopped) return;
-    void devicePhysicalAct({ udid: key.deviceId, command })
+    if (sendInputWs(command)) return;
+    void devicePhysicalAct({
+      udid: key.deviceId,
+      command,
+      ...(orientation !== undefined ? { orientation } : {}),
+    })
       .then(() => {
-        if (!stopped) callbacks.onInputConnected(true);
+        if (stopped) return;
+        callbacks.onInputConnected(true);
+        if (!isInputWsOpen() && !inputConnecting) {
+          clearInputReconnectTimer();
+          inputReconnectAttempt = 0;
+          openInputSocket();
+        }
       })
       .catch((cause: unknown) => {
         if (stopped) return;
@@ -207,19 +421,97 @@ function createPhysicalIosStreamClient(
       stopped = false;
       streaming = false;
       lastSize = null;
+      currentOrientation = "portrait";
+      activeTouch = null;
+      activeWsTouch = false;
+      inputReconnectAttempt = 0;
+      clearInputReconnectTimer();
+      clearPendingTouchMove();
       callbacks.onStatus("connecting");
       callbacks.onInputConnected(true);
       hevc.start();
+      openInputSocket();
     },
     stop() {
       stopped = true;
       streaming = false;
       activeTouch = null;
+      activeWsTouch = false;
+      inputReconnectAttempt = 0;
+      clearPendingTouchMove();
+      closeInputSocket();
       hevc.stop();
     },
     setMjpegImage() {},
     sendTouch(phase, x, y) {
+      if (stopped) return;
+      if (isInputWsOpen()) {
+        if (phase === "begin") {
+          clearPendingTouchMove();
+          activeTouch = null;
+          activeWsTouch = true;
+          sendInputWs({
+            type: "touchBegin",
+            contactId: 0,
+            x,
+            y,
+            orientation: currentOrientation,
+          });
+          return;
+        }
+        if (phase === "move") {
+          if (typeof requestAnimationFrame === "function") {
+            pendingTouchMove = { x, y };
+            if (pendingTouchMoveRaf === null) {
+              pendingTouchMoveRaf = requestAnimationFrame(() => {
+                pendingTouchMoveRaf = null;
+                const latest = pendingTouchMove;
+                pendingTouchMove = null;
+                if (latest) {
+                  sendInputWs({
+                    type: "touchMove",
+                    contactId: 0,
+                    x: latest.x,
+                    y: latest.y,
+                    orientation: currentOrientation,
+                  });
+                }
+              });
+            }
+          } else {
+            sendInputWs({
+              type: "touchMove",
+              contactId: 0,
+              x,
+              y,
+              orientation: currentOrientation,
+            });
+          }
+          return;
+        }
+        if (phase === "cancel") {
+          clearPendingTouchMove();
+          activeTouch = null;
+          activeWsTouch = false;
+          sendInputWs({ type: "touchCancel", contactId: 0 });
+          return;
+        }
+        clearPendingTouchMove();
+        activeTouch = null;
+        activeWsTouch = false;
+        sendInputWs({
+          type: "touchEnd",
+          contactId: 0,
+          x,
+          y,
+          orientation: currentOrientation,
+        });
+        return;
+      }
+
       if (phase === "begin") {
+        clearPendingTouchMove();
+        activeWsTouch = false;
         activeTouch = { startX: x, startY: y, curX: x, curY: y, startedAt: Date.now() };
         return;
       }
@@ -230,28 +522,42 @@ function createPhysicalIosStreamClient(
         }
         return;
       }
+      if (phase === "cancel") {
+        clearPendingTouchMove();
+        activeTouch = null;
+        activeWsTouch = false;
+        return;
+      }
+      clearPendingTouchMove();
       const touch = activeTouch;
       activeTouch = null;
+      if (activeWsTouch) {
+        activeWsTouch = false;
+        return;
+      }
       if (!touch) {
-        dispatchCommand({ type: "tap", x, y });
+        dispatchCommand({ type: "tap", x, y }, currentOrientation);
         return;
       }
       const dist = Math.hypot(x - touch.startX, y - touch.startY);
       if (dist < PHYSICAL_TAP_THRESHOLD) {
-        dispatchCommand({ type: "tap", x, y });
+        dispatchCommand({ type: "tap", x, y }, currentOrientation);
       } else {
         const durationMs = Math.min(
           PHYSICAL_SWIPE_MAX_MS,
           Math.max(PHYSICAL_SWIPE_MIN_MS, Date.now() - touch.startedAt),
         );
-        dispatchCommand({
-          type: "swipe",
-          x1: touch.startX,
-          y1: touch.startY,
-          x2: x,
-          y2: y,
-          durationMs,
-        });
+        dispatchCommand(
+          {
+            type: "swipe",
+            x1: touch.startX,
+            y1: touch.startY,
+            x2: x,
+            y2: y,
+            durationMs,
+          },
+          currentOrientation,
+        );
       }
     },
     sendKey(event, phase) {
@@ -264,7 +570,7 @@ function createPhysicalIosStreamClient(
       dispatchCommand({ type: "typeText", text });
     },
     pressButton(button: DeviceHardwareButton) {
-      const name = button === "home" ? "home" : button === "power" ? "lock" : button === "volumeUp" ? "volume-up" : button === "volumeDown" ? "volume-down" : null;
+      const name = PHYSICAL_IOS_BUTTON_NAMES[button];
       if (name) dispatchCommand({ type: "button", name });
     },
     rotate() {},

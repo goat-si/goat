@@ -908,11 +908,18 @@ mod tests {
         ];
         for name in &exported {
             assert!(
-                AppMethod::from_wire(name).is_some() || tab_only.contains(name),
-                "prelude exports {name}, which is neither an AppMethod nor a known tab method"
+                AppMethod::from_wire(name).is_some()
+                    || crate::screen::phone_port::PhoneMethod::from_wire(name).is_some()
+                    || tab_only.contains(name),
+                "prelude exports {name}, which is neither an AppMethod, PhoneMethod, nor a known tab method"
             );
         }
-        assert_eq!(exported.len(), AppMethod::ALL.len() + tab_only.len());
+        assert_eq!(
+            exported.len(),
+            AppMethod::ALL.len()
+                + tab_only.len()
+                + crate::screen::phone_port::PhoneMethod::ALL.len()
+        );
     }
 
     #[test]

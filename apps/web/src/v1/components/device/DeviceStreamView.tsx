@@ -254,11 +254,14 @@ export function DeviceStreamView(props: {
   useEffect(() => {
     if (!client || !inputState.connected) return;
     return () => {
+      const pointer = activePointer.current;
       activePointer.current = null;
+      if (pointer) client.sendTouch("cancel", pointer.x, pointer.y);
       const gesture = wheelGestureRef.current;
       if (gesture) {
         wheelGestureRef.current = null;
         if (gesture.timer !== null) clearTimeout(gesture.timer);
+        client.sendTouch("cancel", gesture.curX, gesture.curY);
       }
     };
   }, [client, inputState.connected]);
@@ -321,8 +324,16 @@ export function DeviceStreamView(props: {
     const pointer = activePointer.current;
     if (pointer?.id !== event.pointerId) return;
     activePointer.current = null;
-    const { x, y } = event.type === "lostpointercapture" ? pointer : normalizedPoint(event);
+    const { x, y } = normalizedPoint(event);
     client?.sendTouch("end", x, y);
+  };
+
+  const cancelPointer = (event: React.PointerEvent<HTMLElement>) => {
+    const pointer = activePointer.current;
+    if (pointer?.id !== event.pointerId) return;
+    activePointer.current = null;
+    const { x, y } = event.type === "lostpointercapture" ? pointer : normalizedPoint(event);
+    client?.sendTouch("cancel", x, y);
   };
 
   const phoneUnavailableReason = isDuo && !screen?.supportsHingeAngle
@@ -553,8 +564,8 @@ export function DeviceStreamView(props: {
             client?.sendTouch("move", x, y);
           }}
           onPointerUp={endPointer}
-          onPointerCancel={endPointer}
-          onLostPointerCapture={endPointer}
+          onPointerCancel={cancelPointer}
+          onLostPointerCapture={cancelPointer}
         >
           <div
             ref={mountCanvas}

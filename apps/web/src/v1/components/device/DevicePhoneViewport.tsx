@@ -45,7 +45,7 @@ export function DevicePhoneViewport(props: {
     profileRef.current = props.profile;
     modelRef.current = props.model;
     accessoryRef.current = props.accessory;
-    interactionRef.current?.end();
+    interactionRef.current?.cancel();
     viewerRef.current?.setModel(props.model);
     viewerRef.current?.setAccessory(props.accessory);
     viewerRef.current?.setScreen(props.screen, props.profile);
@@ -119,8 +119,8 @@ export function DevicePhoneViewport(props: {
             interactionRef.current?.move(event.pointerId, point(event));
             interactionRef.current?.end(event.pointerId);
           }}
-          onPointerCancel={(event) => interactionRef.current?.end(event.pointerId)}
-          onLostPointerCapture={(event) => interactionRef.current?.end(event.pointerId)}
+          onPointerCancel={(event) => interactionRef.current?.cancel(event.pointerId)}
+          onLostPointerCapture={(event) => interactionRef.current?.cancel(event.pointerId)}
         />
       </div>
     </div>

@@ -1,0 +1,480 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use goat2_contracts::{ComputerUseControlState, ThreadId};
+use serde_json::Value;
+use tokio::sync::{Notify, watch};
+
+use super::{HostPhoneAccessPolicy, spawn_device_event_watcher};
+use crate::device::test_support::{FakeDeviceHost, FakeHubDevice};
+use crate::device::{DeviceConfigureInput, DeviceIdleConfig, DeviceService, PhysicalIosFactory};
+use crate::screen::phone_port::{
+    Goat2PhoneEngine, PhoneAccessDecision, PhoneAccessPolicy, PhoneCallCtx, PhoneEngine,
+    PhoneError, PhoneMethod, PhoneReadiness, PhoneReply,
+};
+use goat2_host_device::physical_ios::{
+    DeviceClass, ForegroundState, InstalledAppInfo, ObserveOptions, ObserveResult, Orientation,
+    PairWifiResult, PhysicalDeviceInfo, PhysicalInputCommand, PhysicalIosBackend, PhysicalIosError,
+    PhysicalIosService, SidecarWsEndpoint, SpringBoardIconState, TransportKind, WaitAuthOptions,
+    WaitAuthResult, WaitStableOptions, WaitStableResult,
+};
+
+const PHYS_UDID: &str = "00008110-0011223344556677";
+
+struct StubPhysicalIosBackend;
+
+#[async_trait]
+impl PhysicalIosBackend for StubPhysicalIosBackend {
+    async fn list_devices(&self) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError> {
+        Ok(vec![PhysicalDeviceInfo {
+            udid: PHYS_UDID.to_owned(),
+            name: "Test Physical iPhone".to_owned(),
+            product_type: "iPhone16,1".to_owned(),
+            device_class: DeviceClass::Iphone,
+            ios_version: "27.0".to_owned(),
+            transport: TransportKind::Usb,
+            paired_wifi: false,
+            locked: Some(false),
+            paused: false,
+            allow_control: false,
+            orientation: Orientation::Portrait,
+            scale_factor: 3.0,
+            scale_factor_estimated: false,
+            host_id: None,
+            wifi_host: None,
+        }])
+    }
+
+    async fn foreground_state(&self, _udid: &str) -> Result<ForegroundState, PhysicalIosError> {
+        Ok(ForegroundState {
+            bundle_id: Some("com.apple.springboard".into()),
+            locked: false,
+            incoming_call_detected: false,
+            top_banner_detected: false,
+        })
+    }
+
+    async fn screenshot_png(&self, _udid: &str) -> Result<Vec<u8>, PhysicalIosError> {
+        Ok(Vec::new())
+    }
+
+    async fn observe(
+        &self,
+        _udid: &str,
+        _options: ObserveOptions,
+    ) -> Result<ObserveResult, PhysicalIosError> {
+        Err(PhysicalIosError::NotFound)
+    }
+
+    async fn wait_stable(
+        &self,
+        _udid: &str,
+        _options: WaitStableOptions,
+    ) -> Result<WaitStableResult, PhysicalIosError> {
+        Err(PhysicalIosError::NotFound)
+    }
+
+    async fn wait_auth(
+        &self,
+        _udid: &str,
+        _options: WaitAuthOptions,
+    ) -> Result<WaitAuthResult, PhysicalIosError> {
+        Err(PhysicalIosError::NotFound)
+    }
+
+    async fn pair_wifi(
+        &self,
+        udid: &str,
+        _wifi_host: Option<&str>,
+    ) -> Result<PairWifiResult, PhysicalIosError> {
+        Ok(PairWifiResult {
+            udid: udid.to_owned(),
+            paired: false,
+            address: None,
+        })
+    }
+
+    async fn list_apps(&self, _udid: &str) -> Result<Vec<InstalledAppInfo>, PhysicalIosError> {
+        Ok(Vec::new())
+    }
+
+    async fn springboard_icons(
+        &self,
+        _udid: &str,
+    ) -> Result<SpringBoardIconState, PhysicalIosError> {
+        Err(PhysicalIosError::NotFound)
+    }
+
+    async fn send_input(
+        &self,
+        _udid: &str,
+        _command: PhysicalInputCommand,
+        _control_epoch: u64,
+        _orientation: Orientation,
+    ) -> Result<(), PhysicalIosError> {
+        Ok(())
+    }
+
+    async fn launch_app(
+        &self,
+        _udid: &str,
+        _bundle_id: &str,
+        _control_epoch: u64,
+    ) -> Result<(), PhysicalIosError> {
+        Ok(())
+    }
+
+    async fn revoke_control(&self, _udid: &str, _epoch: u64) -> Result<(), PhysicalIosError> {
+        Ok(())
+    }
+
+    async fn ax_elements(&self, _udid: &str) -> Result<Value, PhysicalIosError> {
+        Ok(serde_json::json!([]))
+    }
+
+    async fn release_hid(&self, _udid: &str) -> Result<(), PhysicalIosError> {
+        Ok(())
+    }
+
+    async fn stop_media_stream(
+        &self,
+        _udid: &str,
+        _stop_all: bool,
+    ) -> Result<(), PhysicalIosError> {
+        Ok(())
+    }
+
+    async fn close_tunnel(&self, _udid: &str) -> Result<(), PhysicalIosError> {
+        Ok(())
+    }
+
+    async fn stop_sidecar(&self) -> Result<(), PhysicalIosError> {
+        Ok(())
+    }
+
+    async fn stream_ws_endpoint(&self, _udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        Err(PhysicalIosError::NotFound)
+    }
+
+    async fn input_ws_endpoint(&self, _udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        Err(PhysicalIosError::NotFound)
+    }
+
+    async fn set_keep_awake(&self, _udid: &str, _enabled: bool) -> Result<bool, PhysicalIosError> {
+        Ok(false)
+    }
+}
+
+struct SpyPhoneEngine {
+    inner: Goat2PhoneEngine,
+    estop_calls: AtomicUsize,
+    last_estop_report: Mutex<Option<Value>>,
+    estop_notify: Notify,
+    paused_devices: Mutex<Vec<String>>,
+    pause_notify: Notify,
+    revoked_devices: Mutex<Vec<String>>,
+    revoke_notify: Notify,
+}
+
+impl SpyPhoneEngine {
+    fn new() -> Self {
+        Self {
+            inner: Goat2PhoneEngine::new_default(),
+            estop_calls: AtomicUsize::new(0),
+            last_estop_report: Mutex::new(None),
+            estop_notify: Notify::new(),
+            paused_devices: Mutex::new(Vec::new()),
+            pause_notify: Notify::new(),
+            revoked_devices: Mutex::new(Vec::new()),
+            revoke_notify: Notify::new(),
+        }
+    }
+
+    async fn wait_estop_at_least(&self, min: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let notified = self.estop_notify.notified();
+            if self.estop_calls.load(Ordering::SeqCst) >= min {
+                return;
+            }
+            tokio::time::timeout_at(deadline, notified)
+                .await
+                .expect("timed out waiting for emergency_stop_all propagation");
+        }
+    }
+
+    async fn wait_paused_contains(&self, device_id: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let notified = self.pause_notify.notified();
+            if self
+                .paused_devices
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d == device_id)
+            {
+                return;
+            }
+            tokio::time::timeout_at(deadline, notified)
+                .await
+                .expect("timed out waiting for pause_device propagation");
+        }
+    }
+
+    async fn wait_revoked_contains(&self, device_id: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let notified = self.revoke_notify.notified();
+            if self
+                .revoked_devices
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d == device_id)
+            {
+                return;
+            }
+            tokio::time::timeout_at(deadline, notified)
+                .await
+                .expect("timed out waiting for revoke_device_control propagation");
+        }
+    }
+}
+
+#[async_trait]
+impl PhoneEngine for SpyPhoneEngine {
+    async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
+        self.inner.readiness(thread).await
+    }
+
+    async fn call(
+        &self,
+        ctx: PhoneCallCtx,
+        method: PhoneMethod,
+        args: Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        self.inner.call(ctx, method, args).await
+    }
+
+    async fn emergency_stop_all(&self) -> Value {
+        let report = self.inner.emergency_stop_all().await;
+        *self.last_estop_report.lock().unwrap() = Some(report.clone());
+        self.estop_calls.fetch_add(1, Ordering::SeqCst);
+        self.estop_notify.notify_waiters();
+        report
+    }
+
+    fn attach_access_policy(&self, policy: Arc<dyn PhoneAccessPolicy>) {
+        self.inner.attach_access_policy(policy);
+    }
+
+    async fn pause_device(&self, device_id: &str) {
+        self.inner.pause_device(device_id).await;
+        self.paused_devices
+            .lock()
+            .unwrap()
+            .push(device_id.to_owned());
+        self.pause_notify.notify_waiters();
+    }
+
+    async fn revoke_device_control(&self, device_id: &str) {
+        self.inner.revoke_device_control(device_id).await;
+        self.revoked_devices
+            .lock()
+            .unwrap()
+            .push(device_id.to_owned());
+        self.revoke_notify.notify_waiters();
+    }
+}
+
+fn configure_input(
+    enabled: Option<bool>,
+    agent_access_enabled: Option<bool>,
+    project_agent_access: Option<BTreeMap<String, Option<bool>>>,
+) -> DeviceConfigureInput {
+    DeviceConfigureInput {
+        enabled,
+        agent_access_enabled,
+        onboarding_completed: None,
+        block_sensitive_apps: None,
+        project_agent_access,
+    }
+}
+
+#[tokio::test]
+async fn host_phone_access_policy_enforces_device_support_project_access_and_physical_controls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
+    let factory: PhysicalIosFactory = {
+        let phys = Arc::clone(&phys_service);
+        Arc::new(move || Ok(Arc::clone(&phys)))
+    };
+    let fake_host = FakeDeviceHost::new(vec![FakeHubDevice::ios("sim-01", "iPhone Sim").booted()]);
+    let devices = DeviceService::with_host_and_physical_ios(
+        tmp.path().to_path_buf(),
+        "test-token".into(),
+        fake_host,
+        DeviceIdleConfig::default(),
+        factory,
+    );
+    let (cua_tx, cua_rx) = watch::channel(ComputerUseControlState::default());
+    let policy = HostPhoneAccessPolicy::new(
+        Arc::clone(&devices),
+        cua_rx,
+        Arc::new(|thread: &ThreadId| match thread.as_str() {
+            "thr-denied-proj" => Some("proj-denied".into()),
+            "thr-allowed-proj" => Some("proj-allowed".into()),
+            _ => None,
+        }),
+    );
+
+    let t_denied = ThreadId::new("thr-denied-proj");
+    let t_allowed = ThreadId::new("thr-allowed-proj");
+
+    // 1. Default fresh DeviceService has enable_device_support = false -> device_support_disabled.
+    match policy.check_readiness(&t_allowed).await {
+        PhoneReadiness::NotReady { code, .. } => assert_eq!(code, "device_support_disabled"),
+        other => panic!("expected device_support_disabled, got {other:?}"),
+    }
+
+    // 2. Enable device support, keep agent_access_enabled = false -> device_agent_access_disabled.
+    devices
+        .configure(configure_input(Some(true), Some(false), None))
+        .await
+        .unwrap();
+    match policy.check_readiness(&t_allowed).await {
+        PhoneReadiness::NotReady { code, .. } => assert_eq!(code, "device_agent_access_disabled"),
+        other => panic!("expected device_agent_access_disabled, got {other:?}"),
+    }
+
+    // 3. Enable global agent access, override proj-denied = false.
+    let overrides = BTreeMap::from([("proj-denied".to_owned(), Some(false))]);
+    devices
+        .configure(configure_input(Some(true), Some(true), Some(overrides)))
+        .await
+        .unwrap();
+    match policy.check_readiness(&t_denied).await {
+        PhoneReadiness::NotReady { code, .. } => assert_eq!(code, "device_agent_access_disabled"),
+        other => panic!("expected per-project denial, got {other:?}"),
+    }
+    assert_eq!(
+        policy.check_readiness(&t_allowed).await,
+        PhoneReadiness::Ready
+    );
+
+    // 4. Unknown device is denied fail-closed (never bypasses approval).
+    match policy.check_mutation(&t_allowed, "unknown-device-99").await {
+        PhoneAccessDecision::Denied { code, .. } => assert_eq!(code, "device_control_unapproved"),
+        other => panic!("expected device_control_unapproved, got {other:?}"),
+    }
+
+    // 5. Physical iOS device starts with allow_control = false -> control_disabled.
+    devices.list(false, None).await.unwrap();
+    match policy.check_mutation(&t_allowed, PHYS_UDID).await {
+        PhoneAccessDecision::Denied { code, .. } => assert_eq!(code, "control_disabled"),
+        other => panic!("expected control_disabled, got {other:?}"),
+    }
+
+    // 6. Operator enables control -> mutation allowed.
+    phys_service
+        .set_control_mode(PHYS_UDID, true)
+        .await
+        .unwrap();
+    devices.list(false, None).await.unwrap();
+    assert_eq!(
+        policy.check_mutation(&t_allowed, PHYS_UDID).await,
+        PhoneAccessDecision::Allowed
+    );
+
+    // 7. Operator pauses device -> device_paused.
+    phys_service.pause(PHYS_UDID).await.unwrap();
+    devices.list(false, None).await.unwrap();
+    match policy.check_mutation(&t_allowed, PHYS_UDID).await {
+        PhoneAccessDecision::Denied { code, .. } => assert_eq!(code, "device_paused"),
+        other => panic!("expected device_paused, got {other:?}"),
+    }
+
+    // 8. Host emergency stop -> computer_use_emergency_stopped.
+    cua_tx.send_replace(ComputerUseControlState {
+        emergency_stopped: true,
+        reason: Some("Esc".into()),
+        stopped_at: Some(1),
+    });
+    match policy.check_readiness(&t_allowed).await {
+        PhoneReadiness::NotReady { code, .. } => {
+            assert_eq!(code, "computer_use_emergency_stopped");
+        }
+        other => panic!("expected computer_use_emergency_stopped, got {other:?}"),
+    }
+
+    devices.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn device_service_watcher_propagates_pause_control_disabled_disable_and_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
+    let factory: PhysicalIosFactory = {
+        let phys = Arc::clone(&phys_service);
+        Arc::new(move || Ok(Arc::clone(&phys)))
+    };
+    let fake_host = FakeDeviceHost::new(vec![FakeHubDevice::ios("sim-01", "iPhone Sim").booted()]);
+    let devices = DeviceService::with_host_and_physical_ios(
+        tmp.path().to_path_buf(),
+        "test-token".into(),
+        fake_host,
+        DeviceIdleConfig::default(),
+        factory,
+    );
+
+    let spy = Arc::new(SpyPhoneEngine::new());
+    let engine: Arc<dyn PhoneEngine> = spy.clone();
+    let watcher = spawn_device_event_watcher(&devices, &engine).expect("tokio runtime active");
+
+    // Enable device support & list physical device (starts with allow_control = false -> revoke_device_control).
+    devices
+        .configure(configure_input(Some(true), Some(true), None))
+        .await
+        .unwrap();
+    devices.list(false, None).await.unwrap();
+    spy.wait_revoked_contains(PHYS_UDID).await;
+
+    // Pause physical device -> pause_device propagated.
+    phys_service.pause(PHYS_UDID).await.unwrap();
+    devices.list(false, None).await.unwrap();
+    spy.wait_paused_contains(PHYS_UDID).await;
+
+    // Disable device support -> emergency_stop_all propagated (privacy curtain active).
+    devices
+        .configure(configure_input(Some(false), None, None))
+        .await
+        .unwrap();
+    spy.wait_estop_at_least(1).await;
+    let estop_report = spy
+        .last_estop_report
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("estop report recorded");
+    assert_eq!(
+        estop_report["privacyCurtainActive"],
+        serde_json::json!(true)
+    );
+
+    // Re-enable then shutdown_all -> another emergency_stop_all propagated via media revocation watch.
+    let before_shutdown = spy.estop_calls.load(Ordering::SeqCst);
+    devices
+        .configure(configure_input(Some(true), Some(true), None))
+        .await
+        .unwrap();
+    devices.shutdown_all().await;
+    spy.wait_estop_at_least(before_shutdown + 1).await;
+
+    drop(engine);
+    drop(spy);
+    watcher.abort();
+}

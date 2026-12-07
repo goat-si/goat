@@ -19,6 +19,7 @@ mod android_env;
 mod config;
 mod hub_proxy;
 mod local_host_proc;
+mod media_tickets;
 mod mjpeg;
 #[cfg(test)]
 mod physical_ios_wiring_tests;
@@ -314,6 +315,13 @@ impl DeviceService {
     ) -> Arc<Self> {
         let dir = data_dir.join("device/physical-ios");
         let factory: PhysicalIosFactory = Arc::new(move || {
+            #[cfg(feature = "native-rust-ios")]
+            if crate::physical_ios::native_rust_ios_enabled() {
+                let backend = crate::physical_ios::NativeRustIosBackend::new();
+                return Ok(Arc::new(crate::physical_ios::PhysicalIosService::new(
+                    Arc::new(backend),
+                )));
+            }
             let backend =
                 crate::physical_ios::SidecarBackend::new(crate::physical_ios::SidecarConfig {
                     data_dir: dir.clone(),

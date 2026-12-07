@@ -178,6 +178,124 @@ pub enum PhysicalInputCommand {
         ref_id: Option<String>,
     },
 }
+
+/// Low-latency 60Hz interactive physical iOS touch phase delivered over `/input` WS.
+///
+/// Coordinates `x` and `y` are normalized `[0.0, 1.0]` screen coordinates matching
+/// [`PhysicalInputCommand::Tap`] and [`PhysicalInputCommand::Swipe`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PhysicalLiveTouchEvent {
+    TouchBegin {
+        #[serde(default, alias = "contact_id")]
+        contact_id: u8,
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        orientation: Option<Orientation>,
+        #[serde(default)]
+        edge: Option<String>,
+    },
+    TouchMove {
+        #[serde(default, alias = "contact_id")]
+        contact_id: u8,
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        orientation: Option<Orientation>,
+    },
+    TouchEnd {
+        #[serde(default, alias = "contact_id")]
+        contact_id: u8,
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        orientation: Option<Orientation>,
+    },
+    TouchCancel {
+        #[serde(default, alias = "contact_id")]
+        contact_id: u8,
+    },
+}
+
+impl PhysicalLiveTouchEvent {
+    pub fn contact_id(&self) -> u8 {
+        match self {
+            Self::TouchBegin { contact_id, .. }
+            | Self::TouchMove { contact_id, .. }
+            | Self::TouchEnd { contact_id, .. }
+            | Self::TouchCancel { contact_id } => *contact_id,
+        }
+    }
+
+    pub const fn phase(&self) -> &'static str {
+        match self {
+            Self::TouchBegin { .. } => "touchBegin",
+            Self::TouchMove { .. } => "touchMove",
+            Self::TouchEnd { .. } => "touchEnd",
+            Self::TouchCancel { .. } => "touchCancel",
+        }
+    }
+
+    pub const fn orientation(&self) -> Option<Orientation> {
+        match self {
+            Self::TouchBegin { orientation, .. }
+            | Self::TouchMove { orientation, .. }
+            | Self::TouchEnd { orientation, .. } => *orientation,
+            Self::TouchCancel { .. } => None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), PhysicalIosError> {
+        match self {
+            Self::TouchBegin { x, y, edge, .. } => {
+                transform_hid_point(*x, *y, Orientation::Portrait)?;
+                if let Some(edge_name) = edge.as_deref()
+                    && !matches!(
+                        edge_name.trim().to_ascii_lowercase().as_str(),
+                        "" | "none" | "top" | "left" | "bottom" | "right"
+                    )
+                {
+                    return Err(PhysicalIosError::InvalidInput(
+                        "invalid live touch edge".into(),
+                    ));
+                }
+                Ok(())
+            }
+            Self::TouchMove { x, y, .. } | Self::TouchEnd { x, y, .. } => {
+                transform_hid_point(*x, *y, Orientation::Portrait)?;
+                Ok(())
+            }
+            Self::TouchCancel { .. } => Ok(()),
+        }
+    }
+}
+
+/// Normalize DOM/camelCase hardware and iOS edge-gesture button names to canonical tokens.
+pub fn normalize_physical_button_name(raw: &str) -> Option<&'static str> {
+    let compact: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\r' | '_' | '-'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match compact.as_str() {
+        "home" | "homebutton" | "apphome" => Some("home"),
+        "lock" | "power" | "sleep" | "lockscreen" => Some("lock"),
+        "volumeup" | "audiovolumeup" => Some("volume-up"),
+        "volumedown" | "audiovolumedown" => Some("volume-down"),
+        "mute" | "volumemute" | "audiovolumemute" => Some("mute"),
+        "siri" => Some("siri"),
+        "appswitcher" | "switcher" | "recents" | "multitasking" => Some("app-switcher"),
+        "controlcenter" => Some("control-center"),
+        "notificationcenter" | "notifications" => Some("notification-center"),
+        _ => None,
+    }
+}
 fn yes() -> bool {
     true
 }
@@ -371,13 +489,18 @@ pub fn resolve_action_command(
         }
         *label = Some(element.label.clone());
     }
-    match &command {
+    match &mut command {
         PhysicalInputCommand::Tap { x, y } => {
             transform_hid_point(*x, *y, Orientation::Portrait)?;
         }
         PhysicalInputCommand::Swipe { x1, y1, x2, y2, .. } => {
             transform_hid_point(*x1, *y1, Orientation::Portrait)?;
             transform_hid_point(*x2, *y2, Orientation::Portrait)?;
+        }
+        PhysicalInputCommand::Button { name } => {
+            let canonical = normalize_physical_button_name(name)
+                .ok_or_else(|| PhysicalIosError::InvalidInput("unsupported button".into()))?;
+            *name = canonical.to_owned();
         }
         PhysicalInputCommand::LaunchApp { bundle_id } => {
             validate_bundle_id(bundle_id)?;

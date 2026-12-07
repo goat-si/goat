@@ -1,7 +1,10 @@
 //! Authenticated physical iOS control and viewer proxy.
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex as StdMutex},
+    sync::{
+        Arc, Mutex as StdMutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -28,7 +31,7 @@ use tokio_tungstenite::tungstenite::{Message as UpMessage, client::IntoClientReq
 
 use super::{
     PhysicalActionRequest, PhysicalInputCommand, PhysicalIosError, PhysicalIosService,
-    StopMediaOutcome, validate_udid,
+    PhysicalLiveTouchEvent, StopMediaOutcome, validate_udid,
 };
 use crate::{
     device::proxy::{
@@ -37,6 +40,11 @@ use crate::{
     device::{DeviceService, DeviceWaitAuth},
     http_guard::{self, HttpGuard, constant_time_token_eq},
 };
+
+static NEXT_INPUT_CONN_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Single-use, UDID-scoped TTL for `/api/device/physical-ios/input-ticket`.
+pub const INPUT_TICKET_TTL: Duration = Duration::from_secs(45);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PhysicalIosPrincipal {
@@ -50,6 +58,7 @@ pub struct PhysicalIosProxyState {
     mode: ProxyMode,
     http_guard: HttpGuard,
     tickets: MediaTicketStore,
+    input_tickets: MediaTicketStore,
 }
 #[derive(Clone)]
 enum ProxyMode {
@@ -83,6 +92,7 @@ impl PhysicalIosProxyState {
             },
             http_guard,
             tickets,
+            input_tickets: MediaTicketStore::new(INPUT_TICKET_TTL),
         })
     }
 
@@ -91,11 +101,31 @@ impl PhysicalIosProxyState {
         http_guard: HttpGuard,
         tickets: MediaTicketStore,
     ) -> Self {
+        Self::from_device_service_with_input_tickets(
+            device_service,
+            http_guard,
+            tickets,
+            MediaTicketStore::new(INPUT_TICKET_TTL),
+        )
+    }
+
+    pub fn from_device_service_with_input_tickets(
+        device_service: Arc<DeviceService>,
+        http_guard: HttpGuard,
+        tickets: MediaTicketStore,
+        input_tickets: MediaTicketStore,
+    ) -> Self {
         Self {
             mode: ProxyMode::DeviceService(device_service),
             http_guard,
             tickets,
+            input_tickets,
         }
+    }
+
+    /// Returns the dedicated operator-only input WebSocket ticket store.
+    pub fn input_tickets(&self) -> &MediaTicketStore {
+        &self.input_tickets
     }
 }
 
@@ -104,6 +134,8 @@ fn authenticate(
     headers: &HeaderMap,
     query: Option<&str>,
     require_origin_for_ticket: bool,
+    allow_input_ticket: bool,
+    expected_scope: Option<&str>,
 ) -> Result<(PhysicalIosPrincipal, Option<watch::Receiver<bool>>), StatusCode> {
     if headers.contains_key(AUTHORIZATION) {
         let token = headers
@@ -144,6 +176,30 @@ fn authenticate(
             }
         }
         return Err(StatusCode::UNAUTHORIZED);
+    }
+    if allow_input_ticket
+        && let Some(input_ticket) = query.and_then(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .find(|(k, _)| k == "inputTicket")
+                .map(|(_, v)| v.into_owned())
+        })
+    {
+        let origin = headers.get(ORIGIN).and_then(|v| v.to_str().ok());
+        if origin.is_none() || state.http_guard.allowed_origin_header(headers).is_none() {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        let auth = state
+            .input_tickets
+            .verify_for_scoped(
+                &input_ticket,
+                origin,
+                true,
+                Instant::now(),
+                TicketUse::Admit,
+                expected_scope,
+            )
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        return Ok((PhysicalIosPrincipal::Operator, Some(auth.stop_rx)));
     }
     let ticket = query
         .and_then(|q| {
@@ -233,6 +289,7 @@ pub fn router(state: PhysicalIosProxyState) -> Router {
     Router::new()
         .route("/api/device/physical-ios/devices", any(dispatch))
         .route("/api/device/physical-ios/agent-token", any(dispatch))
+        .route("/api/device/physical-ios/input-ticket", any(dispatch))
         .route("/api/device/physical-ios/{udid}/{action}", any(dispatch))
         .with_state(state)
         .layer(middleware::from_fn_with_state(
@@ -242,6 +299,11 @@ pub fn router(state: PhysicalIosProxyState) -> Router {
         .layer(middleware::from_fn_with_state(guard, decorate))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InputTicketInput {
+    udid: String,
+}
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct AgentTokenInput {
@@ -290,7 +352,8 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
     let path = parts.uri.path().to_owned();
     let suffix = path.strip_prefix("/api/device/physical-ios/").unwrap_or("");
     let method = parts.method.clone();
-    let (id, action) = if suffix == "devices" || suffix == "agent-token" {
+    let (id, action) = if suffix == "devices" || suffix == "agent-token" || suffix == "input-ticket"
+    {
         ("", suffix)
     } else {
         match suffix.split_once('/') {
@@ -302,7 +365,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         "devices" | "stream.hevc" | "input" | "screenshot" | "apps" | "icons" => "GET, OPTIONS",
         "control-lock" => "POST, DELETE, OPTIONS",
         "observe" | "act" | "wait-stable" | "wait-auth" | "pair-wifi" | "pause" | "resume"
-        | "control-mode" | "stop-all-streams" | "agent-token" => "POST, OPTIONS",
+        | "control-mode" | "stop-all-streams" | "agent-token" | "input-ticket" => "POST, OPTIONS",
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     if method == axum::http::Method::OPTIONS {
@@ -322,13 +385,29 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             return error_response(&state.http_guard, &headers, PhysicalIosError::Forbidden);
         }
     }
-    let (principal, ticket_stop) = match authenticate(&state, &headers, parts.uri.query(), is_ws) {
+    let allow_input_ticket = action == "input";
+    let expected_input_scope = if allow_input_ticket {
+        validate_udid(id).ok()
+    } else {
+        None
+    };
+    let (principal, ticket_stop) = match authenticate(
+        &state,
+        &headers,
+        parts.uri.query(),
+        is_ws,
+        allow_input_ticket,
+        expected_input_scope.as_deref(),
+    ) {
         Ok(auth) => auth,
         Err(_) => {
             return error_response(&state.http_guard, &headers, PhysicalIosError::Unauthorized);
         }
     };
-    let operator_only = action == "resume" || action == "control-mode" || action == "agent-token";
+    let operator_only = action == "resume"
+        || action == "control-mode"
+        || action == "agent-token"
+        || action == "input-ticket";
     let permitted = match &principal {
         PhysicalIosPrincipal::Operator => true,
         PhysicalIosPrincipal::Agent { .. } => !operator_only && action != "stream.hevc",
@@ -345,6 +424,71 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             },
         );
     }
+    if action == "input-ticket" {
+        if matches!(&state.mode, ProxyMode::DeviceService(svc) if !svc.is_enabled_and_active()) {
+            return error_response(
+                &state.http_guard,
+                &headers,
+                PhysicalIosError::SidecarUnavailable("device support unavailable".into()),
+            );
+        }
+        let Some(allowed_origin) = state
+            .http_guard
+            .allowed_origin_header(&headers)
+            .and_then(|v| v.to_str().ok().map(str::to_owned))
+            .and_then(|o| crate::http_guard::parse_canonical_origin(&o).ok())
+        else {
+            return error_response(&state.http_guard, &headers, PhysicalIosError::Forbidden);
+        };
+        let bytes = match to_bytes(body, 64 * 1024).await {
+            Ok(b) => b,
+            Err(_) => return error_response(&state.http_guard, &headers, invalid()),
+        };
+        if !matches!(
+            authenticate(&state, &headers, parts.uri.query(), false, false, None),
+            Ok((ref current, _)) if current == &principal
+        ) {
+            return error_response(&state.http_guard, &headers, PhysicalIosError::Unauthorized);
+        }
+        if matches!(&state.mode, ProxyMode::DeviceService(svc) if !svc.is_enabled_and_active()) {
+            return error_response(
+                &state.http_guard,
+                &headers,
+                PhysicalIosError::SidecarUnavailable("device support unavailable".into()),
+            );
+        }
+        let input: InputTicketInput = match parse(&bytes) {
+            Ok(v) => v,
+            Err(e) => return error_response(&state.http_guard, &headers, e),
+        };
+        let canonical_udid = match validate_udid(&input.udid) {
+            Ok(u) => u,
+            Err(e) => return error_response(&state.http_guard, &headers, e),
+        };
+        return match state.input_tickets.mint_with_options(
+            Some(allowed_origin),
+            INPUT_TICKET_TTL,
+            true,
+            Some(canonical_udid),
+        ) {
+            Ok(minted) => Json(json!({
+                "ok": true,
+                "ticket": minted.ticket,
+                "expiresAtMs": minted.expires_at_ms,
+                "expiresInSecs": minted.expires_in_secs,
+            }))
+            .into_response(),
+            Err(status) => (
+                status,
+                Json(json!({
+                    "ok": false,
+                    "code": "ticket_failed",
+                    "message": "Failed to issue input ticket",
+                })),
+            )
+                .into_response(),
+        };
+    }
     if action == "agent-token" {
         let ProxyMode::DeviceService(device_service) = &state.mode else {
             return error_response(&state.http_guard, &headers, PhysicalIosError::NotFound);
@@ -360,7 +504,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             Ok(b) => b,
             Err(_) => return error_response(&state.http_guard, &headers, invalid()),
         };
-        if !matches!(authenticate(&state, &headers, parts.uri.query(), false), Ok((ref current, _)) if current == &principal)
+        if !matches!(authenticate(&state, &headers, parts.uri.query(), false, false, None), Ok((ref current, _)) if current == &principal)
         {
             return error_response(&state.http_guard, &headers, PhysicalIosError::Unauthorized);
         }
@@ -417,7 +561,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         let mut revocations = service.subscribe_revocations();
         let agent_epoch = service.agent_revocation_epoch();
         if matches!(principal, PhysicalIosPrincipal::Agent { .. })
-            && !matches!(authenticate(&state, &headers, parts.uri.query(), true), Ok((ref current, _)) if current == &principal)
+            && !matches!(authenticate(&state, &headers, parts.uri.query(), true, allow_input_ticket, expected_input_scope.as_deref()), Ok((ref current, _)) if current == &principal)
         {
             return error_response(&state.http_guard, &headers, PhysicalIosError::Unauthorized);
         }
@@ -470,12 +614,17 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                 )
                 .await;
             } else {
+                let conn_id = NEXT_INPUT_CONN_ID.fetch_add(1, Ordering::Relaxed);
                 input_socket(
                     socket,
-                    service,
-                    id,
-                    owner,
-                    agent_epoch,
+                    InputSocketContext {
+                        service,
+                        id,
+                        owner,
+                        agent_epoch,
+                        conn_id,
+                    },
+                    ticket_stop,
                     &mut revocations,
                     &mut media_revocations,
                 )
@@ -483,7 +632,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             }
         });
     }
-    if !matches!(authenticate(&state, &headers, parts.uri.query(), false), Ok((ref current, _)) if current == &principal)
+    if !matches!(authenticate(&state, &headers, parts.uri.query(), false, false, None), Ok((ref current, _)) if current == &principal)
     {
         return error_response(&state.http_guard, &headers, PhysicalIosError::Unauthorized);
     }
@@ -514,7 +663,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         Err(_) => return error_response(&state.http_guard, &headers, invalid()),
     };
     let agent_epoch = service.agent_revocation_epoch();
-    if !matches!(authenticate(&state, &headers, parts.uri.query(), false), Ok((ref current, _)) if current == &principal)
+    if !matches!(authenticate(&state, &headers, parts.uri.query(), false, false, None), Ok((ref current, _)) if current == &principal)
     {
         return error_response(&state.http_guard, &headers, PhysicalIosError::Unauthorized);
     }
@@ -1013,30 +1162,99 @@ async fn stream_socket(
         writer_task.abort();
     }
 }
-async fn input_socket(
-    mut socket: WebSocket,
+struct InputSocketContext {
     service: Arc<PhysicalIosService>,
     id: String,
     owner: String,
     agent_epoch: u64,
+    conn_id: u64,
+}
+
+async fn input_socket(
+    mut socket: WebSocket,
+    ctx: InputSocketContext,
+    mut ticket: Option<watch::Receiver<bool>>,
     revocations: &mut watch::Receiver<u64>,
     media_revocations: &mut Option<watch::Receiver<u64>>,
 ) {
+    let InputSocketContext {
+        service,
+        id,
+        owner,
+        agent_epoch,
+        conn_id,
+    } = ctx;
+    let mut abnormal_exit = false;
     loop {
         tokio::select! {
-            _ = revocations.changed() => break,
-            _ = media_revoked(media_revocations) => break,
+            _ = revocations.changed() => { abnormal_exit = true; break; }
+            _ = media_revoked(media_revocations) => { abnormal_exit = true; break; }
+            _ = ticket_revoked(&mut ticket) => { abnormal_exit = true; break; }
             msg = socket.recv() => {
-                let text = match msg { Some(Ok(Message::Text(t))) => t, Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break, _ => continue };
+                let text = match msg {
+                    Some(Ok(Message::Text(t))) => t,
+                    Some(Ok(Message::Close(_))) => break,
+                    Some(Err(_)) | None => { abnormal_exit = true; break; }
+                    _ => continue,
+                };
                 let policy = service.device_policy(&id);
-                if policy.paused || !policy.allow_control { break; }
+                if policy.paused || !policy.allow_control {
+                    abnormal_exit = true;
+                    break;
+                }
+                if let Ok(live_event) = serde_json::from_str::<PhysicalLiveTouchEvent>(&text) {
+                    let phase = live_event.phase();
+                    let result = tokio::select! {
+                        _ = revocations.changed() => { abnormal_exit = true; break; }
+                        _ = media_revoked(media_revocations) => { abnormal_exit = true; break; }
+                        _ = ticket_revoked(&mut ticket) => { abnormal_exit = true; break; }
+                        r = service.send_live_touch_with_agent_epoch(&id, &owner, live_event, agent_epoch, None, conn_id) => r,
+                    };
+                    let response = match result {
+                        Ok(()) => json!({"ok":true,"phase":phase}),
+                        Err(e) => json!({"ok":false,"code":e.code(),"message":e.public_message()}),
+                    };
+                    tokio::select! {
+                        _ = revocations.changed() => { abnormal_exit = true; break; }
+                        _ = media_revoked(media_revocations) => { abnormal_exit = true; break; }
+                        _ = ticket_revoked(&mut ticket) => { abnormal_exit = true; break; }
+                        result = socket.send(Message::Text(response.to_string().into())) => {
+                            if result.is_err() {
+                                abnormal_exit = true;
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let req = serde_json::from_str::<PhysicalActionRequest>(&text).or_else(|_| serde_json::from_str::<PhysicalInputCommand>(&text).map(|command| PhysicalActionRequest { command, expected_observation_id: None, control_lease_id: None, call_guard: true, banner_guard: true, observe_after: false, settle_before_observe: true, observe_options: None, orientation: None }));
-                let result = match req { Ok(req) => tokio::select! { _ = revocations.changed() => break, _ = media_revoked(media_revocations) => break, r = service.execute_action_with_agent_epoch(&id, &owner, req, agent_epoch) => r }, Err(_) => Err(invalid()) };
+                let result = match req {
+                    Ok(req) => tokio::select! {
+                        _ = revocations.changed() => { abnormal_exit = true; break; }
+                        _ = media_revoked(media_revocations) => { abnormal_exit = true; break; }
+                        _ = ticket_revoked(&mut ticket) => { abnormal_exit = true; break; }
+                        r = service.execute_action_with_agent_epoch(&id, &owner, req, agent_epoch) => r,
+                    },
+                    Err(_) => Err(invalid()),
+                };
                 let response = match result { Ok(value) => json!({"ok":true,"result":value}), Err(e) => json!({"ok":false,"code":e.code(),"message":e.public_message()}) };
-                tokio::select! { _ = revocations.changed() => break, _ = media_revoked(media_revocations) => break, result = socket.send(Message::Text(response.to_string().into())) => if result.is_err() { break; } }
+                tokio::select! {
+                    _ = revocations.changed() => { abnormal_exit = true; break; }
+                    _ = media_revoked(media_revocations) => { abnormal_exit = true; break; }
+                    _ = ticket_revoked(&mut ticket) => { abnormal_exit = true; break; }
+                    result = socket.send(Message::Text(response.to_string().into())) => {
+                        if result.is_err() {
+                            abnormal_exit = true;
+                            break;
+                        }
+                    }
+                }
             }
         }
     }
+    service
+        .cancel_active_live_touches_for_connection(&id, conn_id, abnormal_exit)
+        .await;
 }
 
 #[cfg(test)]

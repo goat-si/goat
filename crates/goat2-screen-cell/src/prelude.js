@@ -1749,6 +1749,235 @@ const __target = (binding, note, owner, extraProps = {}) => {
   return Object.freeze(surface);
 };
 const __tab = (bound) => __target(bound, bound.siteNote ?? undefined, bound.tab ? bound.tab.owner : undefined);
+const __phoneQuery = (raw) => {
+  if (raw === undefined || raw === null) return { deviceId: 'auto' };
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return { deviceId: trimmed.length > 0 ? trimmed : 'auto' };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw))
+    throw new ScreenError('invalid_argument', 'Pass a phone deviceId string, { deviceId?, target? }, or omit for auto; nothing was sent.', true);
+  const checked = __only('phone query', raw, ['deviceId', 'device_id', 'target']);
+  const vals = [checked.deviceId, checked.device_id, checked.target].filter((v) => v !== undefined);
+  for (const v of vals) {
+    if (typeof v !== 'string')
+      throw new ScreenError('invalid_argument', 'Phone deviceId/target must be a string; nothing was sent.', true);
+  }
+  const trimmed = vals.map((v) => v.trim());
+  if (trimmed.length > 1 && trimmed.some((v) => v !== trimmed[0]))
+    throw new ScreenError('invalid_argument', 'Pass either deviceId or target, not conflicting values; nothing was sent.', true);
+  const chosen = trimmed[0];
+  return { deviceId: chosen && chosen.length > 0 ? chosen : 'auto' };
+};
+const __phone = (bound) => {
+  const bindingKey = __bindingKeys.get(bound);
+  if (bindingKey === undefined)
+    throw new ScreenError('unknown_outcome', 'Phone binding was not retained; observe before retrying.', false);
+  let ref = __freeze({ ...(bound.targetRef ?? bound) });
+  __referenceKeys.set(ref, bindingKey);
+  let guestRef = __freeze(__guestValue(ref));
+  const deviceId = typeof bound.deviceId === 'string'
+    ? bound.deviceId
+    : (typeof ref.deviceId === 'string' ? ref.deviceId : undefined);
+  let currentSnapshotId;
+  let currentControlEpoch = Number.isSafeInteger(bound.controlEpoch) ? bound.controlEpoch : undefined;
+  const phoneCall = async (method, arg = {}) => {
+    const reply = await __checked(method, { ...arg, targetRef: ref });
+    const value = __plain(reply.v);
+    if (value !== null && typeof value === 'object') {
+      if (value.targetRef && typeof value.targetRef === 'object' &&
+          value.targetRef.id === ref.id &&
+          ['kind', 'environmentId', 'runId', 'turnId'].every((field) => value.targetRef[field] === ref[field]) &&
+          Number.isSafeInteger(value.targetRef.generation) && value.targetRef.generation > ref.generation) {
+        ref = __freeze({ ...value.targetRef });
+        __referenceKeys.set(ref, bindingKey);
+        guestRef = __freeze(__guestValue(ref));
+      }
+      if (typeof value.snapshotId === 'string' && value.snapshotId.length > 0)
+        currentSnapshotId = value.snapshotId;
+      if (method === 'phone_release_control' || value.released === true) {
+        currentControlEpoch = undefined;
+      } else if (Number.isSafeInteger(value.controlEpoch)) {
+        currentControlEpoch = value.controlEpoch;
+      }
+    }
+    __remember({ call: method, ...(reply.c ? { verdict: __verdict(reply) } : {}) });
+    return value;
+  };
+  const resolvePhoneTarget = (target, allowPoint) => {
+    if (target !== null && typeof target === 'object') {
+      const held = __handles.get(target);
+      if (held) {
+        if (held.targetId !== ref.id)
+          throw new ScreenError('stale_reference', 'This phone element belongs to another target; nothing was sent.', true);
+        if (!currentSnapshotId || held.snapshotId !== currentSnapshotId)
+          throw new ScreenError('stale_reference', 'This phone observation has been retired; call phone.observe() again.', true);
+        return { ref: held.refId, snapshotId: held.snapshotId };
+      }
+      if ('elementHandle' in target)
+        throw new ScreenError('stale_reference', 'This phone element handle is a copy; take obs.ref(n) from a current phone.observe() in this cell.', true);
+      if ('x' in target || 'y' in target) {
+        if (!allowPoint)
+          throw new ScreenError('invalid_argument', 'This phone method requires an @eN element ref, not { x, y } coordinates; nothing was sent.', true);
+        const pt = __only('phone tap point', target, ['x', 'y']);
+        if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y))
+          throw new ScreenError('invalid_argument', 'phone.tap({ x, y }) requires finite numeric x and y; nothing was sent.', true);
+        return { x: pt.x, y: pt.y };
+      }
+      const spec = __only('phone target', target, ['ref', 'snapshotId']);
+      if (typeof spec.ref !== 'string' || !/^@e\d+$/.test(spec.ref))
+        throw new ScreenError('invalid_argument', 'Phone element target ref must match @e<digits>; nothing was sent.', true);
+      if (spec.snapshotId !== undefined && (typeof spec.snapshotId !== 'string' || spec.snapshotId.length === 0))
+        throw new ScreenError('invalid_argument', 'snapshotId must be a nonempty string; nothing was sent.', true);
+      return {
+        ref: spec.ref,
+        ...(spec.snapshotId !== undefined ? { snapshotId: spec.snapshotId } : currentSnapshotId ? { snapshotId: currentSnapshotId } : {}),
+      };
+    }
+    if (typeof target === 'string') {
+      if (!/^@e\d+$/.test(target))
+        throw new ScreenError('invalid_argument', 'Phone element target must match @e<digits>; nothing was sent.', true);
+      return { ref: target, ...(currentSnapshotId ? { snapshotId: currentSnapshotId } : {}) };
+    }
+    throw new ScreenError('invalid_argument', 'Phone target must be an @eN ref, { ref }, obs.ref(...) handle' + (allowPoint ? ', or { x, y }' : '') + '; nothing was sent.', true);
+  };
+  const surface = {
+    kind: 'phone',
+    identity: ref.id,
+    ...(deviceId !== undefined ? { deviceId } : {}),
+    environment: ref.environmentId,
+    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'openApp', 'fillSecret', 'claimControl', 'releaseControl', 'emergencyStop']),
+    describe: (...extra) => {
+      if (extra.length > 0 && extra[0] !== undefined)
+        throw new ScreenError('invalid_argument', 'phone.describe() takes no arguments; nothing was sent.', true);
+      return phoneCall('phone_describe', {});
+    },
+    observe: async (opts = {}) => {
+      const checked = __only('phone observe options', opts, ['includeMedia', 'screenshot', 'maxElements']);
+      if (checked.includeMedia !== undefined && typeof checked.includeMedia !== 'boolean')
+        throw new ScreenError('invalid_argument', 'includeMedia must be a boolean; nothing was sent.', true);
+      if (checked.screenshot !== undefined && typeof checked.screenshot !== 'boolean')
+        throw new ScreenError('invalid_argument', 'screenshot must be a boolean; nothing was sent.', true);
+      if (checked.maxElements !== undefined && (!Number.isInteger(checked.maxElements) || checked.maxElements < 1 || checked.maxElements > 512))
+        throw new ScreenError('invalid_argument', 'maxElements must be an integer from 1 to 512; nothing was sent.', true);
+      const value = await phoneCall('phone_observe', checked);
+      if (value !== null && typeof value === 'object') {
+        const snapId = typeof value.snapshotId === 'string' ? value.snapshotId : currentSnapshotId;
+        const elements = Array.isArray(value.elements) ? value.elements : [];
+        const shown = { ...value };
+        if (!__debug && 'targetRef' in shown)
+          Object.defineProperty(shown, 'targetRef', { value: shown.targetRef, enumerable: false });
+        Object.defineProperty(shown, 'ref', {
+          value: (idOrIndex) => {
+            const wantedRef = Number.isInteger(idOrIndex) && idOrIndex >= 1
+              ? '@e' + idOrIndex
+              : (typeof idOrIndex === 'string' ? idOrIndex : undefined);
+            if (!wantedRef || !/^@e\d+$/.test(wantedRef))
+              throw new ScreenError('invalid_argument', 'obs.ref(id) requires a positive integer or @e<digits> ref; nothing was sent.', true);
+            const found = elements.find((item) =>
+              item && ((item.elementRef && item.elementRef.refId === wantedRef) || item.refId === wantedRef || item.ref === wantedRef));
+            if (!found || !snapId)
+              throw new ScreenError('stale_reference', 'No ' + wantedRef + ' in this phone observation.', true);
+            const handle = Object.freeze({ elementHandle: snapId + ':' + wantedRef });
+            __handles.set(handle, Object.freeze({ targetId: ref.id, snapshotId: snapId, refId: wantedRef }));
+            return handle;
+          },
+        });
+        return shown;
+      }
+      return value;
+    },
+    tap: (target) => phoneCall('phone_tap', resolvePhoneTarget(target, true)),
+    type: (target, text) => {
+      if (typeof text !== 'string')
+        throw new ScreenError('invalid_argument', 'phone.type(target, text) requires a text string; nothing was sent.', true);
+      return phoneCall('phone_type', { ...resolvePhoneTarget(target, false), text });
+    },
+    swipe: (from, to, opts = {}) => {
+      const start = __dragPoint(from, 'phone swipe from');
+      const end = __dragPoint(to, 'phone swipe to');
+      const checked = __only('phone swipe options', opts, ['durationMs', 'motion', 'edge']);
+      if (checked.durationMs !== undefined && (!Number.isFinite(checked.durationMs) || checked.durationMs < 1 || checked.durationMs > 30000))
+        throw new ScreenError('invalid_argument', 'swipe durationMs must be a finite number from 1 to 30000; nothing was sent.', true);
+      if (checked.motion !== undefined && checked.motion !== 'flick' && checked.motion !== 'place')
+        throw new ScreenError('invalid_argument', 'swipe motion must be "flick" or "place"; nothing was sent.', true);
+      if (checked.edge !== undefined && !['none', 'top', 'bottom', 'left', 'right'].includes(checked.edge))
+        throw new ScreenError('invalid_argument', 'swipe edge must be "none", "top", "bottom", "left", or "right"; nothing was sent.', true);
+      return phoneCall('phone_swipe', {
+        startX: start.x,
+        startY: start.y,
+        endX: end.x,
+        endY: end.y,
+        ...(checked.durationMs !== undefined ? { durationMs: Math.round(checked.durationMs) } : {}),
+        ...(checked.motion !== undefined ? { motion: checked.motion } : {}),
+        ...(checked.edge !== undefined ? { edge: checked.edge } : {}),
+      });
+    },
+    press: (button) => {
+      if (typeof button !== 'string' || button.trim().length === 0 || button.trim().length > 64)
+        throw new ScreenError('invalid_argument', 'phone.press(button) requires a nonempty button name; nothing was sent.', true);
+      return phoneCall('phone_press', { button: button.trim() });
+    },
+    openApp: (bundleId) => {
+      if (typeof bundleId !== 'string' || bundleId.trim().length === 0 || bundleId.trim().length > 256)
+        throw new ScreenError('invalid_argument', 'phone.openApp(bundleId) requires a nonempty bundleId; nothing was sent.', true);
+      return phoneCall('phone_open_app', { bundleId: bundleId.trim() });
+    },
+    fillSecret: (handle, mode = 'keypad') => {
+      __secretRef(handle);
+      if (mode !== 'keypad' && mode !== 'ax_press' && mode !== 'text')
+        throw new ScreenError('invalid_argument', 'phone.fillSecret mode must be "keypad", "ax_press", or "text"; nothing was sent.', true);
+      return phoneCall('phone_fill_secret', {
+        handle,
+        mode,
+        ...(currentSnapshotId ? { snapshotId: currentSnapshotId } : {}),
+      });
+    },
+    claimControl: (...extra) => {
+      if (extra.length > 1 || (extra.length === 1 && extra[0] !== undefined))
+        throw new ScreenError('invalid_argument', 'phone.claimControl() takes no arguments; nothing was sent.', true);
+      return phoneCall('phone_claim_control', {});
+    },
+    releaseControl: (...extra) => {
+      if (extra.length > 0 && extra[0] !== undefined)
+        throw new ScreenError('invalid_argument', 'phone.releaseControl() takes no arguments; nothing was sent.', true);
+      return phoneCall('phone_release_control', {});
+    },
+    emergencyStop: (...extra) => {
+      if (extra.length > 0 && extra[0] !== undefined)
+        throw new ScreenError('invalid_argument', 'phone.emergencyStop() takes no arguments; nothing was sent.', true);
+      return phoneCall('phone_emergency_stop', {});
+    },
+  };
+  const phoneTargetSlots = { tap: [0], type: [0] };
+  for (const key of Object.keys(surface)) {
+    const method = surface[key];
+    if (typeof method !== 'function') continue;
+    surface[key] = (...args) => {
+      const slots = phoneTargetSlots[key] ?? [];
+      __checkArgs(args, slots);
+      const plain = args.map((arg, index) => {
+        if (arg === null || typeof arg !== 'object') return arg;
+        if (__handles.has(arg) && slots.includes(index)) return arg;
+        let copy;
+        try { copy = __jsonParse(__safeStringify(arg)); }
+        catch { throw new ScreenError('invalid_argument', 'Arguments are plain data that JSON can carry; nothing was sent.', true); }
+        if (__handles.has(arg) || 'elementHandle' in arg || (copy !== null && typeof copy === 'object' && __argProblem(copy, false) === 'handle')) throw __handleRefusal();
+        return copy;
+      });
+      __checkArgs(plain, slots);
+      return __publicResult(method(...plain));
+    };
+  }
+  Object.defineProperties(surface, {
+    generation: { get: () => ref.generation, enumerable: true },
+    targetRef: { get: () => guestRef, enumerable: true },
+    controlEpoch: { get: () => currentControlEpoch, enumerable: true },
+  });
+  Object.setPrototypeOf(surface, __guestObjectPrototype);
+  __surfaces.add(surface);
+  return Object.freeze(surface);
+};
 const __appTarget = (bound, key, launched, windowId) =>
   __target(bound, __note('app', String(key ?? '')), undefined, { launched, windowId });
 // list_windows with a pid answers every layer; menu bar items and slivers are not windows to bind.
@@ -1950,6 +2179,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     return result;
   },
   app: async (query = {}) => __app(query),
+  phone: async (query) => __phone(await __call('phone_bind', __phoneQuery(query))),
   launch: __launch,
   menuBarExtras: (options = {}) => __call('list_menu_bar_extras', {
     ...(options && Number.isSafeInteger(options.pid) ? { pid: options.pid } : {}),
@@ -1968,6 +2198,9 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'fetch_tab',
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
     'tab_fill_card', 'tab_fill_one_time_code', 'read_site_note', 'write_site_note',
+    'phone_bind', 'phone_describe', 'phone_observe', 'phone_tap', 'phone_type', 'phone_swipe',
+    'phone_press', 'phone_open_app', 'phone_fill_secret', 'phone_claim_control',
+    'phone_release_control', 'phone_emergency_stop',
   ].map(method => [method, async (...args) => {
     if (__lowTargetInputs.has(method)) {
       if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]))
@@ -1996,6 +2229,12 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
         const resolve = __lowInputResolvers.get(args[0].targetRef);
         if (resolve) return resolve.targetless(method, args[0]);
       }
+    }
+    if (method.startsWith('phone_') && method !== 'phone_bind') {
+      __checkArgs(args);
+      if (args.length > 0 && args[0] && typeof args[0] === 'object' && 'targetRef' in args[0] &&
+          __referenceKeys.get(args[0].targetRef) === undefined)
+        throw new ScreenError('stale_reference', 'Use targetRef from a bound phone in this cell; nothing was sent.', true);
     }
     return __plain((await __reply(method, args)).v);
   }])),

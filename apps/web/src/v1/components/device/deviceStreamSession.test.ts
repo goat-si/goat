@@ -13,6 +13,9 @@ const streamMock = vi.hoisted(() => ({
   hevcStop: vi.fn(),
   hevcOptions: null as HevcStreamOptions | null,
   physicalAct: vi.fn(async () => ({ ok: true })),
+  physicalInputTicket: vi.fn(async (_udid?: string, _signal?: AbortSignal) => {
+    throw new Error("input ticket unavailable");
+  }),
   refreshDeviceHubAccess: vi.fn(),
   canvasDispose: vi.fn(),
 }));
@@ -50,6 +53,8 @@ vi.mock("~/state/device", async (importOriginal) => {
   return {
     ...actual,
     devicePhysicalAct: (input: unknown) => streamMock.physicalAct(input),
+    devicePhysicalInputTicket: (udid: string, signal?: AbortSignal) =>
+      streamMock.physicalInputTicket(udid, signal),
     refreshDeviceHubAccess: (envId: unknown) => streamMock.refreshDeviceHubAccess(envId),
   };
 });
@@ -80,6 +85,7 @@ vi.mock("@goat/client-runtime/device/stream", async (importOriginal) => {
 
 import {
   buildPhysicalIosHevcUrl,
+  buildPhysicalIosInputUrl,
   deviceStreamScreenAtom,
   deviceStreamSessionAtom,
 } from "./deviceStreamSession";
@@ -163,6 +169,12 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
     expect(buildPhysicalIosHevcUrl(access, "00008130-ABCD")).toBe(
       "ws://127.0.0.1:49201/api/device/physical-ios/00008130-ABCD/stream.hevc?format=annexb&wsTicket=media-tok-1",
     );
+    expect(buildPhysicalIosInputUrl(access, "00008130-ABCD")).toBe(
+      "ws://127.0.0.1:49201/api/device/physical-ios/00008130-ABCD/input",
+    );
+    expect(buildPhysicalIosInputUrl(access, "00008130-ABCD", "in-tok-1")).toBe(
+      "ws://127.0.0.1:49201/api/device/physical-ios/00008130-ABCD/input?inputTicket=in-tok-1",
+    );
 
     const registry = AtomRegistry.make();
     const viewId = "view-physical-ios";
@@ -207,9 +219,15 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
     session.stream.pressButton("power");
     session.stream.pressButton("volumeUp");
     session.stream.pressButton("volumeDown");
+    session.stream.pressButton("appSwitcher");
+    session.stream.pressButton("controlCenter");
+    session.stream.pressButton("notificationCenter");
     expect(streamMock.physicalAct).toHaveBeenCalledWith({udid:"00008130-ABCD", command:{type:"button",name:"lock"}});
     expect(streamMock.physicalAct).toHaveBeenCalledWith({udid:"00008130-ABCD", command:{type:"button",name:"volume-up"}});
     expect(streamMock.physicalAct).toHaveBeenCalledWith({udid:"00008130-ABCD", command:{type:"button",name:"volume-down"}});
+    expect(streamMock.physicalAct).toHaveBeenCalledWith({udid:"00008130-ABCD", command:{type:"button",name:"app-switcher"}});
+    expect(streamMock.physicalAct).toHaveBeenCalledWith({udid:"00008130-ABCD", command:{type:"button",name:"control-center"}});
+    expect(streamMock.physicalAct).toHaveBeenCalledWith({udid:"00008130-ABCD", command:{type:"button",name:"notification-center"}});
     streamMock.hevcOptions?.onStreamError?.({code:"sensor_conflict_9022",message:"busy"});
     expect(registry.get(atom).state.streamError).toEqual({code:"sensor_conflict_9022",message:"busy"});
     await Promise.resolve();
@@ -224,6 +242,7 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
     expect(streamMock.physicalAct).toHaveBeenCalledWith({
       udid: "00008130-ABCD",
       command: { type: "tap", x: 0.5, y: 0.5 },
+      orientation: "portrait",
     });
     expect(streamMock.physicalAct).toHaveBeenCalledWith({
       udid: "00008130-ABCD",
@@ -234,6 +253,7 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
         x2: 0.5,
         y2: 0.2,
       }),
+      orientation: "portrait",
     });
     expect(streamMock.physicalAct).toHaveBeenCalledWith({
       udid: "00008130-ABCD",
@@ -334,5 +354,370 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
     session.reconnect();
     expect(streamMock.hevcStart.mock.calls.length).toBe(startsBeforeLateReconnect);
     getContextSpy.mockRestore();
+  });
+
+  it("streams 60Hz physical iOS touchBegin/rAF touchMove/touchEnd/touchCancel and commands over /input WS with HTTP fallback on close", async () => {
+    streamMock.hevcStart.mockClear();
+    streamMock.hevcStop.mockClear();
+    streamMock.physicalAct.mockClear();
+    streamMock.physicalInputTicket.mockReset();
+    streamMock.physicalInputTicket.mockResolvedValue({
+      ticket: "input-tok-60hz",
+      expiresAtMs: 9_999_999_999,
+      expiresInSecs: 60,
+    });
+    streamMock.hevcOptions = null;
+
+    const sockets: MockInputWebSocket[] = [];
+    class MockInputWebSocket {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+      readonly url: string;
+      readyState = MockInputWebSocket.CONNECTING;
+      sent: string[] = [];
+      closed = false;
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      onclose: ((event: CloseEvent) => void) | null = null;
+
+      constructor(url: string) {
+        this.url = url;
+        sockets.push(this);
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      close() {
+        this.closed = true;
+        this.readyState = MockInputWebSocket.CLOSED;
+      }
+      open() {
+        this.readyState = MockInputWebSocket.OPEN;
+        this.onopen?.(new Event("open"));
+      }
+      receiveJson(payload: unknown) {
+        this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(payload) }));
+      }
+      closeFromServer() {
+        this.readyState = MockInputWebSocket.CLOSED;
+        this.onclose?.(new CloseEvent("close"));
+      }
+    }
+
+    const originalWebSocket = globalThis.WebSocket;
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalCancelRaf = globalThis.cancelAnimationFrame;
+    let nextRafId = 1;
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    const flushRaf = () => {
+      const entries = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of entries) cb(16);
+    };
+
+    Object.defineProperty(globalThis, "WebSocket", {
+      configurable: true,
+      writable: true,
+      value: MockInputWebSocket,
+    });
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      configurable: true,
+      writable: true,
+      value: (cb: FrameRequestCallback) => {
+        const id = nextRafId++;
+        rafQueue.set(id, cb);
+        return id;
+      },
+    });
+    Object.defineProperty(globalThis, "cancelAnimationFrame", {
+      configurable: true,
+      writable: true,
+      value: (id: number) => {
+        rafQueue.delete(id);
+      },
+    });
+
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+
+    try {
+      const registry = AtomRegistry.make();
+      const atom = deviceStreamSessionAtom({
+        environmentId: EnvironmentId.make("goat2-local"),
+        hostId: "local",
+        platform: "ios",
+        deviceId: "00008130-LIVEWS",
+        physical: true,
+        access: {
+          httpBase: "http://127.0.0.1:49201/api/device-hub",
+          wsBase: "ws://127.0.0.1:49201/api/device-hub",
+          query: { wsTicket: "media-tok-2", hostId: "local" },
+          credentials: false,
+        },
+        viewId: "view-physical-ws-60hz",
+      });
+
+      const unsub = registry.subscribe(atom, () => {});
+      const session = registry.get(atom);
+
+      await vi.waitFor(() => {
+        expect(sockets).toHaveLength(1);
+      });
+      const ws = sockets[0];
+      expect(ws?.url).toBe(
+        "ws://127.0.0.1:49201/api/device/physical-ios/00008130-LIVEWS/input?inputTicket=input-tok-60hz",
+      );
+
+      // Present landscape frame so orientation updates to landscape_left.
+      const fakeFrame = document.createElement("canvas");
+      expect(streamMock.hevcOptions?.sink.present(fakeFrame, 2556, 1179)).toBe(true);
+      expect(registry.get(atom).state.screen?.orientation).toBe("landscape_left");
+
+      // Open WS and verify live 60Hz touchBegin -> rAF-coalesced touchMove -> touchEnd without HTTP POST /act.
+      ws?.open();
+      session.stream.sendTouch("begin", 0.2, 0.3);
+      expect(ws?.sent.map((m) => JSON.parse(m))).toEqual([
+        { type: "touchBegin", contactId: 0, x: 0.2, y: 0.3, orientation: "landscape_left" },
+      ]);
+
+      session.stream.sendTouch("move", 0.35, 0.45);
+      session.stream.sendTouch("move", 0.5, 0.6);
+      expect(rafQueue.size).toBe(1);
+      expect(ws?.sent).toHaveLength(1);
+
+      flushRaf();
+      expect(ws?.sent.map((m) => JSON.parse(m))).toEqual([
+        { type: "touchBegin", contactId: 0, x: 0.2, y: 0.3, orientation: "landscape_left" },
+        { type: "touchMove", contactId: 0, x: 0.5, y: 0.6, orientation: "landscape_left" },
+      ]);
+
+      // touchEnd cancels pending rAF move and sends touchEnd immediately.
+      session.stream.sendTouch("move", 0.65, 0.75);
+      expect(rafQueue.size).toBe(1);
+      session.stream.sendTouch("end", 0.8, 0.9);
+      expect(rafQueue.size).toBe(0);
+      flushRaf();
+      expect(ws?.sent.map((m) => JSON.parse(m)).slice(-1)).toEqual([
+        { type: "touchEnd", contactId: 0, x: 0.8, y: 0.9, orientation: "landscape_left" },
+      ]);
+
+      // touchCancel cancels pending rAF move and sends touchCancel immediately.
+      session.stream.sendTouch("begin", 0.1, 0.1);
+      session.stream.sendTouch("move", 0.15, 0.15);
+      expect(rafQueue.size).toBe(1);
+      session.stream.sendTouch("cancel", 0.15, 0.15);
+      expect(rafQueue.size).toBe(0);
+      expect(ws?.sent.map((m) => JSON.parse(m)).slice(-2)).toEqual([
+        { type: "touchBegin", contactId: 0, x: 0.1, y: 0.1, orientation: "landscape_left" },
+        { type: "touchCancel", contactId: 0 },
+      ]);
+
+      // Edge buttons, text, and keys flow over /input WS.
+      session.stream.pressButton("home");
+      session.stream.pressButton("appSwitcher");
+      session.stream.pressButton("controlCenter");
+      session.stream.pressButton("notificationCenter");
+      session.stream.sendText("안녕");
+      session.stream.sendKey(new KeyboardEvent("keydown", { key: "Enter" }), "down");
+      expect(ws?.sent.map((m) => JSON.parse(m)).slice(-6)).toEqual([
+        { type: "button", name: "home" },
+        { type: "button", name: "app-switcher" },
+        { type: "button", name: "control-center" },
+        { type: "button", name: "notification-center" },
+        { type: "typeText", text: "안녕" },
+        { type: "keyPress", key: "Enter", modifiers: [] },
+      ]);
+      expect(streamMock.physicalAct).not.toHaveBeenCalled();
+
+      // WS JSON responses update input connection status without permanently bricking transient refusals.
+      ws?.receiveJson({ ok: false, code: "control_disabled", message: "Control is disabled" });
+      expect(registry.get(atom).state.input).toEqual({ connected: true, detail: "control_disabled" });
+      ws?.receiveJson({ ok: false, code: "device_locked", message: "Device is locked" });
+      expect(registry.get(atom).state.input).toEqual({ connected: true, detail: "device_locked" });
+      ws?.receiveJson({ ok: true });
+      expect(registry.get(atom).state.input).toEqual({ connected: true });
+
+      // Closing WS gracefully falls back to HTTP POST /act with current orientation, and cancel does not fire HTTP.
+      ws?.closeFromServer();
+      session.stream.sendTouch("begin", 0.3, 0.3);
+      session.stream.sendTouch("cancel", 0.3, 0.3);
+      expect(streamMock.physicalAct).not.toHaveBeenCalled();
+
+      session.stream.sendTouch("begin", 0.4, 0.4);
+      session.stream.sendTouch("end", 0.4, 0.4);
+      expect(streamMock.physicalAct).toHaveBeenCalledWith({
+        udid: "00008130-LIVEWS",
+        command: { type: "tap", x: 0.4, y: 0.4 },
+        orientation: "landscape_left",
+      });
+
+      unsub();
+      await vi.waitFor(() => {
+        expect(streamMock.hevcStop).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      Object.defineProperty(globalThis, "WebSocket", {
+        configurable: true,
+        writable: true,
+        value: originalWebSocket,
+      });
+      Object.defineProperty(globalThis, "requestAnimationFrame", {
+        configurable: true,
+        writable: true,
+        value: originalRaf,
+      });
+      Object.defineProperty(globalThis, "cancelAnimationFrame", {
+        configurable: true,
+        writable: true,
+        value: originalCancelRaf,
+      });
+      getContextSpy.mockRestore();
+    }
+  });
+
+  it("passes udid to devicePhysicalInputTicket, reconnects /input WS with bounded backoff, upgrades immediately after HTTP POST /act, and keeps transient WS refusals interactive", async () => {
+    vi.useFakeTimers();
+    streamMock.hevcStart.mockClear();
+    streamMock.hevcStop.mockClear();
+    streamMock.physicalAct.mockReset();
+    streamMock.physicalAct.mockResolvedValue({ ok: true });
+    streamMock.physicalInputTicket.mockReset();
+    let ticketSeq = 0;
+    streamMock.physicalInputTicket.mockImplementation(async (udid?: string) => ({
+      ticket: `tok-${++ticketSeq}-${udid ?? "missing"}`,
+      expiresAtMs: 9_999_999_999,
+      expiresInSecs: 60,
+    }));
+
+    const sockets: ReconnectMockWs[] = [];
+    class ReconnectMockWs {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+      readonly url: string;
+      readyState = ReconnectMockWs.CONNECTING;
+      sent: string[] = [];
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      onclose: ((event: CloseEvent) => void) | null = null;
+
+      constructor(url: string) {
+        this.url = url;
+        sockets.push(this);
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      close() {
+        this.readyState = ReconnectMockWs.CLOSED;
+      }
+      open() {
+        this.readyState = ReconnectMockWs.OPEN;
+        this.onopen?.(new Event("open"));
+      }
+      receiveJson(payload: unknown) {
+        this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(payload) }));
+      }
+      closeFromServer() {
+        this.readyState = ReconnectMockWs.CLOSED;
+        this.onclose?.(new CloseEvent("close"));
+      }
+    }
+
+    const originalWebSocket = globalThis.WebSocket;
+    Object.defineProperty(globalThis, "WebSocket", {
+      configurable: true,
+      writable: true,
+      value: ReconnectMockWs,
+    });
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+
+    try {
+      const registry = AtomRegistry.make();
+      const atom = deviceStreamSessionAtom({
+        environmentId: EnvironmentId.make("goat2-local"),
+        hostId: "local",
+        platform: "ios",
+        deviceId: "00008130-RECONN",
+        physical: true,
+        access: {
+          httpBase: "http://127.0.0.1:49201/api/device-hub",
+          wsBase: "ws://127.0.0.1:49201/api/device-hub",
+          query: { wsTicket: "media-tok-3", hostId: "local" },
+          credentials: false,
+        },
+        viewId: "view-physical-ws-reconnect",
+      });
+
+      const unsub = registry.subscribe(atom, () => {});
+      const session = registry.get(atom);
+
+      await Promise.resolve();
+      expect(streamMock.physicalInputTicket).toHaveBeenCalledWith(
+        "00008130-RECONN",
+        expect.anything(),
+      );
+      expect(sockets).toHaveLength(1);
+
+      // Initial WS rejected (e.g. default read-only 403) -> reconnects after 500ms, then 1000ms.
+      sockets[0]?.closeFromServer();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets).toHaveLength(2);
+
+      // Second WS closes -> 1000ms backoff pending; HTTP POST /act succeeds -> immediately upgrades to WS.
+      sockets[1]?.closeFromServer();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sockets).toHaveLength(2);
+
+      session.stream.pressButton("home");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(streamMock.physicalAct).toHaveBeenCalledWith({
+        udid: "00008130-RECONN",
+        command: { type: "button", name: "home" },
+      });
+      expect(sockets).toHaveLength(3);
+
+      // Opening WS resets backoff and keeps transient refusals connected=true with detail.
+      sockets[2]?.open();
+      for (const code of [
+        "control_disabled",
+        "device_locked",
+        "incoming_call_active",
+        "blocked_bundle",
+        "device_paused",
+        "control_lock_held",
+        "stale_screen",
+      ]) {
+        sockets[2]?.receiveJson({ ok: false, code, message: `Transient ${code}` });
+        expect(registry.get(atom).state.input).toEqual({ connected: true, detail: code });
+      }
+      sockets[2]?.receiveJson({ ok: false, code: "fatal_transport", message: "Fatal error" });
+      expect(registry.get(atom).state.input).toEqual({ connected: false, detail: "Fatal error" });
+
+      // After open reset backoff, a subsequent close waits 500ms again (and stop cancels pending timer).
+      sockets[2]?.closeFromServer();
+      unsub();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sockets).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(globalThis, "WebSocket", {
+        configurable: true,
+        writable: true,
+        value: originalWebSocket,
+      });
+      getContextSpy.mockRestore();
+    }
   });
 });

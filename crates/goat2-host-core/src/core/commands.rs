@@ -11831,6 +11831,9 @@ impl Host {
                 halted.push(tid);
             }
         }
+        if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
+            let _ = phone_engine.emergency_stop_all().await;
+        }
         let _ = self.inner.computer_use_state.send_replace(state);
         halted
     }

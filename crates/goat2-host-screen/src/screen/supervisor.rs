@@ -1455,6 +1455,31 @@ impl CellActions {
         self.push_step(verb);
     }
 
+    pub(super) fn note_phone(&mut self, method: super::phone_port::PhoneMethod) {
+        use super::phone_port::PhoneMethod::*;
+        match method {
+            PhoneOpenApp => self.launch = true,
+            PhoneTap | PhoneType | PhoneSwipe | PhonePress | PhoneFillSecret => self.input = true,
+            PhoneBind | PhoneDescribe | PhoneObserve | PhoneClaimControl | PhoneReleaseControl
+            | PhoneEmergencyStop => {}
+        }
+        let verb = match method {
+            PhoneBind => "phoneBind",
+            PhoneDescribe => "phoneDescribe",
+            PhoneObserve => "phoneObserve",
+            PhoneTap => "phoneTap",
+            PhoneType => "phoneType",
+            PhoneSwipe => "phoneSwipe",
+            PhonePress => "phonePress",
+            PhoneOpenApp => "phoneOpenApp",
+            PhoneFillSecret => "phoneFillSecret",
+            PhoneClaimControl => "phoneClaimControl",
+            PhoneReleaseControl => "phoneReleaseControl",
+            PhoneEmergencyStop => "phoneEmergencyStop",
+        };
+        self.push_step(verb);
+    }
+
     /// Record a safe desktop app target label (bounded to GOAT 1's 40-char `APP_NAME_MAX`,
     /// never falling back to a raw bundle id as display text), capped at [MAX_CELL_TARGETS].
     pub(super) fn note_app_target(&mut self, app_name: Option<&str>, bundle_id: Option<&str>) {
@@ -1610,6 +1635,7 @@ impl Drop for Ticket {
 
 pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
+    phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
     tab_port: Option<Arc<dyn super::relay::TabPort>>,
     cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
     site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
@@ -1637,6 +1663,25 @@ impl Supervisor {
         let mut supervisor = Self::new(path);
         supervisor.app_engine = app_engine;
         supervisor
+    }
+    /// The Tier-1 phone automation engine behind `screen.phone()`.
+    pub fn with_phone_engine(
+        mut self,
+        phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
+    ) -> Self {
+        self.phone_engine = phone_engine;
+        self
+    }
+    /// Returns the Tier-1 phone automation engine attached to this supervisor, when configured.
+    pub fn phone_engine(&self) -> Option<&Arc<dyn super::phone_port::PhoneEngine>> {
+        self.phone_engine.as_ref()
+    }
+    /// Emergency-stops all devices managed by the configured phone engine, when attached.
+    pub async fn emergency_stop_phone(&self) -> Option<Value> {
+        match self.phone_engine.as_ref() {
+            Some(engine) => Some(engine.emergency_stop_all().await),
+            None => None,
+        }
     }
     /// The desktop tab relay screen cells reach tabs through.
     pub fn with_tab_port(mut self, tab_port: Option<Arc<dyn super::relay::TabPort>>) -> Self {
@@ -1682,6 +1727,7 @@ impl Supervisor {
     pub fn with_idle(path: PathBuf, idle: Duration) -> Self {
         Self {
             app_engine: None,
+            phone_engine: None,
             tab_port: None,
             cursor_phases: None,
             site_notes: None,
@@ -1901,6 +1947,7 @@ impl Supervisor {
         }
         let mut child = child.expect("child was spawned");
         child.child().set_site_notes(self.site_notes.clone());
+        child.child().set_phone_engine(self.phone_engine.clone());
         let reset = request.reset;
         let cell_id = request.cell_id.to_owned();
         let secret_requests = match secret_policy {

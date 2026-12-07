@@ -1,0 +1,311 @@
+//! Typed host port between the screen-cell dispatcher and the Tier-1 phone automation engine
+//! (`goat2-phone`).
+//!
+//! Mirrors [`super::app_port`]:
+//! - Static `&'static str` error codes/messages plus bounded [`SafeRefusalCode`] tokens ensure
+//!   raw secret bytes, typed text, or device PII can never cross the error boundary.
+//! - Effect honesty: [`Effect::Unknown`] is treated as `effectStarted: true, possibleCommit: true`
+//!   and triggers an uncatchable `taint_abort` piercing guest `try/catch`. Only [`Effect::NotSent`]
+//!   reports `nothingSent: true`.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use goat2_contracts::{RunId, ThreadId};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use super::app_port::{AppImage, AppLimits, Effect, SafeRefusalCode};
+
+#[path = "phone_engine.rs"]
+mod engine;
+pub use engine::Goat2PhoneEngine;
+
+/// Every `screen.phone()` wire method sent by `goat2-screen-cell`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneMethod {
+    PhoneBind,
+    PhoneDescribe,
+    PhoneObserve,
+    PhoneTap,
+    PhoneType,
+    PhoneSwipe,
+    PhonePress,
+    PhoneOpenApp,
+    PhoneFillSecret,
+    PhoneClaimControl,
+    PhoneReleaseControl,
+    PhoneEmergencyStop,
+}
+
+impl PhoneMethod {
+    pub const ALL: [PhoneMethod; 12] = [
+        PhoneMethod::PhoneBind,
+        PhoneMethod::PhoneDescribe,
+        PhoneMethod::PhoneObserve,
+        PhoneMethod::PhoneTap,
+        PhoneMethod::PhoneType,
+        PhoneMethod::PhoneSwipe,
+        PhoneMethod::PhonePress,
+        PhoneMethod::PhoneOpenApp,
+        PhoneMethod::PhoneFillSecret,
+        PhoneMethod::PhoneClaimControl,
+        PhoneMethod::PhoneReleaseControl,
+        PhoneMethod::PhoneEmergencyStop,
+    ];
+
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            PhoneMethod::PhoneBind => "phone_bind",
+            PhoneMethod::PhoneDescribe => "phone_describe",
+            PhoneMethod::PhoneObserve => "phone_observe",
+            PhoneMethod::PhoneTap => "phone_tap",
+            PhoneMethod::PhoneType => "phone_type",
+            PhoneMethod::PhoneSwipe => "phone_swipe",
+            PhoneMethod::PhonePress => "phone_press",
+            PhoneMethod::PhoneOpenApp => "phone_open_app",
+            PhoneMethod::PhoneFillSecret => "phone_fill_secret",
+            PhoneMethod::PhoneClaimControl => "phone_claim_control",
+            PhoneMethod::PhoneReleaseControl => "phone_release_control",
+            PhoneMethod::PhoneEmergencyStop => "phone_emergency_stop",
+        }
+    }
+
+    pub fn from_wire(name: &str) -> Option<PhoneMethod> {
+        PhoneMethod::ALL.into_iter().find(|m| m.wire_name() == name)
+    }
+
+    /// Whether the method can mutate device or control-lock state.
+    pub fn is_effecting(self) -> bool {
+        matches!(
+            self,
+            PhoneMethod::PhoneTap
+                | PhoneMethod::PhoneType
+                | PhoneMethod::PhoneSwipe
+                | PhoneMethod::PhonePress
+                | PhoneMethod::PhoneOpenApp
+                | PhoneMethod::PhoneFillSecret
+                | PhoneMethod::PhoneClaimControl
+                | PhoneMethod::PhoneReleaseControl
+                | PhoneMethod::PhoneEmergencyStop
+        )
+    }
+}
+
+/// Host-owned binding identity for a bound `screen.phone()` target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneBinding {
+    pub device_id: String,
+    pub control_epoch: Option<u64>,
+}
+
+/// Per-call context passed from the screen-cell dispatcher to a [`PhoneEngine`].
+#[derive(Debug, Clone)]
+pub struct PhoneCallCtx {
+    pub thread: ThreadId,
+    pub run_id: RunId,
+    pub turn_id: String,
+    pub cell_id: String,
+    pub call_id: u64,
+    pub binding: Option<PhoneBinding>,
+    pub target_ref: Option<Value>,
+    pub limits: AppLimits,
+    pub deadline: tokio::time::Instant,
+}
+
+/// Successful reply returned by a [`PhoneEngine`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhoneReply {
+    pub value: Value,
+    pub effect: Effect,
+    pub image: Option<AppImage>,
+}
+
+/// PII-safe refusal or failure returned by a [`PhoneEngine`].
+///
+/// Static strings and bounded [`SafeRefusalCode`] tokens make it structurally impossible for
+/// raw secret values, typed text, or arbitrary runtime strings to leak into error frames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneError {
+    code: &'static str,
+    message: &'static str,
+    effect: Effect,
+    next_step: Option<&'static str>,
+    raw_code: Option<SafeRefusalCode>,
+    detail: Option<SafeRefusalCode>,
+    recovery_action: Option<&'static str>,
+}
+
+impl PhoneError {
+    pub fn new(code: &'static str, message: &'static str, effect: Effect) -> Self {
+        Self {
+            code,
+            message,
+            effect,
+            next_step: None,
+            raw_code: None,
+            detail: None,
+            recovery_action: None,
+        }
+    }
+
+    pub fn not_sent(code: &'static str, next_step: &'static str) -> Self {
+        let token = SafeRefusalCode::parse_or_unknown(code);
+        Self::new(code, next_step, Effect::NotSent)
+            .with_next_step(next_step)
+            .with_raw_code(token.clone())
+            .with_detail(token)
+    }
+
+    pub fn with_next_step(mut self, next_step: &'static str) -> Self {
+        self.next_step = Some(next_step);
+        self
+    }
+
+    pub fn with_raw_code(mut self, raw_code: SafeRefusalCode) -> Self {
+        self.raw_code = Some(raw_code);
+        self
+    }
+
+    pub fn with_detail(mut self, detail: SafeRefusalCode) -> Self {
+        self.detail = Some(detail);
+        self
+    }
+
+    pub fn with_recovery_action(mut self, recovery_action: &'static str) -> Self {
+        self.recovery_action = Some(recovery_action);
+        self
+    }
+
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    pub fn message(&self) -> &'static str {
+        self.message
+    }
+
+    pub fn effect(&self) -> Effect {
+        self.effect
+    }
+
+    pub fn next_step(&self) -> Option<&'static str> {
+        self.next_step
+    }
+
+    pub fn raw_code(&self) -> Option<&SafeRefusalCode> {
+        self.raw_code.as_ref()
+    }
+
+    pub fn detail(&self) -> Option<&SafeRefusalCode> {
+        self.detail.as_ref()
+    }
+
+    pub fn recovery_action(&self) -> Option<&'static str> {
+        self.recovery_action
+    }
+
+    /// True only when the engine is certain nothing reached the phone.
+    pub fn nothing_sent(&self) -> bool {
+        !self.effect.may_have_landed()
+    }
+
+    /// True when input started or outcome is unverifiable (`Effect::Started | Effect::Unknown`).
+    pub fn may_have_landed(&self) -> bool {
+        self.effect.may_have_landed()
+    }
+}
+
+/// Readiness result checked before dispatching a cell's phone calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PhoneReadiness {
+    Ready,
+    NotReady {
+        code: &'static str,
+        next_step: &'static str,
+    },
+}
+
+/// Host-owned access decision for mutating `screen.phone()` operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PhoneAccessDecision {
+    Allowed,
+    Denied {
+        code: &'static str,
+        next_step: &'static str,
+    },
+}
+
+/// Host-owned policy gate enforcing device-support, per-project agent access,
+/// operator control approval/read-only, and pause/emergency-stop invariants.
+#[async_trait]
+pub trait PhoneAccessPolicy: Send + Sync {
+    async fn check_readiness(&self, thread: &ThreadId) -> PhoneReadiness;
+    async fn check_mutation(&self, thread: &ThreadId, device_id: &str) -> PhoneAccessDecision;
+}
+
+/// Fail-closed default [`PhoneAccessPolicy`] used until the host attaches its live policy.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DenyAllPhonePolicy;
+
+#[async_trait]
+impl PhoneAccessPolicy for DenyAllPhonePolicy {
+    async fn check_readiness(&self, _thread: &ThreadId) -> PhoneReadiness {
+        PhoneReadiness::NotReady {
+            code: "phone_access_policy_unconfigured",
+            next_step: "Host phone access policy is not configured; nothing was sent.",
+        }
+    }
+
+    async fn check_mutation(&self, _thread: &ThreadId, _device_id: &str) -> PhoneAccessDecision {
+        PhoneAccessDecision::Denied {
+            code: "phone_access_policy_unconfigured",
+            next_step: "Host phone access policy is not configured; nothing was sent.",
+        }
+    }
+}
+
+/// Explicit allow-all [`PhoneAccessPolicy`] for isolated unit tests.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AllowAllPhonePolicy;
+
+#[async_trait]
+impl PhoneAccessPolicy for AllowAllPhonePolicy {
+    async fn check_readiness(&self, _thread: &ThreadId) -> PhoneReadiness {
+        PhoneReadiness::Ready
+    }
+
+    async fn check_mutation(&self, _thread: &ThreadId, _device_id: &str) -> PhoneAccessDecision {
+        PhoneAccessDecision::Allowed
+    }
+}
+
+/// Host port implemented by the Tier-1 phone automation engine.
+#[async_trait]
+pub trait PhoneEngine: Send + Sync {
+    async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness;
+
+    async fn call(
+        &self,
+        ctx: PhoneCallCtx,
+        method: PhoneMethod,
+        args: Value,
+    ) -> Result<PhoneReply, PhoneError>;
+
+    async fn emergency_stop_all(&self) -> Value;
+
+    /// Attaches the host's live [`PhoneAccessPolicy`]. Default no-op for stub/test engines.
+    fn attach_access_policy(&self, _policy: Arc<dyn PhoneAccessPolicy>) {}
+
+    /// Propagates a host-side device pause (revoking control and fencing in-flight writers).
+    async fn pause_device(&self, _device_id: &str) {}
+
+    /// Propagates a host-side control-disabled / read-only toggle (revoking control).
+    async fn revoke_device_control(&self, _device_id: &str) {}
+}
+
+#[cfg(test)]
+#[path = "phone_port_tests.rs"]
+mod tests;

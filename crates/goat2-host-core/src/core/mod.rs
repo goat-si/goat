@@ -35,6 +35,7 @@ mod mcp_terminal_tests;
 pub mod memory_withdraw;
 #[cfg(test)]
 mod memory_withdraw_tests;
+pub mod phone_policy;
 pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
 mod pressure_schedule;
@@ -366,6 +367,8 @@ pub struct HostOptions {
     pub secret_clock: Option<crate::secrets::Clock>,
     /// Optional platform computer-use engine for screen cells.
     pub app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
+    /// Optional Tier-1 phone automation engine for `screen.phone()` cells.
+    pub phone_engine: Option<Arc<dyn crate::screen::phone_port::PhoneEngine>>,
     /// Optional computer-use approval desk (C5-47: set when this host runs the real computer-use
     /// engine so `list_computer_use_apps`, `revoke_computer_use_app`, and `host_status.computerUseApps`
     /// are active).
@@ -574,6 +577,7 @@ impl HostOptions {
             passkey_backend: None,
             secret_clock: None,
             app_engine: None,
+            phone_engine: None,
             cua_desk: None,
             preview_frames: None,
             browser_preview_frames: None,
@@ -1519,6 +1523,7 @@ impl Host {
             .unwrap_or_else(crate::secrets::system_clock);
         let (secret_events, _) = broadcast::channel(256);
         let app_engine = opts.app_engine.clone();
+        let phone_engine = opts.phone_engine.clone();
         let initial_cua_state = app_engine
             .as_ref()
             .map_or_else(Default::default, |e| e.control_state());
@@ -1874,6 +1879,7 @@ impl Host {
                         },
                         app_engine,
                     )
+                    .with_phone_engine(phone_engine)
                     .with_tab_port(Some(
                         tab_port.clone() as Arc<dyn crate::screen::relay::TabPort>
                     ))
@@ -1975,6 +1981,20 @@ impl Host {
         };
         if let Some(desk) = &host.inner.opts.cua_desk {
             desk.attach(&host);
+        }
+        if let Some(phone_engine) = &host.inner.opts.phone_engine {
+            let weak_store = Arc::downgrade(&host.inner.store);
+            let policy = Arc::new(phone_policy::HostPhoneAccessPolicy::new(
+                host.inner.devices.clone(),
+                host.inner.computer_use_state.subscribe(),
+                Arc::new(move |thread: &ThreadId| {
+                    let store = weak_store.upgrade()?;
+                    let card = store.card(thread)?;
+                    card.project_id.as_ref().map(|pid| pid.as_str().to_owned())
+                }),
+            ));
+            phone_engine.attach_access_policy(policy);
+            phone_policy::spawn_device_event_watcher(&host.inner.devices, phone_engine);
         }
         card_forward::spawn(&host.inner);
         host.start_worktree_adoption();
@@ -2802,6 +2822,9 @@ impl Host {
         self.inner.usage_ledger.shutdown();
         self.inner.forge.shutdown().await;
         self.inner.devices.shutdown_all().await;
+        if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
+            let _ = phone_engine.emergency_stop_all().await;
+        }
         self.inner.tab_port.shutdown().await;
         self.inner.remote_mcp.stop_tunnel();
         self.inner.remote_dispatch.shutdown();

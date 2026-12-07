@@ -108,17 +108,9 @@ pub fn normalize_hid_modifier(raw: &str) -> String {
     }
 }
 
-/// Normalize DOM/camelCase hardware button names to canonical sidecar button tokens.
+/// Normalize DOM/camelCase hardware and iOS edge-gesture button names to canonical tokens.
 pub fn normalize_hardware_button(raw: &str) -> Option<&'static str> {
-    match compact_token(raw).as_str() {
-        "home" | "homebutton" | "apphome" => Some("home"),
-        "lock" | "power" | "sleep" | "lockscreen" => Some("lock"),
-        "volumeup" | "audiovolumeup" => Some("volume-up"),
-        "volumedown" | "audiovolumedown" => Some("volume-down"),
-        "mute" | "volumemute" | "audiovolumemute" => Some("mute"),
-        "siri" => Some("siri"),
-        _ => None,
-    }
+    normalize_physical_button_name(raw)
 }
 
 /// Canonicalize `KeyPress` and `Button` tokens before forwarding to the sidecar.
@@ -351,6 +343,11 @@ struct SpawnGate {
     starting: HashMap<u64, Child>,
     running: Option<Running>,
 }
+struct LiveTouchOrigin {
+    x: f64,
+    y: f64,
+    started_at: Instant,
+}
 pub struct SidecarBackend {
     config: SidecarConfig,
     client: reqwest::Client,
@@ -359,6 +356,7 @@ pub struct SidecarBackend {
     block_sensitive_apps: AtomicBool,
     stop_tx: watch::Sender<u64>,
     wifi_hosts: StdMutex<BoundedWifiHosts>,
+    live_touches: StdMutex<HashMap<(String, u8), LiveTouchOrigin>>,
     #[cfg(test)]
     pre_spawn_barrier: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
@@ -417,6 +415,7 @@ impl SidecarBackend {
             block_sensitive_apps: AtomicBool::new(false),
             stop_tx: watch::channel(0).0,
             wifi_hosts: StdMutex::new(BoundedWifiHosts::default()),
+            live_touches: StdMutex::new(HashMap::new()),
             #[cfg(test)]
             pre_spawn_barrier: None,
         })
@@ -1143,10 +1142,99 @@ impl PhysicalIosBackend for SidecarBackend {
         control_epoch: u64,
         orientation: Orientation,
     ) -> SidecarResult<()> {
-        let command = serde_json::to_value(normalize_physical_input_command(command))
+        let normalized = match normalize_physical_input_command(command) {
+            PhysicalInputCommand::Button { name } if name == "app-switcher" => {
+                PhysicalInputCommand::Swipe {
+                    x1: 0.5,
+                    y1: 0.98,
+                    x2: 0.5,
+                    y2: 0.55,
+                    duration_ms: 400,
+                }
+            }
+            PhysicalInputCommand::Button { name } if name == "control-center" => {
+                PhysicalInputCommand::Swipe {
+                    x1: 0.88,
+                    y1: 0.02,
+                    x2: 0.88,
+                    y2: 0.35,
+                    duration_ms: 220,
+                }
+            }
+            PhysicalInputCommand::Button { name } if name == "notification-center" => {
+                PhysicalInputCommand::Swipe {
+                    x1: 0.35,
+                    y1: 0.02,
+                    x2: 0.35,
+                    y2: 0.45,
+                    duration_ms: 250,
+                }
+            }
+            other => other,
+        };
+        let command = serde_json::to_value(normalized)
             .map_err(|_| PhysicalIosError::InvalidInput("Invalid input".into()))?;
         let body = json!({"command": command, "controlEpoch": control_epoch, "blockSensitiveApps": self.block_sensitive_apps.load(Ordering::Acquire), "orientation": orientation.hid_rotation()});
         self.post_device(udid, "input", Some(body)).await
+    }
+    async fn send_live_touch(
+        &self,
+        udid: &str,
+        event: PhysicalLiveTouchEvent,
+        control_epoch: u64,
+        orientation: Orientation,
+    ) -> SidecarResult<()> {
+        let canonical = validate_udid(udid)?;
+        match event {
+            PhysicalLiveTouchEvent::TouchBegin {
+                contact_id, x, y, ..
+            } => {
+                self.live_touches
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(
+                        (canonical, contact_id),
+                        LiveTouchOrigin {
+                            x,
+                            y,
+                            started_at: Instant::now(),
+                        },
+                    );
+                Ok(())
+            }
+            PhysicalLiveTouchEvent::TouchMove { .. } => Ok(()),
+            PhysicalLiveTouchEvent::TouchEnd {
+                contact_id, x, y, ..
+            } => {
+                let start = self
+                    .live_touches
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&(canonical, contact_id));
+                let cmd = match start {
+                    Some(origin) if (x - origin.x).hypot(y - origin.y) >= 0.015 => {
+                        let duration_ms =
+                            origin.started_at.elapsed().as_millis().clamp(60, 2_000) as u64;
+                        PhysicalInputCommand::Swipe {
+                            x1: origin.x,
+                            y1: origin.y,
+                            x2: x,
+                            y2: y,
+                            duration_ms,
+                        }
+                    }
+                    _ => PhysicalInputCommand::Tap { x, y },
+                };
+                self.send_input(udid, cmd, control_epoch, orientation).await
+            }
+            PhysicalLiveTouchEvent::TouchCancel { contact_id } => {
+                self.live_touches
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&(canonical, contact_id));
+                self.release_hid(udid).await
+            }
+        }
     }
     async fn launch_app(
         &self,

@@ -13,8 +13,8 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 2
-# The secure-input and blocked-host checks the screen cells call (crate::secrets::...).
-same_layer_deps = ["goat2-host-secrets"]
+# The secure-input and blocked-host checks (crate::secrets::...) plus the Layer-2 phone adapter (goat2-phone).
+same_layer_deps = ["goat2-host-secrets", "goat2-phone"]
 
 [features]
 # The tab relay's test switch and fake desktop (screen::relay::{serve_for_tests, fake}) for goat2-host's
@@ -28,6 +28,7 @@ goat2-engine-api.workspace = true
 goat2-host-api.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-secrets.workspace = true
+goat2-phone.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true

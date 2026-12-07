@@ -13,16 +13,21 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 2
+same_layer_deps = ["goat2-phone"]
 
 [features]
 # In-process fake device hub, fake agent-device daemon and FakeDeviceHost (src/device/test_support.rs) for
 # goat2-host tests.
 test-support = []
+# Opt-in pure-Rust physical iOS driver backed by goat2-phone (lidge-jun/agent-iphone).
+# Runtime activation also requires GOAT2_NATIVE_RUST_IOS=1 so default behavior stays unchanged.
+native-rust-ios = ["dep:goat2-phone"]
 
 [dependencies]
 # The process-wide spawn lock (spawn_guard): device helpers, agent-device and installers spawn under it.
 goat2-engine-api.workspace = true
 goat2-host-kit.workspace = true
+goat2-phone = { workspace = true, optional = true }
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true

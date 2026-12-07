@@ -1,0 +1,901 @@
+use std::sync::Arc;
+
+use goat2_contracts::screen_relay::{ScreenRelayValue, ScreenTabOutcome, ScreenTabRequest};
+use goat2_phone::Goat2PhoneAdapter;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::screen::app_port::{AppMethod, fake::FakeApp};
+use crate::screen::child::CellRequest;
+use crate::screen::relay::fake::{FakeDesktop, tab};
+use crate::screen::relay::{TabPort, TabRelay};
+use crate::screen::supervisor::{CellResult, Supervisor};
+
+fn helper() -> std::path::PathBuf {
+    crate::screen::test_support::ensure_helper()
+}
+
+fn relay_with_fake_desktop() -> (Arc<TabRelay>, FakeDesktop) {
+    let relay = Arc::new(TabRelay::with_credential(
+        crate::screen::relay::new_credential(),
+    ));
+    relay.set_environment("env".into());
+    let desktop = FakeDesktop::attach(&relay, |request| {
+        Some(match request {
+            ScreenTabRequest::Open { .. } => ScreenTabOutcome::Ok {
+                tab_ref: Some(tab("env:t", "tab-1", 1)),
+                value: None,
+                truncated: false,
+                receipt: None,
+            },
+            ScreenTabRequest::SelectTab { .. } => ScreenTabOutcome::Ok {
+                tab_ref: Some(tab("env:t", "tab-1", 1)),
+                value: ScreenRelayValue::new(json!({"tabId": "tab-1", "owner": "agent"})),
+                truncated: false,
+                receipt: None,
+            },
+            ScreenTabRequest::Observe { .. } => ScreenTabOutcome::Ok {
+                tab_ref: None,
+                value: ScreenRelayValue::new(json!({
+                    "version": 1,
+                    "ref": {"threadId": "env:t", "tabId": "tab-1", "generation": 1},
+                    "surfaceGeneration": 1,
+                    "url": "http://localhost:3000/",
+                    "title": "Checkout",
+                    "frames": [],
+                    "elements": [
+                        {"frameId": "f", "backendNodeId": 1, "parentBackendNodeId": null, "role": "button", "name": "Pay"}
+                    ],
+                    "truncated": false,
+                    "omitted": {"total": 0, "byReason": {}},
+                    "limits": {},
+                    "delivery": {}
+                })),
+                truncated: false,
+                receipt: None,
+            },
+            _ => ScreenTabOutcome::Ok {
+                tab_ref: None,
+                value: ScreenRelayValue::new(json!({"ok": true})),
+                truncated: false,
+                receipt: None,
+            },
+        })
+    });
+    (relay, desktop)
+}
+
+async fn run_cell(
+    supervisor: &Supervisor,
+    thread: &str,
+    turn_id: &str,
+    cell_id: &str,
+    code: &str,
+    limits: Value,
+) -> CellResult {
+    let request = CellRequest {
+        run_id: "run-1",
+        turn_id,
+        cell_id,
+        code,
+        reset: false,
+        limits,
+        wall_ms: 30_000,
+        mode: crate::screen::goat_port::CellMode::Screen,
+        code_ctx: None,
+        binding_hints: crate::screen::ScreenBindingHints::empty(),
+        upload_roots: &[],
+        brain_deadline: None,
+    };
+    supervisor
+        .run(supervisor.admit(thread).unwrap(), request)
+        .await
+        .unwrap()
+}
+
+#[test]
+fn phone_method_wire_names_round_trip() {
+    assert_eq!(PhoneMethod::ALL.len(), 12);
+    for method in PhoneMethod::ALL {
+        assert_eq!(PhoneMethod::from_wire(method.wire_name()), Some(method));
+        let json = serde_json::to_value(method).unwrap();
+        assert_eq!(json, json!(method.wire_name()));
+        assert_eq!(serde_json::from_value::<PhoneMethod>(json).unwrap(), method);
+    }
+    assert!(!PhoneMethod::PhoneBind.is_effecting());
+    assert!(!PhoneMethod::PhoneDescribe.is_effecting());
+    assert!(!PhoneMethod::PhoneObserve.is_effecting());
+    assert!(PhoneMethod::PhoneTap.is_effecting());
+    assert!(PhoneMethod::PhoneFillSecret.is_effecting());
+    assert!(PhoneMethod::PhoneEmergencyStop.is_effecting());
+}
+
+#[tokio::test]
+async fn three_surface_single_cell_executes_tab_app_and_phone_together() {
+    let (relay, desktop) = relay_with_fake_desktop();
+    let app = Arc::new(FakeApp::new());
+    app.reply(
+        AppMethod::BindApp,
+        json!({"pid": 42, "windowId": 7, "appName": "Terminal"}),
+        Effect::NotSent,
+    );
+    app.reply(
+        AppMethod::BringToFront,
+        json!({"ok": true}),
+        Effect::Started,
+    );
+
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::new(adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
+
+    let supervisor = Supervisor::with_app_engine(helper(), Some(app.clone()))
+        .with_tab_port(Some(relay.clone() as Arc<dyn TabPort>))
+        .with_phone_engine(Some(phone_engine));
+
+    let result = run_cell(
+        &supervisor,
+        "t",
+        "turn-3s",
+        "cell-3s",
+        r#"
+            const tab = await screen.openTab({ url: 'http://localhost:3000/' });
+            const app = await screen.app({ window_id: 7 });
+            const phone = await screen.phone();
+
+            const tabObs = await tab.observe();
+            await app.bringToFront();
+            const lease = await phone.claimControl();
+            const phoneObs = await phone.observe();
+            const tapRes = await phone.tap(phoneObs.ref(2));
+
+            return {
+                kinds: [tab.kind, app.kind, phone.kind],
+                tabUrl: tabObs.url,
+                phoneDevice: phone.deviceId,
+                epoch: lease.controlEpoch,
+                phoneGen: phone.generation,
+                tappedRef: tapRes.refId,
+            };
+        "#,
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(result.frame["status"], "completed", "{}", result.frame);
+    assert_eq!(
+        result.frame["value"],
+        json!({
+            "kinds": ["tab", "app", "phone"],
+            "tabUrl": "http://localhost:3000/",
+            "phoneDevice": "mock-ios-01",
+            "epoch": 2,
+            "phoneGen": 2,
+            "tappedRef": "@e2",
+        }),
+        "{}",
+        result.frame
+    );
+    assert_eq!(desktop.requests().len(), 2, "tab open + observe");
+    assert_eq!(app.calls().len(), 2, "app bind + bringToFront");
+    assert_eq!(driver.tapped_refs(), vec!["@e2".to_owned()]);
+}
+
+#[tokio::test]
+async fn screen_phone_full_method_coverage() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    let adapter = Arc::new(adapter);
+    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::clone(&adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
+    let supervisor = Supervisor::new(helper()).with_phone_engine(Some(phone_engine));
+
+    let result = run_cell(
+        &supervisor,
+        "t-full",
+        "turn-full",
+        "cell-full",
+        r#"
+            const phone = await screen.phone({ deviceId: 'auto' });
+            const desc = await phone.describe();
+            const lease = await phone.claimControl();
+            const lockedObs = await phone.observe();
+            const secretRes = await phone.fillSecret('iphone.passcode', 'keypad');
+            const unlockedObs = await phone.observe();
+            const tapByStr = await phone.tap('@e2');
+            const tapByObj = await phone.tap({ ref: '@e2' });
+            const tapByPt = await phone.tap({ x: 120, y: 300 });
+            const typeRes = await phone.type('@e1', '482910');
+            const swipeRes = await phone.swipe(
+                { x: 180, y: 600 },
+                { x: 180, y: 200 },
+                { durationMs: 180, motion: 'place', edge: 'bottom' },
+            );
+            const pressRes = await phone.press('home');
+            const openRes = await phone.openApp('com.apple.Preferences');
+            const relRes = await phone.releaseControl();
+            let afterReleaseCode = null;
+            try {
+                await phone.press('home');
+            } catch (e) {
+                afterReleaseCode = { code: e.code, nothingSent: e.nothingSent };
+            }
+            const estopRes = await phone.emergencyStop();
+            return {
+                frozen: Object.isFrozen(phone),
+                deviceCount: desc.devices.length,
+                epoch: lease.controlEpoch,
+                lockedBefore: lockedObs.locked,
+                lockedAfter: unlockedObs.locked,
+                gen: phone.generation,
+                secretMethod: secretRes.method,
+                tapStrRef: tapByStr.refId,
+                tapObjRef: tapByObj.refId,
+                tapPtVerdict: tapByPt.verdict,
+                typeLen: typeRes.textLength,
+                swipeMethod: swipeRes.method,
+                pressMethod: pressRes.method,
+                openMethod: openRes.method,
+                released: relRes.released,
+                afterReleaseCode,
+                estopStopped: estopRes.stoppedDevices,
+                estopCurtain: estopRes.privacyCurtainActive,
+            };
+        "#,
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(result.frame["status"], "completed", "{}", result.frame);
+    assert_eq!(
+        result.frame["value"],
+        json!({
+            "frozen": true,
+            "deviceCount": 1,
+            "epoch": 2,
+            "lockedBefore": true,
+            "lockedAfter": false,
+            "gen": 3,
+            "secretMethod": "phone.fillSecret",
+            "tapStrRef": "@e2",
+            "tapObjRef": "@e2",
+            "tapPtVerdict": "confirmed",
+            "typeLen": 6,
+            "swipeMethod": "phone.swipe",
+            "pressMethod": "phone.button",
+            "openMethod": "phone.openApp",
+            "released": true,
+            "afterReleaseCode": { "code": "control_locked", "nothingSent": true },
+            "estopStopped": 1,
+            "estopCurtain": true,
+        }),
+        "{}",
+        result.frame
+    );
+    assert_eq!(
+        driver.filled_secret_sha256s().len(),
+        1,
+        "secret must be delivered to driver without leaking plaintext"
+    );
+    assert!(
+        !result.frame.to_string().contains("000000"),
+        "raw secret plaintext must never appear in cell frame"
+    );
+    assert_eq!(
+        driver.tapped_refs(),
+        vec!["@e2".to_owned(), "@e2".to_owned()]
+    );
+    assert!(
+        driver.live_input_events().len() >= 2,
+        "touchBegin + touchEnd (plus interpolated swipe live input events)"
+    );
+    assert!(driver.release_hid_count() >= 1);
+    assert!(driver.stop_streams_count() >= 1);
+}
+
+#[tokio::test]
+async fn privacy_curtain_and_stale_control_epoch_refuse_fail_closed_nothing_sent() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let device_id = adapter.default_device_id().await.unwrap();
+    let adapter = Arc::new(adapter);
+    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::clone(&adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
+    let supervisor = Supervisor::new(helper()).with_phone_engine(Some(phone_engine));
+
+    // Step 1: bind, claim control, and observe in cell 1.
+    let setup = run_cell(
+        &supervisor,
+        "t-guard",
+        "turn-guard",
+        "cell-setup",
+        r#"
+            const phone = await screen.phone();
+            const lease = await phone.claimControl();
+            const obs = await phone.observe();
+            return { epoch: lease.controlEpoch, snap: obs.snapshotId };
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(setup.frame["status"], "completed", "{}", setup.frame);
+
+    // Step 2: activate Privacy Curtain -> observe and tap are both refused NotSent.
+    let hold = adapter.privacy_curtain().acquire_device_hold(&device_id);
+    let curtained = run_cell(
+        &supervisor,
+        "t-guard",
+        "turn-guard",
+        "cell-curtain",
+        r#"
+            let obsErr = null;
+            try { await phone.observe(); } catch (e) { obsErr = { code: e.code, nothingSent: e.nothingSent, effectStarted: e.effectStarted }; }
+            let tapErr = null;
+            try { await phone.tap('@e2'); } catch (e) { tapErr = { code: e.code, nothingSent: e.nothingSent, effectStarted: e.effectStarted }; }
+            return { obsErr, tapErr };
+        "#,
+        json!({}),
+    )
+    .await;
+    drop(hold);
+    assert_eq!(
+        curtained.frame["status"], "completed",
+        "{}",
+        curtained.frame
+    );
+    assert_eq!(
+        curtained.frame["value"],
+        json!({
+            "obsErr": { "code": "privacy_curtain_active", "nothingSent": true, "effectStarted": false },
+            "tapErr": { "code": "privacy_curtain_active", "nothingSent": true, "effectStarted": false },
+        }),
+        "{}",
+        curtained.frame
+    );
+    assert!(curtained.possibly_landed_call_ids.is_empty());
+    assert!(driver.tapped_refs().is_empty());
+
+    // Step 3: concurrent preempt bumps control_epoch -> cell's old epoch is refused stale_control_epoch.
+    adapter
+        .grant_control(&device_id, "external-operator")
+        .await
+        .unwrap();
+    let stale = run_cell(
+        &supervisor,
+        "t-guard",
+        "turn-guard",
+        "cell-stale",
+        r#"
+            let tapErr = null;
+            try { await phone.tap('@e2'); } catch (e) { tapErr = { code: e.code, nothingSent: e.nothingSent, effectStarted: e.effectStarted }; }
+            return tapErr;
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(stale.frame["status"], "completed", "{}", stale.frame);
+    assert_eq!(
+        stale.frame["value"],
+        json!({ "code": "stale_control_epoch", "nothingSent": true, "effectStarted": false }),
+        "{}",
+        stale.frame
+    );
+    assert!(stale.possibly_landed_call_ids.is_empty());
+    assert!(driver.tapped_refs().is_empty());
+
+    // Step 4: pause -> refused fail-closed with nothingSent=true.
+    adapter.pause(&device_id).await.unwrap();
+    let paused = run_cell(
+        &supervisor,
+        "t-guard",
+        "turn-guard",
+        "cell-paused",
+        r#"
+            let tapErr = null;
+            try { await phone.tap('@e2'); } catch (e) { tapErr = { code: e.code, nothingSent: e.nothingSent, effectStarted: e.effectStarted }; }
+            return tapErr;
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(paused.frame["status"], "completed", "{}", paused.frame);
+    assert_eq!(
+        paused.frame["value"],
+        json!({ "code": "control_paused", "nothingSent": true, "effectStarted": false }),
+        "{}",
+        paused.frame
+    );
+    assert!(paused.possibly_landed_call_ids.is_empty());
+    assert!(driver.tapped_refs().is_empty());
+}
+
+#[tokio::test]
+async fn unknown_effect_triggers_uncatchable_taint_abort_piercing_try_catch() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let device_id = adapter.default_device_id().await.unwrap();
+    let adapter = Arc::new(adapter);
+    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::clone(&adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
+    let supervisor = Supervisor::new(helper()).with_phone_engine(Some(phone_engine));
+
+    let setup = run_cell(
+        &supervisor,
+        "t-taint",
+        "turn-taint",
+        "cell-1",
+        r#"
+            const phone = await screen.phone();
+            await phone.claimControl();
+            await phone.observe();
+            return 'ready';
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(setup.frame["status"], "completed", "{}", setup.frame);
+
+    // Arm a one-shot ActionEffect::Unknown fault on the next mutating driver call.
+    driver.arm_unknown_fault();
+
+    let tainted = run_cell(
+        &supervisor,
+        "t-taint",
+        "turn-taint",
+        "cell-2",
+        r#"
+            let caught = false;
+            try {
+                await phone.tap('@e2');
+            } catch (e) {
+                caught = true;
+            }
+            // Must never execute because taint_abort pierces try/catch immediately.
+            await phone.tap('@e1');
+            return { caught };
+        "#,
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(tainted.frame["status"], "aborted", "{}", tainted.frame);
+    assert_eq!(
+        tainted.frame["abortReason"], "taint_abort",
+        "{}",
+        tainted.frame
+    );
+    assert!(tainted.poisoned, "tainted cell must poison the child");
+    assert!(tainted.unknown_outcome.is_some());
+    assert_eq!(
+        tainted.frame["hostErrorsMayHaveLanded"], true,
+        "{}",
+        tainted.frame
+    );
+    assert!(
+        tainted.frame.get("value").is_none(),
+        "guest try/catch must not swallow taint_abort: {}",
+        tainted.frame
+    );
+    assert!(
+        !tainted.possibly_landed_call_ids.is_empty(),
+        "unknown phone action must be recorded as possibly landed"
+    );
+    assert!(
+        driver.tapped_refs().is_empty(),
+        "subsequent phone.tap('@e1') must never reach the driver"
+    );
+    assert!(
+        adapter.is_tainted(&device_id).await.unwrap(),
+        "underlying phone session must be marked tainted"
+    );
+}
+
+#[tokio::test]
+async fn lowering_only_limits_are_enforced_on_screen_phone() {
+    let (adapter, _driver) = Goat2PhoneAdapter::with_mock_default();
+    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::new(adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
+    let supervisor = Supervisor::new(helper()).with_phone_engine(Some(phone_engine));
+
+    // 1. callsPerCell lowered to 2 -> 3rd call (phone.observe) refused with call_limit.
+    let call_capped = run_cell(
+        &supervisor,
+        "t-cap-1",
+        "turn-cap",
+        "cell-cap-calls",
+        r#"
+            const phone = await screen.phone();
+            await phone.describe();
+            let err = null;
+            try {
+                await phone.observe();
+            } catch (e) {
+                err = { code: e.code, nothingSent: e.nothingSent };
+            }
+            return err;
+        "#,
+        json!({ "callsPerCell": 2 }),
+    )
+    .await;
+    assert_eq!(
+        call_capped.frame["status"], "completed",
+        "{}",
+        call_capped.frame
+    );
+    assert_eq!(
+        call_capped.frame["value"],
+        json!({ "code": "call_limit", "nothingSent": true }),
+        "{}",
+        call_capped.frame
+    );
+
+    // 2. returnBytes lowered to 768 -> phone_bind fits, phone.describe() refused with reply_too_large.
+    let byte_capped = run_cell(
+        &supervisor,
+        "t-cap-2",
+        "turn-cap",
+        "cell-cap-bytes",
+        r#"
+            const phone = await screen.phone();
+            let err = null;
+            try {
+                await phone.describe();
+            } catch (e) {
+                err = { code: e.code, nothingSent: e.nothingSent };
+            }
+            return err;
+        "#,
+        json!({ "returnBytes": 768 }),
+    )
+    .await;
+    assert_eq!(
+        byte_capped.frame["status"], "completed",
+        "{}",
+        byte_capped.frame
+    );
+    assert_eq!(
+        byte_capped.frame["value"],
+        json!({ "code": "reply_too_large", "nothingSent": true }),
+        "{}",
+        byte_capped.frame
+    );
+}
+
+#[tokio::test]
+async fn default_phone_engine_fails_closed_when_policy_unconfigured() {
+    let engine = Goat2PhoneEngine::new_default();
+    let thread = goat2_contracts::ThreadId::new("t-unconfigured");
+    assert_eq!(
+        engine.readiness(&thread).await,
+        PhoneReadiness::NotReady {
+            code: "phone_access_policy_unconfigured",
+            next_step: "Host phone access policy is not configured; nothing was sent.",
+        }
+    );
+    let err = engine
+        .call(
+            PhoneCallCtx {
+                thread,
+                run_id: goat2_contracts::RunId::new("run-1"),
+                turn_id: "turn-1".into(),
+                cell_id: "cell-1".into(),
+                call_id: 1,
+                binding: None,
+                target_ref: None,
+                limits: AppLimits::default(),
+                deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            },
+            PhoneMethod::PhoneBind,
+            json!({}),
+        )
+        .await
+        .expect_err("unconfigured default engine must refuse phone_bind fail-closed");
+    assert_eq!(err.code(), "phone_access_policy_unconfigured");
+    assert!(err.nothing_sent());
+}
+
+#[tokio::test]
+async fn low_level_claim_refuses_preempt_and_owner_and_blocks_cross_thread_takeover_or_release() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let adapter = Arc::new(adapter);
+    let device_id = adapter.default_device_id().await.unwrap();
+    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::clone(&adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
+    let supervisor = Supervisor::new(helper()).with_phone_engine(Some(phone_engine));
+
+    // Thread 1 binds and claims control legitimately.
+    let t1_claim = run_cell(
+        &supervisor,
+        "thread-owner-1",
+        "turn-1",
+        "cell-1",
+        r#"
+            const phone = await screen.phone();
+            const lease = await phone.claimControl();
+            return { owner: lease.owner, epoch: lease.controlEpoch };
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(t1_claim.frame["status"], "completed", "{}", t1_claim.frame);
+    assert_eq!(
+        t1_claim.frame["value"]["owner"],
+        json!("screen-cell:thread-owner-1"),
+        "{}",
+        t1_claim.frame
+    );
+    let owner_epoch = t1_claim.frame["value"]["epoch"].as_u64().unwrap();
+
+    // Thread 2 attempts low-level preempt+spoofed owner, normal claimControl, and releaseControl.
+    let t2_attack = run_cell(
+        &supervisor,
+        "thread-attacker-2",
+        "turn-2",
+        "cell-2",
+        r#"
+            const phone = await screen.phone();
+            let lowPreemptErr = null;
+            try {
+                await screen.phone_claim_control({
+                    targetRef: phone.targetRef,
+                    preempt: true,
+                    owner: 'spoof',
+                });
+            } catch (e) {
+                lowPreemptErr = { code: e.code, nothingSent: e.nothingSent };
+            }
+            let claimErr = null;
+            try {
+                await phone.claimControl();
+            } catch (e) {
+                claimErr = { code: e.code, nothingSent: e.nothingSent };
+            }
+            let releaseErr = null;
+            try {
+                await phone.releaseControl();
+            } catch (e) {
+                releaseErr = { code: e.code, nothingSent: e.nothingSent };
+            }
+            return { lowPreemptErr, claimErr, releaseErr };
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        t2_attack.frame["status"], "completed",
+        "{}",
+        t2_attack.frame
+    );
+    assert_eq!(
+        t2_attack.frame["value"]["lowPreemptErr"],
+        json!({ "code": "invalid_argument", "nothingSent": true }),
+        "{}",
+        t2_attack.frame
+    );
+    assert_eq!(
+        t2_attack.frame["value"]["claimErr"]["nothingSent"],
+        json!(true),
+        "thread 2 must not steal thread 1's lock: {}",
+        t2_attack.frame
+    );
+    assert_eq!(
+        t2_attack.frame["value"]["releaseErr"]["nothingSent"],
+        json!(true),
+        "thread 2 must not release thread 1's lock: {}",
+        t2_attack.frame
+    );
+
+    // Verify Thread 1's control lock and epoch are completely untouched.
+    let lock = adapter.lock_state(&device_id).await.unwrap();
+    assert_eq!(lock.owner.as_deref(), Some("screen-cell:thread-owner-1"));
+    assert_eq!(lock.control_epoch, owner_epoch);
+    assert!(driver.tapped_refs().is_empty());
+}
+
+struct ConfigurablePolicy {
+    readiness: std::sync::RwLock<PhoneReadiness>,
+    mutation: std::sync::RwLock<PhoneAccessDecision>,
+}
+
+impl ConfigurablePolicy {
+    fn new(readiness: PhoneReadiness, mutation: PhoneAccessDecision) -> Self {
+        Self {
+            readiness: std::sync::RwLock::new(readiness),
+            mutation: std::sync::RwLock::new(mutation),
+        }
+    }
+
+    fn set_readiness(&self, next: PhoneReadiness) {
+        *self.readiness.write().unwrap() = next;
+    }
+
+    fn set_mutation(&self, next: PhoneAccessDecision) {
+        *self.mutation.write().unwrap() = next;
+    }
+}
+
+#[async_trait]
+impl PhoneAccessPolicy for ConfigurablePolicy {
+    async fn check_readiness(&self, _thread: &ThreadId) -> PhoneReadiness {
+        self.readiness.read().unwrap().clone()
+    }
+
+    async fn check_mutation(&self, _thread: &ThreadId, _device_id: &str) -> PhoneAccessDecision {
+        self.mutation.read().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn denied_policy_blocks_readiness_and_mutations_with_zero_driver_actions() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let adapter = Arc::new(adapter);
+    let policy = Arc::new(ConfigurablePolicy::new(
+        PhoneReadiness::NotReady {
+            code: "device_support_disabled",
+            next_step: "Device support is off.",
+        },
+        PhoneAccessDecision::Denied {
+            code: "device_support_disabled",
+            next_step: "Device support is off.",
+        },
+    ));
+    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::clone(&adapter),
+        policy.clone(),
+    ));
+    let supervisor = Supervisor::new(helper()).with_phone_engine(Some(phone_engine.clone()));
+
+    // 1. Device support disabled blocks screen.phone().
+    let disabled = run_cell(
+        &supervisor,
+        "t-pol-1",
+        "turn-1",
+        "cell-1",
+        r#"
+            let err = null;
+            try { await screen.phone(); }
+            catch (e) { err = { code: e.code, nothingSent: e.nothingSent }; }
+            return err;
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(disabled.frame["status"], "completed", "{}", disabled.frame);
+    assert_eq!(
+        disabled.frame["value"],
+        json!({ "code": "device_support_disabled", "nothingSent": true }),
+        "{}",
+        disabled.frame
+    );
+
+    // 2. Agent access disabled blocks screen.phone().
+    policy.set_readiness(PhoneReadiness::NotReady {
+        code: "device_agent_access_disabled",
+        next_step: "Agent device access is off.",
+    });
+    let agent_off = run_cell(
+        &supervisor,
+        "t-pol-2",
+        "turn-1",
+        "cell-2",
+        r#"
+            let err = null;
+            try { await screen.phone(); }
+            catch (e) { err = { code: e.code, nothingSent: e.nothingSent }; }
+            return err;
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        agent_off.frame["status"], "completed",
+        "{}",
+        agent_off.frame
+    );
+    assert_eq!(
+        agent_off.frame["value"],
+        json!({ "code": "device_agent_access_disabled", "nothingSent": true }),
+        "{}",
+        agent_off.frame
+    );
+
+    // 3. Ready for read-only observe, but control_disabled denies claimControl and mutations.
+    policy.set_readiness(PhoneReadiness::Ready);
+    policy.set_mutation(PhoneAccessDecision::Denied {
+        code: "control_disabled",
+        next_step: "Device is read-only.",
+    });
+    let read_only = run_cell(
+        &supervisor,
+        "t-pol-3",
+        "turn-1",
+        "cell-3",
+        r#"
+            const phone = await screen.phone();
+            const obs = await phone.observe();
+            const errs = {};
+            for (const [name, fn] of [
+                ['claim', () => phone.claimControl()],
+                ['tap', () => phone.tap('@e2')],
+                ['type', () => phone.type('@e1', 'hello')],
+                ['swipe', () => phone.swipe({ x: 10, y: 20 }, { x: 10, y: 80 })],
+                ['press', () => phone.press('home')],
+                ['openApp', () => phone.openApp('com.apple.Preferences')],
+                ['fillSecret', () => phone.fillSecret('iphone.passcode', 'keypad')],
+            ]) {
+                try { await fn(); }
+                catch (e) { errs[name] = { code: e.code, nothingSent: e.nothingSent }; }
+            }
+            return { observed: Boolean(obs.snapshotId), errs };
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        read_only.frame["status"], "completed",
+        "{}",
+        read_only.frame
+    );
+    assert_eq!(read_only.frame["value"]["observed"], json!(true));
+    for key in [
+        "claim",
+        "tap",
+        "type",
+        "swipe",
+        "press",
+        "openApp",
+        "fillSecret",
+    ] {
+        assert_eq!(
+            read_only.frame["value"]["errs"][key],
+            json!({ "code": "control_disabled", "nothingSent": true }),
+            "{key}: {}",
+            read_only.frame
+        );
+    }
+
+    // 4. Paused device denies mutation even after control was previously allowed.
+    policy.set_mutation(PhoneAccessDecision::Denied {
+        code: "device_paused",
+        next_step: "Device is paused.",
+    });
+    let paused = run_cell(
+        &supervisor,
+        "t-pol-4",
+        "turn-1",
+        "cell-4",
+        r#"
+            const phone = await screen.phone();
+            let err = null;
+            try { await phone.claimControl(); }
+            catch (e) { err = { code: e.code, nothingSent: e.nothingSent }; }
+            return err;
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(paused.frame["status"], "completed", "{}", paused.frame);
+    assert_eq!(
+        paused.frame["value"],
+        json!({ "code": "device_paused", "nothingSent": true }),
+        "{}",
+        paused.frame
+    );
+    assert!(driver.tapped_refs().is_empty());
+    assert!(driver.filled_secret_sha256s().is_empty());
+    assert!(driver.live_input_events().is_empty());
+}

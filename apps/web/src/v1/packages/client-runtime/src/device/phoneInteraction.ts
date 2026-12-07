@@ -32,7 +32,7 @@ export function phoneWheelNavigation(input: {
 
 export function createPhoneInteraction(options: {
   readonly screenPoint: (point: Point, captured: boolean) => Point | null;
-  readonly touch: (phase: "begin" | "move" | "end", point: Point) => void;
+  readonly touch: (phase: "begin" | "move" | "end" | "cancel", point: Point) => void;
   readonly orbit: (deltaX: number, deltaY: number) => void;
   readonly zoomBy: (logDelta: number) => void;
   readonly onInteractionActive?: (active: boolean, mode: "touch" | "orbit") => void;
@@ -76,6 +76,13 @@ export function createPhoneInteraction(options: {
       const previous = active;
       active = null;
       if (previous.mode === "touch" && previous.screen) options.touch("end", previous.screen);
+      options.onInteractionActive?.(false, previous.mode);
+    },
+    cancel(id?: number) {
+      if (!active || (id !== undefined && active.id !== id)) return;
+      const previous = active;
+      active = null;
+      if (previous.mode === "touch" && previous.screen) options.touch("cancel", previous.screen);
       options.onInteractionActive?.(false, previous.mode);
     },
   };
