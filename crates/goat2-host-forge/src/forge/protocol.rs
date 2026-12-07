@@ -13,6 +13,10 @@ use super::{ForgeError, PullRequestRef, helper::validate_summary};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub maintainer_can_modify: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_edit_maintainer_edits: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub closing_issues: Option<Box<goat2_contracts::PullRequestClosingIssues>>,
     pub summary: PullRequestSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -263,6 +267,8 @@ pub(super) fn validate_detail(
         &value,
         &[
             "summary",
+            "maintainerCanModify",
+            "canEditMaintainerEdits",
             "closingIssues",
             "body",
             "headSha",
@@ -298,7 +304,9 @@ pub(super) fn validate_detail(
                                 && issue.get("repository").is_some_and(trimmed)
                         })
                 })
-    }) || !optional(&value, "body", Value::is_string)
+    }) || !optional(&value, "maintainerCanModify", Value::is_boolean)
+        || !optional(&value, "canEditMaintainerEdits", Value::is_boolean)
+        || !optional(&value, "body", Value::is_string)
         || !optional(&value, "headSha", trimmed)
         || !optional(&value, "reviewers", |v| array(v, actor))
         || !optional(&value, "checks", |v| array(v, check))
@@ -433,6 +441,8 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
     fn from(value: PullRequestDetail) -> Self {
         Self {
             summary: value.summary,
+            maintainer_can_modify: value.maintainer_can_modify,
+            can_edit_maintainer_edits: value.can_edit_maintainer_edits,
             merge_queue_removal: value.merge_queue_removal,
             closing_issues: value.closing_issues,
             body: value.body,
@@ -509,6 +519,24 @@ impl From<PullRequestRef> for goat2_contracts::PullRequestRef {
 #[cfg(test)]
 mod public_conversion_tests {
     use super::*;
+    #[test]
+    fn maintainer_edits_are_validated_on_detail() {
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "goat-si/goat".into(),
+            number: 7712.try_into().unwrap(),
+        };
+        let mut detail: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
+        ))
+        .unwrap();
+        detail["maintainerCanModify"] = serde_json::json!(false);
+        detail["canEditMaintainerEdits"] = serde_json::json!(true);
+        assert!(validate_detail(detail.clone(), &request).is_ok());
+        detail["canEditMaintainerEdits"] = serde_json::json!(null);
+        assert!(validate_detail(detail, &request).is_err());
+    }
     #[test]
     fn closing_issue_storage_is_one_pointer() {
         assert_eq!(

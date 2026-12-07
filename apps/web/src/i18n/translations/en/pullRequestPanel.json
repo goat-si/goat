@@ -70,6 +70,8 @@
   "pullRequestPanel.laterQueuedNotSent": "Later queued changes were not sent.",
   "pullRequestPanel.loadingPeople": "Loading people",
   "pullRequestPanel.loadingTimeline": "Loading timeline…",
+  "pullRequestPanel.maintainerEdits": "Allow edits by maintainers",
+  "pullRequestPanel.maintainerEditsHint": "Maintainers can push to this branch. If your fork has workflows, this can also give access to its secrets.",
   "pullRequestPanel.mergeMethod": "Merge method",
   "pullRequestPanel.mergePr": "Merge pull request",
   "pullRequestPanel.mergeUnavailable": "Merge unavailable until mergeability, checks, head and merge methods are known and ready.",

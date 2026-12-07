@@ -70,6 +70,8 @@
   "pullRequestPanel.laterQueuedNotSent": "Los cambios posteriores en cola no se enviaron.",
   "pullRequestPanel.loadingPeople": "Cargando personas",
   "pullRequestPanel.loadingTimeline": "Cargando cronología…",
+  "pullRequestPanel.maintainerEdits": "Permitir ediciones de los mantenedores",
+  "pullRequestPanel.maintainerEditsHint": "Los mantenedores pueden enviar cambios a esta rama. Si tu bifurcación tiene flujos de trabajo, también pueden acceder a sus secretos.",
   "pullRequestPanel.mergeMethod": "Método de fusión",
   "pullRequestPanel.mergePr": "Fusionar solicitud de cambios",
   "pullRequestPanel.mergeUnavailable": "La fusión estará disponible cuando se conozcan y estén listos la posibilidad de fusionar, las comprobaciones, la cabecera y los métodos de fusión.",

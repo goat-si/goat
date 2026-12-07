@@ -15231,6 +15231,9 @@
         "body": {
           "type": "string"
         },
+        "canEditMaintainerEdits": {
+          "type": "boolean"
+        },
         "checks": {
           "items": {
             "$ref": "#/$defs/PullRequestCheck"
@@ -15242,6 +15245,9 @@
         },
         "headSha": {
           "type": "string"
+        },
+        "maintainerCanModify": {
+          "type": "boolean"
         },
         "mergeCapabilities": {
           "$ref": "#/$defs/MergeCapabilities"

@@ -70,6 +70,8 @@
   "pullRequestPanel.laterQueuedNotSent": "Les modifications ultérieures en file d’attente n’ont pas été envoyées.",
   "pullRequestPanel.loadingPeople": "Chargement des personnes",
   "pullRequestPanel.loadingTimeline": "Chargement du fil…",
+  "pullRequestPanel.maintainerEdits": "Autoriser les modifications des responsables",
+  "pullRequestPanel.maintainerEditsHint": "Les responsables peuvent envoyer des modifications sur cette branche. Si votre fork contient des workflows, ils peuvent aussi accéder à ses secrets.",
   "pullRequestPanel.mergeMethod": "Méthode de fusion",
   "pullRequestPanel.mergePr": "Fusionner la demande de tirage",
   "pullRequestPanel.mergeUnavailable": "La fusion sera disponible lorsque la possibilité de fusion, les vérifications, la tête et les méthodes seront connues et prêtes.",

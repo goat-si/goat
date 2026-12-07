@@ -216,6 +216,34 @@ const response = (request: Incoming, title = "Pull request 7", extra: Record<str
   throw new Error(`Unexpected request: ${request.query.slice(0, 60)}`);
 };
 
+test("GitHub detail exposes maintainer edit eligibility and current setting", async () => {
+  const h = harness((request) => request.query.includes("PullRequestClosingIssues")
+    ? { body: { data: { repository: { pullRequest: {} } } } }
+    : response(request, "Pull request 7", { state: "OPEN", isCrossRepository: true, viewerDidAuthor: true,
+      maintainerCanModify: false, headRepositoryOwner: { __typename: "User", login: "alice" },
+      headRepository: { nameWithOwner: "alice/web", viewerPermission: "WRITE" }, headRef: { id: "ref-1" } }));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
+    assert.equal(detail.maintainerCanModify, false);
+    assert.equal(detail.canEditMaintainerEdits, true);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("GitHub maintainer edit eligibility fails closed for non-author, non-fork or closed PRs", async () => {
+  for (const override of [{ viewerDidAuthor: false }, { isCrossRepository: false }, { state: "CLOSED" }, { headRepositoryOwner: { __typename: "Organization", login: "acme" } }, { headRef: null }, { headRepository: null }]) {
+    const h = harness((request) => request.query.includes("PullRequestClosingIssues")
+      ? { body: { data: { repository: { pullRequest: {} } } } }
+      : response(request, "Pull request 7", { state: "OPEN", isCrossRepository: true, viewerDidAuthor: true,
+        maintainerCanModify: true, headRepositoryOwner: { __typename: "User", login: "alice" },
+        headRepository: { nameWithOwner: "alice/web", viewerPermission: "WRITE" }, headRef: { id: "ref-1" }, ...override }));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      assert.equal((await adapter.getPullRequestDetail(key, credential("synthetic"), signal())).canEditMaintainerEdits, false);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
 test("detail reads closing issues separately and tolerates unsupported connections", async () => {
   const issue = { number: 23, title: "Repair cache", state: "OPEN", url: "https://github.com/other/repo/issues/23", repository: { nameWithOwner: "other/repo" } };
   for (const connection of [{ totalCount: 12, nodes: [issue] }, null, undefined, "unsupported"] as const) {

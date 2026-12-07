@@ -64,7 +64,8 @@ export function isDetail(value: unknown): value is PullRequestDetail {
     boolean(merge.merge) && boolean(merge.squash) && boolean(merge.rebase) && optional(merge, "fast-forward", boolean);
   const removal = (item: unknown): boolean => isObject(item) && hasOnlyKeys(item, ["id", "removedAt", "reason"]) &&
     trimmed(item.id) && rfc3339(item.removedAt) && nullableString(item.reason);
-  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "checks", "mergeCapabilities", "mergeQueueRemoval", "closingIssues"]) &&
+  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "checks", "mergeCapabilities", "mergeQueueRemoval", "closingIssues", "maintainerCanModify", "canEditMaintainerEdits"]) &&
+    optional(value, "maintainerCanModify", boolean) && optional(value, "canEditMaintainerEdits", boolean) &&
     isSummary(value.summary) && optional(value, "closingIssues", (v) => isObject(v) && hasOnlyKeys(v, ["totalCount", "issues"]) && u32(v.totalCount) && Array.isArray(v.issues) && v.issues.length <= 10 && v.totalCount >= v.issues.length && v.issues.every((i) => isObject(i) && hasOnlyKeys(i, ["number", "title", "state", "url", "repository"]) && positiveU32(i.number) && string(i.title) && (i.state === "open" || i.state === "closed") && trimmed(i.url) && trimmed(i.repository))) && optional(value, "body", string) && optional(value, "headSha", trimmed) &&
     optional(value, "mergeQueueRemoval", removal) &&
     optional(value, "reviewers", (items) => Array.isArray(items) && items.every(isActor)) &&

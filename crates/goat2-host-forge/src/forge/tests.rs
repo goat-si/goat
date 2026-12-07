@@ -141,6 +141,8 @@ impl ForgeBackend for FakeBackend {
         Ok(PullRequestDetail {
             merge_queue_removal: None,
             closing_issues: None,
+            maintainer_can_modify: None,
+            can_edit_maintainer_edits: None,
             summary: self.read_pull_request(request).await?,
             body: None,
             head_sha: None,
@@ -1440,6 +1442,8 @@ impl ScopedForgeBackend for DetailBackend {
             Ok(ForgeRead::Detail(PullRequestDetail {
                 merge_queue_removal: None,
                 closing_issues: None,
+                maintainer_can_modify: None,
+                can_edit_maintainer_edits: None,
                 summary,
                 body: Some("body".into()),
                 head_sha: None,
@@ -1842,6 +1846,8 @@ impl ForgeBackend for MultiPrBackend {
         Ok(PullRequestDetail {
             merge_queue_removal: None,
             closing_issues: None,
+            maintainer_can_modify: None,
+            can_edit_maintainer_edits: None,
             summary,
             body: Some(format!("Body for #{}", request.number)),
             head_sha: Some(format!("sha-{}", request.number)),
@@ -2638,6 +2644,8 @@ async fn thread_pull_request_fetches_linked_prs_with_bounded_concurrency_and_sta
             Ok(protocol::PullRequestDetail {
                 merge_queue_removal: None,
                 closing_issues: None,
+                maintainer_can_modify: None,
+                can_edit_maintainer_edits: None,
                 summary,
                 body: Some(format!("Body {num}")),
                 head_sha: Some(format!("sha-{num}")),

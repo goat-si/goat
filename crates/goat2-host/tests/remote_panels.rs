@@ -3581,6 +3581,8 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
     let detail = ProtoDetail {
         merge_queue_removal: None,
         closing_issues: None,
+        maintainer_can_modify: None,
+        can_edit_maintainer_edits: None,
         summary: PullRequestSummary {
             host: "github.com".into(),
             repository: "owner/repo".into(),

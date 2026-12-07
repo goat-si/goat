@@ -70,6 +70,8 @@
   "pullRequestPanel.laterQueuedNotSent": "Spätere Änderungen in der Warteschlange wurden nicht gesendet.",
   "pullRequestPanel.loadingPeople": "Personen werden geladen",
   "pullRequestPanel.loadingTimeline": "Verlauf wird geladen…",
+  "pullRequestPanel.maintainerEdits": "Bearbeitung durch Maintainer erlauben",
+  "pullRequestPanel.maintainerEditsHint": "Maintainer können Änderungen in diesen Branch pushen. Enthält dein Fork Workflows, können sie möglicherweise auch auf dessen Geheimnisse zugreifen.",
   "pullRequestPanel.mergeMethod": "Merge-Methode",
   "pullRequestPanel.mergePr": "Pull Request mergen",
   "pullRequestPanel.mergeUnavailable": "Mergen erst möglich, wenn Zusammenführbarkeit, Prüfungen, Head und Merge-Methoden bekannt und bereit sind.",

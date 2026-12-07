@@ -70,6 +70,8 @@
   "pullRequestPanel.laterQueuedNotSent": "队列中后续的更改未发送。",
   "pullRequestPanel.loadingPeople": "正在加载人员",
   "pullRequestPanel.loadingTimeline": "正在加载时间线…",
+  "pullRequestPanel.maintainerEdits": "允许维护者编辑",
+  "pullRequestPanel.maintainerEditsHint": "维护者可以向此分支推送。如果你的复刻包含工作流，这也可能允许他们访问其密钥。",
   "pullRequestPanel.mergeMethod": "合并方式",
   "pullRequestPanel.mergePr": "合并拉取请求",
   "pullRequestPanel.mergeUnavailable": "合并状态、检查、头部提交和合并方式明确且就绪后才能合并。",

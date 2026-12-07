@@ -70,6 +70,8 @@
   "pullRequestPanel.laterQueuedNotSent": "後続のキュー内の変更は送信されませんでした。",
   "pullRequestPanel.loadingPeople": "ユーザーを読み込み中",
   "pullRequestPanel.loadingTimeline": "タイムラインを読み込み中…",
+  "pullRequestPanel.maintainerEdits": "メンテナーによる編集を許可",
+  "pullRequestPanel.maintainerEditsHint": "メンテナーはこのブランチにプッシュできます。フォークにワークフローがある場合、シークレットにもアクセスできる可能性があります。",
   "pullRequestPanel.mergeMethod": "マージ方法",
   "pullRequestPanel.mergePr": "プルリクエストをマージ",
   "pullRequestPanel.mergeUnavailable": "マージ可否、チェック、ヘッド、マージ方法が判明し準備できるまでマージできません。",

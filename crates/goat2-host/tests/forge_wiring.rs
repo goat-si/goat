@@ -575,6 +575,8 @@ fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> Pr
     ProtoDetail {
         merge_queue_removal: None,
         closing_issues: None,
+        maintainer_can_modify: None,
+        can_edit_maintainer_edits: None,
         summary: PullRequestSummary {
             host: "github.com".into(),
             repository: "owner/repo".into(),
@@ -2495,8 +2497,10 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
 async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let workspace = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let mut detail = sample_detail(PullRequestChecksState::Passing, "success");
+    detail.maintainer_can_modify = Some(false);
+    detail.can_edit_maintainer_edits = Some(true);
+    let backend = MockForgeBackend::with_detail(detail);
     let pr_driver = MockPrDriver::new();
     let (host, mut ws, server) =
         start_ws_host(data.path(), backend.clone(), pr_driver.clone()).await;
@@ -2600,6 +2604,14 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let pg4 = recv_until(&mut ws, |v| v["reqId"] == "pg4").await;
     assert_eq!(pg4["ok"], true, "{pg4}");
     assert_eq!(pg4["value"]["pullRequestDetail"]["headSha"], "deadbeef");
+    assert_eq!(
+        pg4["value"]["pullRequestDetail"]["maintainerCanModify"],
+        false
+    );
+    assert_eq!(
+        pg4["value"]["pullRequestDetail"]["canEditMaintainerEdits"],
+        true
+    );
     assert_eq!(backend.detail_calls.load(Ordering::SeqCst), 1);
 
     host.shutdown().await;

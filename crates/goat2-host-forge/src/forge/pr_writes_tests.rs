@@ -68,6 +68,33 @@ fn comment_requires_both_provider_and_viewer_permission() {
 }
 
 #[test]
+fn maintainer_update_requires_explicit_author_eligibility() {
+    let caps = serde_json::from_value(json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}})).unwrap();
+    let mut viewer = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false,"editChangeRequest":true,"maintainerEdits":false})).unwrap();
+    assert!(
+        authorize(
+            "pr.update",
+            &json!({"maintainerCanModify":true}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_err()
+    );
+    viewer.maintainer_edits = Some(true);
+    assert!(
+        authorize(
+            "pr.update",
+            &json!({"maintainerCanModify":true}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_ok()
+    );
+}
+
+#[test]
 fn merge_checks_advertised_strategy_and_supported_expected_head() {
     let capability = json!({"diff":true,"comment":true,"actions":["merge"],"mergeMethods":["squash"],"expectedHeadMergeMethods":["squash"],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}});
     let viewer = json!({"actions":["merge"],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false});
@@ -704,6 +731,8 @@ impl ScopedForgeBackend for HeldMerge {
                 crate::forge::protocol::PullRequestDetail {
                     merge_queue_removal: None,
                     closing_issues: None,
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
                     summary: future.await?,
                     body: Some("HOLD: wait".into()),
                     head_sha: Some("abcdef123".into()),
@@ -816,6 +845,8 @@ impl ScopedForgeBackend for AllWrites {
                 crate::forge::protocol::PullRequestDetail {
                     merge_queue_removal: None,
                     closing_issues: None,
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
                     summary: future.await?,
                     body: Some("ready".into()),
                     head_sha: Some("abcdef123".into()),
@@ -908,6 +939,13 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
     host.pull_request_update(cwd.clone(), pr.clone(), json!({"title":"title"}))
         .await
         .unwrap();
+    host.pull_request_update(
+        cwd.clone(),
+        pr.clone(),
+        json!({"maintainerCanModify":false}),
+    )
+    .await
+    .unwrap();
     host.pull_request_comment(cwd.clone(), pr.clone(), json!({"body":"hello"}))
         .await
         .unwrap();
@@ -966,6 +1004,7 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
         *backend.0.lock().unwrap(),
         [
             "pr.run_action",
+            "pr.update",
             "pr.update",
             "pr.comment",
             "pr.update_comment",

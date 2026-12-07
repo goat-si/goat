@@ -70,6 +70,8 @@
   "pullRequestPanel.laterQueuedNotSent": "Последующие изменения в очереди не были отправлены.",
   "pullRequestPanel.loadingPeople": "Загрузка пользователей",
   "pullRequestPanel.loadingTimeline": "Загрузка ленты…",
+  "pullRequestPanel.maintainerEdits": "Разрешить изменения сопровождающим",
+  "pullRequestPanel.maintainerEditsHint": "Сопровождающие смогут отправлять изменения в эту ветку. Если в форке есть рабочие процессы, они также могут получить доступ к его секретам.",
   "pullRequestPanel.mergeMethod": "Способ слияния",
   "pullRequestPanel.mergePr": "Слить запрос на слияние",
   "pullRequestPanel.mergeUnavailable": "Слияние недоступно, пока возможность слияния, проверки, HEAD и способы слияния не определены и не готовы.",

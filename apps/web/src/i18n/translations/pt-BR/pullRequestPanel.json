@@ -70,6 +70,8 @@
   "pullRequestPanel.laterQueuedNotSent": "As alterações posteriores na fila não foram enviadas.",
   "pullRequestPanel.loadingPeople": "Carregando pessoas",
   "pullRequestPanel.loadingTimeline": "Carregando linha do tempo…",
+  "pullRequestPanel.maintainerEdits": "Permitir edições pelos mantenedores",
+  "pullRequestPanel.maintainerEditsHint": "Os mantenedores podem enviar alterações para este branch. Se o fork tiver workflows, eles também poderão acessar seus segredos.",
   "pullRequestPanel.mergeMethod": "Método de mesclagem",
   "pullRequestPanel.mergePr": "Mesclar solicitação de pull",
   "pullRequestPanel.mergeUnavailable": "A mesclagem estará disponível quando a possibilidade de mesclar, as verificações, o HEAD e os métodos forem conhecidos e estiverem prontos.",
