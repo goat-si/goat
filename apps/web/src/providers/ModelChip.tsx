@@ -354,9 +354,10 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const bg = composer
     ? (open ? "var(--goat2-selected-strong, #E8E8E8)" : "var(--goat2-surface-muted, #F3F3F3)")
     : "var(--goat2-surface, #FFFFFF)";
+  const logoSize = composer ? 13 : 16;
   const logo = (
-    <span style={{ display: "flex", flexShrink: 0, height: 16, position: "relative", width: 16 }}>
-      <Logo icon={entry ? iconOf(entry) : { driver }} />
+    <span data-model-chip-logo="" style={{ alignItems: "center", display: "flex", flexShrink: 0, height: logoSize, justifyContent: "center", position: "relative", width: logoSize }}>
+      <Logo icon={entry ? iconOf(entry) : { driver }} size={logoSize} />
       {needsYou(entry) ? <StatusDot ring={bg} /> : null}
     </span>
   );
