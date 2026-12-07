@@ -80,7 +80,7 @@ function FactBadges({ meta }: { readonly meta: HostMemoryFactMeta }) {
           accessibilityLabel={badge.label}
           className="rounded-full border border-border bg-grouped-card px-2 py-0.5"
         >
-          <Text tabular numberOfLines={1} className="text-[11px] text-foreground-muted">
+          <Text tabular numberOfLines={1} className="text-[12px] text-foreground-muted">
             {badge.text}
           </Text>
         </View>
