@@ -144,30 +144,24 @@ fn selection() -> ModelSelection {
 
 fn spec(mode: RuntimeMode, resume: Option<&str>) -> SessionSpec {
     SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::new("goat-thread-1"),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: ProviderInstanceId::new("codex"),
-            model_selection: selection(),
-            runtime_mode: mode,
-            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-        },
         resume: resume.map(|id| EngineRef {
             driver: EngineDriver::Codex,
             id: id.into(),
         }),
-        mcp: McpEndpoint {
-            url: "http://127.0.0.1:3873/mcp".into(),
-            bearer_token: "test-token-0123456789abcdef".into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            ThreadId::new("goat-thread-1"),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: ProviderInstanceId::new("codex"),
+                model_selection: selection(),
+                runtime_mode: mode,
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: "http://127.0.0.1:3873/mcp".into(),
+                bearer_token: "test-token-0123456789abcdef".into(),
+            },
+        )
     }
 }
 
@@ -177,10 +171,8 @@ fn settings(mode: RuntimeMode) -> TurnSettings {
 
 fn settings_for(mode: RuntimeMode, run: &str) -> TurnSettings {
     TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
         run_id: Some(goat2_contracts::RunId::new(run)),
-        model_selection: selection(),
-        runtime_mode: mode,
+        ..TurnSettings::new(selection(), mode)
     }
 }
 

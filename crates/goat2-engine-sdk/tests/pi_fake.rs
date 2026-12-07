@@ -25,32 +25,10 @@ fn factory(profile: PiProfile) -> PiFactory {
         .with_cache_dir(std::env::temp_dir().join(format!("goat2-pi-fake-{}", std::process::id())))
 }
 fn settings() -> TurnSettings {
-    TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-        run_id: None,
-        model_selection: model(),
-        runtime_mode: RuntimeMode::FullAccess,
-    }
+    TurnSettings::new(model(), RuntimeMode::FullAccess)
 }
 fn spec(id: &str) -> SessionSpec {
     SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::from(id),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: ProviderInstanceId::from("pi"),
-            model_selection: model(),
-            runtime_mode: RuntimeMode::FullAccess,
-            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: "http://127.0.0.1:9/mcp".into(),
-            bearer_token: "test-token".into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
         instance: Some(goat2_engine_api::ProviderTarget {
             instance_id: "pi".into(),
             launch: Some(LaunchSpec {
@@ -63,9 +41,20 @@ fn spec(id: &str) -> SessionSpec {
             server_url: None,
             server_password: None,
         }),
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            ThreadId::from(id),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: ProviderInstanceId::from("pi"),
+                model_selection: model(),
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: "http://127.0.0.1:9/mcp".into(),
+                bearer_token: "test-token".into(),
+            },
+        )
     }
 }
 /// The launch settings of a spec built by [spec] (always present there).
@@ -1605,12 +1594,7 @@ async fn runtime_mode_reaches_pi_and_omo_with_unknown_as_most_restrictive() {
             let mut moded = spec("pi-runtime-mode");
             moded.engine.runtime_mode = mode.clone();
             let mut h = factory(profile).start(moded).await.expect("fake starts");
-            let settings = TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                model_selection: model(),
-                runtime_mode: mode.clone(),
-                run_id: None,
-            };
+            let settings = TurnSettings::new(model(), mode.clone());
             accepted(h.session.start_turn(input("inspect-mode"), &settings).await);
             assert_eq!(
                 text(&finished(&mut h).await),

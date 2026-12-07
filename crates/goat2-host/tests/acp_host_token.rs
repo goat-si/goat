@@ -32,10 +32,9 @@ fn stand_in(dir: &Path, name: &str, log: &Path) -> PathBuf {
 }
 
 fn spec(cwd: &Path) -> SessionSpec {
-    SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: "t1".into(),
-        engine: EngineConfig {
+    SessionSpec::new(
+        "t1".into(),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: "p".into(),
             model_selection: ModelSelection {
@@ -46,19 +45,11 @@ fn spec(cwd: &Path) -> SessionSpec {
             runtime_mode: RuntimeMode::ApprovalRequired,
             cwd: cwd.to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: McpEndpoint {
+        McpEndpoint {
             url: String::new(),
             bearer_token: String::new(),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    }
+    )
 }
 
 #[tokio::test]

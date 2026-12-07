@@ -51,23 +51,6 @@ async fn start_with(
         log.to_string_lossy().into_owned(),
     );
     let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: "t".into(),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: "grok".into(),
-            model_selection: selection.clone(),
-            runtime_mode: mode.clone(),
-            cwd: dir.path().to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: "http://127.0.0.1:9/mcp".into(),
-            bearer_token: "fake".into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
         instance: Some(goat2_engine_api::ProviderTarget {
             instance_id: goat2_contracts::ProviderInstanceId::new("test"),
             launch: Some(LaunchSpec {
@@ -80,9 +63,20 @@ async fn start_with(
             server_url: None,
             server_password: None,
         }),
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            "t".into(),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "grok".into(),
+                model_selection: selection.clone(),
+                runtime_mode: mode.clone(),
+                cwd: dir.path().to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: "http://127.0.0.1:9/mcp".into(),
+                bearer_token: "fake".into(),
+            },
+        )
     };
     let handle = AcpEngineFactory::new(Arc::new(Grok::default()))
         .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
@@ -95,12 +89,7 @@ async fn start_with(
         .unwrap();
     Session {
         handle,
-        settings: TurnSettings {
-            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-            run_id: None,
-            model_selection: selection,
-            runtime_mode: mode,
-        },
+        settings: TurnSettings::new(selection, mode),
         _dir: dir,
         log,
     }
@@ -861,12 +850,7 @@ async fn effort_change_on_the_same_model_is_written() {
         Duration::ZERO,
     )
     .await;
-    session.settings = TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-        run_id: None,
-        model_selection: selection(Some("low")),
-        runtime_mode: RuntimeMode::ApprovalRequired,
-    };
+    session.settings = TurnSettings::new(selection(Some("low")), RuntimeMode::ApprovalRequired);
     send(&session, "hello").await;
     let (_, outcome) = until_finished(&mut session, |_| None).await;
     session.handle.session.shutdown().await;
@@ -1063,23 +1047,6 @@ async fn initialize_rejects_protocol_version_above_two() {
     ]
     .into();
     let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: "t".into(),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: "grok".into(),
-            model_selection: selection(None),
-            runtime_mode: RuntimeMode::ApprovalRequired,
-            cwd: dir.path().to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: "http://127.0.0.1:9/mcp".into(),
-            bearer_token: "fake".into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
         instance: Some(goat2_engine_api::ProviderTarget {
             instance_id: goat2_contracts::ProviderInstanceId::new("test"),
             launch: Some(LaunchSpec {
@@ -1092,9 +1059,20 @@ async fn initialize_rejects_protocol_version_above_two() {
             server_url: None,
             server_password: None,
         }),
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            "t".into(),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "grok".into(),
+                model_selection: selection(None),
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: dir.path().to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: "http://127.0.0.1:9/mcp".into(),
+                bearer_token: "fake".into(),
+            },
+        )
     };
     let error = AcpEngineFactory::new(Arc::new(Grok::default()))
         .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
@@ -1127,22 +1105,6 @@ async fn grok_session_receives_search_tool_and_acp_mcp_call_fallback_hint() {
     let orchestration =
         "## GOAT orchestration\n\nFind GOAT paths with `goat_describe`; run them via `goat_call`.";
     let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: "t".into(),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: "grok".into(),
-            model_selection: selection(None),
-            runtime_mode: RuntimeMode::FullAccess,
-            cwd: dir.path().to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: "http://127.0.0.1:9/mcp".into(),
-            bearer_token: "grok-secret-token-12345".into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
         instructions: Some(goat2_engine_api::Instructions {
             append_system_prompt: Some(orchestration.into()),
             first_message_preamble: None,
@@ -1159,9 +1121,20 @@ async fn grok_session_receives_search_tool_and_acp_mcp_call_fallback_hint() {
             server_url: None,
             server_password: None,
         }),
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            "t".into(),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "grok".into(),
+                model_selection: selection(None),
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: dir.path().to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: "http://127.0.0.1:9/mcp".into(),
+                bearer_token: "grok-secret-token-12345".into(),
+            },
+        )
     };
     let mut handle = AcpEngineFactory::new(Arc::new(Grok::default()))
         .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
@@ -1184,12 +1157,7 @@ async fn grok_session_receives_search_tool_and_acp_mcp_call_fallback_hint() {
                 text: "hello".into(),
                 attachments: vec![],
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: selection(None),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(selection(None), RuntimeMode::FullAccess),
         )
         .await;
     loop {
