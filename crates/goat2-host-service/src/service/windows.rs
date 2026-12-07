@@ -410,13 +410,13 @@ impl Context<'_> {
             _ => None,
         };
         let mut pointed = false;
-        let mut registered = false;
+        let mut created: Option<Option<String>> = None;
         // A task that already starts what this install registers is left alone, so a standard
         // token can reinstall over a task an administrator session registered. Otherwise no
         // instance runs through the junction yet (the task does not start it), so it may be
         // pointed before the registration.
         if existing.as_deref() != Some(self.spec.exe.as_path()) {
-            let created = (|| -> Result<(), String> {
+            let outcome = (|| -> Result<(), String> {
                 if let Some((link, source)) = &target {
                     self.runner.point_junction(link, source)?;
                     pointed = true;
@@ -444,19 +444,21 @@ impl Context<'_> {
                         e
                     }
                 })?;
-                registered = true;
+                // What this install registered, read back at once: a rollback restores the
+                // original only over exactly this definition.
+                created = Some(self.xml().ok().flatten());
                 drop(temp);
                 if self.registered()?.as_deref() != Some(self.spec.exe.as_path()) {
                     return Err("created task disappeared".into());
                 }
                 Ok(())
             })();
-            if let Err(error) = created {
+            if let Err(error) = outcome {
                 return Err(self.undo_install(
                     error,
                     InstallChanges {
                         original: &original,
-                        registered,
+                        created: &created,
                         link_before: &link_before,
                         pointed_to: pointed
                             .then(|| target.as_ref().map(|(_, source)| source.as_path()))
@@ -468,28 +470,40 @@ impl Context<'_> {
             }
         }
         if no_start {
-            if let Some((link, source)) = target.as_ref().filter(|_| !pointed) {
-                // The task starts the stable path and may run through it right now: repointing it
-                // under a running host would hand that host another version's helpers, so the
-                // switch waits for a restart through install or update.
-                if self.pid()?.is_some() || self.scheduler_state()?.0 {
-                    let mut report = self.report()?;
-                    report["warnings"] = json!([format!(
-                        "the running service keeps its version; to switch to this one run '{}' service install --data-dir '{}' (it restarts the service) or goat2-host update --yes",
-                        self.binary.display(),
-                        self.dir.display()
-                    )]);
-                    return Ok(report);
-                }
-                self.runner.point_junction(link, source)?;
+            if target.is_some() && !pointed {
+                // The task already starts the stable path, and the scheduler may start it at any
+                // moment: only a restart through install or update switches it, because those
+                // check for an instance after the switch and undo it.
+                let mut report = self.report()?;
+                report["warnings"] = json!([format!(
+                    "the service keeps its version; to switch to this one run '{}' service install --data-dir '{}' (it restarts the service) or goat2-host update --yes",
+                    self.binary.display(),
+                    self.dir.display()
+                )]);
+                return Ok(report);
             }
             return self.report();
         }
-        let mut previous = None;
+        // The original service must be confirmed stopped before anything else changes: after an
+        // unconfirmed stop (a refusal, a lost response) it may still run or may have exited, and
+        // neither may be taken for an instance this install started.
+        let previous = if original.is_some() {
+            self.stop().map_err(|e| {
+                format!(
+                    "{e}; the stop is unconfirmed, so nothing else was changed{}. Check goat2-host service status --data-dir '{}' and run goat2-host service restart --data-dir '{}' if the service is stopped",
+                    if created.is_some() {
+                        " (the task is already registered for this version and starts it on its next start)"
+                    } else {
+                        ""
+                    },
+                    self.dir.display(),
+                    self.dir.display()
+                )
+            })?
+        } else {
+            None
+        };
         let result = (|| -> Result<Value, String> {
-            if original.is_some() {
-                previous = self.stop()?;
-            }
             if let Some((link, source)) = target.as_ref().filter(|_| !pointed) {
                 self.ensure_idle()?;
                 self.runner.point_junction(link, source)?;
@@ -504,7 +518,7 @@ impl Context<'_> {
                 error,
                 InstallChanges {
                     original: &original,
-                    registered,
+                    created: &created,
                     link_before: &link_before,
                     pointed_to: pointed
                         .then(|| target.as_ref().map(|(_, source)| source.as_path()))
@@ -523,7 +537,7 @@ impl Context<'_> {
     fn undo_install(&self, error: String, changes: InstallChanges<'_>) -> String {
         let InstallChanges {
             original,
-            registered,
+            created,
             link_before,
             pointed_to,
             restarted,
@@ -540,7 +554,18 @@ impl Context<'_> {
                     self.ensure_idle()?;
                 }
             }
-            if registered && self.xml()? != *original {
+            if let Some(created) = created
+                && self.xml()? != *original
+            {
+                // Only the definition this install registered is replaced by the original; a
+                // task changed since then (or a registration that could not be read back) is
+                // left for a person.
+                if created.is_none() || self.xml()? != *created {
+                    return Err(
+                        "task definition changed or registration outcome is unknown; refusing to restore it"
+                            .into(),
+                    );
+                }
                 let Some(xml) = original else {
                     return Ok(());
                 };
@@ -635,8 +660,9 @@ impl Context<'_> {
 struct InstallChanges<'a> {
     /// The task definition before the install (None: there was no task).
     original: &'a Option<String>,
-    /// Whether the install registered a new definition.
-    registered: bool,
+    /// Some when the install registered a new definition: that definition read back at once
+    /// (None when it could not be read).
+    created: &'a Option<Option<String>>,
     /// Where the stable path pointed before the install.
     link_before: &'a Option<PathBuf>,
     /// Where the install pointed the stable path, when it did.
@@ -1267,6 +1293,8 @@ mod tests {
         /// The scheduler starts an instance (logon trigger, restart on failure, a person's /Run)
         /// at the moment the junction is repointed.
         start_on_point: bool,
+        /// Someone else replaces the task definition when the next /Run is attempted, which fails.
+        replace_xml_on_run: Option<String>,
     }
     #[derive(Default)]
     struct Fake(RefCell<State>);
@@ -1386,6 +1414,10 @@ mod tests {
                     String::new()
                 }
                 "/Run" => {
+                    if let Some(xml) = state.replace_xml_on_run.take() {
+                        state.xml = Some(xml);
+                        return Err("scripted run failure".into());
+                    }
                     if state.fail_run || state.run_failures.pop_front().unwrap_or(false) {
                         return Err("scripted run failure".into());
                     }
@@ -2840,5 +2872,97 @@ mod tests {
         assert_eq!(calls_of(&fake, "point"), points);
         assert_eq!(calls_of(&fake, "graceful-stop"), 0);
         assert_eq!(fake.0.borrow().links.get(&link), Some(&elsewhere));
+    }
+    /// Review R2 P1: the original service's stop is refused or its response is lost after the
+    /// host exited. Install changes nothing else, never stops a second time and never calls the
+    /// original a replacement; it says how to check and restart.
+    #[test]
+    fn an_unconfirmed_stop_switches_nothing_and_never_stops_twice() {
+        for lost_response in [false, true] {
+            let tmp = temp();
+            let fake = Fake::default();
+            let prefix = stable_fixture(tmp.path(), &fake);
+            {
+                let mut state = fake.0.borrow_mut();
+                state.refuse_stop = !lost_response;
+                state.stop_response_lost = lost_response;
+            }
+            let err = managed_context(&fake, tmp.path(), &prefix, "new")
+                .execute(install())
+                .unwrap_err();
+            assert!(
+                err.contains("stop is unconfirmed") && err.contains("service restart"),
+                "{err}"
+            );
+            assert_eq!(calls_of(&fake, "graceful-stop"), 1);
+            assert_eq!(calls_of(&fake, "point"), 1);
+            assert_eq!(mutations(&fake), ["/Create", "/Run"]);
+            assert_eq!(
+                fake.0
+                    .borrow()
+                    .links
+                    .get(&stable_of(&prefix, tmp.path()).link),
+                Some(&version_dir(&prefix, "old"))
+            );
+        }
+    }
+
+    /// Review R2 P1: --no-start never repoints a task already on the stable path, running or not:
+    /// the scheduler may start it between any check and the switch, and --no-start has no later
+    /// check. The switch is left to install or update.
+    #[test]
+    fn install_no_start_never_repoints_a_stable_task() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        {
+            let mut state = fake.0.borrow_mut();
+            state.pid = None;
+            state.host_pid = 0;
+        }
+        let report = managed_context(&fake, tmp.path(), &prefix, "new")
+            .execute(ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            })
+            .unwrap();
+        assert!(
+            report["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("keeps its version")
+        );
+        assert_eq!(calls_of(&fake, "point"), 1);
+        assert_eq!(
+            fake.0
+                .borrow()
+                .links
+                .get(&stable_of(&prefix, tmp.path()).link),
+            Some(&version_dir(&prefix, "old"))
+        );
+    }
+
+    /// Review R2 P2: a task someone replaced after the install registered its own is not
+    /// overwritten by the rollback.
+    #[test]
+    fn undo_never_replaces_a_task_changed_since_the_install() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, _) = update_fixture(tmp.path(), &fake);
+        // Another build of this install registered its own version folder meanwhile: still this
+        // install's task, but not the definition the install made.
+        let third = prefix.join("versions/third/goat2-host.exe");
+        std::fs::create_dir_all(third.parent().unwrap()).unwrap();
+        std::fs::write(&third, b"binary").unwrap();
+        let mut other = context(&fake, tmp.path());
+        other.spec.exe = version_dir(&prefix, "third").join("goat2-host.exe");
+        let replaced = super::super::render_task(&other.spec, &other.account).unwrap();
+        fake.0.borrow_mut().replace_xml_on_run = Some(replaced.clone());
+        let err = managed_context(&fake, tmp.path(), &prefix, "new")
+            .execute(install())
+            .unwrap_err();
+        assert!(err.contains("refusing to restore it"), "{err}");
+        assert_eq!(fake.0.borrow().xml.as_deref(), Some(replaced.as_str()));
+        assert_eq!(calls_of(&fake, "/Create"), 1);
     }
 }

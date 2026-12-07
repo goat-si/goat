@@ -30,7 +30,7 @@ fuck-powershell records both: `versioned-task-action-standard-token` (the failur
 
 ## C: checks
 
-- `cargo test -p goat2-host-service --locked` (Linux): 404 passed, 1 ignored (round 2).
+- `cargo test -p goat2-host-service --locked` (Linux): 407 passed, 1 ignored (after round 2).
 - Red first, each by putting the old behaviour back: `every_build_of_one_install_recognizes_its_task` failed with "foreign or changed scheduled task; refusing change"; `update_of_a_stable_task_repoints_and_never_registers` and `installing_another_build_repoints_without_registering_the_task` failed on the scripted Task Scheduler refusal; `update_current_reads_the_version_a_stable_task_starts` failed its first assertion.
 - `cargo fmt --check`, `cargo clippy -p goat2-host-service --all-targets --locked -- -D warnings` (Linux).
 - `pnpm -r typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check` (0 problems), `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings).
@@ -51,4 +51,14 @@ fuck-powershell records both: `versioned-task-action-standard-token` (the failur
 - `cargo test -p goat2-host-service --lib` (Windows): the junction test passed; one test compared `registeredExe` with a verbatim path (now plain) and clippy found a Unix-only helper unused on Windows (`fleet_updater_install_tests.rs` `local`, gated to Unix): both fixed in round 2.
 
 NOT RUN: an administrator-registered task refusing the move (needs an elevated session to register it); a full `goat2-host update` from a signed archive on Windows (the same stop, repoint and start path ran through `service install`).
+
+
+## Review round 2 (terra xhigh, `2f440f2fdf`): CHANGES, fixed (last round)
+
+- P1: when `service install` could not confirm the original service stopped (a refusal, or a lost response after the host exited), the undo took any surviving original for a replacement, stopped it again and never restarted it. Install now ends after an unconfirmed stop with nothing else changed and says how to check and restart (`an_unconfirmed_stop_switches_nothing_and_never_stops_twice`, red on `2f440f2fdf`).
+- P1: `--no-start` repointed a stable task found idle, with no check after the switch, so a scheduler start in between could leave a host on mixed versions. `--no-start` never repoints a task already on the stable path; it warns, and install or update switch it (`install_no_start_never_repoints_a_stable_task`, red on `2f440f2fdf`).
+- P2: the install rollback re-registered the original over any changed definition. It now restores only over the definition it registered, read back right after `/Create` (`undo_never_replaces_a_task_changed_since_the_install`, red on `2f440f2fdf`: the old code reported "restored and restarted" over another build's task).
+- P2, fix forward (backlog P2): detection after the switch is not exclusion. A host started by the scheduler in the moment of a repoint can run briefly with the other version's helpers before the update finds and stops it, and a host that has not yet written host.json cannot be stopped through the authenticated path (the rollback then refuses and prints recovery commands). A host-start handshake shared with the updater (the service host taking the data dir's service lock before it resolves anything beside itself) would close it without changing the task.
+
+Second Windows run (`2f440f2fdf`): `cargo test -p goat2-host-service --lib` 274 passed, 1 ignored; clippy clean.
 
