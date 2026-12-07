@@ -1024,12 +1024,74 @@ pub fn server_update_argv(
     ]
 }
 
+/// Where the Linux updater runs (see [updater_placement]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpdaterPlacement {
+    /// Its own transient systemd user unit (`systemd-run --user`).
+    TransientUnit,
+    /// Its own process group, in this process's cgroup.
+    ProcessGroup,
+    /// Nowhere: it would die with the service it restarts.
+    Refuse,
+}
+
+/// The host's systemd unit uses `KillMode=mixed` on purpose: a stop sends SIGTERM to the host and
+/// then SIGKILL to everything left in the unit's cgroup, so the engines and tools it started end
+/// with it. A detached updater is the one child that must outlive that stop (it triggers it), so
+/// it runs in a transient unit of its own. A process group does not leave the cgroup: it is only
+/// safe when this process is not inside a systemd service (a plain `serve` in a login session, a
+/// container keepalive). Inside one, or when that cannot be read, the update is refused.
+pub(crate) fn updater_placement(
+    linux: bool,
+    user_manager: bool,
+    systemd_run: bool,
+    cgroup: Option<&str>,
+) -> UpdaterPlacement {
+    if !linux {
+        return UpdaterPlacement::ProcessGroup;
+    }
+    if user_manager && systemd_run {
+        return UpdaterPlacement::TransientUnit;
+    }
+    match cgroup {
+        Some(text) if !in_service_cgroup(text) => UpdaterPlacement::ProcessGroup,
+        _ => UpdaterPlacement::Refuse,
+    }
+}
+
+/// Whether a `/proc/self/cgroup` text puts this process inside a systemd service (any `.service`
+/// in its path except the user manager `user@<uid>.service` that holds every user unit).
+pub(crate) fn in_service_cgroup(cgroup: &str) -> bool {
+    cgroup
+        .lines()
+        .filter_map(|line| line.splitn(3, ':').nth(2))
+        .flat_map(|path| path.split('/'))
+        .any(|part| part.ends_with(".service") && !part.starts_with("user@"))
+}
+
+/// The environment that reaches this user's systemd manager, when its session bus is there: the
+/// process's own `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`, completed from `/run/user/<uid>`
+/// for a host started without them (SSH, cron).
+fn user_bus_env() -> Option<Vec<(&'static str, std::ffi::OsString)>> {
+    let env = super::systemd::user_manager_env();
+    let runtime = env
+        .iter()
+        .find(|(key, _)| *key == "XDG_RUNTIME_DIR")
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var_os("XDG_RUNTIME_DIR"))?;
+    std::path::Path::new(&runtime)
+        .join("bus")
+        .exists()
+        .then_some(env)
+}
+
 /// Starts [server_update_argv] so it outlives the service restart it triggers: on Linux in its
-/// own transient systemd user unit when `systemd-run` is there (the host's unit uses
-/// `KillMode=mixed`, which would end a child left in its cgroup), else in its own process group; on
-/// Windows as a detached process outside the scheduled task's job. Output goes to `log`. The
-/// receiver resolves when the updater has ended: the process itself, or its systemd unit (read with
-/// `systemctl --user show`; a read that fails never counts as ended).
+/// own transient systemd user unit when `systemd-run` and the user manager are there (see
+/// [updater_placement]; the unit is confirmed created before this returns), else in its own
+/// process group where that is safe; on Windows as a detached process outside the scheduled
+/// task's job. Output goes to `log`. The receiver resolves when the updater has ended: the process
+/// itself, or its systemd unit (read with `systemctl --user show`; a read that fails never counts
+/// as ended).
 pub fn start_detached_server_update(
     exe: &std::path::Path,
     data_dir: &std::path::Path,
@@ -1046,9 +1108,18 @@ pub fn start_detached_server_update(
         .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
     // `systemd-run --user` needs a running user manager: its session bus under XDG_RUNTIME_DIR.
-    let user_manager = std::env::var_os("XDG_RUNTIME_DIR")
-        .is_some_and(|dir| std::path::Path::new(&dir).join("bus").exists());
-    let in_unit = cfg!(target_os = "linux") && user_manager && which("systemd-run").is_some();
+    let bus_env = user_bus_env();
+    let placement = updater_placement(
+        cfg!(target_os = "linux"),
+        bus_env.is_some(),
+        which("systemd-run").is_some(),
+        std::fs::read_to_string("/proc/self/cgroup").ok().as_deref(),
+    );
+    if placement == UpdaterPlacement::Refuse {
+        return Err("cannot start the server update outside this service: no reachable systemd user manager or systemd-run, and an updater left in the service would be killed by the restart it triggers".into());
+    }
+    let in_unit = placement == UpdaterPlacement::TransientUnit;
+    let bus_env = bus_env.unwrap_or_default();
     // A new name per start: a unit from an earlier attempt is never mistaken for this one.
     let unit = format!(
         "goat2-auto-update-{}-{}",
@@ -1059,7 +1130,8 @@ pub fn start_detached_server_update(
     );
     let mut cmd = Command::new(if in_unit { "systemd-run" } else { &argv[0] });
     if in_unit {
-        cmd.args(["--user", "--collect", "--quiet", "--unit"])
+        cmd.envs(bus_env.iter().map(|(k, v)| (k, v)))
+            .args(["--user", "--collect", "--quiet", "--unit"])
             .arg(&unit)
             .arg("--")
             .args(&argv);
@@ -1081,19 +1153,69 @@ pub fn start_detached_server_update(
         cmd.no_console_window_with(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
     }
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
-    let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
         .map_err(|e| format!("could not start the server update: {e}"))?;
+    if in_unit {
+        // systemd-run returns once the manager has created and started the unit; a refusal
+        // (bad option, no authorization, manager failure) is its exit status. Never report an
+        // updater started that the manager rejected.
+        confirm_unit_started(&mut child, &unit, &bus_env, log)?;
+    }
     // Watch it from a thread (never wait on it here). Under systemd-run the client returns at once
     // while the update runs on in its own unit: then the unit is what is watched and ended.
     let (ended, done) = tokio::sync::oneshot::channel();
     let watched = std::sync::Mutex::new(Some(child));
     let watched_unit = unit.clone();
     std::thread::spawn(move || {
-        if wait_for_child_exit(&watched) && (!in_unit || wait_for_unit_end(&watched_unit)) {
+        if wait_for_child_exit(&watched) && (!in_unit || wait_for_unit_end(&watched_unit, &bus_env))
+        {
             let _ = ended.send(());
         }
     });
     Ok(UpdaterWatch { done })
+}
+
+/// Waits (15 s) for the `systemd-run` client to report the unit created. A failure or a hang is
+/// an error; a hung client is killed and the unit, if it came up anyway, is stopped.
+fn confirm_unit_started(
+    child: &mut std::process::Child,
+    unit: &str,
+    bus_env: &[(&'static str, std::ffi::OsString)],
+    log: &std::path::Path,
+) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                return Err(format!(
+                    "systemd-run could not start the server update ({status}); see {}",
+                    log.display()
+                ));
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let mut stop = std::process::Command::new("systemctl");
+                {
+                    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+                    stop.no_console_window();
+                }
+                stop.envs(bus_env.iter().map(|(k, v)| (k, v)))
+                    .args(["--user", "stop", unit])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let _ = bounded_output(stop);
+                return Err(
+                    "systemd-run did not confirm the server update unit within 15 s".into(),
+                );
+            }
+        }
+    }
 }
 
 /// Polls the child until it has exited (then reaps it). Errors are retried, never read as an end.
@@ -1136,17 +1258,23 @@ fn bounded_output(mut cmd: std::process::Command) -> Option<std::process::Output
 /// Polls a transient user unit until it is no longer active (a collected unit reads `inactive`).
 /// A failed or hung read is never an end; the host's forced end stops the unit, which then reads
 /// inactive.
-fn wait_for_unit_end(unit: &str) -> bool {
+fn wait_for_unit_end(unit: &str, bus_env: &[(&'static str, std::ffi::OsString)]) -> bool {
     use std::process::{Command, Stdio};
     loop {
         let mut cmd = Command::new("systemctl");
-        cmd.args(["--user", "show", "-p", "ActiveState", "--value", unit])
+        // No --value: systemd before 230 rejects it (see systemd::property_value).
+        cmd.envs(bus_env.iter().map(|(k, v)| (k, v)))
+            .args(["--user", "show", "-p", "ActiveState", unit])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let state = bounded_output(cmd)
             .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+            .and_then(|out| {
+                super::systemd::property_value(&String::from_utf8_lossy(&out.stdout), "ActiveState")
+                    .ok()
+            })
+            .map(|state| state.trim().to_owned());
         if matches!(state.as_deref(), Some("inactive" | "failed")) {
             return true;
         }

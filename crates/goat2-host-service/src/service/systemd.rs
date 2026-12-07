@@ -140,8 +140,12 @@ pub trait ManagerRunner {
     fn host_stopping(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<bool, String> {
         crate::host_process::service_stopping(dir, pid, timeout)
     }
-    fn pid_gone(&self, pid: u32) -> bool {
-        crate::host_process::process_gone(pid) == Some(true)
+    /// Start time and executable of `pid`, read before it is stopped so a reused pid is told apart.
+    fn pid_identity(&self, pid: u32) -> Option<String> {
+        crate::host_process::process_identity(pid)
+    }
+    fn pid_gone(&self, pid: u32, identity: Option<&str>) -> bool {
+        crate::host_process::process_gone_since(pid, identity) == Some(true)
     }
     fn wait_for_stop_poll(&self, duration: Duration) {
         std::thread::sleep(duration);
@@ -162,6 +166,9 @@ impl ManagerRunner for ProcessRunner {
             let mut cmd = tokio::process::Command::new(program);
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
             cmd.no_console_window();
+            if MANAGER_PROGRAMS.contains(&program) {
+                cmd.envs(user_manager_env());
+            }
             cmd.args(args)
                 .kill_on_drop(true)
                 .stdin(std::process::Stdio::null())
@@ -216,12 +223,7 @@ impl Context<'_> {
     }
     fn prerequisites(&self) -> Result<(), String> {
         self.run("systemctl", &["--user", "show-environment"])?;
-        let linger = || {
-            self.run(
-                "loginctl",
-                &["show-user", &self.user, "-p", "Linger", "--value"],
-            )
-        };
+        let linger = || self.linger();
         if linger().is_ok_and(|s| s.trim() == "yes") {
             return Ok(());
         }
@@ -243,6 +245,27 @@ impl Context<'_> {
         }
         Ok(())
     }
+    /// One unit property, read without `--value` (see [property_value]).
+    fn show(&self, key: &str) -> Result<String, String> {
+        let raw = self.run("systemctl", &["--user", "show", "-p", key, &self.unit])?;
+        property_value(&raw, key)
+    }
+    fn linger(&self) -> Result<String, String> {
+        let raw = self.run("loginctl", &["show-user", &self.user, "-p", "Linger"])?;
+        property_value(&raw, "Linger")
+    }
+    /// Refuse a systemd older than [MIN_SYSTEMD] before changing anything: the typed checks of the
+    /// loaded job need `busctl --json` (systemd 240), and an older manager would fail midway.
+    fn require_systemd(&self) -> Result<(), String> {
+        let raw = self.run("systemctl", &["--version"])?;
+        match systemd_version(&raw) {
+            Some(version) if version >= MIN_SYSTEMD => Ok(()),
+            Some(version) => Err(format!(
+                "systemd {version} is too old: the goat2-host service needs systemd {MIN_SYSTEMD} or newer (Ubuntu 20.04, Debian 10 or later)"
+            )),
+            None => Err("cannot read the systemd version".into()),
+        }
+    }
     fn definition(&self) -> Result<bool, String> {
         let metadata = match std::fs::symlink_metadata(&self.unit_path) {
             Ok(m) => m,
@@ -262,27 +285,14 @@ impl Context<'_> {
         Ok(true)
     }
     fn no_dropins(&self) -> Result<(), String> {
-        let drops = self.run(
-            "systemctl",
-            &["--user", "show", "-p", "DropInPaths", "--value", &self.unit],
-        )?;
+        let drops = self.show("DropInPaths")?;
         if !drops.trim().is_empty() {
             return Err("service has systemd drop-ins; refusing to change it".into());
         }
         Ok(())
     }
     fn verify_fragment(&self) -> Result<(), String> {
-        let fragment = self.run(
-            "systemctl",
-            &[
-                "--user",
-                "show",
-                "-p",
-                "FragmentPath",
-                "--value",
-                &self.unit,
-            ],
-        )?;
+        let fragment = self.show("FragmentPath")?;
         if Path::new(fragment.trim()) != self.unit_path {
             return Err(format!(
                 "systemd has a different or missing loaded definition for {}; refusing change",
@@ -308,25 +318,9 @@ impl Context<'_> {
         let snapshot = snapshot_unit(&self.unit_path, self.dir)?;
         let body = &snapshot.body;
         // Prove the currently loaded job before a reload can replace its definition.
-        let load = self.run(
-            "systemctl",
-            &["--user", "show", "-p", "LoadState", "--value", &self.unit],
-        )?;
-        let active = self.run(
-            "systemctl",
-            &["--user", "show", "-p", "ActiveState", "--value", &self.unit],
-        )?;
-        let fragment = self.run(
-            "systemctl",
-            &[
-                "--user",
-                "show",
-                "-p",
-                "FragmentPath",
-                "--value",
-                &self.unit,
-            ],
-        )?;
+        let load = self.show("LoadState")?;
+        let active = self.show("ActiveState")?;
+        let fragment = self.show("FragmentPath")?;
         let absent = load.trim() == "not-found"
             && matches!(active.trim(), "inactive" | "dead")
             && fragment.trim().is_empty();
@@ -335,17 +329,7 @@ impl Context<'_> {
             self.verify_loaded_values(body)?;
         }
         self.unchanged(body)?;
-        let reload = self.run(
-            "systemctl",
-            &[
-                "--user",
-                "show",
-                "-p",
-                "NeedDaemonReload",
-                "--value",
-                &self.unit,
-            ],
-        )?;
+        let reload = self.show("NeedDaemonReload")?;
         match reload.trim() {
             "yes" => {
                 self.run("systemctl", &["--user", "daemon-reload"])?;
@@ -361,10 +345,7 @@ impl Context<'_> {
     /// Compare the loaded job with the verified or rendered unit, including typed argv.
     fn verify_loaded_values(&self, body: &str) -> Result<(), String> {
         let data = self.dir.to_str().ok_or("data directory is not UTF-8")?;
-        let loaded = self.run(
-            "systemctl",
-            &["--user", "show", "-p", "ExecStart", "--value", &self.unit],
-        )?;
+        let loaded = self.show("ExecStart")?;
         if loaded.trim().is_empty() {
             return Err("systemd has no loaded ExecStart; refusing change".into());
         }
@@ -643,10 +624,7 @@ impl Context<'_> {
                 .run("systemctl", &["--user", "is-enabled", &self.unit])
                 .is_ok_and(|v| v.trim() == "enabled");
         self.remaining()?;
-        let linger = match self.run(
-            "loginctl",
-            &["show-user", &self.user, "-p", "Linger", "--value"],
-        ) {
+        let linger = match self.linger() {
             Ok(v) if v.trim() == "yes" => "yes",
             Ok(v) if v.trim() == "no" => "no",
             _ => "unknown",
@@ -845,12 +823,215 @@ fn validate_definition(body: &str, dir: &Path) -> bool {
     render_unit(&spec).is_ok_and(|expected| body == expected)
         || render_unit_s4b(&spec).is_ok_and(|expected| body == expected)
 }
-fn unit_dir() -> Result<PathBuf, String> {
-    Ok(std::env::var_os("XDG_CONFIG_HOME")
+/// Oldest systemd the service supports: `busctl --json` arrived in 240 (Ubuntu 20.04 has 245,
+/// Debian 10 has 241). Older managers (CentOS 7's 219, RHEL 8's 239) are refused up front.
+const MIN_SYSTEMD: u32 = 240;
+
+/// The programs that talk to the user's service manager; they get [user_manager_env].
+const MANAGER_PROGRAMS: &[&str] = &["systemctl", "busctl", "loginctl", "systemd-run"];
+
+/// `systemd 245 (245.4-4ubuntu3)` -> 245.
+fn systemd_version(raw: &str) -> Option<u32> {
+    raw.lines()
+        .next()?
+        .strip_prefix("systemd ")?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// The value of `key` from `systemctl show -p KEY` or `loginctl show-user -p KEY` output.
+/// `--value` is never passed: systemd before 230 (CentOS 7's 219) rejects it. Without it systemd
+/// prints `KEY=value`, and like `--value` it prints nothing for an empty value it skips, so no
+/// output is the empty value. Anything else (another key, two lines) is refused.
+pub(crate) fn property_value(raw: &str, key: &str) -> Result<String, String> {
+    let mut lines = raw.lines().filter(|line| !line.trim().is_empty());
+    let Some(line) = lines.next() else {
+        return Ok(String::new());
+    };
+    match (
+        line.strip_prefix(key)
+            .and_then(|rest| rest.strip_prefix('=')),
+        lines.next(),
+    ) {
+        (Some(value), None) => Ok(value.to_owned()),
+        _ => Err(format!("unexpected systemd output for {key}")),
+    }
+}
+
+/// What a manager command needs to reach this user's systemd from an SSH, cron or headless shell
+/// that has no login session variables. `XDG_RUNTIME_DIR` is `/run/user/<uid>` when unset or
+/// not this user's (`su` keeps the caller's); `DBUS_SESSION_BUS_ADDRESS` is that folder's `bus`
+/// socket when unset or when the folder was replaced. Only a folder this user owns that nobody
+/// else can write to is used.
+pub(crate) fn user_manager_env() -> Vec<(&'static str, std::ffi::OsString)> {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        user_manager_env_from(
+            std::env::var_os("XDG_RUNTIME_DIR"),
+            std::env::var_os("DBUS_SESSION_BUS_ADDRESS"),
+            uid,
+            &|dir| runtime_dir_owned(dir, uid),
+            &|bus| {
+                use std::os::unix::fs::FileTypeExt;
+                std::fs::symlink_metadata(bus).is_ok_and(|m| m.file_type().is_socket())
+            },
+        )
+    }
+    #[cfg(not(unix))]
+    Vec::new()
+}
+
+#[cfg(unix)]
+fn runtime_dir_owned(dir: &Path, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(dir)
+        .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o022 == 0)
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn user_manager_env_from(
+    xdg: Option<std::ffi::OsString>,
+    dbus: Option<std::ffi::OsString>,
+    uid: u32,
+    runtime_ok: &dyn Fn(&Path) -> bool,
+    bus_ok: &dyn Fn(&Path) -> bool,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    let mut env = Vec::new();
+    let given = xdg
         .map(PathBuf::from)
-        .or_else(|| super::home().map(|h| h.join(".config")))
-        .ok_or("no HOME")?
-        .join("systemd/user"))
+        .filter(|dir| dir.is_absolute() && runtime_ok(dir));
+    let replaced = given.is_none();
+    let runtime = match given {
+        Some(dir) => dir,
+        None => {
+            let dir = PathBuf::from(format!("/run/user/{uid}"));
+            if !runtime_ok(&dir) {
+                return env;
+            }
+            env.push(("XDG_RUNTIME_DIR", dir.clone().into_os_string()));
+            dir
+        }
+    };
+    if replaced || dbus.is_none_or(|v| v.is_empty()) {
+        let bus = runtime.join("bus");
+        if bus_ok(&bus) {
+            env.push((
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", bus.display()).into(),
+            ));
+        }
+    }
+    env
+}
+
+/// The account this process runs as: its name and home from the password database. `USER` and
+/// `HOME` are only a fallback (cron and `systemd-run` may not set them; `su` keeps the caller's).
+struct Account {
+    name: String,
+    home: PathBuf,
+}
+fn service_account() -> Result<Account, String> {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions.
+        if let Some(account) = account_of(unsafe { libc::geteuid() }) {
+            return Ok(account);
+        }
+    }
+    Ok(Account {
+        name: std::env::var("USER")
+            .map_err(|_| "cannot tell this account's name (USER is not set)")?,
+        home: super::home().ok_or("no HOME")?,
+    })
+}
+#[cfg(unix)]
+fn account_of(uid: libc::uid_t) -> Option<Account> {
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    // SAFETY: a zeroed passwd is a valid out-parameter; getpwuid_r fills it with pointers into buf,
+    // which outlives every read below.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result = std::ptr::null_mut();
+    let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
+    if rc != 0 || result.is_null() || pwd.pw_name.is_null() || pwd.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: both are NUL-terminated strings inside buf.
+    let name = unsafe { std::ffi::CStr::from_ptr(pwd.pw_name) }
+        .to_str()
+        .ok()?
+        .to_owned();
+    let home = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) };
+    use std::os::unix::ffi::OsStrExt;
+    let home = PathBuf::from(std::ffi::OsStr::from_bytes(home.to_bytes()));
+    (!name.is_empty() && home.is_absolute()).then_some(Account { name, home })
+}
+
+/// The folder this user's systemd reads unit files from. The manager's search path is fixed by
+/// its own environment when it started, which a shell's `XDG_CONFIG_HOME` need not match, so it
+/// is asked (`UnitPath`, a typed array: paths may hold spaces). The shell's folder is used when
+/// the manager searches it, else the manager's own config folder under the home. A manager that
+/// cannot be asked leaves only `~/.config/systemd/user` as a safe answer: with a different
+/// `XDG_CONFIG_HOME` the folder is unknown and the command is refused.
+fn resolve_unit_dir(
+    runner: &dyn ManagerRunner,
+    shell_config: Option<std::ffi::OsString>,
+    home: &Path,
+) -> Result<PathBuf, String> {
+    let default = home.join(".config/systemd/user");
+    let candidate = shell_config
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map_or_else(|| default.clone(), |dir| dir.join("systemd/user"));
+    let asked = runner.run(
+        "busctl",
+        &[
+            "--user",
+            "--json=short",
+            "get-property",
+            "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+            "UnitPath",
+        ],
+        Duration::from_secs(10),
+    );
+    match asked {
+        Ok(out) => pick_unit_dir(&out.stdout, &candidate, home),
+        Err(_) if candidate == default => Ok(candidate),
+        Err(e) => Err(format!(
+            "cannot ask the systemd user manager for its unit folder ({e:?}) and XDG_CONFIG_HOME points elsewhere than ~/.config; unset it or start the user manager"
+        )),
+    }
+}
+fn pick_unit_dir(raw: &str, candidate: &Path, home: &Path) -> Result<PathBuf, String> {
+    let property: Value =
+        serde_json::from_str(raw).map_err(|_| "cannot parse the systemd UnitPath property")?;
+    if property["type"] != "as" {
+        return Err("invalid systemd UnitPath property".into());
+    }
+    let paths: Vec<PathBuf> = property["data"]
+        .as_array()
+        .ok_or("invalid systemd UnitPath property")?
+        .iter()
+        .map(|v| v.as_str().map(PathBuf::from))
+        .collect::<Option<_>>()
+        .ok_or("invalid systemd UnitPath property")?;
+    if paths.iter().any(|p| p == candidate) {
+        return Ok(candidate.to_path_buf());
+    }
+    paths
+        .into_iter()
+        .find(|p| p.starts_with(home) && p.ends_with("systemd/user"))
+        .ok_or_else(|| {
+            format!(
+                "the systemd user manager does not read unit files from {}; refusing to install where it cannot load them",
+                candidate.display()
+            )
+        })
 }
 pub(super) fn bad_binary(exe: &Path) -> bool {
     exe.starts_with("/tmp")
@@ -865,14 +1046,20 @@ pub fn dispatch(command: ServiceCommand, dir: &Path, os: &str) -> Result<Value, 
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| (1, e.to_string()))?;
-    let user = std::env::var("USER").map_err(|_| (1, "USER is not set".into()))?;
+    let account = service_account().map_err(|e| (1, e))?;
+    let unit_dir = resolve_unit_dir(
+        &ProcessRunner,
+        std::env::var_os("XDG_CONFIG_HOME"),
+        &account.home,
+    )
+    .map_err(|e| (1, e))?;
     execute(
         &ProcessRunner,
         command,
         dir,
-        &unit_dir().map_err(|e| (1, e))?,
+        &unit_dir,
         &exe,
-        &user,
+        &account.name,
         &std::env::var("PATH").unwrap_or_default(),
     )
     .map_err(|e| (1, e))
@@ -885,15 +1072,21 @@ pub fn update(
     exe: &Path,
     version: &str,
 ) -> Result<Value, (i32, String)> {
-    let user = std::env::var("USER").map_err(|_| (1, "USER is not set".into()))?;
+    let account = service_account().map_err(|e| (1, e))?;
+    let unit_dir = resolve_unit_dir(
+        &ProcessRunner,
+        std::env::var_os("XDG_CONFIG_HOME"),
+        &account.home,
+    )
+    .map_err(|e| (1, e))?;
     update_with(
         &ProcessRunner,
         dir,
-        &unit_dir().map_err(|e| (1, e))?,
+        &unit_dir,
         prefix,
         exe,
         version,
-        &user,
+        &account.name,
     )
     .map_err(|e| (1, e))
 }
@@ -946,6 +1139,7 @@ fn update_with(
         ctx.deadline,
     )?;
     let old = snapshot_unit(&ctx.unit_path, dir)?;
+    ctx.require_systemd()?;
     let exec = old
         .body
         .lines()
@@ -995,6 +1189,8 @@ fn update_with(
         if again["running"] != true || again["mainPid"].as_u64() != Some(pid.into()) {
             return Err("service changed before update; refusing stop".into());
         }
+        // Read before the stop: a pid the kernel hands to another process is not the old host.
+        let identity = runner.pid_identity(pid);
         let stop = runner.stop_host(dir, pid, ctx.remaining()?);
         let confirmed = stop.as_ref().is_ok_and(|stopped| {
             stopped["stopped"] == true && stopped["pid"].as_u64() == Some(pid.into())
@@ -1025,7 +1221,7 @@ fn update_with(
                     return Ok(true);
                 }
                 let until = Instant::now() + runner.verification_timeout().min(ctx.remaining()?);
-                while !runner.pid_gone(pid) {
+                while !runner.pid_gone(pid, identity.as_deref()) {
                     let remaining = until.saturating_duration_since(Instant::now());
                     if remaining.is_zero() {
                         return Err(format!("old pid {pid} has not been proven to exit"));
@@ -1525,6 +1721,11 @@ fn execute(
         &unit_dir.join(format!(".{}.goat2.lock", ctx.unit)),
         ctx.deadline,
     )?;
+    if command != ServiceCommand::Status {
+        // A foreign definition is refused before the manager is asked anything.
+        ctx.definition()?;
+        ctx.require_systemd()?;
+    }
     match command {
         ServiceCommand::Status => ctx.report(),
         ServiceCommand::Install {
@@ -1554,18 +1755,9 @@ fn execute(
             if existing {
                 ctx.verify_loaded()?;
             } else {
-                let load = ctx.run(
-                    "systemctl",
-                    &["--user", "show", "-p", "LoadState", "--value", &ctx.unit],
-                )?;
-                let active = ctx.run(
-                    "systemctl",
-                    &["--user", "show", "-p", "ActiveState", "--value", &ctx.unit],
-                )?;
-                let fragment = ctx.run(
-                    "systemctl",
-                    &["--user", "show", "-p", "FragmentPath", "--value", &ctx.unit],
-                )?;
+                let load = ctx.show("LoadState")?;
+                let active = ctx.show("ActiveState")?;
+                let fragment = ctx.show("FragmentPath")?;
                 let absent = load.trim() == "not-found"
                     && matches!(active.trim(), "inactive" | "dead")
                     && fragment.trim().is_empty();
@@ -1575,10 +1767,7 @@ fn execute(
                 }
             }
             // Refuse an unexpectedly loaded unit from a different file.
-            let fragment = ctx.run(
-                "systemctl",
-                &["--user", "show", "-p", "FragmentPath", "--value", &ctx.unit],
-            )?;
+            let fragment = ctx.show("FragmentPath")?;
             let fragment = fragment.trim();
             if !fragment.is_empty() && Path::new(fragment) != ctx.unit_path {
                 return Err(format!(
@@ -1721,6 +1910,7 @@ mod tests {
         exec_flags: Mutex<Vec<String>>,
         rollback_action: Mutex<Option<String>>,
         boundary: Mutex<Option<(String, String)>>,
+        systemd_version: Mutex<u32>,
     }
     impl ManagerRunner for Fake {
         fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError> {
@@ -1729,6 +1919,18 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("{program} {}", args.join(" ")));
+            // Like systemd before 230 (CentOS 7's 219): no --value.
+            if args.contains(&"--value") {
+                return Err(RunError::Failed(format!(
+                    "{program}: unrecognized option '--value'"
+                )));
+            }
+            if args == ["--version"] {
+                let version = *self.systemd_version.lock().unwrap();
+                return Ok(Output {
+                    stdout: format!("systemd {version} ({version}.1-1)\n+PAM +AUDIT\n"),
+                });
+            }
             if args.contains(&"disable")
                 && let Some(body) = self.change_on_disable.lock().unwrap().take()
             {
@@ -1883,7 +2085,7 @@ mod tests {
                 } else {
                     "not-found".into()
                 }
-            } else if args.contains(&"ActiveState") && args.contains(&"--value") {
+            } else if args.contains(&"ActiveState") && !args.contains(&"MainPID") {
                 let path = self.fragment.lock().unwrap().clone();
                 if *self.loaded_without_file.lock().unwrap() || Path::new(&path).exists() {
                     "active".into()
@@ -1946,6 +2148,20 @@ mod tests {
                 )
             } else {
                 String::new()
+            };
+            // Without --value systemd prints KEY=value, and nothing for a value it skips as empty.
+            let requested: Vec<_> = args
+                .windows(2)
+                .filter_map(|pair| (pair[0] == "-p").then_some(pair[1]))
+                .collect();
+            let stdout = if matches!(program, "systemctl" | "loginctl")
+                && !args.contains(&"--all")
+                && requested.len() == 1
+                && !stdout.is_empty()
+            {
+                format!("{}={stdout}\n", requested[0])
+            } else {
+                stdout
             };
             Ok(Output { stdout })
         }
@@ -2022,6 +2238,7 @@ mod tests {
             exec_flags: Mutex::new(Vec::new()),
             rollback_action: Mutex::new(None),
             boundary: Mutex::new(None),
+            systemd_version: Mutex::new(255),
         }
     }
     fn spec(dir: &Path) -> Spec {
@@ -2096,7 +2313,7 @@ mod tests {
                 }
             }
             let result = self.base.run(program, args, timeout)?;
-            if args.contains(&"ActiveState") && !args.contains(&"--value") {
+            if args.contains(&"ActiveState") && args.contains(&"MainPID") {
                 let pid = self
                     .manager_pid_override
                     .lock()
@@ -2142,7 +2359,10 @@ mod tests {
         fn host_stopping(&self, _: &Path, _: u32, _: Duration) -> Result<bool, String> {
             self.stopping_response.lock().unwrap().clone()
         }
-        fn pid_gone(&self, pid: u32) -> bool {
+        fn pid_identity(&self, _: u32) -> Option<String> {
+            None
+        }
+        fn pid_gone(&self, pid: u32, _: Option<&str>) -> bool {
             *self.pid.lock().unwrap() != pid
         }
         fn wait_for_stop_poll(&self, _: Duration) {
@@ -3724,5 +3944,185 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn properties_are_read_without_value_from_old_and_new_systemd_output() {
+        assert_eq!(
+            property_value("ActiveState=active\n", "ActiveState").unwrap(),
+            "active"
+        );
+        assert_eq!(
+            property_value("FragmentPath=\n", "FragmentPath").unwrap(),
+            ""
+        );
+        // systemd skips an empty value it is not asked to show with --all.
+        assert_eq!(property_value("", "DropInPaths").unwrap(), "");
+        assert_eq!(
+            property_value("ExecStart={ path=/a b ; argv[]=/a b }\n", "ExecStart").unwrap(),
+            "{ path=/a b ; argv[]=/a b }"
+        );
+        assert!(property_value("LoadStateX=loaded\n", "LoadState").is_err());
+        assert!(property_value("loaded\n", "LoadState").is_err());
+        assert!(property_value("Linger=yes\nLinger=no\n", "Linger").is_err());
+    }
+
+    #[test]
+    fn no_manager_command_passes_value_which_systemd_before_230_rejects() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.fragment.lock().unwrap() = c.unit_path.display().to_string();
+        let report = c.report().unwrap();
+        assert_eq!(report["linger"], "yes", "{report}");
+        assert_eq!(report["installed"], true, "{report}");
+        let calls = r.calls.lock().unwrap();
+        assert!(calls.iter().any(|call| call.contains("-p Linger")));
+        assert!(
+            !calls.iter().any(|call| call.contains("--value")),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_systemd_older_than_240_is_refused_before_anything_changes() {
+        assert_eq!(systemd_version("systemd 219\n+PAM"), Some(219));
+        assert_eq!(systemd_version("systemd 245 (245.4-4ubuntu3)\n"), Some(245));
+        assert_eq!(systemd_version("something else"), None);
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        *r.systemd_version.lock().unwrap() = 219;
+        let error = execute(
+            &r,
+            ServiceCommand::Install {
+                no_start: false,
+                allow_dev_binary: true,
+            },
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/bin",
+        )
+        .unwrap_err();
+        assert!(error.contains("systemd 219 is too old"), "{error}");
+        assert!(
+            !f.path()
+                .join(format!("{}.service", unit_base(&dir)))
+                .exists()
+        );
+        let calls = r.calls.lock().unwrap();
+        assert_eq!(calls.as_slice(), ["systemctl --version"], "{calls:?}");
+    }
+
+    #[test]
+    fn a_headless_shell_reaches_the_user_manager_through_run_user() {
+        let owned = |dir: &Path| dir == Path::new("/run/user/1000");
+        let socket = |bus: &Path| bus == Path::new("/run/user/1000/bus");
+        // SSH or cron without a login session: both are filled in.
+        assert_eq!(
+            user_manager_env_from(None, None, 1000, &owned, &socket),
+            vec![
+                ("XDG_RUNTIME_DIR", "/run/user/1000".into()),
+                (
+                    "DBUS_SESSION_BUS_ADDRESS",
+                    "unix:path=/run/user/1000/bus".into()
+                ),
+            ]
+        );
+        // A session that has them keeps them.
+        assert!(
+            user_manager_env_from(
+                Some("/run/user/1000".into()),
+                Some("unix:path=/run/user/1000/bus".into()),
+                1000,
+                &owned,
+                &socket
+            )
+            .is_empty()
+        );
+        // su keeps the caller's folder and bus: both are replaced with this user's.
+        assert_eq!(
+            user_manager_env_from(
+                Some("/run/user/0".into()),
+                Some("unix:path=/run/user/0/bus".into()),
+                1000,
+                &owned,
+                &socket
+            )
+            .len(),
+            2
+        );
+        // No folder of this user's (no manager, or someone else's): nothing is invented.
+        assert!(user_manager_env_from(None, None, 1000, &|_| false, &socket).is_empty());
+        // A folder without a bus socket gives only the folder (systemctl uses its private socket).
+        assert_eq!(
+            user_manager_env_from(None, None, 1000, &owned, &|_| false),
+            vec![("XDG_RUNTIME_DIR", "/run/user/1000".into())]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_service_account_comes_from_the_password_database() {
+        // SAFETY: geteuid has no preconditions.
+        let account = account_of(unsafe { libc::geteuid() }).expect("this account exists");
+        assert!(!account.name.is_empty());
+        assert!(account.home.is_absolute());
+    }
+
+    struct UnitPathRunner(Result<String, ()>);
+    impl ManagerRunner for UnitPathRunner {
+        fn run(&self, program: &str, args: &[&str], _: Duration) -> Result<Output, RunError> {
+            assert_eq!(program, "busctl");
+            assert_eq!(args.last(), Some(&"UnitPath"));
+            self.0
+                .clone()
+                .map(|stdout| Output { stdout })
+                .map_err(|()| RunError::Failed("no manager".into()))
+        }
+    }
+
+    #[test]
+    fn the_unit_folder_is_one_the_user_manager_reads() {
+        let home = Path::new("/home/a user");
+        let unit_path = |paths: &[&str]| json!({"type": "as", "data": paths}).to_string();
+        let manager = UnitPathRunner(Ok(unit_path(&[
+            "/home/a user/.config/systemd/user.control",
+            "/run/user/1000/systemd/transient",
+            "/home/a user/.config/systemd/user",
+            "/etc/systemd/user",
+            "/home/a user/.local/share/systemd/user",
+        ])));
+        // Default: the manager reads ~/.config/systemd/user (a path with a space stays whole).
+        assert_eq!(
+            resolve_unit_dir(&manager, None, home).unwrap(),
+            home.join(".config/systemd/user")
+        );
+        // The shell's XDG_CONFIG_HOME is not the manager's: the manager's folder wins.
+        assert_eq!(
+            resolve_unit_dir(&manager, Some("/elsewhere".into()), home).unwrap(),
+            home.join(".config/systemd/user")
+        );
+        // The manager started with the same XDG_CONFIG_HOME: that folder is used.
+        let custom = UnitPathRunner(Ok(unit_path(&["/cfg/systemd/user", "/etc/systemd/user"])));
+        assert_eq!(
+            resolve_unit_dir(&custom, Some("/cfg".into()), home).unwrap(),
+            PathBuf::from("/cfg/systemd/user")
+        );
+        // No folder under the home the manager reads: refused.
+        let system_only = UnitPathRunner(Ok(unit_path(&["/etc/systemd/user"])));
+        assert!(resolve_unit_dir(&system_only, None, home).is_err());
+        let untyped = UnitPathRunner(Ok(json!({"type": "s", "data": "/x"}).to_string()));
+        assert!(resolve_unit_dir(&untyped, None, home).is_err());
+        // No manager to ask: only the default folder is a safe answer.
+        assert_eq!(
+            resolve_unit_dir(&UnitPathRunner(Err(())), None, home).unwrap(),
+            home.join(".config/systemd/user")
+        );
+        assert!(resolve_unit_dir(&UnitPathRunner(Err(())), Some("/cfg".into()), home).is_err());
     }
 }

@@ -1229,3 +1229,73 @@ async fn settle(by: Duration) {
         tokio::task::yield_now().await;
     }
 }
+
+/// R-FP-7a: an updater left in the service's cgroup dies by the restart it triggers
+/// (`KillMode=mixed` SIGKILLs what is left in the cgroup), so it never runs there.
+#[test]
+fn the_updater_never_stays_in_the_service_cgroup_it_restarts() {
+    use super::{UpdaterPlacement, in_service_cgroup, updater_placement};
+    let service = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/goat2-host.service\n";
+    let system = "0::/system.slice/goat2-host.service\n";
+    let session = "0::/user.slice/user-1000.slice/session-3.scope\n";
+    let container = "0::/\n";
+    let manager_child = "0::/user.slice/user-1000.slice/user@1000.service/init.scope\n";
+    assert!(in_service_cgroup(service));
+    assert!(in_service_cgroup(system));
+    assert!(in_service_cgroup(
+        "12:pids:/system.slice/goat2.service\n1:name=systemd:/\n"
+    ));
+    assert!(!in_service_cgroup(session));
+    assert!(!in_service_cgroup(container));
+    assert!(!in_service_cgroup(manager_child));
+    // A reachable user manager and systemd-run: a transient unit of its own.
+    assert_eq!(
+        updater_placement(true, true, true, Some(service)),
+        UpdaterPlacement::TransientUnit
+    );
+    // Inside the service without a way out: refused (it used to stay in the process group).
+    assert_eq!(
+        updater_placement(true, false, true, Some(service)),
+        UpdaterPlacement::Refuse
+    );
+    assert_eq!(
+        updater_placement(true, true, false, Some(system)),
+        UpdaterPlacement::Refuse
+    );
+    // Membership unknown: refused.
+    assert_eq!(
+        updater_placement(true, false, false, None),
+        UpdaterPlacement::Refuse
+    );
+    // A login session or a container keepalive: nothing kills the group, it may stay.
+    assert_eq!(
+        updater_placement(true, false, false, Some(session)),
+        UpdaterPlacement::ProcessGroup
+    );
+    assert_eq!(
+        updater_placement(true, false, false, Some(container)),
+        UpdaterPlacement::ProcessGroup
+    );
+    // Not Linux: launchd and Windows have their own detachment.
+    assert_eq!(
+        updater_placement(false, false, false, None),
+        UpdaterPlacement::ProcessGroup
+    );
+}
+
+/// R-FP-7a (Terra P/A P1): a systemd-run the manager refused is an error, never a started updater.
+#[cfg(unix)]
+#[test]
+fn a_refused_transient_unit_is_reported_as_a_failed_start() {
+    let log = std::path::Path::new("/dev/null");
+    let mut refused = std::process::Command::new("sh")
+        .args(["-c", "exit 1"])
+        .spawn()
+        .unwrap();
+    let error =
+        super::confirm_unit_started(&mut refused, "goat2-auto-update-test", &[], log).unwrap_err();
+    assert!(error.contains("could not start"), "{error}");
+    let mut created = std::process::Command::new("true").spawn().unwrap();
+    super::confirm_unit_started(&mut created, "goat2-auto-update-test", &[], log)
+        .expect("a unit systemd-run created is confirmed");
+}
