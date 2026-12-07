@@ -280,8 +280,8 @@
 
 /* Soft messenger bot bubbles & multi-bubble grouping (IMG_3218 / IMG_3220) */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text] {
-  background: var(--goat2-surface-subtle, #F7F7F8);
-  border: 1px solid var(--goat2-border, #ECECEC);
+  background: var(--goat2-bot-bubble-bot);
+  border: 1px solid var(--goat2-bot-bubble-bot-border);
   border-radius: 18px;
   box-sizing: border-box;
   max-width: min(88%, 38rem);
@@ -298,18 +298,18 @@
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="last"] > :not([data-bot-slot]) > [data-thread-find-text] {
   border-radius: 6px 18px 18px 18px;
 }
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="first"],
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="middle"] {
-  padding-bottom: 4px;
-}
 /* Shared timestamp shown only on last/single bubble of a group; float hover actions on first/middle to preserve 4px gap */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="first"] .text-muted-foreground.tabular-nums,
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="middle"] .text-muted-foreground.tabular-nums,
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="assistant-meta"][data-bot-group-meta="hidden"] {
   display: none;
 }
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="first"] [data-bot-slot="actions"],
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="middle"] [data-bot-slot="actions"] {
+/* An answer's own Reply / Copy (no v1 meta row under it yet, mid-run) float on hover at the answer's top corner for
+   every bubble, so no hidden band of buttons sits under it (owner 2026-12-07: Grok rhythm). */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
+  position: relative;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] [data-bot-slot="actions"] {
   background: var(--goat2-surface, #FFFFFF);
   border: 1px solid var(--goat2-border, #ECECEC);
   border-radius: 8px;
@@ -321,10 +321,8 @@
   top: 4px;
   z-index: 1;
 }
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="first"]:hover [data-bot-slot="actions"],
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="middle"]:hover [data-bot-slot="actions"],
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="first"] [data-bot-slot="actions"]:focus-within,
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="middle"] [data-bot-slot="actions"]:focus-within {
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:hover [data-bot-slot="actions"],
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] [data-bot-slot="actions"]:focus-within {
   pointer-events: auto;
 }
 
@@ -343,7 +341,7 @@
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text][data-bot-folded="true"]::after {
   bottom: 0;
   /* A solid strip under the toggle, then a soft fade above it, both in the bubble's surface. */
-  box-shadow: inset 0 -34px 0 0 var(--goat2-surface-subtle, #F7F7F8), inset 0 -88px 36px -20px var(--goat2-surface-subtle, #F7F7F8);
+  box-shadow: inset 0 -34px 0 0 var(--goat2-bot-bubble-bot), inset 0 -88px 36px -20px var(--goat2-bot-bubble-bot);
   content: "";
   height: 96px;
   inset-inline: 0;
@@ -435,6 +433,75 @@
   width: 100%;
 }
 
+/* Grok-like rhythm and surfaces (owner 2026-12-07, Grok Bot reference; measured there at 2x: 4px between bubbles of one
+   speaker, 16px between speakers, no hidden bands). BotTimelineOverlay stamps data-bot-gap on every message row; v1's
+   own row paddings (pb-2 / pb-4) give way to it, so the gap above a bubble says who spoke before it. */
+[data-bot-polish] [data-bot-calm-timeline] {
+  /* v1's bg-message / text-message-foreground user bubble reads these (theme tokens on [data-v1]; the build inlines
+     either name, so both are set here). */
+  --message-surface: var(--goat2-bot-bubble-user);
+  --color-message: var(--goat2-bot-bubble-user);
+  --contrast-message-foreground: var(--goat2-ink);
+  --color-message-foreground: var(--goat2-ink);
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"] {
+  padding-bottom: 0;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-bot-gap="tight"] {
+  padding-top: 4px;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-bot-gap="speaker"] {
+  padding-top: 16px;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="assistant-meta"] {
+  padding-bottom: 0;
+}
+/* A row that renders nothing in the bot chat leaves no band. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind]:empty {
+  padding: 0;
+}
+/* In a bot chat every message sent while the bot works is just a message: no Steer chip (coding threads keep it). */
+[data-bot-polish] [data-bot-calm-timeline] [data-user-message-intent] {
+  display: none;
+}
+/* The user's row: the bubble on the right; v1's hover meta line (time, copy, revert) sits beside the bubble's foot
+   instead of reserving a hidden line under every bubble. The latest read bubble's line ("Read · time") stays under it.
+   Dense flow puts the meta line into the free cell left of the bubble; everything else spans the row. */
+[data-bot-polish] [data-bot-calm-timeline] [data-message-role="user"] > .group:not([data-user-message-attribution]) {
+  align-items: end;
+  column-gap: 6px;
+  display: grid;
+  grid-auto-flow: row dense;
+  grid-template-columns: minmax(0, 1fr) fit-content(70%);
+  justify-items: end;
+  row-gap: 2px;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-message-role="user"] > .group:not([data-user-message-attribution]) > * {
+  grid-column: 1 / -1;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-message-role="user"] > .group:not([data-user-message-attribution]) > .rounded-2xl {
+  grid-column: 2;
+  max-width: 100%;
+  padding: 8px 14px;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-message-role="user"] > .group:not([data-user-message-attribution]) > [data-user-message-meta]:not([data-bot-read-meta]) {
+  grid-column: 1;
+  max-width: none;
+  padding-bottom: 6px;
+  width: auto;
+}
+/* An answer's meta row (copy · Reply · time) tucks under its bubble and stays shown, as under a Grok answer: a row
+   that only appears on hover would still hold its height as an empty band. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text] ~ .mt-1\.5,
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="assistant-meta"] .mt-0\.5 {
+  margin-top: 2px;
+  opacity: 1;
+}
+/* The live row (Thinking / Working) sits right under the latest bubble and right above the composer. */
+[data-bot-polish] [data-bot-calm-timeline] .bot-live-status-wrap {
+  padding: 8px 4px 0;
+}
+
 /* Quiet read receipt ("Read · 3:12 AM" / "읽음 · 오전 3:12") hugging the latest read user bubble's bottom-right edge */
 [data-bot-polish] [data-bot-slot="read-receipt"] {
   display: flex;
@@ -463,6 +530,14 @@
 }
 [data-bot-polish] [data-bot-read-time] {
   display: none;
+}
+/* "Read · time" ends at the bubble's right edge (owner 2026-12-07): v1's hover buttons on that line (copy, revert) sit
+   before it, so their hidden width never pushes the receipt in from the edge. */
+[data-bot-polish] [data-bot-read-meta] > * > :not([data-bot-slot]) {
+  order: -1;
+}
+[data-bot-polish] [data-bot-read-meta] .bot-read-receipt {
+  padding-inline-end: 0;
 }
 [data-bot-polish] [data-bot-read-meta] > * > :not([data-bot-slot]) {
   opacity: 0;

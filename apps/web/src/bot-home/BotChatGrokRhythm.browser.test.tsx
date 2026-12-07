@@ -1,0 +1,224 @@
+// Owner report 2026-12-07 (Grok Bot reference): in the Bot chat every follow-up carried a "Steer" chip, consecutive
+// bubbles sat 40-90px apart, a short conversation hung from the top with an empty band above the composer, and on the
+// OLED canvas the user bubble, the bot bubble and the page were all near-black. These tests measure what a person sees
+// in the real Bot chat in Chromium; the coding-thread case shows the Steer marker stays where it means something.
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import "../app.css";
+import "../v1/index.css";
+import "../v1/seam/v1-entry.css";
+import { BotChat } from "../App.tsx";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
+import type { LogLine } from "../host/wire.ts";
+import { V1Boundary, V1ThreadTimeline } from "@v1/surfaces";
+import { botRow, connectedClient, makeBotCard, mountWithHost, threadSubId } from "./botChatTestHarness.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+vi.setConfig({ testTimeout: 60_000 });
+
+const THREAD = "t-bot-grok-rhythm";
+const cleanup: Array<() => void> = [];
+const wasDark = document.documentElement.classList.contains("dark");
+afterEach(() => {
+  for (const fn of cleanup.splice(0).reverse()) fn();
+  setWebLocaleForTest(null);
+  document.documentElement.classList.toggle("dark", wasDark);
+});
+
+const at = (s: number) => new Date(Date.UTC(2026, 11, 5, 3, 0, 0) + s * 1000).toISOString();
+type Line = Record<string, unknown>;
+const user = (seq: number, n: string, text: string): Line => ({ seq, at: at(seq), type: "input.accepted", inputId: "in-" + n, clientRequestId: "cr-" + n, from: { kind: "user" }, mode: "followup", text });
+const started = (seq: number, run: string, inputIds: string[]): Line => ({ seq, at: at(seq), type: "run.started", runId: run, inputIds, generation: 1, engineRef: null });
+const steered = (seq: number, run: string, n: string): Line => ({ seq, at: at(seq), type: "input.delivered", runId: run, inputId: "in-" + n, as: "steer", outcome: "accepted" });
+const answer = (seq: number, run: string, id: string, text: string): Line => ({ seq, at: at(seq), type: "item.completed", runId: run, engineLocator: null, item: makeItem(THREAD, run, id, at(seq), { type: "assistant_message", messageId: id, text, streaming: false }) });
+const finished = (seq: number, run: string): Line => ({ seq, at: at(seq), type: "run.finished", runId: run, outcome: "completed" });
+
+/** The owner's screenshot as a log: a finished exchange, a question the bot answers mid-run, then two steers. */
+function steeredConversation(): Line[] {
+  return [
+    user(1, "1", "How long did the last build take?"), started(2, "r-1", ["in-1"]),
+    answer(3, "r-1", "m-1", "The last build took 80 minutes. Most of it was the Rust test shards."), finished(4, "r-1"),
+    user(5, "2", "Compare it with the one before too"), started(6, "r-2", ["in-2"]),
+    answer(7, "r-2", "m-2", "Still on it. So far I've run a few checks. I'll reply here when it's done."),
+    user(8, "3", "Then raise the limit to 7 on the linux box"), steered(9, "r-2", "3"),
+    user(10, "4", "and merge it"), steered(11, "r-2", "4"),
+  ];
+}
+
+/** 24 finished exchanges, then the same live tail: long enough to scroll. */
+function longConversation(): Line[] {
+  const lines: Line[] = [];
+  let seq = 1;
+  for (let i = 0; i < 24; i++) {
+    lines.push(user(seq++, "q" + i, "Question number " + i + " about the build"), started(seq++, "r-q" + i, ["in-q" + i]));
+    lines.push(answer(seq++, "r-q" + i, "m-q" + i, "Answer " + i + ". The shards ran in parallel and the slowest one took most of the time."), finished(seq++, "r-q" + i));
+  }
+  lines.push(user(seq++, "last", "and merge it"), started(seq++, "r-last", ["in-last"]));
+  return lines;
+}
+
+async function frames(n = 3) {
+  for (let i = 0; i < n; i++) await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+}
+
+async function mountBotChat(lines: Line[], theme: "dark" | "light" = "dark") {
+  await page.viewport(1000, 760);
+  act(() => setWebLocaleForTest("en"));
+  const card = makeBotCard(THREAD, { status: "running" } as never);
+  const { transport, client } = connectedClient(card);
+  const mounted = mountWithHost(client, createElement("div", { style: { width: "900px", height: "700px", display: "flex" } }, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn(), onOpenWork: vi.fn() })));
+  cleanup.push(mounted.unmount);
+  const subId = threadSubId(transport);
+  act(() => {
+    for (const line of lines) transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, ...line } as never });
+    transport.emit({ type: "thread_caught_up", subId, threadId: THREAD, cursor: { epoch: "e1", seq: lines.length } });
+  });
+  // The app's theme hook settles on mount; the theme under test goes on after it, as the person's setting would.
+  document.documentElement.classList.toggle("dark", theme === "dark");
+  return mounted.host;
+}
+
+const userRow = (host: HTMLElement, n: string) => host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="user"][data-message-id="req:cr-' + n + '"]');
+const userBubble = (host: HTMLElement, n: string) => userRow(host, n)?.querySelector<HTMLElement>(":scope > .group > .rounded-2xl") ?? null;
+const botBubble = (host: HTMLElement, id: string) => host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="assistant"][data-message-id="' + id + '"] [data-thread-find-text]');
+const composer = (host: HTMLElement) => host.querySelector<HTMLElement>("[data-goat2-composer]")!;
+const box = (el: Element) => el.getBoundingClientRect();
+const visible = (el: Element) => { const b = box(el); return b.width > 0 && b.height > 0 && getComputedStyle(el).visibility !== "hidden"; };
+
+it("shows no Steer chip in a bot chat, while a coding thread keeps it on the same kind of message", async () => {
+  const host = await mountBotChat(steeredConversation());
+  await vi.waitFor(() => expect(userBubble(host, "4")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+  await frames();
+  for (const n of ["3", "4"]) {
+    const markers = [...userRow(host, n)!.querySelectorAll("[data-user-message-intent]")];
+    expect(markers.filter(visible)).toEqual([]);
+    expect(userRow(host, n)!.innerText).not.toContain("Steer");
+  }
+
+  // A coding thread: the same steer into a running turn keeps v1's marker.
+  const lines = [user(1, "c1", "Fix the build"), started(2, "rc", ["in-c1"]), user(3, "c2", "also run the tests"), steered(4, "rc", "c2")]
+    .map((l) => makeLine(l.seq as number, l.at as string, l as never) as LogLine);
+  const el = document.createElement("div");
+  el.style.cssText = "display:flex;flex-direction:column;width:900px;height:500px";
+  document.body.append(el);
+  const root = createRoot(el);
+  cleanup.push(() => { act(() => root.unmount()); el.remove(); });
+  await act(async () => root.render(
+    createElement(V1Boundary, { style: { display: "flex", flex: 1, flexDirection: "column", minHeight: 0 } },
+      createElement("div", { className: "relative flex min-h-0 flex-1 flex-col bg-background" },
+        createElement(V1ThreadTimeline, { threadId: "t-coding-steer", lines, streaming: {}, onOpenThread: () => {} }))),
+  ));
+  await vi.waitFor(() => {
+    const marker = el.querySelector('[data-message-id="req:cr-c2"] [data-user-message-intent="steer"]');
+    expect(marker).toBeInstanceOf(HTMLElement);
+    expect(visible(marker!)).toBe(true);
+    expect(marker!.textContent).toContain("Steer");
+  }, { timeout: 15000 });
+});
+
+it("keeps Grok's rhythm: 4px inside one speaker's run of bubbles, 16px between speakers", async () => {
+  const host = await mountBotChat(steeredConversation());
+  await vi.waitFor(() => expect(userBubble(host, "4")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+  await frames();
+  // Same speaker: the two steers.
+  const tight = box(userBubble(host, "4")!).top - box(userBubble(host, "3")!).bottom;
+  expect(tight).toBeGreaterThanOrEqual(2);
+  expect(tight).toBeLessThanOrEqual(6);
+  // Speaker change, no meta row between: the question, the mid-run answer, the next steer.
+  const toBot = box(botBubble(host, "m-2")!).top - box(userBubble(host, "2")!).bottom;
+  const toUser = box(userBubble(host, "3")!).top - box(botBubble(host, "m-2")!).bottom;
+  for (const gap of [toBot, toUser]) {
+    expect(gap).toBeGreaterThanOrEqual(12);
+    expect(gap).toBeLessThanOrEqual(20);
+  }
+  // A finished answer's meta row (copy · Reply · time) is tucked under its bubble and shown.
+  const metaCopy = host.querySelector<HTMLElement>('[data-message-id="m-1"] button[aria-label="Copy message"]');
+  expect(metaCopy).toBeInstanceOf(HTMLElement);
+  expect(box(metaCopy!).top - box(botBubble(host, "m-1")!).bottom).toBeLessThanOrEqual(6);
+  expect(Number(getComputedStyle(metaCopy!.parentElement!).opacity)).toBe(1);
+});
+
+it("starts a short conversation from the bottom: the latest bubble, Read and Thinking sit right above the composer", async () => {
+  const host = await mountBotChat(steeredConversation());
+  await vi.waitFor(() => expect(host.querySelector(".bot-live-status")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+  await vi.waitFor(() => expect(userRow(host, "4")?.querySelector(".bot-read-receipt")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+  await frames(6);
+  const latest = box(userBubble(host, "4")!);
+  const read = box(userRow(host, "4")!.querySelector(".bot-read-receipt")!);
+  const live = box(host.querySelector(".bot-live-status")!);
+  const top = box(composer(host)).top;
+  expect(read.top - latest.bottom).toBeLessThanOrEqual(10);
+  expect(live.top - read.bottom).toBeLessThanOrEqual(24);
+  expect(top - live.bottom).toBeLessThanOrEqual(28);
+  expect(top - latest.bottom).toBeLessThanOrEqual(96);
+  // Bottom-anchored: the empty space is above the first message, not between the last one and the composer.
+  expect(box(userBubble(host, "1")!).top).toBeGreaterThan(100);
+});
+
+it("keeps the latest bubble right above the composer in a long conversation", async () => {
+  const host = await mountBotChat(longConversation());
+  await vi.waitFor(() => expect(userBubble(host, "last")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+  await vi.waitFor(() => {
+    const top = box(composer(host)).top;
+    const latest = box(userBubble(host, "last")!);
+    expect(latest.bottom).toBeLessThanOrEqual(top);
+    expect(top - latest.bottom).toBeLessThanOrEqual(96);
+  }, { timeout: 15000 });
+  const scroller = host.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+  expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
+});
+
+// WCAG relative luminance and contrast ratio, with alpha composited over what is under it.
+type Rgba = readonly [number, number, number, number];
+function parse(css: string): Rgba {
+  const nums = css.match(/[\d.]+/g)!.map(Number);
+  return [nums[0]!, nums[1]!, nums[2]!, nums[3] ?? 1];
+}
+function over(top: Rgba, under: Rgba): Rgba {
+  const a = top[3];
+  return [top[0] * a + under[0] * (1 - a), top[1] * a + under[1] * (1 - a), top[2] * a + under[2] * (1 - a), 1];
+}
+function luminance([r, g, b]: Rgba): number {
+  const lin = (c: number) => { const s = c / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+function contrast(a: Rgba, b: Rgba): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+for (const [theme, min] of [
+  // Dark: on the pure-black OLED canvas (Grok: user 1.7:1, bot surface 1.14:1 with a visible edge).
+  ["dark", { user: 1.5, bot: 1.08, botEdge: 1.35, userVsBot: 1.3 }],
+  ["light", { user: 1.15, bot: 1.04, botEdge: 1.28, userVsBot: 1.08 }],
+] as const) {
+  it("draws both bubbles as distinct neutral shapes on the " + theme + " canvas, with AA text", async () => {
+    const host = await mountBotChat(steeredConversation(), theme);
+    await vi.waitFor(() => expect(userBubble(host, "4")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+    await frames();
+    const canvas = parse(getComputedStyle(host.querySelector("[data-goat2-timeline-root]")!).backgroundColor);
+    const userStyle = getComputedStyle(userBubble(host, "1")!);
+    const botStyle = getComputedStyle(botBubble(host, "m-1")!);
+    const userBg = over(parse(userStyle.backgroundColor), canvas);
+    const botBg = over(parse(botStyle.backgroundColor), canvas);
+    const botEdge = over(parse(botStyle.borderTopColor), botBg);
+    expect(canvas[3]).toBe(1);
+    expect(theme === "dark" ? luminance(canvas) : 1 - luminance(canvas)).toBeLessThan(0.01);
+    expect(contrast(userBg, canvas)).toBeGreaterThanOrEqual(min.user);
+    expect(contrast(botBg, canvas)).toBeGreaterThanOrEqual(min.bot);
+    expect(contrast(botEdge, canvas)).toBeGreaterThanOrEqual(min.botEdge);
+    expect(parseFloat(botStyle.borderTopWidth)).toBeGreaterThanOrEqual(1);
+    expect(contrast(userBg, botBg)).toBeGreaterThanOrEqual(min.userVsBot);
+    // Neutral only (FE-COLOR-RESTRAINT-01): no channel more than 6 apart.
+    for (const c of [userBg, botBg]) expect(Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2])).toBeLessThanOrEqual(6);
+    // WCAG 2.2 AA body text in both bubbles.
+    const userText = getComputedStyle(userBubble(host, "1")!.querySelector("[data-user-message-body]") ?? userBubble(host, "1")!).color;
+    const botText = getComputedStyle(botBubble(host, "m-1")!.querySelector("p") ?? botBubble(host, "m-1")!).color;
+    expect(contrast(over(parse(userText), userBg), userBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(over(parse(botText), botBg), botBg)).toBeGreaterThanOrEqual(4.5);
+  });
+}
+

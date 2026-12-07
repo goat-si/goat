@@ -103,9 +103,34 @@ function isExpandedFold(
   return false;
 }
 
+/**
+ * Grok-like rhythm (owner 2026-12-07): stamps `data-bot-gap` on every message row: "start" for the first rendered row,
+ * "tight" when the row before it (an answer's meta row aside) is a message from the same speaker, "speaker" otherwise.
+ * botChatPolish.css turns these into a small gap inside one speaker's run of bubbles and a modest one between speakers.
+ */
+function stampBotSpeakerGaps(rows: readonly HTMLElement[]) {
+  let previous: HTMLElement | null = null;
+  let first = true;
+  for (const row of rows) {
+    const kind = row.dataset.timelineRowKind;
+    if (kind === "assistant-meta") continue;
+    if (kind === "message") {
+      const gap = first ? "start" : previous?.dataset.timelineRowKind === "message" && previous.dataset.messageRole === row.dataset.messageRole ? "tight" : "speaker";
+      if (row.dataset.botGap !== gap) row.dataset.botGap = gap;
+    }
+    previous = row;
+    first = false;
+  }
+}
+
 /** Stamps `data-bot-group="single|first|middle|last"` on consecutive bot bubbles and marks non-last `assistant-meta` rows. */
 function stampBotBubbleGroups(root: HTMLElement, answers: readonly BotAnswer[], dividerKey: string | null) {
-  const rows = [...root.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")];
+  // The list virtualizes and reuses its row containers, so page order is the rows' position on screen, not DOM order.
+  const rows = [...root.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")]
+    .map((row) => ({ row, top: row.getBoundingClientRect().top }))
+    .sort((a, b) => a.top - b.top)
+    .map(({ row }) => row);
+  stampBotSpeakerGaps(rows);
   const groups: Array<{ readonly bubbles: HTMLElement[]; readonly nonLastMeta: HTMLElement[] }> = [];
   let current: { bubbles: HTMLElement[]; pendingMeta: HTMLElement[]; nonLastMeta: HTMLElement[] } | null = null;
 
@@ -397,6 +422,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
       for (const slot of root.querySelectorAll("[data-bot-slot]")) slot.remove();
       for (const tools of root.querySelectorAll("[data-bot-table-tools]")) tools.removeAttribute("data-bot-table-tools");
       for (const grouped of root.querySelectorAll("[data-bot-group]")) grouped.removeAttribute("data-bot-group");
+      for (const gapped of root.querySelectorAll("[data-bot-gap]")) gapped.removeAttribute("data-bot-gap");
       for (const meta of root.querySelectorAll("[data-bot-group-meta]")) meta.removeAttribute("data-bot-group-meta");
       for (const folded of root.querySelectorAll("[data-bot-foldable]")) {
         folded.removeAttribute("data-bot-foldable");
