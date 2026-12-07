@@ -5619,6 +5619,7 @@
   "files.searchFiles": "ファイルを検索",
   "search.workspaceContents": "ワークスペースの内容を検索",
   "changes.findFiles": "変更されたファイルを検索",
+  "pullRequest.checkRequired": "必須",
   "pullRequest.noChecks": "報告されたチェックはありません",
   "forge.initializeGit": "Git を初期化",
   "changes.lineCommentsToSend": "送信する行コメント",

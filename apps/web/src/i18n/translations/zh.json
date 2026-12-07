@@ -5619,6 +5619,7 @@
   "files.searchFiles": "搜索文件",
   "search.workspaceContents": "搜索工作区内容",
   "changes.findFiles": "查找已更改的文件",
+  "pullRequest.checkRequired": "必需",
   "pullRequest.noChecks": "未报告任何检查",
   "forge.initializeGit": "初始化 Git",
   "changes.lineCommentsToSend": "待发送的行评论",
