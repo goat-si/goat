@@ -349,6 +349,10 @@ pub fn render_typescript() -> Result<Files, String> {
     let cfg = ts_config(&dir);
     let result = (|| {
         export::<MemberRole>(&cfg)?;
+        export::<ArtifactRecord>(&cfg)?;
+        export::<ArtifactVersionRecord>(&cfg)?;
+        export::<ArtifactReference>(&cfg)?;
+        export::<ArtifactErrorCode>(&cfg)?;
         export::<MeshCache>(&cfg)?;
         export::<StorageCleanupSettings>(&cfg)?;
         export::<StorageCleanupReport>(&cfg)?;

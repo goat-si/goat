@@ -2173,8 +2173,16 @@ version = "0.0.0"
 dependencies = [
  "goat2-contracts",
  "goat2-thread-store",
+ "libc",
+ "rusqlite",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
+ "thiserror",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]

@@ -787,7 +787,7 @@ pub fn write_delete_receipts(
     result
 }
 
-fn is_receipt_expired(receipt: &ThreadDeleteReceipt, now_ms: i64) -> bool {
+pub(crate) fn is_receipt_expired(receipt: &ThreadDeleteReceipt, now_ms: i64) -> bool {
     parse_ms(&receipt.expires_at).is_none_or(|exp| now_ms > exp)
 }
 
@@ -1802,6 +1802,8 @@ impl Host {
         if seq.is_some() || result.is_ok() {
             self.inner.project_scripts.stop_all_for_thread(id).await;
             self.forget_thread(id);
+            // Deleted for good: its artifacts stay, detached from it.
+            self.detach_gone_artifact_threads_async().await;
             let terminals = self.inner.terminals.clone();
             let thread_id = id.clone();
             let cleanup = tokio::spawn(async move {
@@ -2330,6 +2332,8 @@ impl Host {
                 format!("could not update delete receipts: {err}"),
             )
         })?;
+        // The thread is gone for good now: its artifacts stay, detached from it.
+        self.detach_gone_artifact_threads();
         Ok(())
     }
 

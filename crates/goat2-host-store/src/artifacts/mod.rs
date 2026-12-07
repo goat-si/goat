@@ -1,0 +1,1685 @@
+//! The private local artifact store (GOAT Artifacts P1-A): bounded UTF-8 text artifacts with
+//! immutable, content-addressed versions under `<dataDir>/artifacts/`.
+//!
+//! Contract, write protocol, quotas and recovery: `docs/design/artifacts-p1a.md`. Short form:
+//!
+//! - metadata in a hardened `0o600` WAL SQLite (`artifacts.sqlite`), text in zstd blob files named
+//!   by the SHA-256 of the raw text (`blobs/sha256/<ab>/<cd>/<sha>.zst`), deduplicated;
+//! - a write reserves quota with a `pending_blob_writes` intent (transaction A), writes and
+//!   publishes the blob, then commits the version and drops the intent (transaction B); an abort or
+//!   a crash in between is cleaned up by the abort path or by startup recovery;
+//! - quotas are logical (compressed stored blob bytes plus reservations) and derived from rows inside
+//!   the transaction that changes them.
+//!
+//! The host opens this only behind its `artifacts_store_enabled` switch; nothing reaches it from a
+//! client yet (P1-B adds the `artifact.*` tools).
+
+mod blobs;
+mod diff;
+mod disk;
+mod recovery;
+mod sqlite;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod crash_tests;
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+
+use goat2_contracts::{
+    ARTIFACT_HARD_STORED_BYTES, ARTIFACT_MAX_ARTIFACTS, ARTIFACT_MAX_CLIENT_REQUEST_ID_LEN,
+    ARTIFACT_MAX_CONCURRENT_READS, ARTIFACT_MAX_CONCURRENT_WRITES, ARTIFACT_MAX_DECODE_BYTES,
+    ARTIFACT_MAX_PINNED_VERSIONS, ARTIFACT_MAX_REQUEST_ENTRIES, ARTIFACT_MAX_ROLLING_VERSIONS,
+    ARTIFACT_MAX_TEXT_BYTES, ARTIFACT_MAX_TITLE_CHARS, ARTIFACT_MIN_FREE_DISK_BYTES,
+    ARTIFACT_REQUEST_RETENTION_MS, ARTIFACT_SCHEMA_VERSION, ARTIFACT_SOFT_STORED_BYTES,
+    ArtifactCapabilities, ArtifactChange, ArtifactErrorCode, ArtifactId, ArtifactKind,
+    ArtifactRecord, ArtifactStatus, ArtifactVersionId, ArtifactVersionRecord, ThreadId,
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub use recovery::RecoveryReport;
+pub use sqlite::MaintenanceReport;
+
+use sqlite::sql;
+
+type Code = ArtifactErrorCode;
+
+/// The store's directory under a data dir.
+pub const ARTIFACTS_DIR: &str = "artifacts";
+const LOCK_FILE: &str = "store.lock";
+/// Writes between automatic WAL maintenance passes.
+const MAINTENANCE_INTERVAL: u64 = 64;
+/// Longest host id, caller scope, project id or thread id.
+const MAX_SCOPE_LEN: usize = 256;
+
+/// A value-free store error: a stable code and a fixed description (never artifact text, titles or
+/// content paths).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("artifact store: {} ({detail})", code.as_str())]
+pub struct ArtifactStoreError {
+    pub code: ArtifactErrorCode,
+    pub detail: &'static str,
+}
+
+impl ArtifactStoreError {
+    pub fn new(code: ArtifactErrorCode, detail: &'static str) -> Self {
+        Self { code, detail }
+    }
+}
+
+fn err(code: Code, detail: &'static str) -> ArtifactStoreError {
+    ArtifactStoreError::new(code, detail)
+}
+
+fn io_err(detail: &'static str) -> impl Fn(std::io::Error) -> ArtifactStoreError {
+    move |_| err(Code::IoError, detail)
+}
+
+/// The store's limits. [Default] is the P1-A contract (design section 6); tests lower them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactLimits {
+    pub max_text_bytes: u64,
+    pub max_decode_bytes: u64,
+    pub max_artifacts: u64,
+    pub max_rolling_versions: u32,
+    pub max_pinned_versions: u32,
+    pub soft_stored_bytes: u64,
+    pub hard_stored_bytes: u64,
+    pub min_free_disk_bytes: u64,
+    pub max_concurrent_writes: u32,
+    pub max_concurrent_reads: u32,
+    pub request_retention_ms: u64,
+    pub max_request_entries: u64,
+}
+
+impl Default for ArtifactLimits {
+    fn default() -> Self {
+        Self {
+            max_text_bytes: ARTIFACT_MAX_TEXT_BYTES,
+            max_decode_bytes: ARTIFACT_MAX_DECODE_BYTES,
+            max_artifacts: ARTIFACT_MAX_ARTIFACTS,
+            max_rolling_versions: ARTIFACT_MAX_ROLLING_VERSIONS,
+            max_pinned_versions: ARTIFACT_MAX_PINNED_VERSIONS,
+            soft_stored_bytes: ARTIFACT_SOFT_STORED_BYTES,
+            hard_stored_bytes: ARTIFACT_HARD_STORED_BYTES,
+            min_free_disk_bytes: ARTIFACT_MIN_FREE_DISK_BYTES,
+            max_concurrent_writes: ARTIFACT_MAX_CONCURRENT_WRITES,
+            max_concurrent_reads: ARTIFACT_MAX_CONCURRENT_READS,
+            request_retention_ms: ARTIFACT_REQUEST_RETENTION_MS,
+            max_request_entries: ARTIFACT_MAX_REQUEST_ENTRIES,
+        }
+    }
+}
+
+/// Milliseconds since the Unix epoch.
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+fn system_clock() -> Clock {
+    Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    })
+}
+
+/// How to open a store.
+#[derive(Clone)]
+pub struct ArtifactStoreConfig {
+    /// The data dir; the store lives in `<data_dir>/artifacts/`.
+    pub data_dir: PathBuf,
+    /// This host's id: the `hostId` of local requests in the idempotency ledger.
+    pub host_id: String,
+    pub limits: ArtifactLimits,
+    pub clock: Clock,
+    #[cfg(test)]
+    pub(crate) fail: Option<FailHook>,
+}
+
+impl ArtifactStoreConfig {
+    pub fn new(data_dir: impl Into<PathBuf>, host_id: impl Into<String>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+            host_id: host_id.into(),
+            limits: ArtifactLimits::default(),
+            clock: system_clock(),
+            #[cfg(test)]
+            fail: None,
+        }
+    }
+}
+
+/// Points in the write and recovery protocol where tests stop the store (crash tests).
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailPoint {
+    /// After transaction A committed, before the tmp file.
+    BeforeTmp,
+    /// After the tmp file is written and synced, before publication.
+    BeforeRename,
+    /// After publication and the durable handoff, before transaction B.
+    AfterRename,
+    /// After transaction B committed, before GC.
+    AfterCommit,
+    /// Abort path: an unlink of the writer's files.
+    AbortUnlink,
+    /// GC: the unlink of an unreferenced blob.
+    GcUnlink,
+    /// Recovery, releasing an intent: before its final file is unlinked.
+    RecoveryBeforeUnlink,
+    /// Recovery, releasing an intent: after the unlink, before its transaction commits.
+    RecoveryAfterUnlink,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailAction {
+    Continue,
+    /// Stop right here, as if the process died: no abort path, no cleanup.
+    Crash,
+    /// End the process (`std::process::exit(77)`), for child-process crash tests.
+    Exit,
+    /// Make the file operation at this point fail (unlink fail points only).
+    FailIo,
+}
+
+#[cfg(test)]
+pub(crate) type FailHook = Arc<dyn Fn(FailPoint) -> FailAction + Send + Sync>;
+
+/// Internal outcome: a store error, or a simulated crash that skips every cleanup.
+#[derive(Debug)]
+enum Stop {
+    Err(ArtifactStoreError),
+    #[cfg(test)]
+    Crash,
+}
+
+impl From<ArtifactStoreError> for Stop {
+    fn from(e: ArtifactStoreError) -> Self {
+        Stop::Err(e)
+    }
+}
+
+impl From<Stop> for ArtifactStoreError {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Err(e) => e,
+            #[cfg(test)]
+            Stop::Crash => err(Code::IoError, "simulated crash"),
+        }
+    }
+}
+
+/// Identity of a request for idempotent retries (design section 7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestKey {
+    /// The requesting host (local calls pass the store's host id).
+    pub host_id: String,
+    /// The caller: a thread id, `owner`, ...
+    pub caller_scope: String,
+    /// 1..=128 characters of `[A-Za-z0-9._:-]`.
+    pub client_request_id: String,
+}
+
+/// A new artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateArtifact {
+    pub request: Option<RequestKey>,
+    pub title: String,
+    pub kind: ArtifactKind,
+    pub project_id: Option<String>,
+    pub thread_id: Option<ThreadId>,
+    pub text: String,
+}
+
+/// How an update changes the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArtifactEdit {
+    /// Replace the single exact occurrence of `old_text`; none or several fail with 0 bytes written.
+    Patch { old_text: String, new_text: String },
+    /// Replace the whole text.
+    Replace { text: String },
+}
+
+/// A new version of an existing artifact, made from `expected_version`, which must be the latest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateArtifact {
+    pub request: Option<RequestKey>,
+    pub artifact_id: ArtifactId,
+    pub expected_version: u32,
+    pub edit: ArtifactEdit,
+}
+
+/// The result of a committed (or replayed) write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteOutcome {
+    pub artifact: ArtifactRecord,
+    pub version: ArtifactVersionRecord,
+    /// True when this is the stored result of an earlier request with the same key and payload.
+    #[serde(skip)]
+    pub replayed: bool,
+}
+
+/// One version's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactContent {
+    pub artifact: ArtifactRecord,
+    pub version: ArtifactVersionRecord,
+    pub text: String,
+}
+
+/// Logical quota usage (design section 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArtifactUsage {
+    pub artifacts: u64,
+    /// Compressed bytes of every blob row (deduplicated, including rows awaiting unlink).
+    pub committed_bytes: u64,
+    /// Bytes reserved by in-flight and aborted intents.
+    pub reserved_bytes: u64,
+    /// `committed_bytes + reserved_bytes`: what the hard cap is checked against.
+    pub stored_bytes: u64,
+    pub soft_limit_exceeded: bool,
+}
+
+/// In-process concurrency permits (8 writes / 16 reads): over the limit is `busy` at once.
+struct Permits {
+    used: AtomicU32,
+    max: u32,
+}
+
+struct Permit<'a>(&'a Permits);
+
+impl Permits {
+    fn new(max: u32) -> Self {
+        Self {
+            used: AtomicU32::new(0),
+            max,
+        }
+    }
+
+    fn try_acquire(&self) -> Result<Permit<'_>, ArtifactStoreError> {
+        self.used
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < self.max).then_some(n + 1)
+            })
+            .map(|_| Permit(self))
+            .map_err(|_| err(Code::Busy, "too many concurrent artifact operations"))
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        self.0.used.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+struct Inner {
+    root: PathBuf,
+    db_path: PathBuf,
+    host_id: String,
+    limits: ArtifactLimits,
+    clock: Clock,
+    /// Lock order (design section 5): blob gate -> publish lock -> writer connection.
+    gate: RwLock<()>,
+    publish: Mutex<()>,
+    writer: Mutex<Connection>,
+    readers: Mutex<Vec<Connection>>,
+    writes: Permits,
+    reads: Permits,
+    writes_since_maintenance: AtomicU64,
+    /// Held for the store's life: one process owns the store.
+    _lock: File,
+    #[cfg(test)]
+    fail: Option<FailHook>,
+}
+
+/// The artifact store. Cheap to clone; every clone shares one store.
+#[derive(Clone)]
+pub struct ArtifactStore {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for ArtifactStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArtifactStore")
+            .field("root", &self.inner.root)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A reader connection borrowed from the pool and returned on drop.
+struct Reader<'a> {
+    store: &'a Inner,
+    conn: Option<Connection>,
+}
+
+impl std::ops::Deref for Reader<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("reader connection")
+    }
+}
+
+impl std::ops::DerefMut for Reader<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.conn.as_mut().expect("reader connection")
+    }
+}
+
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            lock(&self.store.readers).push(conn);
+        }
+    }
+}
+
+/// The text of a write, hashed and compressed in memory before anything touches the disk.
+struct Prepared {
+    sha: String,
+    raw_bytes: u64,
+    compressed: Vec<u8>,
+}
+
+impl Prepared {
+    fn new(text: &str) -> Result<Self, ArtifactStoreError> {
+        Ok(Self {
+            sha: sha256_hex(text.as_bytes()),
+            raw_bytes: text.len() as u64,
+            compressed: blobs::compress(text.as_bytes())
+                .map_err(io_err("could not compress artifact text"))?,
+        })
+    }
+}
+
+/// What a write makes.
+enum Target {
+    Create {
+        artifact_id: ArtifactId,
+        title: String,
+        kind: ArtifactKind,
+        project_id: Option<String>,
+        thread_id: Option<ThreadId>,
+    },
+    Update {
+        artifact_id: ArtifactId,
+        expected_version: u32,
+        change: ArtifactChange,
+    },
+}
+
+struct LedgerKey {
+    host_id: String,
+    caller_scope: String,
+    op_kind: &'static str,
+    client_request_id: String,
+}
+
+struct Plan {
+    key: Option<LedgerKey>,
+    payload_sha256: String,
+    target: Target,
+    prepared: Prepared,
+}
+
+/// A ledger hit: replay or conflict (design section 7).
+type LedgerHit = Result<WriteOutcome, ArtifactStoreError>;
+
+/// Transaction B's result.
+enum Committed {
+    Done(WriteOutcome, bool),
+    Ledger(LedgerHit),
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn new_hex_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+fn to_i64(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+fn to_u64(v: i64) -> u64 {
+    u64::try_from(v).unwrap_or(0)
+}
+
+fn valid_scope(value: &str) -> bool {
+    !value.is_empty() && value.len() <= MAX_SCOPE_LEN && !value.chars().any(char::is_control)
+}
+
+fn validate_key(key: &RequestKey) -> Result<(), ArtifactStoreError> {
+    let id = &key.client_request_id;
+    let id_ok = !id.is_empty()
+        && id.len() <= ARTIFACT_MAX_CLIENT_REQUEST_ID_LEN
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
+    if !id_ok || !valid_scope(&key.host_id) || !valid_scope(&key.caller_scope) {
+        return Err(err(Code::InvalidRequest, "invalid request key"));
+    }
+    Ok(())
+}
+
+fn validate_title(title: &str) -> Result<String, ArtifactStoreError> {
+    let trimmed = title.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > ARTIFACT_MAX_TITLE_CHARS
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(err(Code::InvalidRequest, "invalid artifact title"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn ledger_key(request: &Option<RequestKey>, op_kind: &'static str) -> Option<LedgerKey> {
+    request.as_ref().map(|k| LedgerKey {
+        host_id: k.host_id.clone(),
+        caller_scope: k.caller_scope.clone(),
+        op_kind,
+        client_request_id: k.client_request_id.clone(),
+    })
+}
+
+/// Canonical payload hash: a fixed-order JSON object of every input field, texts by their hash.
+fn payload_hash(value: &serde_json::Value) -> String {
+    sha256_hex(value.to_string().as_bytes())
+}
+
+fn create_payload(req: &CreateArtifact, title: &str) -> String {
+    payload_hash(&serde_json::json!([
+        "create",
+        title,
+        req.kind.as_str(),
+        req.project_id,
+        req.thread_id.as_ref().map(ThreadId::as_str),
+        sha256_hex(req.text.as_bytes()),
+    ]))
+}
+
+fn update_payload(req: &UpdateArtifact) -> String {
+    let edit = match &req.edit {
+        ArtifactEdit::Patch { old_text, new_text } => serde_json::json!([
+            "patch",
+            sha256_hex(old_text.as_bytes()),
+            sha256_hex(new_text.as_bytes())
+        ]),
+        ArtifactEdit::Replace { text } => {
+            serde_json::json!(["replace", sha256_hex(text.as_bytes())])
+        }
+    };
+    payload_hash(&serde_json::json!([
+        "update",
+        req.artifact_id.as_str(),
+        req.expected_version,
+        edit
+    ]))
+}
+
+impl ArtifactStore {
+    /// Opens (creating when missing) the store in `<data_dir>/artifacts/` and runs startup recovery.
+    pub fn open(config: ArtifactStoreConfig) -> Result<(Self, RecoveryReport), ArtifactStoreError> {
+        if !valid_scope(&config.host_id) {
+            return Err(err(Code::InvalidRequest, "invalid host id"));
+        }
+        let root = config.data_dir.join(ARTIFACTS_DIR);
+        // Durable store directories before anything can commit (design section 5, recovery).
+        for dir in [
+            root.clone(),
+            blobs::blobs_dir(&root),
+            blobs::tmp_dir(&root),
+            blobs::sha_dir(&root),
+        ] {
+            blobs::ensure_dir_durable(&dir)
+                .map_err(io_err("could not create the artifact store directories"))?;
+        }
+        let lock_file = open_lock_file(&root.join(LOCK_FILE))?;
+        match lock_file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(err(Code::Locked, "another process owns the artifact store"));
+            }
+            Err(std::fs::TryLockError::Error(_)) => {
+                return Err(err(Code::IoError, "could not lock the artifact store"));
+            }
+        }
+        let db_path = root.join(sqlite::DB_FILE);
+        let mut writer = sqlite::open_raw(&db_path, true)?;
+        if sqlite::user_version(&writer)? > ARTIFACT_SCHEMA_VERSION {
+            return Err(err(
+                Code::SchemaTooNew,
+                "the artifact database is from a newer build",
+            ));
+        }
+        sqlite::configure_auto_vacuum(&writer)?;
+        sqlite::configure(&writer)?;
+        sqlite::migrate(&mut writer)?;
+        sqlite::harden_files(&db_path)?;
+        let limits = config.limits;
+        let store = Self {
+            inner: Arc::new(Inner {
+                root,
+                db_path,
+                host_id: config.host_id,
+                writes: Permits::new(limits.max_concurrent_writes),
+                reads: Permits::new(limits.max_concurrent_reads),
+                limits,
+                clock: config.clock,
+                gate: RwLock::new(()),
+                publish: Mutex::new(()),
+                writer: Mutex::new(writer),
+                readers: Mutex::new(Vec::new()),
+                writes_since_maintenance: AtomicU64::new(0),
+                _lock: lock_file,
+                #[cfg(test)]
+                fail: config.fail,
+            }),
+        };
+        let report = recovery::recover(&store).map_err(ArtifactStoreError::from)?;
+        store.maintain();
+        Ok((store, report))
+    }
+
+    /// The store's directory.
+    pub fn root(&self) -> &Path {
+        &self.inner.root
+    }
+
+    /// This host's id (the `hostId` of local requests).
+    pub fn host_id(&self) -> &str {
+        &self.inner.host_id
+    }
+
+    pub fn limits(&self) -> &ArtifactLimits {
+        &self.inner.limits
+    }
+
+    fn now(&self) -> u64 {
+        (self.inner.clock)()
+    }
+
+    #[cfg(test)]
+    fn fail(&self, point: FailPoint) -> Result<(), Stop> {
+        match self
+            .inner
+            .fail
+            .as_ref()
+            .map_or(FailAction::Continue, |f| f(point))
+        {
+            FailAction::Continue => Ok(()),
+            FailAction::Crash => Err(Stop::Crash),
+            FailAction::Exit => std::process::exit(77),
+            FailAction::FailIo => Err(Stop::Err(err(Code::IoError, "injected I/O failure"))),
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    fn fail(&self, _point: FailPoint) -> Result<(), Stop> {
+        Ok(())
+    }
+
+    fn reader(&self) -> Result<Reader<'_>, ArtifactStoreError> {
+        let pooled = lock(&self.inner.readers).pop();
+        let conn = match pooled {
+            Some(conn) => conn,
+            None => {
+                let conn = sqlite::open_raw(&self.inner.db_path, false)?;
+                sqlite::configure(&conn)?;
+                conn
+            }
+        };
+        Ok(Reader {
+            store: &self.inner,
+            conn: Some(conn),
+        })
+    }
+
+    fn writer(&self) -> MutexGuard<'_, Connection> {
+        lock(&self.inner.writer)
+    }
+
+    // ---------- reads ----------
+
+    /// An artifact's metadata.
+    pub fn get(&self, artifact_id: &ArtifactId) -> Result<ArtifactRecord, ArtifactStoreError> {
+        let _permit = self.inner.reads.try_acquire()?;
+        let conn = self.reader()?;
+        load_artifact(&conn, artifact_id)?.ok_or_else(|| err(Code::NotFound, "artifact not found"))
+    }
+
+    /// An artifact's kept versions, oldest first.
+    pub fn versions(
+        &self,
+        artifact_id: &ArtifactId,
+    ) -> Result<Vec<ArtifactVersionRecord>, ArtifactStoreError> {
+        let _permit = self.inner.reads.try_acquire()?;
+        let conn = self.reader()?;
+        if load_artifact(&conn, artifact_id)?.is_none() {
+            return Err(err(Code::NotFound, "artifact not found"));
+        }
+        load_versions(&conn, artifact_id)
+    }
+
+    /// The text of one version (`None`: the latest).
+    pub fn read(
+        &self,
+        artifact_id: &ArtifactId,
+        version: Option<u32>,
+    ) -> Result<ArtifactContent, ArtifactStoreError> {
+        let _permit = self.inner.reads.try_acquire()?;
+        let (artifact, version, compressed) = self.read_snapshot(artifact_id, version)?;
+        let text = decode_text(&self.inner.limits, &version, &compressed)?;
+        Ok(ArtifactContent {
+            artifact,
+            version,
+            text,
+        })
+    }
+
+    /// Looks up the artifact and version and reads the compressed blob, under the shared blob gate
+    /// and one read snapshot; the file is closed before the gate is released.
+    fn read_snapshot(
+        &self,
+        artifact_id: &ArtifactId,
+        version: Option<u32>,
+    ) -> Result<(ArtifactRecord, ArtifactVersionRecord, Vec<u8>), ArtifactStoreError> {
+        let _gate = self.inner.gate.read().unwrap_or_else(|p| p.into_inner());
+        let mut conn = self.reader()?;
+        let tx = conn.transaction().map_err(sql)?;
+        let artifact = load_artifact(&tx, artifact_id)?
+            .ok_or_else(|| err(Code::NotFound, "artifact not found"))?;
+        let number = version.unwrap_or(artifact.latest_version);
+        let version = load_version(&tx, artifact_id, number)?
+            .ok_or_else(|| err(Code::NotFound, "artifact version not found"))?;
+        let compressed = self.read_blob_bytes(&version)?;
+        tx.finish().map_err(sql)?;
+        Ok((artifact, version, compressed))
+    }
+
+    fn read_blob_bytes(
+        &self,
+        version: &ArtifactVersionRecord,
+    ) -> Result<Vec<u8>, ArtifactStoreError> {
+        blobs::read_blob(
+            &self.inner.root,
+            &version.content_sha256,
+            version.stored_bytes,
+        )
+        .map_err(|_| err(Code::Corrupt, "artifact blob is missing or damaged"))
+    }
+
+    /// Logical quota usage.
+    pub fn usage(&self) -> Result<ArtifactUsage, ArtifactStoreError> {
+        let conn = self.reader()?;
+        usage_of(&conn, &self.inner.limits)
+    }
+
+    // ---------- writes ----------
+
+    /// Creates an artifact with its first version.
+    pub fn create(&self, req: CreateArtifact) -> Result<WriteOutcome, ArtifactStoreError> {
+        let _permit = self.inner.writes.try_acquire()?;
+        let title = validate_title(&req.title)?;
+        if let Some(key) = &req.request {
+            validate_key(key)?;
+        }
+        if req.project_id.as_deref().is_some_and(|p| !valid_scope(p))
+            || req
+                .thread_id
+                .as_ref()
+                .is_some_and(|t| !valid_scope(t.as_str()))
+            || !req.kind.is_known()
+        {
+            return Err(err(Code::InvalidRequest, "invalid artifact fields"));
+        }
+        self.check_text(&req.text)?;
+        let key = ledger_key(&req.request, "create");
+        let payload_sha256 = create_payload(&req, &title);
+        if let Some(key) = &key {
+            let conn = self.reader()?;
+            if let Some(hit) =
+                ledger_lookup(&conn, key, &payload_sha256, self.now(), &self.inner.limits)?
+            {
+                drop(conn);
+                return self.finish_replay(key, hit);
+            }
+        }
+        let prepared = Prepared::new(&req.text)?;
+        let plan = Plan {
+            key,
+            payload_sha256,
+            target: Target::Create {
+                artifact_id: ArtifactId::new(format!("{}{}", ArtifactId::PREFIX, new_hex_id())),
+                title,
+                kind: req.kind,
+                project_id: req.project_id,
+                thread_id: req.thread_id,
+            },
+            prepared,
+        };
+        self.commit_write(plan).map_err(ArtifactStoreError::from)
+    }
+
+    /// Adds a version to an artifact, made from `expected_version`.
+    pub fn update(&self, req: UpdateArtifact) -> Result<WriteOutcome, ArtifactStoreError> {
+        let _permit = self.inner.writes.try_acquire()?;
+        if let Some(key) = &req.request {
+            validate_key(key)?;
+        }
+        if !req.artifact_id.is_well_formed() || req.expected_version == 0 {
+            return Err(err(Code::InvalidRequest, "invalid artifact update"));
+        }
+        match &req.edit {
+            ArtifactEdit::Patch { old_text, new_text } => {
+                if old_text.is_empty() {
+                    return Err(err(Code::InvalidRequest, "patch text is empty"));
+                }
+                self.check_text(old_text)?;
+                self.check_text(new_text)?;
+            }
+            ArtifactEdit::Replace { text } => self.check_text(text)?,
+        }
+        let key = ledger_key(&req.request, "update");
+        let payload_sha256 = update_payload(&req);
+        // Step 2: the ledger, the latest version and the patch base in one snapshot.
+        let (text, change) = {
+            let _gate = self.inner.gate.read().unwrap_or_else(|p| p.into_inner());
+            let mut conn = self.reader()?;
+            let tx = conn.transaction().map_err(sql)?;
+            if let Some(key) = &key
+                && let Some(hit) =
+                    ledger_lookup(&tx, key, &payload_sha256, self.now(), &self.inner.limits)?
+            {
+                drop(tx);
+                drop(conn);
+                drop(_gate);
+                return self.finish_replay(key, hit);
+            }
+            let artifact = load_artifact(&tx, &req.artifact_id)?
+                .ok_or_else(|| err(Code::NotFound, "artifact not found"))?;
+            if artifact.latest_version != req.expected_version {
+                return Err(err(
+                    Code::VersionConflict,
+                    "expected version is not the latest",
+                ));
+            }
+            match req.edit {
+                ArtifactEdit::Replace { text } => (text, ArtifactChange::Replace),
+                ArtifactEdit::Patch { old_text, new_text } => {
+                    let version = load_version(&tx, &req.artifact_id, req.expected_version)?
+                        .ok_or_else(|| err(Code::Corrupt, "latest version row is missing"))?;
+                    let compressed = self.read_blob_bytes(&version)?;
+                    tx.finish().map_err(sql)?;
+                    drop(conn);
+                    drop(_gate);
+                    let base = decode_text(&self.inner.limits, &version, &compressed)?;
+                    let text =
+                        diff::apply_patch(&base, &old_text, &new_text).map_err(|e| match e {
+                            diff::PatchError::NotFound => {
+                                err(Code::PatchNotFound, "patch text was not found")
+                            }
+                            diff::PatchError::Ambiguous => {
+                                err(Code::PatchAmbiguous, "patch text occurs more than once")
+                            }
+                        })?;
+                    (text, ArtifactChange::Patch)
+                }
+            }
+        };
+        self.check_text(&text)?;
+        let prepared = Prepared::new(&text)?;
+        let plan = Plan {
+            key,
+            payload_sha256,
+            target: Target::Update {
+                artifact_id: req.artifact_id,
+                expected_version: req.expected_version,
+                change,
+            },
+            prepared,
+        };
+        self.commit_write(plan).map_err(ArtifactStoreError::from)
+    }
+
+    fn check_text(&self, text: &str) -> Result<(), ArtifactStoreError> {
+        if text.len() as u64 > self.inner.limits.max_text_bytes {
+            return Err(err(Code::TooLarge, "artifact text is over the size limit"));
+        }
+        Ok(())
+    }
+
+    /// A ledger hit: bump its last use (LRU) and return the replay or the conflict.
+    fn finish_replay(
+        &self,
+        key: &LedgerKey,
+        hit: LedgerHit,
+    ) -> Result<WriteOutcome, ArtifactStoreError> {
+        if hit.is_ok() {
+            let conn = self.writer();
+            let _ = conn.execute(
+                "UPDATE request_ledger SET last_used_at_ms = ?5 WHERE host_id = ?1 AND caller_scope = ?2 AND op_kind = ?3 AND client_request_id = ?4",
+                params![key.host_id, key.caller_scope, key.op_kind, key.client_request_id, to_i64(self.now())],
+            );
+        }
+        hit
+    }
+
+    /// Steps 3-8 of the write protocol (design section 5).
+    fn commit_write(&self, plan: Plan) -> Result<WriteOutcome, Stop> {
+        let limits = &self.inner.limits;
+        // Step 3: free-space floor, fail closed when it cannot be read.
+        let free = disk::available_bytes(&self.inner.root)
+            .ok_or_else(|| err(Code::DiskSpaceLow, "free disk space could not be read"))?;
+        if free < limits.min_free_disk_bytes {
+            return Err(err(Code::DiskSpaceLow, "the data volume is low on free space").into());
+        }
+        let sha = plan.prepared.sha.clone();
+        let intent_id = new_hex_id();
+        // Step 4: transaction A reserves quota with an intent.
+        let writes_file = {
+            let mut conn = self.writer();
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(sql)?;
+            if let Some(key) = &plan.key
+                && let Some(hit) =
+                    ledger_lookup(&tx, key, &plan.payload_sha256, self.now(), limits)?
+            {
+                drop(tx);
+                drop(conn);
+                return Ok(self.finish_replay(key, hit)?);
+            }
+            check_target(&tx, &plan.target, limits)?;
+            let blob_exists = blob_row(&tx, &sha)?.is_some();
+            let reserve = if blob_exists {
+                0
+            } else {
+                plan.prepared.compressed.len() as u64
+            };
+            if reserve > 0 {
+                let usage = usage_of(&tx, limits)?;
+                if usage.stored_bytes.saturating_add(reserve) > limits.hard_stored_bytes {
+                    return Err(
+                        err(Code::QuotaExceeded, "the artifact storage quota is full").into(),
+                    );
+                }
+            }
+            tx.execute(
+                "INSERT INTO pending_blob_writes (intent_id, blob_sha256, stored_bytes, writes_file, state, created_at_ms) VALUES (?1, ?2, ?3, ?4, 'pending', ?5)",
+                params![intent_id, sha, to_i64(reserve), !blob_exists, to_i64(self.now())],
+            )
+            .map_err(sql)?;
+            tx.commit().map_err(sql)?;
+            !blob_exists
+        };
+        match self.publish_and_commit(&plan, &intent_id, writes_file) {
+            Ok(Committed::Done(outcome, pruned)) => {
+                self.fail(FailPoint::AfterCommit)?;
+                if pruned {
+                    let _ = self.gc();
+                }
+                self.after_write();
+                Ok(outcome)
+            }
+            Ok(Committed::Ledger(hit)) => {
+                self.abort(&intent_id, &sha);
+                if let Some(key) = &plan.key {
+                    return Ok(self.finish_replay(key, hit)?);
+                }
+                Ok(hit?)
+            }
+            Err(Stop::Err(e)) => {
+                self.abort(&intent_id, &sha);
+                Err(Stop::Err(e))
+            }
+            #[cfg(test)]
+            Err(Stop::Crash) => Err(Stop::Crash),
+        }
+    }
+
+    /// Steps 5-7: tmp file, publication, durable handoff, transaction B.
+    fn publish_and_commit(
+        &self,
+        plan: &Plan,
+        intent_id: &str,
+        writes_file: bool,
+    ) -> Result<Committed, Stop> {
+        let root = &self.inner.root;
+        let limits = &self.inner.limits;
+        let sha = &plan.prepared.sha;
+        self.fail(FailPoint::BeforeTmp)?;
+        if writes_file {
+            let tmp = blobs::tmp_path(root, intent_id);
+            blobs::write_tmp(&tmp, &plan.prepared.compressed)
+                .map_err(io_err("could not write the artifact blob"))?;
+            self.fail(FailPoint::BeforeRename)?;
+            let _publish = lock(&self.inner.publish);
+            blobs::publish(root, &tmp, sha)
+                .map_err(io_err("could not publish the artifact blob"))?;
+        }
+        blobs::sync_chain(root, sha)
+            .map_err(io_err("could not sync the artifact blob directories"))?;
+        self.fail(FailPoint::AfterRename)?;
+
+        // Step 7: transaction B.
+        let mut conn = self.writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let now = self.now();
+        if let Some(key) = &plan.key
+            && let Some(hit) = ledger_lookup(&tx, key, &plan.payload_sha256, now, limits)?
+        {
+            return Ok(Committed::Ledger(hit));
+        }
+        let previous = check_target(&tx, &plan.target, limits)?;
+        match blob_row(&tx, sha)? {
+            Some(_) => {
+                tx.execute(
+                    "UPDATE blobs SET ref_count = ref_count + 1 WHERE blob_sha256 = ?1",
+                    params![sha],
+                )
+                .map_err(sql)?;
+            }
+            None if writes_file => {
+                tx.execute(
+                    "INSERT INTO blobs (blob_sha256, stored_bytes, raw_bytes, ref_count, created_at_ms) VALUES (?1, ?2, ?3, 1, ?4)",
+                    params![sha, to_i64(plan.prepared.compressed.len() as u64), to_i64(plan.prepared.raw_bytes), to_i64(now)],
+                )
+                .map_err(sql)?;
+            }
+            // A dedup intent pins its blob row against GC; a missing row breaks that invariant.
+            None => return Err(err(Code::Corrupt, "deduplicated blob row disappeared").into()),
+        }
+        let stored_bytes = blob_row(&tx, sha)?.map_or(0, |(stored, _)| stored);
+        let (artifact_id, version) = match &plan.target {
+            Target::Create {
+                artifact_id,
+                title,
+                kind,
+                project_id,
+                thread_id,
+            } => {
+                let version_id = new_version_id();
+                tx.execute(
+                    "INSERT INTO artifacts (artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?9)",
+                    params![
+                        artifact_id.as_str(),
+                        title,
+                        kind.as_str(),
+                        ArtifactStatus::Active.as_str(),
+                        project_id,
+                        thread_id.as_ref().map(ThreadId::as_str),
+                        version_id.as_str(),
+                        serde_json::to_string(&ArtifactCapabilities::default()).unwrap_or_else(|_| "{}".into()),
+                        to_i64(now),
+                    ],
+                )
+                .map_err(sql)?;
+                insert_version(
+                    &tx,
+                    artifact_id,
+                    1,
+                    &version_id,
+                    sha,
+                    &plan.prepared,
+                    stored_bytes,
+                    ArtifactChange::Create,
+                    now,
+                )?;
+                (artifact_id.clone(), 1u32)
+            }
+            Target::Update {
+                artifact_id,
+                change,
+                ..
+            } => {
+                let next = previous + 1;
+                let version_id = new_version_id();
+                insert_version(
+                    &tx,
+                    artifact_id,
+                    next,
+                    &version_id,
+                    sha,
+                    &plan.prepared,
+                    stored_bytes,
+                    change.clone(),
+                    now,
+                )?;
+                tx.execute(
+                    "UPDATE artifacts SET latest_version = ?2, latest_version_id = ?3, updated_at_ms = ?4 WHERE artifact_id = ?1",
+                    params![artifact_id.as_str(), next, version_id.as_str(), to_i64(now)],
+                )
+                .map_err(sql)?;
+                (artifact_id.clone(), next)
+            }
+        };
+        let pruned = prune_rolling(&tx, &artifact_id, limits.max_rolling_versions)?;
+        let artifact = load_artifact(&tx, &artifact_id)?
+            .ok_or_else(|| err(Code::Corrupt, "artifact row disappeared"))?;
+        let version_record = load_version(&tx, &artifact_id, version)?
+            .ok_or_else(|| err(Code::Corrupt, "version row disappeared"))?;
+        let outcome = WriteOutcome {
+            artifact,
+            version: version_record,
+            replayed: false,
+        };
+        if let Some(key) = &plan.key {
+            ledger_insert(&tx, key, &plan.payload_sha256, &outcome, now, limits)?;
+        }
+        tx.execute(
+            "DELETE FROM pending_blob_writes WHERE intent_id = ?1",
+            params![intent_id],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(Committed::Done(outcome, pruned > 0))
+    }
+
+    /// The abort path (design section 5): always remove this writer's tmp file, remove the final
+    /// file when nothing else names the hash, then drop the intent (or mark it `aborted` when an
+    /// unlink failed, keeping its bytes counted). Errors leave the intent for recovery.
+    fn abort(&self, intent_id: &str, sha: &str) {
+        let root = &self.inner.root;
+        let mut unlinked = self.unlink_checked(&blobs::tmp_path(root, intent_id));
+        let _publish = lock(&self.inner.publish);
+        let mut conn = self.writer();
+        let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Immediate) else {
+            return;
+        };
+        let Ok(shared) = hash_in_use(&tx, sha, Some(intent_id)) else {
+            return;
+        };
+        if !shared {
+            unlinked &= self.unlink_checked(&blobs::final_path(root, sha));
+        }
+        let statement = if unlinked {
+            "DELETE FROM pending_blob_writes WHERE intent_id = ?1"
+        } else {
+            "UPDATE pending_blob_writes SET state = 'aborted' WHERE intent_id = ?1"
+        };
+        if tx.execute(statement, params![intent_id]).is_ok() {
+            let _ = tx.commit();
+        }
+    }
+
+    /// Unlinks a file (missing is success); false when it failed (or a test injected a failure).
+    fn unlink_checked(&self, path: &Path) -> bool {
+        #[cfg(test)]
+        if self
+            .inner
+            .fail
+            .as_ref()
+            .is_some_and(|f| f(FailPoint::AbortUnlink) == FailAction::FailIo)
+        {
+            return false;
+        }
+        blobs::remove_if_exists(path).is_ok()
+    }
+
+    fn after_write(&self) {
+        let n = self
+            .inner
+            .writes_since_maintenance
+            .fetch_add(1, Ordering::Relaxed)
+            + 1;
+        if n >= MAINTENANCE_INTERVAL {
+            self.maintain();
+        }
+    }
+
+    /// GC (design section 5): releases `aborted` intents whose files can now go and unlinks blobs
+    /// whose `ref_count` is 0 and that no intent names. Returns how many blob rows it removed.
+    fn gc(&self) -> Result<u64, Stop> {
+        let root = &self.inner.root;
+        let _gate = self.inner.gate.write().unwrap_or_else(|p| p.into_inner());
+        let _publish = lock(&self.inner.publish);
+        let mut conn = self.writer();
+        // Aborted intents.
+        let aborted: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT intent_id, blob_sha256 FROM pending_blob_writes WHERE state = 'aborted'")
+                .map_err(sql)?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(sql)?
+                .collect::<Result<_, _>>()
+                .map_err(sql)?
+        };
+        for (intent_id, sha) in aborted {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(sql)?;
+            let mut ok = blobs::remove_if_exists(&blobs::tmp_path(root, &intent_id)).is_ok();
+            if !hash_in_use(&tx, &sha, Some(&intent_id))? {
+                ok &= self.gc_unlink(&blobs::final_path(root, &sha))?;
+            }
+            if ok {
+                tx.execute(
+                    "DELETE FROM pending_blob_writes WHERE intent_id = ?1",
+                    params![intent_id],
+                )
+                .map_err(sql)?;
+            }
+            tx.commit().map_err(sql)?;
+        }
+        // Unreferenced blobs.
+        let zero: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT blob_sha256 FROM blobs WHERE ref_count <= 0 AND NOT EXISTS (SELECT 1 FROM pending_blob_writes p WHERE p.blob_sha256 = blobs.blob_sha256)")
+                .map_err(sql)?;
+            stmt.query_map([], |r| r.get(0))
+                .map_err(sql)?
+                .collect::<Result<_, _>>()
+                .map_err(sql)?
+        };
+        let mut removed = 0;
+        for sha in zero {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(sql)?;
+            // Recheck inside the transaction.
+            let still: bool = tx
+                .query_row(
+                    "SELECT ref_count <= 0 AND NOT EXISTS (SELECT 1 FROM pending_blob_writes p WHERE p.blob_sha256 = ?1) FROM blobs WHERE blob_sha256 = ?1",
+                    params![sha],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(sql)?
+                .unwrap_or(false);
+            if still && self.gc_unlink(&blobs::final_path(root, &sha))? {
+                tx.execute("DELETE FROM blobs WHERE blob_sha256 = ?1", params![sha])
+                    .map_err(sql)?;
+                removed += 1;
+            }
+            tx.commit().map_err(sql)?;
+        }
+        Ok(removed)
+    }
+
+    fn gc_unlink(&self, path: &Path) -> Result<bool, Stop> {
+        #[cfg(test)]
+        if let Some(f) = self.inner.fail.as_ref() {
+            match f(FailPoint::GcUnlink) {
+                FailAction::FailIo => return Ok(false),
+                FailAction::Crash => return Err(Stop::Crash),
+                FailAction::Exit => std::process::exit(77),
+                FailAction::Continue => {}
+            }
+        }
+        Ok(blobs::remove_if_exists(path).is_ok())
+    }
+
+    /// WAL and space maintenance: GC, `incremental_vacuum`, checkpoints (design section 6).
+    pub fn maintain(&self) -> MaintenanceReport {
+        let _ = self.gc();
+        self.inner
+            .writes_since_maintenance
+            .store(0, Ordering::Relaxed);
+        let report = {
+            let conn = self.writer();
+            sqlite::maintain(&conn, &self.inner.db_path)
+        };
+        let _ = sqlite::harden_files(&self.inner.db_path);
+        report
+    }
+
+    // ---------- metadata ----------
+
+    /// Clears `thread_id` on every artifact of a thread deleted for good; keeps everything else.
+    /// Returns how many artifacts it detached.
+    pub fn detach_thread(&self, thread_id: &ThreadId) -> Result<u64, ArtifactStoreError> {
+        let _permit = self.inner.writes.try_acquire()?;
+        let conn = self.writer();
+        let n = conn
+            .execute(
+                "UPDATE artifacts SET thread_id = NULL WHERE thread_id = ?1",
+                params![thread_id.as_str()],
+            )
+            .map_err(sql)?;
+        Ok(n as u64)
+    }
+
+    /// The distinct threads artifacts still point at (the host detaches the ones that are gone).
+    pub fn thread_ids(&self) -> Result<Vec<ThreadId>, ArtifactStoreError> {
+        let _permit = self.inner.reads.try_acquire()?;
+        let conn = self.reader()?;
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT thread_id FROM artifacts WHERE thread_id IS NOT NULL ORDER BY thread_id")
+            .map_err(sql)?;
+        stmt.query_map([], |r| r.get::<_, String>(0).map(ThreadId::new))
+            .map_err(sql)?
+            .collect::<Result<_, _>>()
+            .map_err(sql)
+    }
+
+    /// Pins a version so retention never prunes it; the pin past the per-artifact cap is refused.
+    pub fn pin_version(
+        &self,
+        artifact_id: &ArtifactId,
+        version: u32,
+    ) -> Result<(), ArtifactStoreError> {
+        self.set_pinned(artifact_id, version, true)
+    }
+
+    /// Unpins a version; it becomes rolling again and the next write may prune it.
+    pub fn unpin_version(
+        &self,
+        artifact_id: &ArtifactId,
+        version: u32,
+    ) -> Result<(), ArtifactStoreError> {
+        self.set_pinned(artifact_id, version, false)
+    }
+
+    fn set_pinned(
+        &self,
+        artifact_id: &ArtifactId,
+        version: u32,
+        pinned: bool,
+    ) -> Result<(), ArtifactStoreError> {
+        let _permit = self.inner.writes.try_acquire()?;
+        let mut conn = self.writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let row = load_version(&tx, artifact_id, version)?
+            .ok_or_else(|| err(Code::NotFound, "artifact version not found"))?;
+        if row.pinned == pinned {
+            return Ok(());
+        }
+        if pinned {
+            let count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM artifact_versions WHERE artifact_id = ?1 AND pinned = 1",
+                    params![artifact_id.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(sql)?;
+            if to_u64(count) >= u64::from(self.inner.limits.max_pinned_versions) {
+                return Err(err(
+                    Code::PinnedVersionLimitExceeded,
+                    "this artifact has the most pinned versions allowed",
+                ));
+            }
+        }
+        tx.execute(
+            "UPDATE artifact_versions SET pinned = ?3 WHERE artifact_id = ?1 AND version = ?2",
+            params![artifact_id.as_str(), version, pinned],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+}
+
+fn open_lock_file(path: &Path) -> Result<File, ArtifactStoreError> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file()) {
+        return Err(err(Code::IoError, "artifact store lock is not a file"));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options
+        .open(path)
+        .map_err(io_err("could not open the artifact store lock"))
+}
+
+fn new_version_id() -> ArtifactVersionId {
+    ArtifactVersionId::new(format!("{}{}", ArtifactVersionId::PREFIX, new_hex_id()))
+}
+
+/// Decodes and verifies a version's text: the decode guard, its recorded length, hash and UTF-8.
+fn decode_text(
+    limits: &ArtifactLimits,
+    version: &ArtifactVersionRecord,
+    compressed: &[u8],
+) -> Result<String, ArtifactStoreError> {
+    let raw = blobs::decode_bounded(compressed, limits.max_decode_bytes, version.raw_bytes)
+        .map_err(|e| match e {
+            blobs::DecodeError::TooLarge => err(
+                Code::DecodeLimitExceeded,
+                "artifact blob expands past the decode limit",
+            ),
+            blobs::DecodeError::Corrupt => err(Code::Corrupt, "artifact blob is not valid zstd"),
+        })?;
+    if raw.len() as u64 != version.raw_bytes || sha256_hex(&raw) != version.content_sha256 {
+        return Err(err(
+            Code::Corrupt,
+            "artifact blob does not match its version",
+        ));
+    }
+    String::from_utf8(raw).map_err(|_| err(Code::Corrupt, "artifact blob is not UTF-8"))
+}
+
+fn usage_of(
+    conn: &Connection,
+    limits: &ArtifactLimits,
+) -> Result<ArtifactUsage, ArtifactStoreError> {
+    let (artifacts, committed, reserved): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM artifacts), (SELECT COALESCE(SUM(stored_bytes), 0) FROM blobs), (SELECT COALESCE(SUM(stored_bytes), 0) FROM pending_blob_writes)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(sql)?;
+    let (committed, reserved) = (to_u64(committed), to_u64(reserved));
+    let stored = committed.saturating_add(reserved);
+    Ok(ArtifactUsage {
+        artifacts: to_u64(artifacts),
+        committed_bytes: committed,
+        reserved_bytes: reserved,
+        stored_bytes: stored,
+        soft_limit_exceeded: stored > limits.soft_stored_bytes,
+    })
+}
+
+/// Checks a write's target inside a transaction: the artifact cap for create; existence and
+/// `expectedVersion` for update (returns the latest version).
+fn check_target(
+    tx: &Transaction<'_>,
+    target: &Target,
+    limits: &ArtifactLimits,
+) -> Result<u32, ArtifactStoreError> {
+    match target {
+        Target::Create { .. } => {
+            let count: i64 = tx
+                .query_row("SELECT COUNT(*) FROM artifacts", [], |r| r.get(0))
+                .map_err(sql)?;
+            if to_u64(count) >= limits.max_artifacts {
+                return Err(err(
+                    Code::ArtifactLimitExceeded,
+                    "this host has the most artifacts allowed",
+                ));
+            }
+            Ok(0)
+        }
+        Target::Update {
+            artifact_id,
+            expected_version,
+            ..
+        } => {
+            let latest: Option<u32> = tx
+                .query_row(
+                    "SELECT latest_version FROM artifacts WHERE artifact_id = ?1",
+                    params![artifact_id.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(sql)?;
+            let latest = latest.ok_or_else(|| err(Code::NotFound, "artifact not found"))?;
+            if latest != *expected_version {
+                return Err(err(
+                    Code::VersionConflict,
+                    "expected version is not the latest",
+                ));
+            }
+            Ok(latest)
+        }
+    }
+}
+
+/// `(stored_bytes, ref_count)` of a blob row.
+fn blob_row(conn: &Connection, sha: &str) -> Result<Option<(u64, i64)>, ArtifactStoreError> {
+    conn.query_row(
+        "SELECT stored_bytes, ref_count FROM blobs WHERE blob_sha256 = ?1",
+        params![sha],
+        |r| Ok((to_u64(r.get(0)?), r.get(1)?)),
+    )
+    .optional()
+    .map_err(sql)
+}
+
+/// Whether a blob row or an intent (other than `except`) names the hash.
+fn hash_in_use(
+    conn: &Connection,
+    sha: &str,
+    except: Option<&str>,
+) -> Result<bool, ArtifactStoreError> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM blobs WHERE blob_sha256 = ?1) OR EXISTS (SELECT 1 FROM pending_blob_writes WHERE blob_sha256 = ?1 AND intent_id IS NOT ?2)",
+        params![sha, except],
+        |r| r.get(0),
+    )
+    .map_err(sql)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_version(
+    tx: &Transaction<'_>,
+    artifact_id: &ArtifactId,
+    version: u32,
+    version_id: &ArtifactVersionId,
+    sha: &str,
+    prepared: &Prepared,
+    stored_bytes: u64,
+    change: ArtifactChange,
+    now: u64,
+) -> Result<(), ArtifactStoreError> {
+    tx.execute(
+        "INSERT INTO artifact_versions (artifact_id, version, version_id, blob_sha256, raw_bytes, stored_bytes, pinned, hold_count, change, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?7, ?8)",
+        params![
+            artifact_id.as_str(),
+            version,
+            version_id.as_str(),
+            sha,
+            to_i64(prepared.raw_bytes),
+            to_i64(stored_bytes),
+            change.as_str(),
+            to_i64(now)
+        ],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// Prunes the oldest rolling (neither pinned nor held) versions beyond `keep`; the latest is the
+/// newest rolling version and always stays. Returns how many it pruned.
+fn prune_rolling(
+    tx: &Transaction<'_>,
+    artifact_id: &ArtifactId,
+    keep: u32,
+) -> Result<u64, ArtifactStoreError> {
+    let doomed: Vec<(u32, String)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT version, blob_sha256 FROM artifact_versions WHERE artifact_id = ?1 AND pinned = 0 AND hold_count = 0 ORDER BY version DESC LIMIT -1 OFFSET ?2",
+            )
+            .map_err(sql)?;
+        stmt.query_map(params![artifact_id.as_str(), keep.max(1)], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
+        .map_err(sql)?
+    };
+    for (version, sha) in &doomed {
+        tx.execute(
+            "DELETE FROM artifact_versions WHERE artifact_id = ?1 AND version = ?2",
+            params![artifact_id.as_str(), version],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "UPDATE blobs SET ref_count = ref_count - 1 WHERE blob_sha256 = ?1",
+            params![sha],
+        )
+        .map_err(sql)?;
+    }
+    Ok(doomed.len() as u64)
+}
+
+fn row_to_artifact(r: &rusqlite::Row<'_>) -> rusqlite::Result<(ArtifactRecord, String)> {
+    let kind: String = r.get(2)?;
+    let status: String = r.get(3)?;
+    let caps: String = r.get(8)?;
+    Ok((
+        ArtifactRecord {
+            artifact_id: ArtifactId::new(r.get::<_, String>(0)?),
+            title: r.get(1)?,
+            kind: serde_json::from_value(serde_json::Value::String(kind))
+                .unwrap_or(ArtifactKind::Unknown(String::new())),
+            status: serde_json::from_value(serde_json::Value::String(status))
+                .unwrap_or(ArtifactStatus::Unknown(String::new())),
+            project_id: r.get(4)?,
+            thread_id: r.get::<_, Option<String>>(5)?.map(ThreadId::new),
+            latest_version: r.get(6)?,
+            latest_version_id: ArtifactVersionId::new(r.get::<_, String>(7)?),
+            capabilities: ArtifactCapabilities::default(),
+            created_at_ms: to_u64(r.get(9)?),
+            updated_at_ms: to_u64(r.get(10)?),
+        },
+        caps,
+    ))
+}
+
+fn load_artifact(
+    conn: &Connection,
+    artifact_id: &ArtifactId,
+) -> Result<Option<ArtifactRecord>, ArtifactStoreError> {
+    let row = conn
+        .query_row(
+            "SELECT artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms FROM artifacts WHERE artifact_id = ?1",
+            params![artifact_id.as_str()],
+            row_to_artifact,
+        )
+        .optional()
+        .map_err(sql)?;
+    row.map(|(mut record, caps)| {
+        record.capabilities = serde_json::from_str(&caps)
+            .map_err(|_| err(Code::Corrupt, "bad artifact capabilities"))?;
+        Ok(record)
+    })
+    .transpose()
+}
+
+const VERSION_COLUMNS: &str = "artifact_id, version, version_id, blob_sha256, raw_bytes, stored_bytes, pinned, change, created_at_ms";
+
+fn row_to_version(r: &rusqlite::Row<'_>) -> rusqlite::Result<ArtifactVersionRecord> {
+    let change: String = r.get(7)?;
+    Ok(ArtifactVersionRecord {
+        artifact_id: ArtifactId::new(r.get::<_, String>(0)?),
+        version: r.get(1)?,
+        version_id: ArtifactVersionId::new(r.get::<_, String>(2)?),
+        content_sha256: r.get(3)?,
+        raw_bytes: to_u64(r.get(4)?),
+        stored_bytes: to_u64(r.get(5)?),
+        pinned: r.get(6)?,
+        change: serde_json::from_value(serde_json::Value::String(change))
+            .unwrap_or(ArtifactChange::Unknown(String::new())),
+        created_at_ms: to_u64(r.get(8)?),
+    })
+}
+
+fn load_version(
+    conn: &Connection,
+    artifact_id: &ArtifactId,
+    version: u32,
+) -> Result<Option<ArtifactVersionRecord>, ArtifactStoreError> {
+    conn.query_row(
+        &format!("SELECT {VERSION_COLUMNS} FROM artifact_versions WHERE artifact_id = ?1 AND version = ?2"),
+        params![artifact_id.as_str(), version],
+        row_to_version,
+    )
+    .optional()
+    .map_err(sql)
+}
+
+fn load_versions(
+    conn: &Connection,
+    artifact_id: &ArtifactId,
+) -> Result<Vec<ArtifactVersionRecord>, ArtifactStoreError> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {VERSION_COLUMNS} FROM artifact_versions WHERE artifact_id = ?1 ORDER BY version"
+        ))
+        .map_err(sql)?;
+    stmt.query_map(params![artifact_id.as_str()], row_to_version)
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
+        .map_err(sql)
+}
+
+/// Looks up a live (unexpired) ledger entry: same payload -> the stored result, different payload ->
+/// `idempotency_conflict`.
+fn ledger_lookup(
+    conn: &Connection,
+    key: &LedgerKey,
+    payload_sha256: &str,
+    now: u64,
+    limits: &ArtifactLimits,
+) -> Result<Option<LedgerHit>, ArtifactStoreError> {
+    let row: Option<(String, String, i64)> = conn
+        .query_row(
+            "SELECT payload_sha256, result_json, created_at_ms FROM request_ledger WHERE host_id = ?1 AND caller_scope = ?2 AND op_kind = ?3 AND client_request_id = ?4",
+            params![key.host_id, key.caller_scope, key.op_kind, key.client_request_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(sql)?;
+    let Some((stored_payload, result_json, created)) = row else {
+        return Ok(None);
+    };
+    if now.saturating_sub(to_u64(created)) >= limits.request_retention_ms {
+        return Ok(None);
+    }
+    if stored_payload != payload_sha256 {
+        return Ok(Some(Err(err(
+            Code::IdempotencyConflict,
+            "client request id was used with a different request",
+        ))));
+    }
+    let mut outcome: WriteOutcome = serde_json::from_str(&result_json)
+        .map_err(|_| err(Code::Corrupt, "bad request ledger row"))?;
+    outcome.replayed = true;
+    Ok(Some(Ok(outcome)))
+}
+
+/// Records a committed write and evicts expired and least recently used entries.
+fn ledger_insert(
+    tx: &Transaction<'_>,
+    key: &LedgerKey,
+    payload_sha256: &str,
+    outcome: &WriteOutcome,
+    now: u64,
+    limits: &ArtifactLimits,
+) -> Result<(), ArtifactStoreError> {
+    let cutoff = now.saturating_sub(limits.request_retention_ms);
+    tx.execute(
+        "DELETE FROM request_ledger WHERE created_at_ms <= ?1",
+        params![to_i64(cutoff)],
+    )
+    .map_err(sql)?;
+    let result_json = serde_json::to_string(outcome)
+        .map_err(|_| err(Code::Corrupt, "could not encode a write result"))?;
+    tx.execute(
+        "INSERT OR REPLACE INTO request_ledger (host_id, caller_scope, op_kind, client_request_id, payload_sha256, result_json, created_at_ms, last_used_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![key.host_id, key.caller_scope, key.op_kind, key.client_request_id, payload_sha256, result_json, to_i64(now)],
+    )
+    .map_err(sql)?;
+    tx.execute(
+        "DELETE FROM request_ledger WHERE rowid IN (SELECT rowid FROM request_ledger ORDER BY last_used_at_ms ASC, created_at_ms ASC LIMIT max(0, (SELECT COUNT(*) FROM request_ledger) - ?1))",
+        params![to_i64(limits.max_request_entries)],
+    )
+    .map_err(sql)?;
+    Ok(())
+}

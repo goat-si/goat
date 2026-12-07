@@ -58,6 +58,9 @@ pub(crate) async fn sweep(host: &Host, after: Option<std::time::Duration>) -> us
             tracing::warn!(%err, "expired thread delete receipt prune task failed");
         }
     }
+    // Threads whose receipts expired (or that went away otherwise) lose their artifact links;
+    // the artifacts stay. Also runs at host start, as this sweep does.
+    host.detach_gone_artifact_threads_async().await;
 
     let settings = host.inner.settings.get();
     let policy = AutoSettlePolicy {
