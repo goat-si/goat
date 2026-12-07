@@ -7,6 +7,14 @@ pub mod native_backend;
 mod native_backend_map;
 #[cfg(all(test, feature = "native-rust-ios"))]
 mod native_backend_tests;
+#[cfg(feature = "native-rust-ios")]
+mod native_backend_uds;
+#[cfg(feature = "native-rust-ios")]
+mod native_daemon;
+#[cfg(all(test, unix, feature = "native-rust-ios"))]
+mod native_daemon_tests;
+#[cfg(feature = "native-rust-ios")]
+mod native_input;
 pub mod phone_use;
 pub mod protocol;
 pub mod sidecar;
@@ -22,13 +30,21 @@ pub use protocol::*;
 pub use sidecar::*;
 pub use stream_proxy::*;
 
-/// Returns `true` ONLY when compiled with the `native-rust-ios` feature (on by default) AND
-/// `GOAT2_NATIVE_RUST_IOS=1` is set in the runtime environment. The runtime default stays OFF
-/// until the pinned `agent-iphone` can start iOS live video.
+/// Whether the pure-Rust [`NativeRustIosBackend`] serves physical iPhones (it needs the
+/// `native-rust-ios` feature, on by default).
+///
+/// It is the runtime default on Unix hosts with a pinned agent-iphone release. `GOAT2_LEGACY_PYTHON_IOS=1` or
+/// `GOAT2_NATIVE_RUST_IOS=0` selects the Python sidecar instead; Windows keeps the Python sidecar
+/// unless `GOAT2_NATIVE_RUST_IOS=1` (agent-iphone's daemon speaks a Unix socket), and so does any
+/// Unix host without a pinned agent-iphone release (for example an Intel Mac).
 pub fn native_rust_ios_enabled() -> bool {
     #[cfg(feature = "native-rust-ios")]
     {
-        native_rust_ios_flag_enabled(std::env::var("GOAT2_NATIVE_RUST_IOS").ok().as_deref())
+        native_rust_ios_selected(
+            std::env::var(NATIVE_RUST_IOS_ENV).ok().as_deref(),
+            std::env::var(LEGACY_PYTHON_IOS_ENV).ok().as_deref(),
+            cfg!(unix) && goat2_phone::TargetPlatform::current().is_some(),
+        )
     }
     #[cfg(not(feature = "native-rust-ios"))]
     {
@@ -36,9 +52,25 @@ pub fn native_rust_ios_enabled() -> bool {
     }
 }
 
+/// `1` forces the native backend, `0` forces the Python sidecar.
+pub const NATIVE_RUST_IOS_ENV: &str = "GOAT2_NATIVE_RUST_IOS";
+/// `1` selects the Python sidecar (wins over [`NATIVE_RUST_IOS_ENV`]).
+pub const LEGACY_PYTHON_IOS_ENV: &str = "GOAT2_LEGACY_PYTHON_IOS";
+
 #[cfg(feature = "native-rust-ios")]
-pub(crate) fn native_rust_ios_flag_enabled(value: Option<&str>) -> bool {
-    value == Some("1")
+pub(crate) fn native_rust_ios_selected(
+    native: Option<&str>,
+    legacy_python: Option<&str>,
+    unix_host: bool,
+) -> bool {
+    if legacy_python.map(str::trim) == Some("1") {
+        return false;
+    }
+    match native.map(str::trim) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => unix_host,
+    }
 }
 
 use async_trait::async_trait;

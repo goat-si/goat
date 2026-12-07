@@ -21,8 +21,8 @@ use crate::http_guard::{HttpGuard, HttpGuardConfig};
 
 use super::*;
 
-const NATIVE_UDID: &str = "00008140-001A2B3C4D5E6F7A";
-const NATIVE_OP_TOKEN: &str = "native-operator-bearer-token-32b";
+pub(super) const NATIVE_UDID: &str = "00008140-001A2B3C4D5E6F7A";
+pub(super) const NATIVE_OP_TOKEN: &str = "native-operator-bearer-token-32b";
 const NATIVE_AGENT_TOKEN: &str = "native-agent-bearer-token-dist00";
 
 struct ContractPhoneDriver {
@@ -244,7 +244,7 @@ impl PhoneDriver for ContractPhoneDriver {
     }
 }
 
-async fn spawn_native_app(
+pub(super) async fn spawn_native_app(
     backend: Arc<NativeRustIosBackend>,
 ) -> (
     String,
@@ -282,16 +282,23 @@ async fn spawn_native_app(
     )
 }
 
+/// Rust is the default on supported Unix hosts; the Python sidecar only on explicit request
+/// (or where the daemon cannot run).
 #[test]
-fn native_rust_ios_runtime_flag_is_strictly_opt_in() {
-    assert!(!native_rust_ios_flag_enabled(None));
-    assert!(!native_rust_ios_flag_enabled(Some("")));
-    assert!(!native_rust_ios_flag_enabled(Some("0")));
-    assert!(!native_rust_ios_flag_enabled(Some("true")));
-    assert!(native_rust_ios_flag_enabled(Some("1")));
-    if std::env::var("GOAT2_NATIVE_RUST_IOS").is_err() {
-        assert!(!native_rust_ios_enabled());
-    }
+fn native_rust_ios_is_the_default_with_explicit_python_fallbacks() {
+    // Default: Rust on a supported Unix host, Python elsewhere.
+    assert!(native_rust_ios_selected(None, None, true));
+    assert!(native_rust_ios_selected(Some(""), Some(""), true));
+    assert!(!native_rust_ios_selected(None, None, false));
+    // Explicit opt-outs.
+    assert!(!native_rust_ios_selected(Some("0"), None, true));
+    assert!(!native_rust_ios_selected(None, Some("1"), true));
+    assert!(!native_rust_ios_selected(Some("1"), Some("1"), true));
+    // Explicit opt-in on a host without the default.
+    assert!(native_rust_ios_selected(Some("1"), None, false));
+    // Unrecognized values keep the platform default.
+    assert!(native_rust_ios_selected(Some("true"), Some("0"), true));
+    assert!(!native_rust_ios_selected(Some("true"), None, false));
 }
 
 #[tokio::test]
