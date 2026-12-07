@@ -338,3 +338,104 @@ fn a_drive_relative_setting_is_refused() {
     assert!(error.to_string().contains("binary path"), "{error}");
     assert_eq!(probed, None);
 }
+
+/// Lane P (2026-12-07): a fresh `npm i -g @openai/codex` on Windows is found through its shim's own
+/// package; a script that is not that shim stays refused.
+#[test]
+fn npms_codex_shim_resolves_to_the_packages_native_binary_and_nothing_else_does() {
+    let shim_text = r#"@ECHO off
+"%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*"#;
+    let manifest = r#"{"name":"@openai/codex","version":"0.174.0"}"#;
+    let files: BTreeSet<String> = npm_install(NPM).into_iter().collect();
+    let run =
+        |shim: &str, shim_body: &str, manifest_body: &str, arch: &str, files: &BTreeSet<String>| {
+            let shim_path = PathBuf::from(shim);
+            let shim = shim.to_owned();
+            let shim_body = shim_body.to_owned();
+            let manifest_body = manifest_body.to_owned();
+            super::npm_native_codex(
+                &shim_path,
+                arch,
+                &move |p: &Path| {
+                    let p = p.to_str().unwrap();
+                    if p == shim {
+                        Some(shim_body.clone())
+                    } else if p.ends_with(r"node_modules\@openai\codex\package.json") {
+                        Some(manifest_body.clone())
+                    } else {
+                        None
+                    }
+                },
+                &|p: &Path| files.contains(p.to_str().unwrap()),
+            )
+        };
+    let cmd = at(NPM, "codex.cmd");
+    assert_eq!(
+        run(&cmd, shim_text, manifest, "x86_64", &files),
+        Some(PathBuf::from(at(NPM, NESTED)))
+    );
+    // Another program named codex.cmd beside the folder: refused.
+    assert_eq!(
+        run(
+            &cmd,
+            "@echo off\r\nC:\\tools\\codex.exe %*",
+            manifest,
+            "x86_64",
+            &files
+        ),
+        None
+    );
+    // A package.json naming another package: refused.
+    assert_eq!(
+        run(&cmd, shim_text, r#"{"name":"evil"}"#, "x86_64", &files),
+        None
+    );
+    // No binary for this machine's CPU: refused.
+    assert_eq!(run(&cmd, shim_text, manifest, "aarch64", &files), None);
+    // A .bat or another name is never mapped.
+    assert_eq!(
+        run(&at(NPM, "codex.bat"), shim_text, manifest, "x86_64", &files),
+        None
+    );
+    assert_eq!(
+        run(&at(NPM, "other.cmd"), shim_text, manifest, "x86_64", &files),
+        None
+    );
+}
+
+/// Review r2: a hoisted platform package (Node resolves it beside the package) is found too, and a
+/// script that only mentions the package in a comment is not npm's shim.
+#[test]
+fn a_hoisted_platform_package_is_found_and_a_comment_is_not_a_shim() {
+    let shim_text =
+        "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n";
+    let manifest = r#"{"name":"@openai/codex","version":"0.174.0"}"#;
+    let hoisted =
+        r"node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe";
+    let files: BTreeSet<String> = [at(NPM, "codex.cmd"), at(NPM, hoisted)]
+        .into_iter()
+        .collect();
+    let read = |body: &'static str| {
+        move |p: &Path| {
+            let p = p.to_str().unwrap();
+            if p.ends_with("codex.cmd") {
+                Some(body.to_owned())
+            } else if p.ends_with(r"node_modules\@openai\codex\package.json") {
+                Some(manifest.to_owned())
+            } else {
+                None
+            }
+        }
+    };
+    let is_file = |p: &Path| files.contains(p.to_str().unwrap());
+    let shim = PathBuf::from(at(NPM, "codex.cmd"));
+    assert_eq!(
+        super::npm_native_codex(&shim, "x86_64", &read(shim_text), &is_file),
+        Some(PathBuf::from(at(NPM, hoisted)))
+    );
+    let comment = "@echo off\r\nREM node_modules\\@openai\\codex\\bin\\codex.js\r\nC:\\tools\\codex.exe %*\r\n";
+    assert_eq!(
+        super::npm_native_codex(&shim, "x86_64", &read(comment), &is_file),
+        None
+    );
+}

@@ -8909,6 +8909,9 @@ async fn execute_remote_launch(
             model: "default".to_owned(),
             options: None,
         });
+    if let Some(why) = unoffered_model(host.inner.providers.current().as_deref(), &selection) {
+        return SurfaceResult::err(ErrorCode::Unavailable, "model_unavailable", why, false);
+    }
     let effective_runtime_mode = start_runtime_mode(runtime_mode, Some(&caller_runtime_mode));
     if interaction_mode.is_none()
         && crate::core::is_plan_mode_selection(&effective_runtime_mode, &selection)
@@ -11457,3 +11460,90 @@ mod brain_tests;
 #[cfg(test)]
 #[path = "remote_dispatch_security_tests.rs"]
 mod security_tests;
+
+/// Why this machine cannot run `selection`'s model, when its provider lists models and that one
+/// is not among them (slug or alias). A remote launch may carry the sender's own selection
+/// (its caller's model, inherited): PC1 (2026-12-07) accepted the Mac's
+/// `codex` + `anthropic/claude-opus-5-5` (the Mac's Codex routes through OpenCodex) and Codex refused it only
+/// at turn time ("not supported when using Codex with a ChatGPT account"). The local child resolver
+/// refuses the same way (core::mcp_ops "Model ... is not advertised"). An instance this machine
+/// does not list, an empty list, Codex's `default` and Antigravity's `<family>-<thinking>` names are
+/// left to the provider.
+fn unoffered_model(
+    providers: Option<&[goat2_contracts::ServerProviderEntry]>,
+    selection: &ModelSelection,
+) -> Option<String> {
+    if selection.model == "default" {
+        return None;
+    }
+    let entry = providers?
+        .iter()
+        .find(|e| e.instance_id == selection.instance_id)?;
+    let models = &entry.probe.models;
+    if models.is_empty() || entry.driver == "antigravity" {
+        return None;
+    }
+    let offered = models.iter().any(|m| {
+        m.slug == selection.model
+            || m.aliases.as_ref().is_some_and(|a| {
+                a.iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(&selection.model))
+            })
+    });
+    if offered {
+        return None;
+    }
+    let mut names: Vec<&str> = models.iter().map(|m| m.slug.as_str()).take(12).collect();
+    if models.len() > names.len() {
+        names.push("...");
+    }
+    Some(format!(
+        "Model {} is not offered by provider {} on this machine (it offers {}); launch again with a modelSelection this machine lists (provider.list with host).",
+        selection.model,
+        selection.instance_id,
+        names.join(", ")
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn a_remote_launch_refuses_a_model_this_machines_provider_does_not_offer() {
+    let entry: goat2_contracts::ServerProviderEntry = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/server_provider_entry/codex.json"
+    ))
+    .unwrap();
+    let offered = entry
+        .probe
+        .models
+        .first()
+        .expect("fixture models")
+        .slug
+        .clone();
+    let select = |instance: &str, model: &str| ModelSelection {
+        instance_id: goat2_contracts::ProviderInstanceId::new(instance),
+        model: model.to_owned(),
+        options: None,
+    };
+    let list = vec![entry.clone()];
+    let instance = entry.instance_id.as_str().to_owned();
+    assert_eq!(
+        unoffered_model(Some(&list), &select(&instance, &offered)),
+        None
+    );
+    let why = unoffered_model(Some(&list), &select(&instance, "anthropic/claude-opus-5-5"))
+        .expect("PC1's inherited Opus is refused before the thread exists");
+    assert!(why.contains("anthropic/claude-opus-5-5"), "{why}");
+    assert!(why.contains(&offered), "names what it offers: {why}");
+    assert_eq!(
+        unoffered_model(Some(&list), &select(&instance, "default")),
+        None
+    );
+    assert_eq!(unoffered_model(Some(&list), &select("other", "x")), None);
+    assert_eq!(unoffered_model(None, &select(&instance, "x")), None);
+    let mut empty = entry;
+    empty.probe.models.clear();
+    assert_eq!(
+        unoffered_model(Some(&[empty]), &select(&instance, "x")),
+        None
+    );
+}
