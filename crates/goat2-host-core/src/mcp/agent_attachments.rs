@@ -2,6 +2,9 @@
 //! against the calling thread's boundary ([goat2_host_assets::assets::agent_files]) and uploaded into
 //! the thread that receives them, so the input carries real [ChatAttachment]s with blobs in that
 //! thread's `blobs/`.
+// Refusals are the MCP answer type (SurfaceResult), returned unboxed as across the MCP handlers.
+#![allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' refusal type
+#![allow(clippy::large_enum_variant)] // reason: DeliverError carries that SurfaceResult once per call
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

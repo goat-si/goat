@@ -2763,15 +2763,15 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if let Some(existing) = guard.persisted.launch_receipts.get(key) {
-            if existing.fingerprint != launch_fingerprint {
-                return SurfaceResult::err(
-                    ErrorCode::Conflict,
-                    "idempotency_mismatch",
-                    "clientRequestId already used with different launch arguments",
-                    false,
-                );
-            }
+        if let Some(existing) = guard.persisted.launch_receipts.get(key)
+            && existing.fingerprint != launch_fingerprint
+        {
+            return SurfaceResult::err(
+                ErrorCode::Conflict,
+                "idempotency_mismatch",
+                "clientRequestId already used with different launch arguments",
+                false,
+            );
         }
         if let Some(existing) = guard
             .persisted
