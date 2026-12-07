@@ -1,0 +1,474 @@
+//! The live view control queue: one ordered queue of control ops per live view.
+
+use super::*;
+
+pub(super) fn live_view_control_err(
+    code: &str,
+    message: impl Into<String>,
+) -> goat2_contracts::CommandError {
+    let surface_code = match code {
+        "invalid_request" => goat2_contracts::AgentSurfaceErrorCode::InvalidRequest,
+        "not_allowed" => goat2_contracts::AgentSurfaceErrorCode::PermissionDenied,
+        "not_in_control" => goat2_contracts::AgentSurfaceErrorCode::Conflict,
+        _ => goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+    };
+    goat2_contracts::CommandError {
+        code: surface_code,
+        reason: code.to_owned(),
+        message: message.into(),
+        retryable: false,
+        details: None,
+    }
+}
+
+pub(super) const LIVE_VIEW_CONTROL_QUEUE_CAP: usize = 64;
+
+pub(super) enum LiveViewControlOp {
+    Take {
+        req_id: String,
+        alive: goat2_host_screen::screen::live_control::ControlAlive,
+        thread_id: ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+    },
+    Release {
+        req_id: String,
+        thread_id: ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+    },
+    Input {
+        req_id: String,
+        thread_id: ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+        event: goat2_contracts::LiveViewInputEvent,
+    },
+}
+
+pub(super) type LiveViewThreadAliveMap =
+    HashMap<(ThreadId, goat2_contracts::PreviewFrameSurface), Arc<AtomicBool>>;
+
+/// Bounded per-connection FIFO worker for live-view takeover/release/input frames.
+/// Preserves exact wire order (Mouse Down -> Up, Key Down -> Up, Take -> Input -> Release),
+/// prevents unbounded task spawning on high-frequency pointer bursts, and guarantees that
+/// `Unsubscribe`, `sub_id` replacement, and explicit "Give back" releases NEVER fail or drop
+/// when the 64-slot input queue is full (Rules 4 & 5).
+pub(super) struct LiveViewControlQueue {
+    pub(super) host: Arc<dyn WsHost>,
+    pub(super) tx: Tx,
+    pub(super) conn_id: u64,
+    pub(super) op_tx: mpsc::Sender<LiveViewControlOp>,
+    pub(super) thread_alive: std::sync::Mutex<LiveViewThreadAliveMap>,
+}
+
+impl Drop for LiveViewControlQueue {
+    fn drop(&mut self) {
+        self.revoke_all_thread_tokens();
+    }
+}
+
+impl LiveViewControlQueue {
+    pub(super) fn spawn(host: Arc<dyn WsHost>, tx: Tx, conn_id: u64) -> Self {
+        let (op_tx, mut op_rx) = mpsc::channel::<LiveViewControlOp>(LIVE_VIEW_CONTROL_QUEUE_CAP);
+        let worker_host = host.clone();
+        let worker_tx = tx.clone();
+        tokio::spawn(async move {
+            while let Some(op) = op_rx.recv().await {
+                match op {
+                    LiveViewControlOp::Take {
+                        req_id,
+                        alive,
+                        thread_id,
+                        surface,
+                        tab_id,
+                    } => {
+                        let reply = match surface {
+                            goat2_contracts::PreviewFrameSurface::Browser => {
+                                match worker_host.browser_preview_frames() {
+                                    Some(hub) => {
+                                        let revoke_tx = worker_tx.clone();
+                                        let on_revoked = Arc::new(move |control| {
+                                            send(
+                                                &revoke_tx,
+                                                HostFrame::LiveViewControlChanged { control },
+                                            );
+                                        });
+                                        match hub
+                                            .take_control(
+                                                conn_id,
+                                                alive,
+                                                &thread_id,
+                                                tab_id.as_ref().map(|t| t.as_str()),
+                                                Some(on_revoked),
+                                            )
+                                            .await
+                                        {
+                                            Ok(control) => HostFrame::command_ok(
+                                                req_id,
+                                                goat2_contracts::CommandValue {
+                                                    live_view_control: Some(Box::new(control)),
+                                                    ..goat2_contracts::CommandValue::default()
+                                                },
+                                            ),
+                                            Err(err) => HostFrame::command_err(
+                                                req_id,
+                                                live_view_control_err(err.code, err.message),
+                                            ),
+                                        }
+                                    }
+                                    None => HostFrame::command_err(
+                                        req_id,
+                                        live_view_control_err(
+                                            "not_available",
+                                            "Browser live view is not available on this host.",
+                                        ),
+                                    ),
+                                }
+                            }
+                            goat2_contracts::PreviewFrameSurface::Desktop => {
+                                match worker_host.preview_frames() {
+                                    Some(hub) => {
+                                        let revoke_tx = worker_tx.clone();
+                                        let on_revoked = Arc::new(move |control| {
+                                            send(
+                                                &revoke_tx,
+                                                HostFrame::LiveViewControlChanged { control },
+                                            );
+                                        });
+                                        match hub
+                                            .take_control(conn_id, alive, &thread_id, on_revoked)
+                                            .await
+                                        {
+                                            Ok(control) => HostFrame::command_ok(
+                                                req_id,
+                                                goat2_contracts::CommandValue {
+                                                    live_view_control: Some(Box::new(control)),
+                                                    ..goat2_contracts::CommandValue::default()
+                                                },
+                                            ),
+                                            Err(err) => HostFrame::command_err(
+                                                req_id,
+                                                live_view_control_err(err.code, err.message),
+                                            ),
+                                        }
+                                    }
+                                    None => HostFrame::command_err(
+                                        req_id,
+                                        live_view_control_err(
+                                            "not_available",
+                                            "Desktop computer-use live view is not available on this host.",
+                                        ),
+                                    ),
+                                }
+                            }
+                        };
+                        send(&worker_tx, reply);
+                    }
+                    LiveViewControlOp::Release {
+                        req_id,
+                        thread_id,
+                        surface,
+                        tab_id,
+                    } => {
+                        let control_result = match surface {
+                            goat2_contracts::PreviewFrameSurface::Browser => {
+                                match worker_host.browser_preview_frames() {
+                                    Some(hub) => {
+                                        hub.release_control(
+                                            conn_id,
+                                            &thread_id,
+                                            tab_id.as_ref().map(|t| t.as_str()),
+                                        )
+                                        .await
+                                    }
+                                    None => Ok(goat2_contracts::LiveViewControlState {
+                                        thread_id,
+                                        surface,
+                                        tab_id,
+                                        controller: goat2_contracts::LiveViewController::None,
+                                        can_operate: false,
+                                        generation: 0,
+                                        viewport_width: None,
+                                        viewport_height: None,
+                                    }),
+                                }
+                            }
+                            goat2_contracts::PreviewFrameSurface::Desktop => {
+                                match worker_host.preview_frames() {
+                                    Some(hub) => hub.release_control(conn_id, &thread_id).await,
+                                    None => Ok(goat2_contracts::LiveViewControlState {
+                                        thread_id,
+                                        surface,
+                                        tab_id,
+                                        controller: goat2_contracts::LiveViewController::None,
+                                        can_operate: false,
+                                        generation: 0,
+                                        viewport_width: None,
+                                        viewport_height: None,
+                                    }),
+                                }
+                            }
+                        };
+                        let reply = match control_result {
+                            Ok(control) => HostFrame::command_ok(
+                                req_id,
+                                goat2_contracts::CommandValue {
+                                    live_view_control: Some(Box::new(control)),
+                                    ..goat2_contracts::CommandValue::default()
+                                },
+                            ),
+                            Err(err) => HostFrame::command_err(
+                                req_id,
+                                live_view_control_err(err.code, err.message),
+                            ),
+                        };
+                        send(&worker_tx, reply);
+                    }
+                    LiveViewControlOp::Input {
+                        req_id,
+                        thread_id,
+                        surface,
+                        tab_id,
+                        event,
+                    } => {
+                        let reply = match surface {
+                            goat2_contracts::PreviewFrameSurface::Browser => {
+                                match worker_host.browser_preview_frames() {
+                                    Some(hub) => match hub
+                                        .send_input(
+                                            conn_id,
+                                            &thread_id,
+                                            tab_id.as_ref().map(|t| t.as_str()),
+                                            event,
+                                        )
+                                        .await
+                                    {
+                                        Ok(ack) => HostFrame::command_ok(
+                                            req_id,
+                                            goat2_contracts::CommandValue {
+                                                live_view_input: Some(Box::new(ack)),
+                                                ..goat2_contracts::CommandValue::default()
+                                            },
+                                        ),
+                                        Err(err) => HostFrame::command_err(
+                                            req_id,
+                                            live_view_control_err(err.code, err.message),
+                                        ),
+                                    },
+                                    None => HostFrame::command_err(
+                                        req_id,
+                                        live_view_control_err(
+                                            "not_available",
+                                            "Browser live view is not available on this host.",
+                                        ),
+                                    ),
+                                }
+                            }
+                            goat2_contracts::PreviewFrameSurface::Desktop => {
+                                match worker_host.preview_frames() {
+                                    Some(hub) => {
+                                        match hub.send_input(conn_id, &thread_id, event).await {
+                                            Ok(ack) => HostFrame::command_ok(
+                                                req_id,
+                                                goat2_contracts::CommandValue {
+                                                    live_view_input: Some(Box::new(ack)),
+                                                    ..goat2_contracts::CommandValue::default()
+                                                },
+                                            ),
+                                            Err(err) => HostFrame::command_err(
+                                                req_id,
+                                                live_view_control_err(err.code, err.message),
+                                            ),
+                                        }
+                                    }
+                                    None => HostFrame::command_err(
+                                        req_id,
+                                        live_view_control_err(
+                                            "not_available",
+                                            "Desktop computer-use live view is not available on this host.",
+                                        ),
+                                    ),
+                                }
+                            }
+                        };
+                        send(&worker_tx, reply);
+                    }
+                }
+            }
+        });
+        Self {
+            host,
+            tx,
+            conn_id,
+            op_tx,
+            thread_alive: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(super) fn thread_token(
+        &self,
+        thread_id: &ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+    ) -> Arc<AtomicBool> {
+        let mut map = self.thread_alive.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry((thread_id.clone(), surface))
+            .or_insert_with(|| Arc::new(AtomicBool::new(true)))
+            .clone()
+    }
+
+    pub(crate) fn revoke_all_thread_tokens(&self) {
+        let mut map = self.thread_alive.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, flag) in map.drain() {
+            flag.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// Synchronously cancels any queued or in-flight takeover and releases every active lease held
+    /// by this connection on `(thread_id, surface)` (never subject to the 64-slot queue cap).
+    pub(crate) fn release_thread_now(
+        &self,
+        thread_id: &ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+    ) -> goat2_contracts::LiveViewControlState {
+        if let Some(flag) = self
+            .thread_alive
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(thread_id.clone(), surface))
+        {
+            flag.store(false, Ordering::SeqCst);
+        }
+        match surface {
+            goat2_contracts::PreviewFrameSurface::Browser => {
+                match self.host.browser_preview_frames() {
+                    Some(hub) => hub.release_thread_for_connection(
+                        self.conn_id,
+                        thread_id,
+                        tab_id.as_ref().map(|t| t.as_str()),
+                    ),
+                    None => goat2_contracts::LiveViewControlState {
+                        thread_id: thread_id.clone(),
+                        surface,
+                        tab_id,
+                        controller: goat2_contracts::LiveViewController::None,
+                        can_operate: false,
+                        generation: 0,
+                        viewport_width: None,
+                        viewport_height: None,
+                    },
+                }
+            }
+            goat2_contracts::PreviewFrameSurface::Desktop => match self.host.preview_frames() {
+                Some(hub) => hub.release_thread_for_connection(self.conn_id, thread_id),
+                None => goat2_contracts::LiveViewControlState {
+                    thread_id: thread_id.clone(),
+                    surface,
+                    tab_id,
+                    controller: goat2_contracts::LiveViewController::None,
+                    can_operate: false,
+                    generation: 0,
+                    viewport_width: None,
+                    viewport_height: None,
+                },
+            },
+        }
+    }
+
+    pub(crate) fn enqueue_take(
+        &self,
+        req_id: String,
+        conn_alive: Arc<AtomicBool>,
+        thread_id: ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+    ) {
+        let alive = goat2_host_screen::screen::live_control::ControlAlive::with_thread(
+            conn_alive,
+            self.thread_token(&thread_id, surface),
+        );
+        if let Err(err) = self.op_tx.try_send(LiveViewControlOp::Take {
+            req_id: req_id.clone(),
+            alive,
+            thread_id,
+            surface,
+            tab_id,
+        }) {
+            let msg = match err {
+                mpsc::error::TrySendError::Full(_) => "Live-view input queue is full; slow down.",
+                mpsc::error::TrySendError::Closed(_) => "Live-view control session closed.",
+            };
+            send(
+                &self.tx,
+                HostFrame::command_err(req_id, live_view_control_err("overloaded", msg)),
+            );
+        }
+    }
+
+    pub(crate) fn enqueue_release(
+        &self,
+        req_id: String,
+        thread_id: ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+    ) {
+        if let Err(err) = self.op_tx.try_send(LiveViewControlOp::Release {
+            req_id,
+            thread_id,
+            surface,
+            tab_id,
+        }) {
+            // Queue is full or closed: NEVER drop or reject an explicit "Give back" release
+            // (Rule 4). Synchronously drop the lease, cancel queued takes, and reply ok.
+            let op = match err {
+                mpsc::error::TrySendError::Full(op) | mpsc::error::TrySendError::Closed(op) => op,
+            };
+            if let LiveViewControlOp::Release {
+                req_id,
+                thread_id,
+                surface,
+                tab_id,
+            } = op
+            {
+                let control = self.release_thread_now(&thread_id, surface, tab_id);
+                send(
+                    &self.tx,
+                    HostFrame::command_ok(
+                        req_id,
+                        goat2_contracts::CommandValue {
+                            live_view_control: Some(Box::new(control)),
+                            ..goat2_contracts::CommandValue::default()
+                        },
+                    ),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn enqueue_input(
+        &self,
+        req_id: String,
+        thread_id: ThreadId,
+        surface: goat2_contracts::PreviewFrameSurface,
+        tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
+        event: goat2_contracts::LiveViewInputEvent,
+    ) {
+        if let Err(err) = self.op_tx.try_send(LiveViewControlOp::Input {
+            req_id: req_id.clone(),
+            thread_id,
+            surface,
+            tab_id,
+            event,
+        }) {
+            let msg = match err {
+                mpsc::error::TrySendError::Full(_) => "Live-view input queue is full; slow down.",
+                mpsc::error::TrySendError::Closed(_) => "Live-view control session closed.",
+            };
+            send(
+                &self.tx,
+                HostFrame::command_err(req_id, live_view_control_err("overloaded", msg)),
+            );
+        }
+    }
+}

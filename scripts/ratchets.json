@@ -6,7 +6,7 @@
       "description": "Production Rust files exceeding 1000 lines"
     },
     "rust-file-lines-over-5000": {
-      "max": 19,
+      "max": 18,
       "description": "Production Rust files exceeding 5000 lines: giant files only get split (PART_HOT W3)"
     },
     "rust-unimplemented-macros": {
