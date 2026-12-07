@@ -104,9 +104,9 @@ fn absolute_folders(path: Option<&str>) -> Vec<String> {
 /// system folders and the host's PATH), and any hit there is std's, so a `.cmd` in an earlier
 /// folder never displaces an `.exe` std would have started. Otherwise the absolute PATH folders are
 /// searched with each PATHEXT extension and the first hit counts. A bare name with its own extension
-/// is std's. An absolute `.cmd`/`.bat` is read as it is; an absolute `.ps1`, or a path without an
-/// extension that has no `.exe` beside it, is read through the `.cmd` npm writes next to it. A
-/// relative or drive-relative program is left to std.
+/// is std's. An absolute path std would start as `<path>.exe` is std's; otherwise an absolute
+/// `.cmd`/`.bat` is read as it is, and an absolute `.ps1` or extensionless path through the `.cmd`
+/// npm writes next to it. A relative or drive-relative program is left to std.
 pub fn resolve(
     program: &str,
     path: Option<&str>,
@@ -118,12 +118,15 @@ pub fn resolve(
         return None;
     }
     if is_absolute(program) {
+        // std starts `<program>.exe` when it exists, whatever `<program>` ends in (Rust's
+        // Windows `resolve_exe` for a path; Terra r2 of R-FP-6): that launch stays std's.
+        if (files.is_file)(Path::new(&format!("{program}.exe"))) {
+            return None;
+        }
         let shim = match extension(program).as_deref() {
             Some(".CMD" | ".BAT") => program.to_owned(),
             Some(".PS1") => format!("{}.cmd", &program[..program.len() - 4]),
-            None if !(files.is_file)(Path::new(&format!("{program}.exe"))) => {
-                format!("{program}.cmd")
-            }
+            None => format!("{program}.cmd"),
             _ => return None,
         };
         if !(files.is_file)(Path::new(&shim)) {
@@ -382,10 +385,16 @@ mod tests {
             );
             assert_eq!(found, expected, "{program}");
         }
-        // An extensionless path with a real .exe beside it is std's.
-        let mut native = files;
-        native.insert(join(NPM, "gemini.exe"), String::new());
-        assert_eq!(run(&native, &join(NPM, "gemini"), PATH), None);
+        // A path std would start with `.exe` appended is std's (Terra r2), whatever it ends in.
+        for (program, exe) in [
+            ("gemini", "gemini.exe"),
+            ("gemini.cmd", "gemini.cmd.exe"),
+            ("gemini.ps1", "gemini.ps1.exe"),
+        ] {
+            let mut native = files.clone();
+            native.insert(join(NPM, exe), String::new());
+            assert_eq!(run(&native, &join(NPM, program), PATH), None, "{program}");
+        }
     }
 
     #[test]

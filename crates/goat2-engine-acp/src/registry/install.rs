@@ -265,10 +265,10 @@ fn install_homes(env: Option<&Environment>) -> Vec<String> {
 
 /// v1 `AcpRegistrySupport.ts:717-800`: run a package-manager command without a shell, keep at
 /// most `max_stdout` bytes of stdout and the last 1000 characters of stderr. The child is killed
-/// when the timeout drops it. (Windows: an npm cmd-shim manager such as `npm.cmd` runs as the
-/// `node.exe` and script it names, crate::process::resolve_launch; any other `.cmd` runs through
-/// `cmd.exe` with Rust's own argument escaping, where v1 builds the escaped line itself,
-/// `shell.ts:774-845`.)
+/// when the timeout drops it. (Windows: a manager installed by npm as a package's cmd-shim runs as the
+/// `node.exe` and script the shim names, crate::process::resolve_launch; any other `.cmd`, npm's own
+/// `npm.cmd` included (it picks its script by running Node), runs through `cmd.exe` with Rust's own
+/// argument escaping, where v1 builds the escaped line itself, `shell.ts:774-845`.)
 ///
 /// v1 names the command by its path and keeps the raw stderr tail (`:760-790`). GOAT 2 names it by
 /// [RunOptions::label] (else its path from `~`) and cleans stderr line by line before keeping it
