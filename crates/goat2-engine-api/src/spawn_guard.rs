@@ -290,11 +290,13 @@ impl ProcessTree {
             self.close();
             status
         };
-        let (status, stdout, stderr) = tokio::join!(leader, read_all(stdout), read_all(stderr));
+        // As tokio's: the first error ends the wait (a failed read does not wait for the child).
+        let (status, stdout, stderr) =
+            tokio::try_join!(leader, read_all(stdout), read_all(stderr))?;
         Ok(std::process::Output {
-            status: status?,
-            stdout: stdout?,
-            stderr: stderr?,
+            status,
+            stdout,
+            stderr,
         })
     }
 }
