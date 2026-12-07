@@ -1,16 +1,21 @@
-//! Host-internal incremental Usage Ledger (P6-U / P6-U2).
+//! Host-internal incremental Usage Ledger (P6-U / P6-U2, PERF-P1-02).
 //!
 //! Incrementally scans CLI session logs across Codex, Claude, Gemini CLI, Antigravity,
-//! OpenCode (legacy JSON + SQLite), and Cursor, persists byte-offset cursors and file
-//! identity state atomically to `<data_dir>/usage-ledger-cursor.json`, calculates per-model
+//! OpenCode (legacy JSON + SQLite), and Cursor, persists byte-offset cursors, file identity
+//! state and parsed events in `<data_dir>/usage-ledger-cursor.sqlite3` (imported once from the
+//! legacy `usage-ledger-cursor.json`, which stays as the rollback checkpoint), calculates per-model
 //! USD costs via a layered LiteLLM-compatible pricing catalog (per-host overrides > cached
 //! LiteLLM catalog > pinned offline defaults), aggregates usage across `today`, `7d`, `30d`,
 //! `90d`, and `all` windows, and supports deterministic Pen Fleet multi-host rollups.
 
 pub mod aggregate;
 mod antigravity_proto;
+mod archive;
 pub mod cursor;
 pub mod fleet;
+mod ledger_db;
+mod ledger_db_import;
+mod ledger_db_query;
 pub mod pricing;
 pub mod pricing_catalog;
 mod provider_scanners;
@@ -19,12 +24,13 @@ pub mod service;
 pub mod types;
 
 #[cfg(test)]
+mod ledger_db_tests;
+#[cfg(test)]
 mod tests;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-
-use chrono::{DateTime, Utc};
+use std::sync::{Mutex, OnceLock};
 
 pub use aggregate::{
     aggregate_window, aggregate_window_with_catalog, aggregate_window_with_day_start,
@@ -35,6 +41,7 @@ pub use aggregate::{
     build_snapshot_from_iter_with_tz_and_catalog, deduplicate_events, start_of_day_in_tz,
     window_contains, window_contains_with_day_start,
 };
+use chrono::{DateTime, Local, TimeZone, Utc};
 pub use cursor::{
     CURSOR_SCHEMA_VERSION, CodexCumulativeTotals, CursorStore, FileCursor, FileParserState,
     HEAD_HASH_MAX_BYTES,
@@ -60,8 +67,32 @@ pub use types::{
     UsageProvider, UsageWindow,
 };
 
+/// The legacy cursor file for read-only mode, never through a symlink (an empty store then).
+fn load_legacy_no_follow(path: &std::path::Path) -> CursorStore {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            tracing::warn!(path = %path.display(), "usage ledger cursor file is a symlink; ignored");
+            CursorStore::default()
+        }
+        _ => CursorStore::load(path),
+    }
+}
+
+use aggregate::{SnapshotAccumulator, WindowAccumulator, infer_offset_from_day_start};
+use ledger_db::LedgerDb;
+
+/// Where a ledger's parsed events live.
+#[derive(Debug)]
+enum Backend {
+    /// Every event resident in [`CursorStore`]; nothing is written. Used without a cursor path, and
+    /// read-only (with the legacy file loaded) when the database cannot be used.
+    Memory,
+    /// Events in SQLite; the store holds cursor metadata only.
+    Database(Box<LedgerDb>),
+}
+
 /// Incremental CLI usage scanner, cursor cache, layered pricing catalog, and multi-window aggregator.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct UsageLedger {
     config: UsageLedgerConfig,
     store: CursorStore,
@@ -69,22 +100,40 @@ pub struct UsageLedger {
     /// Optional in-memory events recorded directly by host engines (for example
     /// providers without local session logs).
     direct_events: Vec<UsageEvent>,
+    backend: Backend,
+    /// Database mode: every stored event, loaded only when [`Self::raw_events`] is called.
+    raw_cache: OnceLock<Vec<UsageEvent>>,
+    /// Database mode: the last snapshot built, returned if a later query fails.
+    last_snapshot: Mutex<Option<UsageLedgerSnapshot>>,
 }
 
 impl UsageLedger {
-    /// Open a usage ledger from `config`, loading any persisted cursor state at
-    /// `config.cursor_path` and pricing cache/overrides when present.
-    pub fn open(config: UsageLedgerConfig) -> Self {
-        let store = match config.cursor_path.as_deref() {
-            Some(path) => CursorStore::load(path),
-            None => CursorStore::default(),
-        };
+    fn with_backend(config: UsageLedgerConfig, store: CursorStore, backend: Backend) -> Self {
         let pricing = PricingCatalog::load(&config);
         Self {
             config,
             store,
             pricing,
             direct_events: Vec::new(),
+            backend,
+            raw_cache: OnceLock::new(),
+            last_snapshot: Mutex::new(None),
+        }
+    }
+
+    /// Open a usage ledger from `config`: the SQLite store next to `config.cursor_path` (imported from
+    /// the legacy cursor file on first use) and pricing cache/overrides when present. If the database
+    /// cannot be used the ledger runs read-only from the legacy cursor file for this open.
+    pub fn open(config: UsageLedgerConfig) -> Self {
+        let Some(path) = config.cursor_path.clone() else {
+            return Self::with_backend(config, CursorStore::default(), Backend::Memory);
+        };
+        match LedgerDb::open(&path) {
+            Ok((db, store)) => Self::with_backend(config, store, Backend::Database(Box::new(db))),
+            Err(reason) => {
+                tracing::warn!(%reason, "usage ledger database unavailable; read-only until restart");
+                Self::with_backend(config, load_legacy_no_follow(&path), Backend::Memory)
+            }
         }
     }
 
@@ -94,13 +143,19 @@ impl UsageLedger {
         config.cursor_path = None;
         config.pricing_cache_path = None;
         config.pricing_overrides_path = None;
-        let pricing = PricingCatalog::load(&config);
-        Self {
-            config,
-            store: CursorStore::default(),
-            pricing,
-            direct_events: Vec::new(),
-        }
+        Self::with_backend(config, CursorStore::default(), Backend::Memory)
+    }
+
+    /// True when parsed events are stored in SQLite rather than held in memory.
+    pub fn uses_database(&self) -> bool {
+        matches!(self.backend, Backend::Database(_))
+    }
+
+    /// True when this ledger should persist but its database could not be used at open: its scans exist
+    /// only in memory, so it must not be dropped while the host runs (the next host start tries the
+    /// database again). Switching to the database mid-run could drop scans of logs deleted meanwhile.
+    pub fn is_read_only(&self) -> bool {
+        matches!(self.backend, Backend::Memory) && self.config.cursor_path.is_some()
     }
 
     /// Access the ledger's configuration.
@@ -108,7 +163,7 @@ impl UsageLedger {
         &self.config
     }
 
-    /// Access the current per-file cursor store.
+    /// Access the current per-file cursor store (in database mode: metadata, events not loaded).
     pub fn cursor_store(&self) -> &CursorStore {
         &self.store
     }
@@ -175,57 +230,76 @@ impl UsageLedger {
     /// Record a direct in-memory [`UsageEvent`] (for providers without scanned logs).
     pub fn record_event(&mut self, event: UsageEvent) {
         if !event.tokens.is_zero() || event.reported_cost_usd.is_some() {
+            self.raw_cache = OnceLock::new();
             self.direct_events.push(event);
         }
     }
 
-    /// Run an incremental scan pass without writing the cursor file to disk.
+    /// Run an incremental scan pass. Kept for callers of the JSON cursor era, which saved later with
+    /// [`Self::save_cursor`]: in database mode the scan commits like [`Self::scan`] (the database is the
+    /// only store; the JSON file is never written); without a database nothing is written. Errors
+    /// are logged.
     pub fn scan_without_save(&mut self) -> ScanStats {
-        scanner::scan_all_with_pricing(&self.config, &mut self.store, Some(&self.pricing)).0
+        self.scan().unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "usage ledger scan not committed");
+            ScanStats::default()
+        })
     }
 
-    /// Run an incremental scan pass and atomically persist the cursor file when
-    /// `config.cursor_path` is configured and committed state changed (or no cursor file
-    /// exists yet). Unchanged partial-trailing passes do not trigger redundant disk writes.
+    /// Run an incremental scan pass and persist it: in database mode one transaction that loads and
+    /// writes only the files that changed (nothing is committed on error). Without a database
+    /// nothing is written.
     pub fn scan(&mut self) -> std::io::Result<ScanStats> {
-        let (stats, store_dirty) =
-            scanner::scan_all_with_pricing(&self.config, &mut self.store, Some(&self.pricing));
-        if let Some(path) = self.config.cursor_path.as_deref() {
-            let changed = store_dirty
-                || stats.bytes_read > 0
-                || stats.events_added > 0
-                || stats.files_reset_rotated > 0
-                || stats.files_pruned > 0
-                || !path.exists();
-            if changed {
-                self.store.save_atomic(path)?;
-            }
+        self.raw_cache = OnceLock::new();
+        match &mut self.backend {
+            Backend::Database(db) => db
+                .scan(&mut self.store, &self.config, Some(&self.pricing))
+                .map(|(stats, _)| stats)
+                .map_err(std::io::Error::other),
+            Backend::Memory => Ok(scanner::scan_all_with_pricing(
+                &self.config,
+                &mut self.store,
+                Some(&self.pricing),
+            )
+            .0),
         }
-        Ok(stats)
     }
 
-    /// Atomically persist the current cursor store to `config.cursor_path` if configured.
+    /// Kept for callers of the JSON cursor era: every committed scan is already durable and a
+    /// ledger without a database never writes, so there is nothing left to save.
     pub fn save_cursor(&self) -> std::io::Result<()> {
-        if let Some(path) = self.config.cursor_path.as_deref() {
-            self.store.save_atomic(path)?;
-        }
         Ok(())
     }
 
     /// Iterate over raw normalized usage events across all active files, archived rotated/deleted
-    /// files, and direct records (before cross-file deduplication).
+    /// files, and direct records (before cross-file deduplication). In database mode the stored
+    /// history is loaded on first use and held until the next change: tests and diagnostics only.
     pub fn raw_events(&self) -> impl Iterator<Item = &UsageEvent> {
-        self.store
-            .files
-            .values()
-            .flat_map(|cursor| cursor.events.iter())
-            .chain(
+        let stored: Box<dyn Iterator<Item = &UsageEvent>> = match &self.backend {
+            Backend::Database(db) => Box::new(
+                self.raw_cache
+                    .get_or_init(|| {
+                        db.all_raw_events().unwrap_or_else(|err| {
+                            tracing::warn!(error = %err, "usage ledger history read failed");
+                            Vec::new()
+                        })
+                    })
+                    .iter(),
+            ),
+            Backend::Memory => Box::new(
                 self.store
-                    .archived_files
-                    .iter()
-                    .flat_map(|cursor| cursor.events.iter()),
-            )
-            .chain(self.direct_events.iter())
+                    .files
+                    .values()
+                    .flat_map(|cursor| cursor.events.iter())
+                    .chain(
+                        self.store
+                            .archived_files
+                            .iter()
+                            .flat_map(|cursor| cursor.events.iter()),
+                    ),
+            ),
+        };
+        stored.chain(self.direct_events.iter())
     }
 
     #[cfg(test)]
@@ -239,6 +313,52 @@ impl UsageLedger {
         deduplicate_events(self.raw_events())
     }
 
+    /// Streams deduplicated events to `f` from the database (database mode only).
+    fn visit_database(&self, f: &mut dyn FnMut(&UsageEvent)) -> Option<Result<(), String>> {
+        match &self.backend {
+            Backend::Database(db) => Some(db.visit_snapshot(&self.direct_events, f)),
+            Backend::Memory => None,
+        }
+    }
+
+    fn snapshot_in<Tz: TimeZone>(
+        &self,
+        now: DateTime<Utc>,
+        today_start: DateTime<Utc>,
+        tz: &Tz,
+    ) -> Result<UsageLedgerSnapshot, String> {
+        let mut acc = SnapshotAccumulator::new(now, today_start, tz, Some(&self.pricing));
+        match self.visit_database(&mut |ev| acc.add(ev)) {
+            Some(result) => result?,
+            None => {
+                for ev in self.events() {
+                    acc.add(&ev);
+                }
+            }
+        }
+        let snap = acc.finish();
+        if self.uses_database() {
+            *self.last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = Some(snap.clone());
+        }
+        Ok(snap)
+    }
+
+    /// The snapshot, or after a failed database query the last snapshot built (an empty one when none).
+    fn snapshot_or_last(
+        &self,
+        now: DateTime<Utc>,
+        result: Result<UsageLedgerSnapshot, String>,
+    ) -> UsageLedgerSnapshot {
+        result.unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "usage ledger snapshot query failed; serving the last one");
+            self.last_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_else(|| build_snapshot_from_iter(std::iter::empty(), now))
+        })
+    }
+
     /// Build a multi-window usage snapshot relative to the current UTC clock.
     pub fn snapshot(&self) -> UsageLedgerSnapshot {
         self.snapshot_at(Utc::now())
@@ -246,12 +366,25 @@ impl UsageLedger {
 
     /// Build a multi-window usage snapshot aligned to the host's local calendar day and timezone.
     pub fn snapshot_local(&self) -> UsageLedgerSnapshot {
-        service::snapshot_in_local_tz(self)
+        let now = Utc::now();
+        self.snapshot_or_last(now, self.try_snapshot_local_at(now))
+    }
+
+    /// [`Self::snapshot_local`], reporting a failed database query instead of serving the last snapshot.
+    pub fn try_snapshot_local(&self) -> Result<UsageLedgerSnapshot, String> {
+        self.try_snapshot_local_at(Utc::now())
+    }
+
+    fn try_snapshot_local_at(&self, now: DateTime<Utc>) -> Result<UsageLedgerSnapshot, String> {
+        self.snapshot_in(now, start_of_day_in_tz(now, &Local), &Local)
     }
 
     /// Build a deterministic multi-window usage snapshot relative to `now` (UTC day).
     pub fn snapshot_at(&self, now: DateTime<Utc>) -> UsageLedgerSnapshot {
-        build_snapshot_from_iter_with_catalog(self.raw_events(), now, &self.pricing)
+        self.snapshot_or_last(
+            now,
+            self.snapshot_in(now, start_of_day_in_tz(now, &Utc), &Utc),
+        )
     }
 
     /// Build a deterministic multi-window usage snapshot using a caller-supplied
@@ -261,18 +394,39 @@ impl UsageLedger {
         now: DateTime<Utc>,
         today_start: DateTime<Utc>,
     ) -> UsageLedgerSnapshot {
-        build_snapshot_from_iter_with_day_start_and_catalog(
-            self.raw_events(),
-            now,
-            today_start,
-            Some(&self.pricing),
-        )
+        let offset = infer_offset_from_day_start(now, today_start);
+        self.snapshot_or_last(now, self.snapshot_in(now, today_start, &offset))
+    }
+
+    fn bucket_in<Tz: TimeZone>(
+        &self,
+        window: UsageWindow,
+        now: DateTime<Utc>,
+        today_start: DateTime<Utc>,
+        tz: &Tz,
+    ) -> UsageBucketReport {
+        let mut acc = WindowAccumulator::new(window, now, today_start, tz, Some(&self.pricing));
+        let result = match self.visit_database(&mut |ev| acc.add(ev)) {
+            Some(result) => result,
+            None => {
+                for ev in self.events() {
+                    acc.add(&ev);
+                }
+                Ok(())
+            }
+        };
+        match result {
+            Ok(()) => acc.finish(),
+            Err(err) => {
+                tracing::warn!(error = %err, "usage ledger window query failed");
+                WindowAccumulator::new(window, now, today_start, tz, Some(&self.pricing)).finish()
+            }
+        }
     }
 
     /// Build a single-window usage report relative to `now` (UTC day).
     pub fn bucket_at(&self, window: UsageWindow, now: DateTime<Utc>) -> UsageBucketReport {
-        let events: Vec<UsageEvent> = self.raw_events().cloned().collect();
-        aggregate_window_with_catalog(&events, window, now, &self.pricing)
+        self.bucket_in(window, now, start_of_day_in_tz(now, &Utc), &Utc)
     }
 
     /// Build a single-window usage report using a caller-supplied `today_start` boundary.
@@ -282,13 +436,7 @@ impl UsageLedger {
         now: DateTime<Utc>,
         today_start: DateTime<Utc>,
     ) -> UsageBucketReport {
-        let events: Vec<UsageEvent> = self.raw_events().cloned().collect();
-        aggregate_window_with_day_start_and_catalog(
-            &events,
-            window,
-            now,
-            today_start,
-            Some(&self.pricing),
-        )
+        let offset = infer_offset_from_day_start(now, today_start);
+        self.bucket_in(window, now, today_start, &offset)
     }
 }

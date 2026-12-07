@@ -245,15 +245,21 @@ fn main() {
     if let Ok(meta) = std::fs::metadata(data.join("usage-ledger-cursor.json")) {
         println!("cursor file: {:.1} MB", meta.len() as f64 / 1_048_576.0);
     }
+    if let Ok(meta) = std::fs::metadata(data.join("usage-ledger-cursor.sqlite3")) {
+        println!("ledger database: {:.1} MB", meta.len() as f64 / 1_048_576.0);
+    }
 
-    // Host restart: the ledger opens from the saved cursor file, rescans, and builds a snapshot.
+    // Host restart: the ledger reopens its store, rescans, and builds a snapshot. (Counting
+    // raw_events() here would load the whole history from the database: it is a diagnostic API.)
     let mut config = UsageLedgerConfig::new(home, Some(data));
     config.pricing_url = String::new();
     report("restart: before open");
     let mut ledger = UsageLedger::open(config);
+    let store = ledger.cursor_store();
     report(&format!(
-        "restart: ledger opened from cursor file ({} raw events)",
-        ledger.raw_events().count()
+        "restart: ledger opened ({} file cursors, database: {})",
+        store.files.len() + store.archived_files.len(),
+        ledger.uses_database()
     ));
     let _ = ledger.scan();
     report("restart: rescan");

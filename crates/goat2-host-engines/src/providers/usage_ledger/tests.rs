@@ -162,13 +162,13 @@ fn scans_synthetic_codex_and_claude_fixtures_accurately() {
         vec!["claude-opus-4-6".to_owned(), "claude-sonnet-4-6".to_owned()]
     );
 
-    // Persisted cursor exists and on Unix has 0o600 permissions.
-    let cursor_path = data.join("usage-ledger-cursor.json");
-    assert!(cursor_path.exists());
+    // The ledger database exists and on Unix has 0o600 permissions.
+    let db_path = data.join("usage-ledger-cursor.sqlite3");
+    assert!(db_path.exists());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&cursor_path).unwrap().permissions().mode() & 0o777;
+        let mode = fs::metadata(&db_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
 }
@@ -495,20 +495,26 @@ fn corrupted_or_incompatible_cursor_file_recovers_cleanly() {
         .join("sess.jsonl");
     copy_fixture("claude_project_basic.jsonl", &claude_file);
 
-    fs::create_dir_all(&data).unwrap();
-    let cursor_path = data.join("usage-ledger-cursor.json");
-
-    // 1. Corrupt JSON bytes.
-    fs::write(&cursor_path, b"{not valid cursor json").unwrap();
-    let mut ledger = UsageLedger::open(UsageLedgerConfig::new(&home, Some(data.clone())));
-    let stats = ledger.scan().unwrap();
-    assert_eq!(stats.events_added, 2);
-
-    // 2. Incompatible schema version.
-    fs::write(&cursor_path, br#"{"version":999,"files":{}}"#).unwrap();
-    let mut ledger2 = UsageLedger::open(UsageLedgerConfig::new(&home, Some(data)));
-    let stats2 = ledger2.scan().unwrap();
-    assert_eq!(stats2.events_added, 2);
+    // A corrupt or incompatible legacy cursor file never blocks the ledger: it is set aside (kept
+    // under an `.invalid-<secs>` name) and the history is rebuilt from the logs.
+    let cases: [&[u8]; 2] = [b"{not valid cursor json", br#"{"version":999,"files":{}}"#];
+    for (i, bytes) in cases.into_iter().enumerate() {
+        let data = data.join(i.to_string());
+        fs::create_dir_all(&data).unwrap();
+        let cursor_path = data.join("usage-ledger-cursor.json");
+        fs::write(&cursor_path, bytes).unwrap();
+        let mut ledger = UsageLedger::open(UsageLedgerConfig::new(&home, Some(data.clone())));
+        assert!(ledger.uses_database());
+        let stats = ledger.scan().unwrap();
+        assert_eq!(stats.events_added, 2);
+        let kept: Vec<_> = fs::read_dir(&data)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".invalid-"))
+            .collect();
+        assert_eq!(kept.len(), 1, "the unreadable cursor file is kept aside");
+        assert_eq!(fs::read(kept[0].path()).unwrap(), bytes);
+    }
 }
 
 #[test]
