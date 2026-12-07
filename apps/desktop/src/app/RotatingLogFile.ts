@@ -20,8 +20,9 @@
 //   existing name, a dangling link included) and an existing file is opened without O_CREAT, so a
 //   link swapped in between cannot create a file elsewhere. Such a link can still be opened for
 //   writing (the open's own side effects, e.g. access time, reach its target), but nothing is
-//   written: after the open the name must be a non-link with the fd's device and file id. On a file
-//   system without stable file ids that last check proves less;
+//   written: after the open the name must be a non-link with the fd's file id and creation time
+//   (and device, when both report one). On a file system without stable file ids that last check
+//   proves less;
 // - a write larger than maxBytes keeps only its newest bytes.
 // Nothing here throws into the app: a failed write, rotation or prune is skipped.
 import {
@@ -73,10 +74,11 @@ const platformOpenFlags = (): LogOpenFlags => ({ noFollow: constants.O_NOFOLLOW,
 
 /**
  * Appends to the live file only when the open fd is a regular file with exactly one link and room
- * for the data under maxBytes (its real size, not a cached one). Opened never through a symlink and
- * non-blocking (a FIFO swapped in cannot hang the app), owner-only when created. Throws when the open
- * fails (a symlink, a FIFO with no reader, no permission). Without a no-follow flag the name is
- * checked with lstat around the open instead (see the header).
+ * for the data under maxBytes (its real size, not a cached one). With O_NOFOLLOW and O_NONBLOCK the
+ * open never goes through a symlink and a FIFO swapped in cannot hang the app; owner-only when
+ * created. Without them (Windows) the name is checked with lstat around the open instead: best
+ * effort, see the header. Throws when the open fails (a symlink, a FIFO with no reader, no
+ * permission, a name created meanwhile).
  */
 function appendIfSafe(path: string, data: Uint8Array, maxBytes: number, flags: LogOpenFlags): AppendResult {
   const checkName = flags.noFollow === undefined;
@@ -108,9 +110,16 @@ function appendIfSafe(path: string, data: Uint8Array, maxBytes: number, flags: L
   }
 }
 
-/** The open fd and the name are one regular file: the name is no link and has the fd's device and file id. */
+/**
+ * The open fd and the name are one regular file: the name is no link, with the fd's file id and
+ * creation time, and its device when both report one. Observed on Windows (Node 22.14, libuv
+ * 1.49.2): lstat of a path reports dev 0 while fstat of the open handle reports the volume serial,
+ * with the same ino and birthtime; requiring equal devices there refused every write.
+ */
 function sameFile(fd: BigIntStats, name: BigIntStats | undefined): boolean {
-  return name !== undefined && name.isFile() && name.dev === fd.dev && name.ino === fd.ino;
+  if (name === undefined || !name.isFile()) return false;
+  if (name.ino !== fd.ino || name.birthtimeNs !== fd.birthtimeNs) return false;
+  return name.dev === 0n || fd.dev === 0n || name.dev === fd.dev;
 }
 
 /**
