@@ -9,6 +9,15 @@ import { V1Boundary } from "../V1Boundary";
 export interface CleanupFeed {
   readonly ready: boolean;
   readonly report: StorageCleanupReport | null;
+  /** The host's latest cleanup run (lane WC); absent from a host that does not send it. */
+  readonly run?: CleanupRunProgress | null;
+}
+/** The part of the host's StorageCleanupRun the panel shows. */
+export interface CleanupRunProgress {
+  readonly runId: string;
+  readonly state: string;
+  readonly checked: number;
+  readonly total: number;
 }
 export interface CleanupPort {
   /** The host's storage cleanup feed (C5-37): ready once the host serves it. */
@@ -22,8 +31,9 @@ export function writeStorageCleanupSettings(patch: typeof StorageCleanupSettings
   return settingsWrite(patch);
 }
 const NO_FEED: CleanupFeed = { ready: false, report: null };
-// Previews whose "Clean up now" is running here: the host answers once the whole run is done. Kept outside the panel so
-// leaving and reopening Settings still shows the run and still offers no second one.
+// Previews whose "Clean up now" is running here: the answer comes once the whole run is done. Kept outside the panel so
+// leaving and reopening Settings still shows the run and still offers no second one. A run the host reports as running
+// (lane WC: from any client, the schedule, or before a reload) counts too.
 // Each confirm owns its entry: a request from a replaced client that answers late does not clear a newer one.
 const confirming = new Map<string, symbol>();
 let port: CleanupPort | null = null;
@@ -52,11 +62,20 @@ export const cleanupReadyAtom = Atom.make((get) => {
   return feed.ready;
 });
 export const cleanupConfirmingAtom = Atom.family((previewId: string) => Atom.make((get) => {
-  const refresh = () => get.setSelf(confirming.has(previewId));
+  const busy = () => confirming.has(previewId) || feed.run?.state === "running";
+  const refresh = () => get.setSelf(busy());
   listeners.add(refresh);
   get.addFinalizer(() => listeners.delete(refresh));
-  return confirming.has(previewId);
+  return busy();
 }));
+/** The host's cleanup run while it is running (its progress), else null. */
+export const cleanupRunAtom = Atom.make((get): CleanupRunProgress | null => {
+  const running = () => (feed.run?.state === "running" ? feed.run : null);
+  const refresh = () => get.setSelf(running());
+  listeners.add(refresh);
+  get.addFinalizer(() => listeners.delete(refresh));
+  return running();
+});
 export async function respondToCleanupPreview(input: { previewId: string; response: "seen" | "confirm" }): Promise<void> {
   const current = currentCleanupPort();
   if (input.response !== "confirm") return current.respond(input);

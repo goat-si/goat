@@ -63,6 +63,48 @@ describe("C5-37 storage cleanup feed", () => {
     } finally { stop(); client.close(); vi.useRealTimers(); }
   });
 
+// Lane WC: a host with host_status.storageCleanupBackground answers a confirm once the run is accepted; the client's
+  // answer then follows the run on the feed (no 15 s command bound, one run for repeated confirms), and an older host
+  // gets no background field.
+  it("takes a confirm at once on a host with background answers and answers after the run ends on the feed", async () => {
+    vi.useFakeTimers();
+    const { fake, client, feeds, stop } = setup(cleanupWorld());
+    fake.serveCleanupRuns({ hold: true });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      let settled = false;
+      const confirmed = client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "confirm" }).then((r) => { settled = true; return r; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.received).toContainEqual(expect.objectContaining({ type: "respond_worktree_cleanup_preview", response: "confirm", background: true }));
+      expect(feeds.at(-1)?.run).toMatchObject({ state: "running", checked: 0, total: 3 });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(settled).toBe(false);
+      const again = client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "confirm" });
+      await vi.advanceTimersByTimeAsync(0);
+      const runId = feeds.at(-1)?.run?.runId;
+      fake.finishCleanupRun();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await confirmed).toMatchObject({ ok: true, value: { storageCleanupRun: { runId, state: "finished" }, storageCleanupReport: { counts: { removed: 3 } } } });
+      expect(await again).toMatchObject({ ok: true, value: { storageCleanupRun: { runId, state: "finished" } } });
+      expect(feeds.at(-1)?.report?.worktreePreview).toBeUndefined();
+      expect(feeds.at(-1)?.run).toMatchObject({ runId, state: "finished", checked: 3 });
+    } finally { stop(); client.close(); vi.useRealTimers(); }
+  });
+
+  it("sends no background field to an older host", async () => {
+    vi.useFakeTimers();
+    const { fake, client, stop } = setup(cleanupWorld());
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const confirmed = client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "confirm" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await confirmed).ok).toBe(true);
+      const sent = fake.received.filter((f) => f.type === "respond_worktree_cleanup_preview");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).not.toHaveProperty("background");
+    } finally { stop(); client.close(); vi.useRealTimers(); }
+  });
+
   it("a host that does not serve storage cleanup refuses the subscription and the feed stays not ready", async () => {
     vi.useFakeTimers();
     const { fake, client, feeds, stop } = setup();
