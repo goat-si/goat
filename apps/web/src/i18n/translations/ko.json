@@ -7127,5 +7127,21 @@
   "settings.search.fleetRouting.title": "Tailscale 프록시 및 라우팅",
   "settings.search.fleetRouting.description": "Tailscale 프록시 라우팅, Managed Relay 불변 규칙 및 원격 MCP를 구성합니다.",
   "settings.search.fleetAnalysis.title": "플릿 분석",
-  "settings.search.fleetAnalysis.description": "플릿 전반의 실행 중인 스레드, 에이전트 부하 및 호스트 제어를 확인합니다."
+  "settings.search.fleetAnalysis.description": "플릿 전반의 실행 중인 스레드, 에이전트 부하 및 호스트 제어를 확인합니다.",
+  "ux.snooze.morning": "오늘 오전",
+  "ux.snooze.afternoon": "오늘 오후",
+  "ux.snooze.evening": "오늘 저녁",
+  "ux.snooze.nextWeek": "다음 주",
+  "ux.snooze.nextWeekday": "다음 {weekday}",
+  "ux.decision.submit": "제출",
+  "ux.decision.next": "다음",
+  "ux.decision.nextQuestion": "다음 질문",
+  "ux.decision.submitAnswer": "답변 제출",
+  "ux.decision.submitAnswers": "답변 제출",
+  "ux.sidebar.newChat": "새 대화",
+  "ux.sidebar.priority": "우선순위 ({count})",
+  "ux.sidebar.priorityActions": "우선순위 작업",
+  "ux.background.showSubagent": "하위 에이전트 {label} 보기",
+  "ux.background.openSubagent": "하위 에이전트 {label} 열기",
+  "ux.background.stopping": "중지 중..."
 }

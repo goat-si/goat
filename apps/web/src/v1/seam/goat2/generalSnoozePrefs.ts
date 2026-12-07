@@ -4,6 +4,7 @@
 // Host-backed (C5-32, goat2 c710ca5002b): the values are the host's HostSettings.snoozePresets /
 // snoozeLimitedThreads / autoResumeLimitedThreads, fed by connectSnoozeSettings (App.tsx) and saved with update_settings.
 import { useSyncExternalStore } from "react";
+import { webT, type WebTranslationKey } from "../../../i18n/index.ts";
 import type { HostSettings, SnoozePreset as HostSnoozePreset, SnoozePresetInput } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../host/client.ts";
 import {
@@ -39,11 +40,18 @@ export const WHEN_LABELS: Readonly<Record<"after" | SnoozePresetDay, string>> = 
 
 export const WHEN_VALUES = ["after", ...SnoozePresetDay.literals] as const;
 
-const RESOLVED_DAY_LABELS: Readonly<Record<string, string>> = {
-  "This morning": "This morning",
-  "This afternoon": "This afternoon",
-  "This evening": "This evening",
-  "Next week": "Next week",
+const RESOLVED_DAY_LABELS: Readonly<Record<string, WebTranslationKey>> = {
+  "This morning": "ux.snooze.morning",
+  "This afternoon": "ux.snooze.afternoon",
+  "This evening": "ux.snooze.evening",
+  "Next week": "ux.snooze.nextWeek",
+};
+const WHEN_KEYS: Record<SnoozePresetDay, WebTranslationKey> = {
+  today: "settings.general.snooze.when.today", tomorrow: "settings.general.snooze.when.tomorrow",
+  monday: "settings.general.snooze.when.monday", tuesday: "settings.general.snooze.when.tuesday",
+  wednesday: "settings.general.snooze.when.wednesday", thursday: "settings.general.snooze.when.thursday",
+  friday: "settings.general.snooze.when.friday", saturday: "settings.general.snooze.when.saturday",
+  sunday: "settings.general.snooze.when.sunday",
 };
 
 const isSnoozePresetDay = Schema.is(SnoozePresetDay);
@@ -295,12 +303,9 @@ export function formatSnoozePresetLabel(locale = "en") {
       return text.charAt(0).toLocaleUpperCase(locale) + text.slice(1);
     }
     if (daysAhead === 7 && preset.day !== "monday") {
-      return `Next ${WHEN_LABELS[preset.day]}`;
+      return webT("ux.snooze.nextWeekday", { weekday: webT(WHEN_KEYS[preset.day]) });
     }
-    return (
-      RESOLVED_DAY_LABELS[label] ??
-      (daysAhead === 1 ? WHEN_LABELS.tomorrow : WHEN_LABELS[preset.day])
-    );
+    return webT(RESOLVED_DAY_LABELS[label] ?? WHEN_KEYS[daysAhead === 1 ? "tomorrow" : preset.day]);
   };
 }
 

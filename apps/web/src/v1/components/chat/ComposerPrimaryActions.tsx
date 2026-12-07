@@ -1,3 +1,4 @@
+import { useWebT } from "~/seam/goat2/composer/webI18n";
 import { memo, type MouseEventHandler, type PointerEventHandler } from "react";
 import {
   ArrowUpIcon,
@@ -71,17 +72,18 @@ const formatPendingPrimaryActionLabel = (input: {
   isLastQuestion: boolean;
   isResponding: boolean;
   questionIndex: number;
+  t: ReturnType<typeof useWebT>;
 }) => {
   if (input.isResponding) {
-    return "Submitting...";
+    return input.t("secret.action.submitting");
   }
   if (input.compact) {
-    return input.isLastQuestion ? "Submit" : "Next";
+    return input.t(input.isLastQuestion ? "ux.decision.submit" : "ux.decision.next");
   }
   if (!input.isLastQuestion) {
-    return "Next question";
+    return input.t("ux.decision.nextQuestion");
   }
-  return input.questionIndex > 0 ? "Submit answers" : "Submit answer";
+  return input.t(input.questionIndex > 0 ? "ux.decision.submitAnswers" : "ux.decision.submitAnswer");
 };
 
 const messageActionPillClassName =
@@ -131,6 +133,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   keepFullHistory = false,
   onToggleKeepFullHistory,
 }: ComposerPrimaryActionsProps) {
+  const t = useWebT();
   const stop = useComposerStopState(runId, canInterrupt, canOperateThread);
   const stopLabel = stop.phase === "pending" ? "Stopping" : "Stop generation";
   const pointerFocusProps = preserveComposerFocusOnPointerDown
@@ -230,6 +233,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           }
         >
           {formatPendingPrimaryActionLabel({
+            t,
             compact,
             isLastQuestion: pendingAction.isLastQuestion,
             isResponding: pendingAction.isResponding,

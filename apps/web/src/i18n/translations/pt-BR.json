@@ -7127,5 +7127,21 @@
   "settings.search.fleetRouting.title": "Proxy e roteamento Tailscale",
   "settings.search.fleetRouting.description": "Configure o roteamento proxy Tailscale, as regras de Managed Relay e o MCP remoto.",
   "settings.search.fleetAnalysis.title": "Análise da frota",
-  "settings.search.fleetAnalysis.description": "Inspecione threads em execução, carga de agentes e controles de host na frota."
+  "settings.search.fleetAnalysis.description": "Inspecione threads em execução, carga de agentes e controles de host na frota.",
+  "ux.snooze.morning": "Esta manhã",
+  "ux.snooze.afternoon": "Esta tarde",
+  "ux.snooze.evening": "Esta noite",
+  "ux.snooze.nextWeek": "Semana que vem",
+  "ux.snooze.nextWeekday": "{weekday} da semana que vem",
+  "ux.decision.submit": "Enviar",
+  "ux.decision.next": "Próximo",
+  "ux.decision.nextQuestion": "Próxima pergunta",
+  "ux.decision.submitAnswer": "Enviar resposta",
+  "ux.decision.submitAnswers": "Enviar respostas",
+  "ux.sidebar.newChat": "Nova conversa",
+  "ux.sidebar.priority": "Prioridade ({count})",
+  "ux.sidebar.priorityActions": "Ações de prioridade",
+  "ux.background.showSubagent": "Mostrar subagente {label}",
+  "ux.background.openSubagent": "Abrir subagente {label}",
+  "ux.background.stopping": "Parando..."
 }

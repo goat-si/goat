@@ -10,6 +10,7 @@ import { demoWorld } from "../../../host/demoWorld.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";
 import { HostProvider } from "../../../host/HostProvider.tsx";
 import { setWebLocaleForTest } from "../../../i18n/index.ts";
+import ko from "../../../i18n/translations/ko.json";
 import { demoProviderEntries } from "../../../host/fakeProviders.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
 import { ProvidersProvider } from "../../../providers/context.tsx";
@@ -710,6 +711,15 @@ describe("generalSnoozePrefs persistence and preset helpers", () => {
 });
 
 describe("GeneralSettingsScreen component integration", () => {
+  it("renders Korean snooze previews in General settings", async () => {
+    setWebLocaleForTest("ko");
+    updateSnoozeSettings({ snoozePresets: [
+      { kind: "at", day: "tomorrow", time: "09:00" },
+    ] });
+    const container = mountScreen(null);
+    expect(container.querySelector('[role="group"][aria-label="' + ko["settings.general.snooze.optionGroupAria"].replace("{index}", "1") + '"] .ml-auto .text-foreground')?.textContent).toBe(ko["settings.general.snooze.when.tomorrow"]);
+  });
+
   it("shows why keep awake is unavailable and enables it when supported", async () => {
     const fake = new FakeHost(demoWorld(), { connect: "open", now: () => "2026-11-30T09:00:00.000Z" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "general-settings" });

@@ -7127,5 +7127,21 @@
   "settings.search.fleetRouting.title": "Tailscale プロキシとルーティング",
   "settings.search.fleetRouting.description": "Tailscale プロキシルーティング、Managed Relay ルール、リモート MCP を設定します。",
   "settings.search.fleetAnalysis.title": "フリート分析",
-  "settings.search.fleetAnalysis.description": "フリート全体の実行中スレッド、エージェント負荷、ホスト制御を確認します。"
+  "settings.search.fleetAnalysis.description": "フリート全体の実行中スレッド、エージェント負荷、ホスト制御を確認します。",
+  "ux.snooze.morning": "今日の午前",
+  "ux.snooze.afternoon": "今日の午後",
+  "ux.snooze.evening": "今日の夕方",
+  "ux.snooze.nextWeek": "来週",
+  "ux.snooze.nextWeekday": "次の{weekday}",
+  "ux.decision.submit": "送信",
+  "ux.decision.next": "次へ",
+  "ux.decision.nextQuestion": "次の質問",
+  "ux.decision.submitAnswer": "回答を送信",
+  "ux.decision.submitAnswers": "回答を送信",
+  "ux.sidebar.newChat": "新しいチャット",
+  "ux.sidebar.priority": "優先度 ({count})",
+  "ux.sidebar.priorityActions": "優先度の操作",
+  "ux.background.showSubagent": "サブエージェント {label} を表示",
+  "ux.background.openSubagent": "サブエージェント {label} を開く",
+  "ux.background.stopping": "停止中..."
 }

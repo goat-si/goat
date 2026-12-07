@@ -1,3 +1,4 @@
+import { webT } from "~/seam/goat2/composer/webI18n";
 import { deriveProviderExtensionStatuses } from "@goat/client-runtime/state/thread-execution";
 import type { ThreadStructure } from "@goat/client-runtime/state/shell";
 import type {
@@ -278,10 +279,10 @@ export function backgroundWorkBannerItem(input: {
                   <span className="whitespace-nowrap">
                     <InlineButton
                       tone="muted"
-                      aria-label={`${presentation.items.length === 1 ? "Show" : "Open"} subagent ${item.label}`}
+                      aria-label={webT(presentation.items.length === 1 ? "ux.background.showSubagent" : "ux.background.openSubagent", { label: item.label })}
                       onClick={() => onOpenThread(childThreadId)}
                     >
-                      {presentation.items.length === 1 ? "Show" : item.label}
+                      {presentation.items.length === 1 ? webT("secret.action.show") : item.label}
                     </InlineButton>
                     {separator}
                   </span>
@@ -298,7 +299,7 @@ export function backgroundWorkBannerItem(input: {
           disabled={input.stopDisabled}
           onClick={() => void input.onStop()}
         >
-          {input.stopping ? "Stopping..." : "Stop"}
+          {webT(input.stopping ? "ux.background.stopping" : "previewSessions.stop")}
         </Button>
       </>
     ),
