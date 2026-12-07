@@ -149,6 +149,7 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
   const details: Record<number, PullRequestDetail> = {
     7712: {
       summary: pr7712,
+      mergeQueue: { enabled: true, autoMergeAllowed: false, entryState: null },
       maintainerCanModify: true,
       canEditMaintainerEdits: true,
       mergeStateStatus: "BEHIND",

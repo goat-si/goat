@@ -31,6 +31,8 @@ import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import { listAssigneeCandidates, makeAssigneeGraphql, readAssigneePermission, readAssignees, setAssignees } from "./github-assignees.ts";
 import { makeSearchClient, SearchCoverageCache, searchFailure, searchPullRequestsAcross } from "./github-search.ts";
 import { allCheckRunIds, rerunAllChecks } from "./github-rerun-all.ts";
+import { queueMutationFor, parseMergeQueueResponse, queueMutationSucceeded } from "./github-merge-queue.ts";
+import { makeMergeQueueClient } from "./github-merge-queue-graphql.ts";
 import { makeCommentWriteClient } from "./github-comment-graphql.ts";
 import { commentDeleteScope, deleteGitHubComment } from "./github-comment-writes.ts";
 import { dismissGitHubReview, reviewDismissScope } from "./github-review-writes.ts";
@@ -196,6 +198,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
     rest: GitHubRest.GitHubRest,
     assigneeGraphql: makeAssigneeGraphql,
     commentClient: makeCommentWriteClient,
+    mergeQueue: makeMergeQueueClient,
     viewed: GraphQLClient.make(GraphQLGroup.make(PullRequestFilesViewed).middleware(GitHubGraphQlClient.GitHubGraphQlAuth)).pipe(Effect.provide(GitHubGraphQlClient.layer)),
     search: makeSearchClient,
   }), services));
@@ -244,6 +247,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
   }
 
   const reads = prReaders(pr, read);
+  async function mergeQueueState(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal) {
+    const [owner, name, ...extra] = key.repository.split("/");
+    if (!owner || !name || extra.length) throw new WritePreconditionError();
+    const result = await read(instance.mergeQueue.MergeQueueState({ owner, name, number: key.number }).pipe(GitHubGraphQlClient.call({ host: key.host, operation: "mergeQueueState" })), key, credential, signal);
+    const state = parseMergeQueueResponse(result);
+    if (!state) throw new ForgeError("transport");
+    return state;
+  }
   const searchCoverage = new SearchCoverageCache();
 
   async function quotaState(snapshot: CredentialSnapshot, signal: AbortSignal) {
@@ -276,11 +287,13 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
         // Re-running or cancelling jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
-          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const] : viewerPermissions.actions;
-        return { capabilities: { ...pr.capabilities, assignees: true, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const] },
+          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const] : viewerPermissions.actions;
+        // The provider reads at most 100 labels; refuse enqueue if more labels may be hidden.
+        const allowedActions = detail.labels.length < 100 && await pullRequestHoldReason(detail) === null ? actions : actions.filter((action) => action !== "enqueue-merge-queue");
+        return { capabilities: { ...pr.capabilities, assignees: true, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
-          maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), assignees: canAssign === true, actions }, ...capabilityMetadata(detail, identity) };
+          maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), assignees: canAssign === true, actions: allowedActions }, ...capabilityMetadata(detail, identity) };
       }
       if (method === "pr.routing_identity") {
         if (!pr.getRoutingIdentity) throw new ForgeError("unavailable");
@@ -315,6 +328,18 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         case "pr.assignee_candidates": return read(listAssigneeCandidates(instance.assigneeGraphql, args as Parameters<typeof listAssigneeCandidates>[1]), key, credential, signal);
         case "pr.set_assignees": return invoke(setAssignees(instance.assigneeGraphql, instance.rest.rest, { ...key, assignees: input.assignees as string[], assigned: input.assigned as boolean }));
         case "pr.run_action": {
+          if ((args as { action?: unknown }).action === "enqueue-merge-queue" || (args as { action?: unknown }).action === "dequeue-merge-queue") {
+            const { action, headSha } = input;
+            if (typeof headSha !== "string") throw new WritePreconditionError();
+            const state = await mergeQueueState(key, credential, signal);
+            const mutation = queueMutationFor(state, { action: action === "enqueue-merge-queue" ? "enqueue" : "dequeue", headSha });
+            const target = { host: key.host, operation: "mergeQueueMutation" };
+            const result = mutation.action === "enqueue"
+              ? await invoke(instance.mergeQueue.EnqueuePullRequest({ id: mutation.pullRequestId, head: mutation.expectedHeadOid }).pipe(GitHubGraphQlClient.call(target)))
+              : await invoke(instance.mergeQueue.DequeuePullRequest({ id: mutation.pullRequestId }).pipe(GitHubGraphQlClient.call(target)));
+            if (!queueMutationSucceeded(result, mutation.action === "enqueue" ? "enqueuePullRequest" : "dequeuePullRequest")) throw new ForgeError("result_unknown");
+            return {};
+          }
           if ((args as { action?: unknown }).action === "rerun-all-checks") {
             const { headSha } = args as { headSha?: unknown };
             const detail = await read(pr.getChangeRequest(key), key, credential, signal);
@@ -593,16 +618,24 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         const detail = { ...toDetail(key, result, new Date().toISOString()),
           ...(result.maintainerCanModify === undefined ? {} : { maintainerCanModify: result.maintainerCanModify }),
           ...(result.viewerPermissions.maintainerEdits === undefined ? {} : { canEditMaintainerEdits: result.viewerPermissions.maintainerEdits }) };
-        // The optional read shares the host's deadline and never delays core detail past it.
+        let queueDetail: Pick<PullRequestDetail, "mergeQueue"> = {};
+        const queueBudget = closingIssuesBudgetMs(Date.now() - started);
+        if (queueBudget > 0) {
+          try {
+            const state = await mergeQueueState(key, credential, AbortSignal.any([signal, AbortSignal.timeout(queueBudget)]));
+            if (state.headSha === result.headSha) queueDetail = { mergeQueue: { enabled: state.queueEnabled, autoMergeAllowed: state.autoMergeAllowed, entryState: state.entryState } };
+          } catch { if (signal.aborted) throw new ForgeError("cancelled"); }
+        }
+        // The optional read shares the host's deadline: it starts only with time left and never delays the core detail past it.
         const budget = closingIssuesBudgetMs(Date.now() - started);
-        if (budget === 0) return detail;
+        if (budget === 0) return { ...detail, ...queueDetail };
         try {
           const optionalSignal = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
           const closingIssues = boundedClosingIssues(await read(instance.raw.getPullRequestClosingIssues(key), key, credential, optionalSignal, fixedFailure, true));
-          return closingIssues === undefined ? detail : { ...detail, closingIssues };
+          return closingIssues === undefined ? { ...detail, ...queueDetail } : { ...detail, ...queueDetail, closingIssues };
         } catch {
           if (signal.aborted) throw new ForgeError("cancelled");
-          return detail;
+          return { ...detail, ...queueDetail };
         }
       }, readAssignees(instance.assigneeGraphql, key), key, credential, signal);
       return { ...detail, ...(assignees === undefined ? {} : { assignees }) };

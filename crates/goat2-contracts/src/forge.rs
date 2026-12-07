@@ -324,6 +324,14 @@ pub struct PullRequestMergeQueueRemoval {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestMergeQueue {
+    pub enabled: bool,
+    pub auto_merge_allowed: bool,
+    pub entry_state: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestClosingIssue {
     pub number: u32,
     pub title: String,
@@ -342,6 +350,14 @@ pub struct PullRequestClosingIssues {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestDetail {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "PullRequestMergeQueue")]
+    #[ts(optional)]
+    pub merge_queue: Option<Box<PullRequestMergeQueue>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

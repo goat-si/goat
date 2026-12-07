@@ -509,6 +509,50 @@ it("re-runs all checks on the head shown after confirmation", async () => {
   await expect.poll(() => action.mock.calls.length).toBe(1);
   expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "rerun-all-checks", headSha: PR_DETAIL.headSha } });
 });
+it("adds an eligible pull request to the merge queue after confirmation", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "enqueue-merge-queue"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "enqueue-merge-queue"] } };
+  const detail = { ...PR_DETAIL, mergeQueue: { enabled: true, autoMergeAllowed: false, entryState: null } };
+  const { action } = show({ detail, caps });
+  await page.getByRole("button", { name: "Add to merge queue" }).click();
+  expect(action.mock.calls.length).toBe(0);
+  await page.getByRole("button", { name: "Confirm add to merge queue?" }).click();
+  await expect.poll(() => action.mock.calls.length).toBe(1);
+  expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "enqueue-merge-queue", headSha: detail.headSha } });
+});
+it.each([
+  { name: "label", summary: { ...PR_DETAIL.summary, labels: [{ name: "do-not-merge", color: null }] }, body: "Ready" },
+  { name: "description", summary: PR_DETAIL.summary, body: "HOLD: wait for release" },
+])("does not offer enqueue for a $name hold", async ({ summary, body }) => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "enqueue-merge-queue"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "enqueue-merge-queue"] } };
+  const detail = { ...PR_DETAIL, summary, body, mergeQueue: { enabled: true, autoMergeAllowed: false, entryState: null } };
+  show({ detail, caps });
+  await expect.element(page.getByRole("button", { name: "Merge pull request" })).toBeVisible();
+  expect(document.body.textContent).not.toContain("Add to merge queue");
+});
+it("removes a queued pull request only with permission and confirmation", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "dequeue-merge-queue"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "dequeue-merge-queue"] } };
+  const detail = { ...PR_DETAIL, mergeQueue: { enabled: true, autoMergeAllowed: false, entryState: "QUEUED" } };
+  const { action } = show({ detail, caps });
+  await page.getByRole("button", { name: "Remove from merge queue" }).click();
+  expect(action.mock.calls.length).toBe(0);
+  await expect.element(page.getByText("The PR head can change between the final check and removal.")).toBeVisible();
+  await page.getByRole("button", { name: "Confirm remove from merge queue?" }).click();
+  await expect.poll(() => action.mock.calls.length).toBe(1);
+  expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "dequeue-merge-queue", headSha: detail.headSha } });
+});
+it("does not offer queue actions without writer permission", async () => {
+  const detail = { ...PR_DETAIL, mergeQueue: { enabled: true, autoMergeAllowed: false, entryState: "QUEUED" } };
+  show({ detail });
+  await expect.element(page.getByText(PR_OPEN.title).first()).toBeVisible();
+  expect(document.body.textContent).not.toContain("Remove from merge queue");
+});
+it("does not offer direct enqueue when repository auto-merge is enabled", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "enqueue-merge-queue"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "enqueue-merge-queue"] } };
+  const detail = { ...PR_DETAIL, mergeQueue: { enabled: true, autoMergeAllowed: true, entryState: null } };
+  show({ detail, caps });
+  await expect.element(page.getByText(PR_OPEN.title).first()).toBeVisible();
+  expect(document.body.textContent).not.toContain("Add to merge queue");
+});
 it("offers no re-run when every check passed", async () => {
   const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-failed-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-failed-checks"] } };
   show({ caps });

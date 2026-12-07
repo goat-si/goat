@@ -575,6 +575,7 @@ impl ForgePrDriver for MockPrDriver {
 
 fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> ProtoDetail {
     ProtoDetail {
+        merge_queue: None,
         merge_queue_removal: None,
         closing_issues: None,
         maintainer_can_modify: None,

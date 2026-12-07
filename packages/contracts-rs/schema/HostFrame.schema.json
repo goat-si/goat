@@ -15575,6 +15575,9 @@
         "mergeCapabilities": {
           "$ref": "#/$defs/MergeCapabilities"
         },
+        "mergeQueue": {
+          "$ref": "#/$defs/PullRequestMergeQueue"
+        },
         "mergeQueueRemoval": {
           "$ref": "#/$defs/PullRequestMergeQueueRemoval"
         },
@@ -15875,6 +15878,28 @@
         "fast-forward"
       ],
       "type": "string"
+    },
+    "PullRequestMergeQueue": {
+      "additionalProperties": false,
+      "properties": {
+        "autoMergeAllowed": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "entryState": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "autoMergeAllowed"
+      ],
+      "type": "object"
     },
     "PullRequestMergeQueueRemoval": {
       "additionalProperties": false,
