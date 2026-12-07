@@ -128,12 +128,16 @@ async fn an_older_peer_is_refused_before_anything_is_sent() {
     use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE};
     use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
+    struct OlderPeer(
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::atomic::AtomicBool>,
+    );
     #[async_trait]
     impl PeerDialer for OlderPeer {
         async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
             let (client, server) = tokio::io::duplex(1 << 16);
             let frames = self.0.clone();
+            let closed = self.1.clone();
             tokio::spawn(async move {
                 let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
                 // Dispatches and applies a send mode, but takes no agent attachments.
@@ -160,6 +164,8 @@ async fn an_older_peer_is_refused_before_anything_is_sent() {
                         frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
                 }
+                // The caller's stream ended: every frame it sent was counted.
+                closed.store(true, std::sync::atomic::Ordering::SeqCst);
             });
             Ok(OpenedPeerStream {
                 stream: peer_io(Vec::new(), client),
@@ -170,8 +176,10 @@ async fn an_older_peer_is_refused_before_anything_is_sent() {
         }
     }
     let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    a.host
+        .set_peer_dialer(Arc::new(OlderPeer(frames.clone(), closed.clone())));
     let (coord, caller) = create_active_thread(
         &a.host,
         &a.fake,
@@ -194,7 +202,15 @@ async fn an_older_peer_is_refused_before_anything_is_sent() {
         panic!("{refused:?}")
     };
     assert_eq!(error.reason, "remote_outdated", "{refused:?}");
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Bounded wait for the refused call's stream to end, then count what reached the peer.
+    let started = Instant::now();
+    while !closed.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "stream never closed"
+        );
+        tokio::task::yield_now().await;
+    }
     assert_eq!(
         frames.load(std::sync::atomic::Ordering::SeqCst),
         0,
