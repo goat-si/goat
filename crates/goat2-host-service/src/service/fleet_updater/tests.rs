@@ -1,0 +1,1988 @@
+use super::*;
+use std::sync::atomic::Ordering;
+
+use super::test_support::*;
+
+/// GOAT 1 #3262 (P0-01.5): a failed command's output is redacted and bounded before it
+/// becomes an error, which apply results carry to the UI and `tracing::warn!` writes to the
+/// host log.
+#[test]
+fn failure_detail_is_redacted_and_bounded() {
+    let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+    let output = format!(
+        "npm ERR! code E401\nfatal: Authorization: Bearer {token}\n{}\nnpm ERR! end\n",
+        "x".repeat(100_000)
+    );
+    let detail = failure_detail(&output);
+    assert!(!detail.contains(token), "command output kept a token");
+    assert!(
+        detail.len() <= crate::ssh::host_prepare::MAX_COMMAND_OUTPUT_DETAIL_BYTES,
+        "command output kept unbounded: {} bytes",
+        detail.len()
+    );
+    assert!(detail.starts_with("npm ERR! code E401"), "keeps the start");
+    assert!(detail.ends_with("npm ERR! end"), "keeps the end");
+    assert_eq!(failure_detail("  \n "), "");
+    assert_eq!(failure_detail(" plain error \n"), "plain error");
+}
+
+/// Review R1 P1: versions a successful probe keeps are redacted and bounded.
+#[test]
+fn probed_runtime_versions_are_checked() {
+    let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+    let long = "z".repeat(10_000);
+    let kept = extract_version_token(&format!("Authorization: Bearer {token} {long}")).unwrap();
+    assert!(!kept.contains(token), "version kept a token");
+    assert!(kept.len() <= MAX_VERSION_TEXT_BYTES, "{} bytes", kept.len());
+    assert_eq!(
+        extract_version_token("2.1.3 (Claude Code)").as_deref(),
+        Some("2.1.3")
+    );
+    assert!(
+        !extract_version_token(&format!("{{\"version\":\"Bearer {token}\"}}"))
+            .expect("version")
+            .contains(token)
+    );
+}
+
+#[tokio::test]
+async fn unavailable_remote_server_suppresses_runtimes() {
+    let target = mk_target("remote", "remote", "remote", false, &[]);
+    let backend = MockFleetBackend::new(vec![MockTargetBehavior {
+        target: target.clone(),
+        servers: Err("GOAT server unavailable".into()),
+        runtimes: Ok(vec![mk_cli("codex", "1.0.0", "2.0.0")]),
+        probe_delay: None,
+        hang_probe: false,
+    }]);
+    let TargetProbeOutcome::Completed {
+        servers,
+        runtimes,
+        errors,
+        ..
+    } = probe_single_target(&backend, &target, true).await
+    else {
+        panic!("probe incomplete")
+    };
+    assert!(servers.is_empty());
+    assert!(runtimes.is_empty());
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.error.contains("GOAT server unavailable"))
+    );
+}
+
+#[test]
+fn answering_host_status_requires_true_running_field() {
+    assert_eq!(
+        parse_answering_host_status(r#"{"running":true,"version":"1.2.3"}"#),
+        Ok(Some("1.2.3".into()))
+    );
+    assert_eq!(parse_answering_host_status(r#"{"running":true}"#), Ok(None));
+    for raw in [
+        r#"{"running":false}"#,
+        r#"{}"#,
+        r#"{"running":"true"}"#,
+        "not json",
+    ] {
+        assert!(parse_answering_host_status(raw).is_err(), "{raw}");
+    }
+}
+
+fn mk_opencodex(
+    role: Option<OpenCodexRole>,
+    current: &str,
+    available: &str,
+) -> RuntimeProbeSnapshot {
+    RuntimeProbeSnapshot {
+        runtime: OPENCODEX_RUNTIME.to_string(),
+        kind: FleetRuntimeKind::Opencodex,
+        open_codex_role: role,
+        current_version: Some(current.to_string()),
+        available_version: Some(available.to_string()),
+        selectable: true,
+        reason: None,
+    }
+}
+
+#[tokio::test]
+async fn fleet_check_scans_local_and_remotes_in_parallel_with_bounded_concurrency() {
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "This Machine", true, &["localhost"]),
+            servers: Ok(vec![
+                mk_server(FleetServerKind::DesktopApp, "1.0.0", "1.1.0"),
+                mk_server(FleetServerKind::HostServer, "1.0.0", "1.1.0"),
+            ]),
+            runtimes: Ok(vec![
+                mk_cli("codex", "0.5.0", "0.6.0"),
+                mk_opencodex(Some(OpenCodexRole::Home), "0.9.0", "0.10.0"),
+            ]),
+            probe_delay: Some(Duration::from_millis(25)),
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("alpha", "alpha", "Alpha", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.0.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![
+                mk_cli("claude", "2.0.0", "2.1.0"),
+                mk_opencodex(Some(OpenCodexRole::Child), "0.9.0", "0.10.0"),
+            ]),
+            probe_delay: Some(Duration::from_millis(25)),
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("beta", "beta", "Beta", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.1.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![mk_cli("agy", "1.0.0", "1.2.0")]),
+            probe_delay: Some(Duration::from_millis(25)),
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("gamma", "gamma", "Gamma", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.0.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![mk_cli("cursor", "0.1.0", "0.2.0")]),
+            probe_delay: Some(Duration::from_millis(25)),
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("delta", "delta", "Delta", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.0.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![mk_cli("opencode", "0.3.0", "0.4.0")]),
+            probe_delay: Some(Duration::from_millis(25)),
+            hang_probe: false,
+        },
+    ];
+
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    let updater = FleetUpdater::with_config(
+        Arc::clone(&backend) as Arc<dyn FleetBackend>,
+        FleetUpdaterConfig {
+            max_concurrency: 2,
+            per_host_timeout: Duration::from_secs(5),
+            check_soft_budget: Duration::from_secs(5),
+            ..FleetUpdaterConfig::default()
+        },
+    );
+
+    let result = updater.check(true, None).await;
+
+    assert!(!result.checking_more);
+    assert!(result.timed_out_hosts.is_empty());
+    assert!(result.errors.is_empty());
+
+    let peak = backend.peak_probes.load(Ordering::SeqCst);
+    assert!(
+        peak <= 2,
+        "expected peak concurrent probes <= 2, observed {peak}"
+    );
+    assert!(peak >= 1);
+
+    // Local entries must appear first (DesktopApp then HostServer), followed by remotes alphabetically.
+    let server_ids: Vec<&str> = result
+        .app_and_servers
+        .iter()
+        .map(|e| e.id.as_str())
+        .collect();
+    assert_eq!(
+        server_ids,
+        vec![
+            "local:desktop",
+            "local:server",
+            "alpha:server",
+            "beta:server",
+            "delta:server",
+            "gamma:server",
+        ]
+    );
+    assert!(result.app_and_servers[0].is_local);
+    assert_eq!(result.app_and_servers[0].kind, FleetServerKind::DesktopApp);
+    assert!(result.app_and_servers[1].is_local);
+    assert_eq!(result.app_and_servers[1].kind, FleetServerKind::HostServer);
+    // Beta is already at 1.1.0 -> update_available == false.
+    let beta = result
+        .app_and_servers
+        .iter()
+        .find(|e| e.id == "beta:server")
+        .unwrap();
+    assert!(!beta.update_available);
+
+    // Verify provider CLIs and OpenCodex roles are present.
+    let local_ocx = result
+        .runtimes
+        .iter()
+        .find(|r| r.id == "local:opencodex")
+        .unwrap();
+    assert_eq!(local_ocx.kind, FleetRuntimeKind::Opencodex);
+    assert_eq!(local_ocx.open_codex_role, Some(OpenCodexRole::Home));
+
+    let alpha_ocx = result
+        .runtimes
+        .iter()
+        .find(|r| r.id == "alpha:opencodex")
+        .unwrap();
+    assert_eq!(alpha_ocx.kind, FleetRuntimeKind::Opencodex);
+    assert_eq!(alpha_ocx.open_codex_role, Some(OpenCodexRole::Child));
+
+    assert!(result.runtimes.iter().any(|r| {
+        r.id == "local:codex" && r.kind == FleetRuntimeKind::ProviderCli && r.update_available
+    }));
+}
+
+#[tokio::test]
+async fn concurrent_checks_share_discovery_and_probe() {
+    let mut backend = MockFleetBackend::new(vec![MockTargetBehavior {
+        target: mk_target("one", "one", "One", false, &[]),
+        servers: Ok(vec![]),
+        runtimes: Ok(vec![]),
+        probe_delay: None,
+        hang_probe: false,
+    }]);
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    backend.discovery_pause = Some((entered.clone(), release.clone()));
+    let backend = Arc::new(backend);
+    let updater = Arc::new(FleetUpdater::new(backend.clone()));
+    let first_updater = updater.clone();
+    let first = tokio::spawn(async move { first_updater.check(false, None).await });
+    tokio::time::timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .unwrap();
+    let mut second = Box::pin(updater.check(false, None));
+    assert!(futures_util::poll!(second.as_mut()).is_pending());
+    assert_eq!(backend.discovery_count.load(Ordering::SeqCst), 1);
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), first)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), second)
+        .await
+        .unwrap();
+    assert_eq!(backend.discovery_count.load(Ordering::SeqCst), 1);
+    assert_eq!(backend.probe_count("one"), 1);
+}
+
+#[tokio::test]
+async fn slow_fleet_probe_survives_repeated_checks() {
+    tokio::time::pause();
+    let backend = Arc::new(MockFleetBackend::new(vec![MockTargetBehavior {
+        target: mk_target("slow-box", "slow-box", "Slow Box", false, &[]),
+        servers: Ok(vec![mk_server(
+            FleetServerKind::HostServer,
+            "1.0.0",
+            "1.1.0",
+        )]),
+        runtimes: Ok(vec![]),
+        probe_delay: Some(Duration::from_secs(20)),
+        hang_probe: false,
+    }]));
+    let updater = FleetUpdater::with_config(
+        backend.clone(),
+        FleetUpdaterConfig {
+            per_host_timeout: Duration::from_secs(30),
+            check_soft_budget: Duration::from_secs(5),
+            ..FleetUpdaterConfig::default()
+        },
+    );
+    assert!(updater.check(false, None).await.checking_more);
+    assert!(updater.check(false, None).await.checking_more);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let result = updater.check(false, None).await;
+    assert!(!result.checking_more);
+    assert!(
+        result
+            .app_and_servers
+            .iter()
+            .any(|row| row.host == "slow-box")
+    );
+    assert_eq!(backend.probe_count("slow-box"), 1);
+}
+
+#[tokio::test]
+async fn long_queued_scan_keeps_earlier_results_across_polls() {
+    tokio::time::pause();
+    let behaviors = ["a", "b", "c"]
+        .into_iter()
+        .map(|host| MockTargetBehavior {
+            target: mk_target(host, host, host, false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.0.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: Some(Duration::from_secs(40)),
+            hang_probe: false,
+        })
+        .collect();
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    let updater = FleetUpdater::with_config(
+        backend.clone(),
+        FleetUpdaterConfig {
+            max_concurrency: 1,
+            per_host_timeout: Duration::from_secs(60),
+            check_soft_budget: Duration::from_secs(5),
+            ..FleetUpdaterConfig::default()
+        },
+    );
+    let mut final_result = None;
+    for _ in 0..30 {
+        let result = updater.check(false, None).await;
+        if !result.checking_more {
+            final_result = Some(result);
+            break;
+        }
+    }
+    assert_eq!(
+        final_result
+            .expect("all queued probes must complete")
+            .app_and_servers
+            .len(),
+        3
+    );
+    for host in ["a", "b", "c"] {
+        assert_eq!(backend.probe_count(host), 1);
+    }
+}
+
+#[tokio::test]
+async fn timed_out_probe_is_terminal_until_targeted_retry() {
+    tokio::time::pause();
+    let backend = Arc::new(MockFleetBackend::new(vec![MockTargetBehavior {
+        target: mk_target("slow-box", "slow-box", "Slow Box", false, &[]),
+        servers: Ok(vec![]),
+        runtimes: Ok(vec![]),
+        probe_delay: None,
+        hang_probe: true,
+    }]));
+    let updater = FleetUpdater::with_config(
+        backend.clone(),
+        FleetUpdaterConfig {
+            per_host_timeout: Duration::from_secs(30),
+            check_soft_budget: Duration::from_secs(5),
+            ..FleetUpdaterConfig::default()
+        },
+    );
+    assert!(updater.check(false, None).await.checking_more);
+    tokio::time::advance(Duration::from_secs(25)).await;
+    let result = updater.check(false, None).await;
+    assert!(!result.checking_more);
+    assert_eq!(result.timed_out_hosts, vec!["slow-box"]);
+    assert_eq!(result.errors[0].error, "Slow Box did not answer in 30 s");
+    assert!(!updater.check(false, None).await.checking_more);
+    assert_eq!(backend.probe_count("slow-box"), 1);
+    assert!(
+        updater
+            .check_with_force(false, Some(vec!["slow-box".into()]), true)
+            .await
+            .checking_more
+    );
+    assert_eq!(backend.probe_count("slow-box"), 2);
+}
+
+#[tokio::test]
+async fn targeted_refresh_preserves_other_targets_for_apply() {
+    let behaviors = ["local", "remote"]
+        .into_iter()
+        .map(|host| MockTargetBehavior {
+            target: mk_target(host, host, host, host == "local", &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.0.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        })
+        .collect();
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    let updater = FleetUpdater::new(backend.clone());
+    assert_eq!(updater.check(false, None).await.app_and_servers.len(), 2);
+    assert_eq!(
+        updater
+            .check_with_force(false, Some(vec!["remote".into()]), true)
+            .await
+            .app_and_servers
+            .len(),
+        1
+    );
+    assert_eq!(updater.last_check().unwrap().app_and_servers.len(), 2);
+    assert_eq!(backend.probe_count("local"), 1);
+    assert_eq!(backend.probe_count("remote"), 2);
+}
+
+#[tokio::test]
+async fn fleet_check_partial_progress_on_slow_host_sets_checking_more() {
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "Local", true, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.0.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![mk_cli("codex", "0.5.0", "0.6.0")]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("slow-box", "slow-box", "Slow Box", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.0.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: true,
+        },
+    ];
+
+    // Case 1: per-host timeout triggers before soft budget.
+    let backend = Arc::new(MockFleetBackend::new(behaviors.clone()));
+    let updater = FleetUpdater::with_config(
+        Arc::clone(&backend) as Arc<dyn FleetBackend>,
+        FleetUpdaterConfig {
+            max_concurrency: 4,
+            per_host_timeout: Duration::from_millis(60),
+            check_soft_budget: Duration::from_secs(5),
+            ..FleetUpdaterConfig::default()
+        },
+    );
+
+    let result = updater.check(true, None).await;
+    assert!(!result.checking_more);
+    assert_eq!(result.timed_out_hosts, vec!["slow-box"]);
+    assert_eq!(result.errors[0].error, "Slow Box did not answer in 0.06 s");
+    assert!(
+        result
+            .app_and_servers
+            .iter()
+            .any(|s| s.id == "local:server")
+    );
+    assert!(result.runtimes.iter().any(|r| r.id == "local:codex"));
+
+    // Case 2: overall check_soft_budget fires before per_host_timeout.
+    let backend_budget = Arc::new(MockFleetBackend::new(behaviors));
+    let updater_budget = FleetUpdater::with_config(
+        Arc::clone(&backend_budget) as Arc<dyn FleetBackend>,
+        FleetUpdaterConfig {
+            max_concurrency: 4,
+            per_host_timeout: Duration::from_secs(10),
+            check_soft_budget: Duration::from_millis(60),
+            ..FleetUpdaterConfig::default()
+        },
+    );
+    let budget_result = updater_budget.check(true, None).await;
+    assert!(budget_result.checking_more);
+    assert!(budget_result.timed_out_hosts.is_empty());
+    assert!(
+        budget_result
+            .app_and_servers
+            .iter()
+            .any(|s| s.id == "local:server")
+    );
+}
+
+#[tokio::test]
+async fn fleet_check_deduplicates_aliases_across_pen_and_ssh() {
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "Local", true, &["localhost"]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.0.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target(
+                "pen-mac-studio",
+                "pen-mac-studio",
+                "Mac Studio",
+                false,
+                &["mac-studio", "mac-studio.ts.net"],
+            ),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.0.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target(
+                "mac-studio",
+                "mac-studio",
+                "mac-studio",
+                false,
+                &["MAC-STUDIO."],
+            ),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.0.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let result = updater.check(false, None).await;
+
+    assert_eq!(result.app_and_servers.len(), 2);
+    assert_eq!(backend.probe_count("local"), 1);
+    assert_eq!(
+        backend.probe_count("pen-mac-studio") + backend.probe_count("mac-studio"),
+        1,
+        "Pen and SSH aliases for the same machine must be probed exactly once"
+    );
+}
+
+#[tokio::test]
+async fn fleet_apply_enforces_opencodex_home_before_children_even_when_reversed() {
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("home-box", "home-box", "Home Box", true, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Home),
+                "0.9.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-a", "child-a", "Child A", false, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "0.9.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-b", "child-b", "Child B", false, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "0.9.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    // Add a delay to Home so any premature concurrent Child start would interleave in the trace.
+    backend.set_runtime_delay("home-box:opencodex", Duration::from_millis(30));
+
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+
+    // Pass children BEFORE home to verify strict reordering.
+    let result = updater
+        .apply(
+            vec![],
+            vec![
+                "child-b:opencodex".to_string(),
+                "child-a:opencodex".to_string(),
+                "home-box:opencodex".to_string(),
+            ],
+        )
+        .await;
+
+    assert!(result.open_codex_order_enforced);
+    assert_eq!(result.succeeded, 3);
+    assert_eq!(result.failed, 0);
+    assert_eq!(result.skipped, 0);
+
+    let trace = backend.trace();
+    assert_eq!(trace.len(), 6);
+    assert_eq!(trace[0], "start:home-box:opencodex");
+    assert_eq!(trace[1], "finish:home-box:opencodex");
+    let child_events = &trace[2..];
+    assert!(child_events.contains(&"start:child-a:opencodex".to_string()));
+    assert!(child_events.contains(&"finish:child-a:opencodex".to_string()));
+    assert!(child_events.contains(&"start:child-b:opencodex".to_string()));
+    assert!(child_events.contains(&"finish:child-b:opencodex".to_string()));
+}
+
+#[tokio::test]
+async fn fleet_apply_home_failure_fail_closed_skips_all_children() {
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("home-box", "home-box", "Home Box", true, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Home),
+                "0.9.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-a", "child-a", "Child A", false, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "0.9.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-b", "child-b", "Child B", false, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "0.9.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    backend.set_runtime_outcome(
+        "home-box:opencodex",
+        Err("checksum mismatch on home binary".to_string()),
+    );
+
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let result = updater
+        .apply(
+            vec![],
+            vec![
+                "child-b:opencodex".to_string(),
+                "home-box:opencodex".to_string(),
+                "child-a:opencodex".to_string(),
+            ],
+        )
+        .await;
+
+    assert!(result.open_codex_order_enforced);
+    assert_eq!(result.failed, 1);
+    assert_eq!(result.skipped, 2);
+    assert_eq!(result.succeeded, 0);
+
+    // Zero Child apply calls may have been executed.
+    let trace = backend.trace();
+    assert_eq!(
+        trace,
+        vec!["start:home-box:opencodex", "finish:home-box:opencodex"]
+    );
+
+    let home_item = result
+        .runtimes
+        .iter()
+        .find(|r| r.id == "home-box:opencodex")
+        .unwrap();
+    assert_eq!(home_item.status, FleetApplyItemStatus::Failed);
+    assert_eq!(home_item.open_codex_role, Some(OpenCodexRole::Home));
+
+    for child_id in ["child-a:opencodex", "child-b:opencodex"] {
+        let item = result.runtimes.iter().find(|r| r.id == child_id).unwrap();
+        assert_eq!(item.status, FleetApplyItemStatus::Skipped);
+        assert_eq!(item.open_codex_role, Some(OpenCodexRole::Child));
+        let err = item.error.as_deref().unwrap_or("");
+        assert!(
+            err.contains("Home failed") && err.contains("checksum mismatch"),
+            "expected skip reason referencing Home failure, got: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn fleet_apply_updates_servers_and_provider_clis_in_place() {
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "Local", true, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.0.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![mk_cli("codex", "0.5.0", "0.6.0")]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("remote-1", "remote-1", "Remote 1", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "1.1.0",
+                "1.1.0",
+            )]),
+            runtimes: Ok(vec![mk_cli("claude", "2.0.0", "2.1.0")]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    backend.set_server_outcome(
+        "remote-1:server",
+        Ok(ApplyStepOutcome {
+            status: FleetApplyItemStatus::AlreadyCurrent,
+            from_version: Some("1.1.0".to_string()),
+            to_version: Some("1.1.0".to_string()),
+        }),
+    );
+
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    // Deliberately test bare `<target.id>` ("remote-1") resolution AND unknown target handling.
+    let result = updater
+        .apply(
+            vec![
+                "local:server".to_string(),
+                "remote-1".to_string(),
+                "ghost:server".to_string(),
+            ],
+            vec!["local:codex".to_string(), "remote-1:claude".to_string()],
+        )
+        .await;
+
+    assert!(result.open_codex_order_enforced);
+    assert_eq!(result.servers.len(), 3);
+    assert_eq!(result.servers[0].id, "local:server");
+    assert_eq!(result.servers[0].status, FleetApplyItemStatus::Updated);
+    assert_eq!(result.servers[0].to_version.as_deref(), Some("1.1.0"));
+
+    assert_eq!(result.servers[1].id, "remote-1:server");
+    assert_eq!(
+        result.servers[1].status,
+        FleetApplyItemStatus::AlreadyCurrent
+    );
+
+    assert_eq!(result.servers[2].id, "ghost:server");
+    assert_eq!(result.servers[2].status, FleetApplyItemStatus::Failed);
+    assert!(
+        result.servers[2]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("unknown update target")
+    );
+
+    assert_eq!(result.runtimes.len(), 2);
+    assert_eq!(result.runtimes[0].id, "local:codex");
+    assert_eq!(result.runtimes[0].status, FleetApplyItemStatus::Updated);
+    assert_eq!(result.runtimes[1].id, "remote-1:claude");
+    assert_eq!(result.runtimes[1].status, FleetApplyItemStatus::Updated);
+
+    assert_eq!(result.succeeded, 4);
+    assert_eq!(result.failed, 1);
+    assert_eq!(result.skipped, 0);
+}
+
+use super::super::opencodex_child_sync::{ChildSyncAnswer, ChildSyncer};
+
+const LINK_A: &str = "lnk_0000000000000a0a";
+const LINK_B: &str = "lnk_0000000000000b0b";
+/// The Home's `ocx link status --json` for child-a and child-b.
+const CHILD_LINKS: &str = r#"{"links":[{"id":"lnk_0000000000000a0a","alias":"child-a","direction":"hub-initiated","state":"connected"},{"id":"lnk_0000000000000b0b","alias":"child-b","direction":"hub-initiated","state":"connected"}]}"#;
+
+/// Stands in for the host's Pen side: answers per Child and records what it was asked.
+struct PenSyncerFake {
+    answers: HashMap<String, ChildSyncAnswer>,
+    asked: Mutex<Vec<(String, String)>>,
+}
+
+impl PenSyncerFake {
+    fn answering(answers: &[(&str, ChildSyncAnswer)]) -> Self {
+        Self {
+            answers: answers
+                .iter()
+                .map(|(h, a)| ((*h).to_owned(), a.clone()))
+                .collect(),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+    fn asked(&self) -> Vec<(String, String)> {
+        let mut asked = self.asked.lock().unwrap().clone();
+        asked.sort();
+        asked
+    }
+}
+
+#[async_trait]
+impl ChildSyncer for PenSyncerFake {
+    async fn child_sync(
+        &self,
+        child: &FleetTarget,
+        link_id: &str,
+        _deadline: Duration,
+    ) -> ChildSyncAnswer {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((child.host.clone(), link_id.to_owned()));
+        self.answers[&child.host].clone()
+    }
+}
+
+/// The Child side: admission stays closed (the hold lives) while `ocx` runs, also past the deadline, when the
+/// answer is unknown; the hold goes only when `ocx` ends.
+#[tokio::test(start_paused = true)]
+async fn a_bound_child_sync_holds_new_work_until_ocx_ends() {
+    let backend = Arc::new(MockFleetBackend::new(Vec::new()));
+    let (end, done) = tokio::sync::oneshot::channel();
+    *backend.bound_sync.lock().unwrap() = Some(done);
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let hold = Arc::new(());
+    let outcome = updater
+        .run_bound_child_sync(LINK_A, Box::new(Arc::clone(&hold)))
+        .await;
+    assert_eq!(
+        outcome,
+        OpenCodexChildSyncOutcome::Unknown {
+            cause: goat2_contracts::OpenCodexSyncUnknownCauseKnown::TimedOut.into()
+        }
+    );
+    assert_eq!(backend.trace(), vec![format!("bound-sync:{LINK_A}")]);
+    assert_eq!(
+        Arc::strong_count(&hold),
+        2,
+        "ocx still runs: new work stays held"
+    );
+    end.send(Ok(BoundSyncEnd {
+        code: Some(0),
+        stdout: String::new(),
+        stderr: String::new(),
+        failure: String::new(),
+    }))
+    .unwrap();
+    for _ in 0..100 {
+        if Arc::strong_count(&hold) == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(Arc::strong_count(&hold), 1, "ocx ended: the hold is gone");
+
+    // Refused by the link check: typed, and the hold goes with the answer.
+    let (end, done) = tokio::sync::oneshot::channel();
+    *backend.bound_sync.lock().unwrap() = Some(done);
+    end.send(Ok(BoundSyncEnd {
+        code: Some(5),
+        stdout: String::new(),
+        stderr: "{\"phase\":\"child_link_mismatch\",\"reason\":\"disconnected\"}\n".to_owned(),
+        failure: "exited with code 5".to_owned(),
+    }))
+    .unwrap();
+    let hold = Arc::new(());
+    let outcome = updater
+        .run_bound_child_sync(LINK_A, Box::new(Arc::clone(&hold)))
+        .await;
+    assert!(
+        matches!(outcome, OpenCodexChildSyncOutcome::LinkMismatch { ref reason } if reason.as_str() == "disconnected"),
+        "{outcome:?}"
+    );
+    assert_eq!(Arc::strong_count(&hold), 1);
+
+    // A malformed link id runs nothing.
+    let outcome = updater.run_bound_child_sync("lnk_x", Box::new(())).await;
+    assert!(matches!(outcome, OpenCodexChildSyncOutcome::Failed { .. }));
+    assert_eq!(backend.trace().len(), 2);
+}
+
+/// Review r1: one fenced sync at a time on a Child (a second Home request is busy, nothing runs), and a hung ocx
+/// does not hold the machine's work past the ceiling.
+#[tokio::test(start_paused = true)]
+async fn a_child_runs_one_bound_sync_at_a_time_and_a_hung_one_releases_the_hold() {
+    let backend = Arc::new(MockFleetBackend::new(Vec::new()));
+    let (end, done) = tokio::sync::oneshot::channel();
+    *backend.bound_sync.lock().unwrap() = Some(done);
+    let updater = Arc::new(FleetUpdater::new(
+        Arc::clone(&backend) as Arc<dyn FleetBackend>
+    ));
+    let hold = Arc::new(());
+    let first = {
+        let updater = Arc::clone(&updater);
+        let hold = Arc::clone(&hold);
+        tokio::spawn(async move { updater.run_bound_child_sync(LINK_A, Box::new(hold)).await })
+    };
+    for _ in 0..100 {
+        if backend.trace().len() == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(backend.trace().len(), 1);
+    let second = updater.run_bound_child_sync(LINK_A, Box::new(())).await;
+    assert!(
+        matches!(&second, OpenCodexChildSyncOutcome::Deferred { reason, .. } if reason.as_str() == "busy"),
+        "{second:?}"
+    );
+    assert_eq!(backend.trace().len(), 1, "the second request ran nothing");
+    // ocx never ends: unknown at the deadline, and the hold goes at the ceiling.
+    assert!(matches!(
+        first.await.unwrap(),
+        OpenCodexChildSyncOutcome::Unknown { .. }
+    ));
+    assert_eq!(Arc::strong_count(&hold), 2);
+    tokio::time::sleep(super::super::opencodex_child_sync::HOLD_CEILING).await;
+    for _ in 0..100 {
+        if Arc::strong_count(&hold) == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        Arc::strong_count(&hold),
+        1,
+        "past the ceiling new work is admitted again"
+    );
+    drop(end);
+}
+
+fn home_and_children() -> Vec<MockTargetBehavior> {
+    let opencodex = |id: &str, label: &str, local: bool, role| MockTargetBehavior {
+        target: mk_target(id, id, label, local, &[]),
+        servers: Ok(vec![]),
+        runtimes: Ok(vec![mk_opencodex(Some(role), "0.10.0", "0.10.0")]),
+        probe_delay: None,
+        hang_probe: false,
+    };
+    vec![
+        opencodex("home-box", "Home Box", true, OpenCodexRole::Home),
+        opencodex("child-a", "Child A", false, OpenCodexRole::Child),
+        opencodex("child-b", "Child B", false, OpenCodexRole::Child),
+    ]
+}
+
+#[tokio::test]
+async fn opencodex_sync_syncs_home_then_children_and_reports_models_loaded() {
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("home-box", "home-box", "Home Box", true, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Home),
+                "0.10.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-a", "child-a", "Child A", false, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "0.10.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-b", "child-b", "Child B", false, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "0.10.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("plain-box", "plain-box", "Plain Box", false, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_cli("codex", "0.6.0", "0.6.0")]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    backend.set_sync_delay("home-box", Duration::from_millis(30));
+    backend.set_sync_outcome("home-box", Ok(14));
+    backend.set_sync_outcome("child-a", Ok(14));
+    backend.set_sync_outcome("child-b", Ok(14));
+
+    backend.set_home_links(CHILD_LINKS);
+    let syncer = Arc::new(PenSyncerFake::answering(&[
+        (
+            "child-a",
+            ChildSyncAnswer::Answered(OpenCodexChildSyncOutcome::Synced { models_loaded: 14 }),
+        ),
+        (
+            "child-b",
+            ChildSyncAnswer::Answered(OpenCodexChildSyncOutcome::Synced { models_loaded: 14 }),
+        ),
+    ]));
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    updater.set_child_syncer(syncer.clone());
+    let result = updater.opencodex_sync(None).await;
+
+    assert_eq!(result.home_host.as_deref(), Some("home-box"));
+    assert_eq!(result.synced_hosts, vec!["home-box", "child-a", "child-b"]);
+    assert!(result.failed_hosts.is_empty());
+    assert!(result.deferred_hosts.is_empty() && result.unknown_hosts.is_empty());
+    assert_eq!(result.models_loaded, 14);
+
+    // P1-03.1: the Home syncs itself first; each Child is asked over Pen for this Home's link to it, and no
+    // `ocx sync` runs here on a Child's behalf.
+    assert_eq!(
+        backend.trace(),
+        vec!["start:home-box:home", "finish:home-box:home"]
+    );
+    assert_eq!(
+        syncer.asked(),
+        vec![
+            ("child-a".to_owned(), LINK_A.to_owned()),
+            ("child-b".to_owned(), LINK_B.to_owned())
+        ]
+    );
+}
+
+/// P1-03.1 (GOAT 1 #3004): a Child's `ocx sync` restarts its OpenCodex runtime and ends the turns it relays. A host
+/// that cannot reach its Children over Pen (nothing there can hold their work) never runs it for them: they are
+/// deferred as not fenced. Before, the Home ran `ocx sync` on every Child over SSH.
+#[tokio::test]
+async fn opencodex_sync_never_runs_an_unfenced_child_sync() {
+    let backend = Arc::new(MockFleetBackend::new(home_and_children()));
+    backend.set_sync_outcome("home-box", Ok(14));
+    backend.set_sync_outcome("child-a", Ok(14));
+    backend.set_sync_outcome("child-b", Ok(14));
+    backend.set_home_links(CHILD_LINKS);
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let result = updater.opencodex_sync(None).await;
+
+    assert_eq!(result.synced_hosts, vec!["home-box"]);
+    assert_eq!(
+        backend.trace(),
+        vec!["start:home-box:home", "finish:home-box:home"]
+    );
+    let deferred: Vec<_> = result
+        .deferred_hosts
+        .iter()
+        .map(|d| (d.host.as_str(), d.reason.as_str()))
+        .collect();
+    assert_eq!(
+        deferred,
+        vec![("child-a", "not_fenced"), ("child-b", "not_fenced")]
+    );
+}
+
+/// A busy Child, a Child on another link, and one whose answer never came each land in their own list; none is
+/// reported as synced, and none is retried.
+#[tokio::test]
+async fn opencodex_sync_reports_busy_mismatched_and_unknown_children_apart() {
+    let backend = Arc::new(MockFleetBackend::new(home_and_children()));
+    backend.set_sync_outcome("home-box", Ok(14));
+    backend.set_home_links(CHILD_LINKS);
+    let syncer = Arc::new(PenSyncerFake::answering(&[
+        (
+            "child-a",
+            ChildSyncAnswer::Answered(OpenCodexChildSyncOutcome::Deferred {
+                reason: goat2_contracts::OpenCodexSyncDeferralKnown::Busy.into(),
+                busy_threads: Some(3),
+            }),
+        ),
+        (
+            "child-b",
+            ChildSyncAnswer::Answered(OpenCodexChildSyncOutcome::LinkMismatch {
+                reason: goat2_contracts::OpenCodexLinkMismatchReasonKnown::OtherLink.into(),
+            }),
+        ),
+    ]));
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    updater.set_child_syncer(syncer.clone());
+    let result = updater.opencodex_sync(None).await;
+    assert_eq!(result.synced_hosts, vec!["home-box"]);
+    assert_eq!(result.deferred_hosts.len(), 1);
+    assert_eq!(result.deferred_hosts[0].host, "child-a");
+    assert_eq!(result.deferred_hosts[0].busy_threads, Some(3));
+    assert_eq!(result.failed_hosts.len(), 1);
+    assert_eq!(
+        result.failed_hosts[0]
+            .link_mismatch
+            .as_ref()
+            .map(|m| m.as_str()),
+        Some("other_link")
+    );
+
+    let syncer = Arc::new(PenSyncerFake::answering(&[
+        (
+            "child-a",
+            ChildSyncAnswer::Lost(
+                goat2_contracts::OpenCodexSyncUnknownCauseKnown::StreamLost.into(),
+            ),
+        ),
+        (
+            "child-b",
+            ChildSyncAnswer::Answered(OpenCodexChildSyncOutcome::Synced { models_loaded: 9 }),
+        ),
+    ]));
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    updater.set_child_syncer(syncer.clone());
+    let result = updater.opencodex_sync(None).await;
+    assert_eq!(result.synced_hosts, vec!["home-box", "child-b"]);
+    assert_eq!(result.unknown_hosts.len(), 1);
+    assert_eq!(result.unknown_hosts[0].host, "child-a");
+    assert_eq!(result.unknown_hosts[0].cause.as_str(), "stream_lost");
+    // Asked once each: an unknown outcome is never retried.
+    assert_eq!(syncer.asked().len(), 2);
+}
+
+#[tokio::test]
+async fn opencodex_sync_home_failure_fail_closed_skips_children() {
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("home-box", "home-box", "Home Box", true, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Home),
+                "0.10.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-a", "child-a", "Child A", false, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "0.10.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-b", "child-b", "Child B", false, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "0.10.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    backend.set_sync_outcome("home-box", Err("ocx daemon unreachable".to_string()));
+    backend.set_sync_outcome("child-a", Ok(14));
+    backend.set_sync_outcome("child-b", Ok(14));
+
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let result = updater.opencodex_sync(None).await;
+
+    assert_eq!(result.home_host.as_deref(), Some("home-box"));
+    assert!(result.synced_hosts.is_empty());
+    assert_eq!(result.models_loaded, 0);
+    assert_eq!(result.failed_hosts.len(), 3);
+
+    // Zero Child sync calls may have run.
+    let trace = backend.trace();
+    assert_eq!(trace, vec!["start:home-box:home", "finish:home-box:home"]);
+
+    assert_eq!(result.failed_hosts[0].host, "home-box");
+    assert_eq!(result.failed_hosts[0].role, Some(OpenCodexRole::Home));
+    for child_failure in &result.failed_hosts[1..] {
+        assert_eq!(child_failure.role, Some(OpenCodexRole::Child));
+        assert!(
+            child_failure
+                .error
+                .contains("skipped because OpenCodex Home sync failed")
+        );
+    }
+}
+
+#[tokio::test]
+async fn opencodex_sync_partial_child_failure_reports_failed_host() {
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("home-box", "home-box", "Home Box", true, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Home),
+                "0.10.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-a", "child-a", "Child A", false, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "0.10.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-b", "child-b", "Child B", false, &[]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "0.10.0",
+                "0.10.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    backend.set_sync_outcome("home-box", Ok(10));
+    backend.set_home_links(CHILD_LINKS);
+    let syncer = Arc::new(PenSyncerFake::answering(&[
+        (
+            "child-a",
+            ChildSyncAnswer::Unreachable("ssh connection reset".to_string()),
+        ),
+        (
+            "child-b",
+            ChildSyncAnswer::Answered(OpenCodexChildSyncOutcome::Synced { models_loaded: 10 }),
+        ),
+    ]));
+
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    updater.set_child_syncer(syncer);
+    let result = updater.opencodex_sync(None).await;
+
+    assert_eq!(result.home_host.as_deref(), Some("home-box"));
+    assert_eq!(result.synced_hosts, vec!["home-box", "child-b"]);
+    assert_eq!(result.models_loaded, 10);
+    assert_eq!(result.failed_hosts.len(), 1);
+    assert_eq!(result.failed_hosts[0].host, "child-a");
+    assert_eq!(result.failed_hosts[0].role, Some(OpenCodexRole::Child));
+    assert!(
+        result.failed_hosts[0]
+            .error
+            .contains("ssh connection reset")
+    );
+}
+
+#[tokio::test]
+async fn fleet_apply_refuses_unknown_version_or_unselectable_instead_of_faking_already_current() {
+    let backend = Arc::new(MockFleetBackend::new(vec![MockTargetBehavior {
+        target: mk_target("local", "local", "Home", true, &["local"]),
+        servers: Ok(vec![ServerProbeSnapshot {
+            kind: FleetServerKind::HostServer,
+            platform: "linux-x64".into(),
+            current_version: Some("0.1.0".into()),
+            available_version: None,
+            selectable: false,
+            reason: Some("unable to determine latest release version".into()),
+        }]),
+        runtimes: Ok(vec![RuntimeProbeSnapshot {
+            runtime: "codex".into(),
+            kind: FleetRuntimeKind::ProviderCli,
+            open_codex_role: None,
+            current_version: Some("0.167.0".into()),
+            available_version: None,
+            selectable: false,
+            reason: Some("latest_version_unknown".into()),
+        }]),
+        probe_delay: None,
+        hang_probe: false,
+    }]));
+    let updater = FleetUpdater::new(backend.clone());
+    let check = updater.check(true, None).await;
+    assert!(!check.app_and_servers[0].selectable);
+    assert!(!check.runtimes[0].selectable);
+
+    let res = updater
+        .apply(vec!["local:server".into()], vec!["local:codex".into()])
+        .await;
+    assert_eq!(res.succeeded, 0, "unknown version must never fake success");
+    assert_eq!(res.failed, 2);
+    assert_eq!(res.servers[0].status, FleetApplyItemStatus::Failed);
+    assert_eq!(res.runtimes[0].status, FleetApplyItemStatus::Failed);
+    assert!(
+        backend.trace().is_empty(),
+        "non-selectable unknown targets must not invoke apply"
+    );
+}
+
+#[tokio::test]
+async fn fleet_apply_child_only_fails_closed_when_home_missing_or_outdated_and_allows_when_home_current()
+ {
+    // Case 1: Home is missing/unreachable -> Child-only apply MUST skip Child fail-closed.
+    let missing_home_backend = Arc::new(MockFleetBackend::new(vec![MockTargetBehavior {
+        target: mk_target("child-1", "child-1", "Child 1", false, &["child-1"]),
+        servers: Ok(vec![]),
+        runtimes: Ok(vec![mk_opencodex(
+            Some(OpenCodexRole::Child),
+            "2.97.0",
+            "2.98.0",
+        )]),
+        probe_delay: None,
+        hang_probe: false,
+    }]));
+    let updater1 = FleetUpdater::new(missing_home_backend.clone());
+    let res1 = updater1
+        .apply(vec![], vec!["child-1:opencodex".into()])
+        .await;
+    assert!(res1.open_codex_order_enforced);
+    assert_eq!(res1.skipped, 1);
+    assert_eq!(res1.succeeded, 0);
+    assert_eq!(res1.runtimes[0].status, FleetApplyItemStatus::Skipped);
+    assert!(
+        missing_home_backend.trace().is_empty(),
+        "Child must not execute when Home is missing"
+    );
+
+    // Case 2: Home exists in fleet but is outdated and NOT selected -> Child-only apply skips fail-closed.
+    let outdated_home_backend = Arc::new(MockFleetBackend::new(vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "Home", true, &["local"]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Home),
+                "2.97.0",
+                "2.98.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-1", "child-1", "Child 1", false, &["child-1"]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "2.97.0",
+                "2.98.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ]));
+    let updater2 = FleetUpdater::new(outdated_home_backend.clone());
+    let res2 = updater2
+        .apply(vec![], vec!["child-1:opencodex".into()])
+        .await;
+    assert_eq!(res2.skipped, 1);
+    assert_eq!(res2.succeeded, 0);
+    assert!(
+        outdated_home_backend.trace().is_empty(),
+        "Child must not execute ahead of an outdated Home"
+    );
+
+    // Case 3: Home is confirmed present AND already up to date -> Child-only apply succeeds.
+    let current_home_backend = Arc::new(MockFleetBackend::new(vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "Home", true, &["local"]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Home),
+                "2.98.0",
+                "2.98.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-1", "child-1", "Child 1", false, &["child-1"]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "2.97.0",
+                "2.98.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ]));
+    let updater3 = FleetUpdater::new(current_home_backend.clone());
+    let res3 = updater3
+        .apply(vec![], vec!["child-1:opencodex".into()])
+        .await;
+    assert_eq!(res3.succeeded, 1);
+    assert_eq!(res3.skipped, 0);
+    assert_eq!(res3.runtimes[0].status, FleetApplyItemStatus::Updated);
+}
+
+#[tokio::test]
+async fn opencodex_sync_missing_or_probe_failed_home_fails_closed_without_syncing_children() {
+    let backend = Arc::new(MockFleetBackend::new(vec![
+        MockTargetBehavior {
+            target: mk_target("home-box", "home-box", "Home Box", false, &["home-box"]),
+            servers: Ok(vec![]),
+            runtimes: Err("ssh connection refused".into()),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("child-1", "child-1", "Child 1", false, &["child-1"]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "2.98.0",
+                "2.98.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ]));
+    let updater = FleetUpdater::new(backend.clone());
+    let res = updater.opencodex_sync(None).await;
+    assert_eq!(res.home_host, None);
+    assert!(
+        res.synced_hosts.is_empty(),
+        "Children must not sync without confirmed Home"
+    );
+    assert_eq!(res.models_loaded, 0);
+    assert!(
+        backend.trace().is_empty(),
+        "sync_opencodex must never be called on Children when Home probe failed"
+    );
+    assert!(
+        res.failed_hosts
+            .iter()
+            .any(|f| f.host == "child-1" && f.role == Some(OpenCodexRole::Child))
+    );
+    assert!(res.failed_hosts.iter().any(|f| f.host == "home-box"));
+}
+
+#[tokio::test]
+async fn live_backend_resolves_real_server_and_runtime_versions_from_http_and_fails_closed_when_unknown()
+ {
+    use axum::{Router, routing::get};
+
+    let app = Router::new()
+        .route("/latest", get(|| async { "0.9.5\n" }))
+        .route(
+            "/{pkg}/latest",
+            get(
+                |axum::extract::Path(pkg): axum::extract::Path<String>| async move {
+                    if pkg == "@openai/codex" || pkg == "@openai%2fcodex" {
+                        (
+                            axum::http::StatusCode::OK,
+                            r#"{"name":"@openai/codex","version":"0.170.0"}"#,
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::NOT_FOUND,
+                            r#"{"error":"not found"}"#,
+                        )
+                    }
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base = format!("http://{addr}");
+    let backend =
+        LiveFleetBackend::new("Local Box", "0.9.0", Some(base.clone()), Arc::new(Vec::new))
+            .with_ssh_config_path(None)
+            .with_npm_registry_base_url(base);
+
+    // Server probe resolves real latest version 0.9.5 vs current 0.9.0 -> selectable = true.
+    let local_target = mk_target("local", "local", "Local Box", true, &["local"]);
+    let server_snaps = backend.probe_server(&local_target).await.unwrap();
+    let host_snap = server_snaps
+        .iter()
+        .find(|s| s.kind == FleetServerKind::HostServer)
+        .expect("host server snap");
+    assert_eq!(host_snap.available_version.as_deref(), Some("0.9.5"));
+    assert!(host_snap.selectable);
+    assert_eq!(host_snap.reason, None);
+
+    // Runtime lookup resolves real npm version for codex; a 404 package reads as an unreachable feed.
+    assert_eq!(
+        backend.fetch_latest_runtime_version("codex", None).await,
+        Ok("0.170.0".to_string())
+    );
+    assert_eq!(
+        backend.fetch_latest_runtime_version("claude", None).await,
+        Err(LatestVersionMiss::FeedUnreachable)
+    );
+
+    // Apply on unknown-version entry fails closed instead of returning AlreadyCurrent.
+    let unknown_entry = FleetRuntimeUpdateEntry {
+        id: "local:claude".into(),
+        host: "local".into(),
+        machine_label: "Local Box".into(),
+        runtime: "claude".into(),
+        kind: FleetRuntimeKind::ProviderCli,
+        open_codex_role: None,
+        current_version: Some("1.0.0".into()),
+        available_version: None,
+        update_available: false,
+        selectable: false,
+        reason: Some("latest_version_unknown".into()),
+    };
+    let err = backend
+        .apply_runtime_update(&local_target, &unknown_entry)
+        .await
+        .unwrap_err();
+    assert!(err.contains("unknown"), "unexpected error: {err}");
+
+    server_handle.abort();
+}
+/// The fleet finds the newest server release as `goat2 update` does: a nightly host feed names
+/// it by tag, and a stable base's `latest` may answer with a redirect, as GitHub's
+/// `releases/latest/download/latest` does.
+#[tokio::test]
+async fn the_server_release_comes_from_a_host_feed_or_a_redirecting_latest() {
+    use axum::routing::get;
+    let tag = "goat2-v0.2.0-nightly.20261204.1";
+    let feed = serde_json::json!({
+        "schemaVersion": 1,
+        "tag": tag,
+        "version": "0.2.0-nightly.20261204.1",
+        "channel": "nightly",
+        "commit": "0".repeat(40),
+        "shortSha": "0".repeat(12),
+        "sha256sumsUrl": "https://github.com/goat-si/goat2-releases/releases/download/x/SHA256SUMS",
+        "archives": {},
+    })
+    .to_string();
+    let app = axum::Router::new()
+        .route(
+            "/main/feeds/host-nightly.json",
+            get(move || {
+                let feed = feed.clone();
+                async move { feed }
+            }),
+        )
+        .route(
+            "/releases/latest/download/latest",
+            get(|| async {
+                (
+                    axum::http::StatusCode::FOUND,
+                    [(
+                        axum::http::header::LOCATION,
+                        // GitHub redirects to a signed asset URL with a query string.
+                        "/releases/download/goat2-v0.3.0/latest?X-Amz-Signature=abc&response-content-disposition=attachment",
+                    )],
+                )
+            }),
+        )
+        .route(
+            "/releases/download/goat2-v0.3.0/latest",
+            get(|| async { "goat2-v0.3.0\n" }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let nightly = LiveFleetBackend::new(
+        "Local Box",
+        "goat2-v0.1.0-nightly.20261201.1",
+        Some(format!("http://{addr}/main/feeds/host-nightly.json")),
+        Arc::new(Vec::new),
+    );
+    assert_eq!(
+        nightly.fetch_latest_server_version().await.as_deref(),
+        Some(tag)
+    );
+
+    let stable = LiveFleetBackend::new(
+        "Local Box",
+        "goat2-v0.2.0",
+        Some(format!("http://{addr}/releases/latest/download/")),
+        Arc::new(Vec::new),
+    );
+    assert_eq!(
+        stable.fetch_latest_server_version().await.as_deref(),
+        Some("goat2-v0.3.0")
+    );
+    server.abort();
+}
+/// An older GOAT 2 release is never offered as a server update (a stale feed or latest would
+/// otherwise roll the host back through an explicit --version); other versions compare as before.
+#[test]
+fn an_older_release_is_not_an_update() {
+    let now = "goat2-v0.2.0-nightly.20261204.2";
+    assert!(!is_update_available(
+        Some(now),
+        Some("goat2-v0.2.0-nightly.20261204.1")
+    ));
+    assert!(!is_update_available(Some(now), Some("goat2-v0.1.9")));
+    assert!(!is_update_available(Some(now), Some(now)));
+    assert!(is_update_available(
+        Some(now),
+        Some("goat2-v0.2.0-nightly.20261205.1")
+    ));
+    assert!(is_update_available(Some(now), Some("goat2-v0.2.0")));
+    assert!(is_update_available(Some("0.0.0+dev"), Some("goat2-v0.1.0")));
+    assert!(is_update_available(Some("0.170.0"), Some("0.169.0")));
+}
+
+#[tokio::test]
+async fn fleet_apply_enforces_hub_before_children_for_servers_including_desktop_app_and_failure() {
+    // 1. Hub runs an outdated DesktopApp (.3) + HostServer (.3); user selects only a Child (.3 -> .6).
+    //    Child MUST be skipped fail-closed because Hub is still on .3.
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "mbp-hub", true, &[]),
+            servers: Ok(vec![
+                ServerProbeSnapshot {
+                    kind: FleetServerKind::DesktopApp,
+                    platform: "darwin-arm64".into(),
+                    current_version: Some("0.1.0-nightly.20261205.3".into()),
+                    available_version: None,
+                    selectable: false,
+                    reason: Some("managed by desktop app updater".into()),
+                },
+                mk_server(
+                    FleetServerKind::HostServer,
+                    "goat2-v0.1.0-nightly.20261205.3",
+                    "goat2-v0.1.0-nightly.20261205.6",
+                ),
+            ]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261205.3",
+                "goat2-v0.1.0-nightly.20261205.6",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let res = updater.apply(vec!["cc-01:server".into()], vec![]).await;
+    assert_eq!(res.servers.len(), 1);
+    assert_eq!(res.servers[0].status, FleetApplyItemStatus::Skipped);
+    assert!(
+        res.servers[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Hub `local`"),
+        "{:?}",
+        res.servers[0]
+    );
+    assert!(
+        backend.trace().is_empty(),
+        "child server must not run while Hub is behind"
+    );
+
+    // 2. Headless Hub + Child selected in reversed order: Hub executes FIRST, then Child.
+    let ordered_behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "hub", true, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261205.3",
+                "goat2-v0.1.0-nightly.20261205.6",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261205.3",
+                "goat2-v0.1.0-nightly.20261205.6",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+    let ordered_backend = Arc::new(MockFleetBackend::new(ordered_behaviors));
+    let ordered_updater = FleetUpdater::new(Arc::clone(&ordered_backend) as Arc<dyn FleetBackend>);
+    let ordered_res = ordered_updater
+        .apply(vec!["cc-01:server".into(), "local:server".into()], vec![])
+        .await;
+    assert_eq!(ordered_res.succeeded, 2);
+    let events = ordered_backend.trace();
+    assert_eq!(
+        events,
+        vec!["server:local:server", "server:cc-01:server"],
+        "Hub must apply strictly before Child even when reversed"
+    );
+
+    // 3. Hub server fails -> Child server is skipped fail-closed and never executes.
+    let fail_behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "hub", true, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261205.3",
+                "goat2-v0.1.0-nightly.20261205.6",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261205.3",
+                "goat2-v0.1.0-nightly.20261205.6",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+    let fail_backend = Arc::new(MockFleetBackend::new(fail_behaviors));
+    fail_backend.set_server_outcome("local:server", Err("ed25519 cap exceeded".into()));
+    let fail_updater = FleetUpdater::new(Arc::clone(&fail_backend) as Arc<dyn FleetBackend>);
+    let fail_res = fail_updater
+        .apply(vec!["local:server".into(), "cc-01:server".into()], vec![])
+        .await;
+    assert_eq!(fail_res.failed, 1);
+    assert_eq!(fail_res.skipped, 1);
+    assert_eq!(fail_res.servers[1].status, FleetApplyItemStatus::Skipped);
+    assert_eq!(fail_backend.trace(), vec!["server:local:server"]);
+}
+
+#[tokio::test]
+async fn fleet_apply_empty_hub_hosts_fails_closed_for_remote_child() {
+    // Local Hub probe fails so snapshot has only remote child server and hub_hosts is empty.
+    // Remote child MUST NOT be promoted to hub_servers or updated without Hub confirmation.
+    let behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "mbp-hub", true, &[]),
+            servers: Err("local hub probe timed out".into()),
+            runtimes: Err("local hub probe timed out".into()),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261205.3",
+                "goat2-v0.1.0-nightly.20261205.6",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let res = updater.apply(vec!["cc-01:server".into()], vec![]).await;
+    assert_eq!(res.servers.len(), 1);
+    assert_eq!(res.succeeded, 0, "remote child must not update without Hub");
+    assert_eq!(res.skipped, 1);
+    assert_eq!(res.servers[0].status, FleetApplyItemStatus::Skipped);
+    let err = res.servers[0].error.as_deref().unwrap_or("");
+    assert!(
+        err.contains("Hub") && err.contains("unavailable"),
+        "expected fail-closed Hub unavailable reason, got: {err}"
+    );
+    assert!(
+        backend.trace().is_empty(),
+        "remote child apply must not execute when Hub status is unavailable: {:?}",
+        backend.trace()
+    );
+}
+
+#[tokio::test]
+async fn fleet_apply_blank_or_none_child_available_version_fails_closed() {
+    // 1. Outdated Hub + selectable remote child with whitespace-only available_version.
+    let blank_behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "mbp-hub", true, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261205.3",
+                "goat2-v0.1.0-nightly.20261205.6",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+            servers: Ok(vec![ServerProbeSnapshot {
+                kind: FleetServerKind::HostServer,
+                platform: "linux-x64".into(),
+                current_version: Some("goat2-v0.1.0-nightly.20261205.3".into()),
+                available_version: Some("   ".into()),
+                selectable: true,
+                reason: None,
+            }]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+    let blank_backend = Arc::new(MockFleetBackend::new(blank_behaviors));
+    let blank_updater = FleetUpdater::new(Arc::clone(&blank_backend) as Arc<dyn FleetBackend>);
+    let blank_res = blank_updater
+        .apply(vec!["cc-01:server".into()], vec![])
+        .await;
+    assert_eq!(blank_res.servers.len(), 1);
+    assert_eq!(
+        blank_res.succeeded, 0,
+        "blank available_version child must fail closed: {:?}",
+        blank_res.servers[0]
+    );
+    assert!(
+        matches!(
+            blank_res.servers[0].status,
+            FleetApplyItemStatus::Skipped | FleetApplyItemStatus::Failed
+        ),
+        "{:?}",
+        blank_res.servers[0]
+    );
+    assert!(
+        blank_backend.trace().is_empty(),
+        "blank available_version child must not execute: {:?}",
+        blank_backend.trace()
+    );
+
+    // 2. Outdated Hub + selectable remote child with None available_version.
+    let none_behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("local", "local", "mbp-hub", true, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261205.3",
+                "goat2-v0.1.0-nightly.20261205.6",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+            servers: Ok(vec![ServerProbeSnapshot {
+                kind: FleetServerKind::HostServer,
+                platform: "linux-x64".into(),
+                current_version: Some("goat2-v0.1.0-nightly.20261205.3".into()),
+                available_version: None,
+                selectable: true,
+                reason: None,
+            }]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+    let none_backend = Arc::new(MockFleetBackend::new(none_behaviors));
+    let none_updater = FleetUpdater::new(Arc::clone(&none_backend) as Arc<dyn FleetBackend>);
+    let none_res = none_updater
+        .apply(vec!["cc-01:server".into()], vec![])
+        .await;
+    assert_eq!(none_res.succeeded, 0);
+    assert!(none_backend.trace().is_empty());
+
+    // 3. Direct child-barrier check: blank and None child target versions fail closed even if
+    //    reached directly with a known up-to-date Hub host.
+    let hub_hosts: HashSet<String> = ["local".to_owned()].into_iter().collect();
+    let hub_entries = vec![FleetServerUpdateEntry {
+        id: "local:server".into(),
+        host: "local".into(),
+        machine_label: "mbp-hub".into(),
+        platform: "darwin-arm64".into(),
+        is_local: true,
+        kind: FleetServerKind::HostServer,
+        current_version: Some("goat2-v0.1.0-nightly.20261205.6".into()),
+        available_version: Some("goat2-v0.1.0-nightly.20261205.6".into()),
+        update_available: false,
+        selectable: false,
+        reason: Some("up_to_date".into()),
+    }];
+    let updated_hub_versions = HashMap::new();
+    for avail in [None, Some("".to_owned()), Some("   \t ".to_owned())] {
+        let child_entry = FleetServerUpdateEntry {
+            id: "cc-01:server".into(),
+            host: "goat2-pen-cc-01".into(),
+            machine_label: "cc-01".into(),
+            platform: "linux-x64".into(),
+            is_local: false,
+            kind: FleetServerKind::HostServer,
+            current_version: Some("goat2-v0.1.0-nightly.20261205.3".into()),
+            available_version: avail.clone(),
+            update_available: false,
+            selectable: true,
+            reason: None,
+        };
+        let reason = child_server_hub_block_reason(
+            &child_entry,
+            &hub_hosts,
+            None,
+            &hub_entries,
+            &updated_hub_versions,
+        );
+        assert_eq!(
+            reason.as_deref(),
+            Some("child target version unknown; cannot verify Hub-first ordering"),
+            "expected fail-closed barrier for available_version={avail:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn fleet_apply_local_only_standalone_server_succeeds_without_hub_block() {
+    let behaviors = vec![MockTargetBehavior {
+        target: mk_target("local", "local", "Local Box", true, &[]),
+        servers: Ok(vec![mk_server(
+            FleetServerKind::HostServer,
+            "goat2-v0.1.0-nightly.20261205.3",
+            "goat2-v0.1.0-nightly.20261205.6",
+        )]),
+        runtimes: Ok(vec![]),
+        probe_delay: None,
+        hang_probe: false,
+    }];
+    let backend = Arc::new(MockFleetBackend::new(behaviors));
+    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+    let res = updater.apply(vec!["local:server".into()], vec![]).await;
+    assert_eq!(res.succeeded, 1);
+    assert_eq!(res.failed, 0);
+    assert_eq!(res.skipped, 0);
+    assert_eq!(res.servers[0].status, FleetApplyItemStatus::Updated);
+    assert_eq!(backend.trace(), vec!["server:local:server"]);
+}

@@ -1,0 +1,124 @@
+//! Pen binaries and the peer transport trait with its Pen service implementation.
+
+use super::*;
+
+/// The Pen binary of a channel: the copy beside the running goat2-host first (every release bundle ships
+/// goat2-pen there: the server archive root, the desktop's resources/bin, the macOS app's Contents/Resources/bin),
+/// then PATH, then `~/.local/bin`. On Windows the file is `goat2-pen.exe` (pen/install/install.ps1 puts a
+/// standalone one in %LOCALAPPDATA%\Programs\goat2-pen, on PATH) and HOME is usually unset, so the name carries
+/// EXE_SUFFIX and the home comes from home_dir (HOME, else USERPROFILE).
+pub fn pen_binary(channel: PenChannel) -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    resolve_pen_binary(
+        &pen_binary_name(channel),
+        exe_dir.as_deref(),
+        std::env::var_os("PATH"),
+        home_dir(),
+    )
+}
+
+/// The Pen executable's file name for a channel (`goat2-pen`, `goat2-dev-pen`, plus `.exe` on Windows).
+pub fn pen_binary_name(channel: PenChannel) -> String {
+    let base = match channel {
+        PenChannel::Release => "goat2-pen",
+        PenChannel::Dev => "goat2-dev-pen",
+    };
+    format!("{base}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// [pen_binary] without the process environment, so tests can drive it.
+pub(super) fn resolve_pen_binary(
+    name: &str,
+    exe_dir: Option<&Path>,
+    path_var: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(bundled) = exe_dir.map(|dir| dir.join(name)).filter(|p| p.is_file()) {
+        return Some(bundled);
+    }
+    let on_path = path_var.and_then(|paths| {
+        goat2_engine_api::path_env::executable_folders(&paths)
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
+    });
+    on_path.or_else(|| {
+        let p = home?.join(".local").join("bin").join(name);
+        p.is_file().then_some(p)
+    })
+}
+
+/// The person's home: `HOME`, else `USERPROFILE` (Windows, where HOME is usually unset). Same rule as
+/// `goat2_host_service::config::home_dir`, kept here so this crate does not depend on goat2-host-service.
+pub(super) fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
+        .map(PathBuf::from)
+}
+
+/// Transport opening one authenticated Pen 2 service stream to a mesh member.
+/// Production uses [PenServiceTransport] (the Pen node's `service.dial`, else `goat2-pen pipe`); tests inject an
+/// in-process duplex/loopback peer.
+pub type TransportFuture = Pin<Box<dyn Future<Output = Result<PeerIo, LinkError>> + Send>>;
+
+/// A stream with the path its session won, when the transport can tell (`goat2-pen pipe` from Pen 1.9 on).
+pub type PathTransportFuture =
+    Pin<Box<dyn Future<Output = Result<(PeerIo, Option<PathWatch>), LinkError>> + Send>>;
+
+pub trait PeerTransport: Send + Sync + 'static {
+    fn open(&self, target: ServiceTarget) -> TransportFuture;
+
+    /// As [PeerTransport::open], with the path the stream's session won. A transport that cannot tell answers
+    /// `None`, and the link's path stays unknown (never "direct").
+    fn open_with_path(&self, target: ServiceTarget) -> PathTransportFuture {
+        let open = self.open(target);
+        Box::pin(async move { open.await.map(|io| (io, None)) })
+    }
+}
+
+/// `open` with a path known as soon as the stream is (a transport that is not a pipe, or a test's).
+pub fn with_path(open: TransportFuture, path: PenPath) -> PathTransportFuture {
+    Box::pin(async move {
+        let (_, known) = watch::channel(Some(path));
+        Ok((open.await?, Some(known)))
+    })
+}
+
+/// Production Pen 2 service transport: the stream through the Pen node's control socket (`service.dial`, no process),
+/// or `goat2-pen pipe ... @goat2` with a node that cannot (crate::pen_dial).
+pub struct PenServiceTransport {
+    node: PenNode,
+    binary: PathBuf,
+}
+
+impl PenServiceTransport {
+    pub fn new(node: PenNode, binary: PathBuf) -> Self {
+        Self { node, binary }
+    }
+}
+
+impl PeerTransport for PenServiceTransport {
+    fn open(&self, target: ServiceTarget) -> TransportFuture {
+        let open = self.open_with_path(target);
+        Box::pin(async move { open.await.map(|(io, _)| io) })
+    }
+
+    fn open_with_path(&self, target: ServiceTarget) -> PathTransportFuture {
+        let node = self.node.clone();
+        let binary = self.binary.clone();
+        Box::pin(async move {
+            let stream = crate::pen_dial::open_pen_service(
+                &node,
+                &binary,
+                &target,
+                crate::pen_service::SERVICE,
+            )
+            .await
+            .map_err(|_| LinkError::Unreachable)?;
+            let path = stream.path();
+            Ok((Box::pin(stream) as PeerIo, Some(path)))
+        })
+    }
+}

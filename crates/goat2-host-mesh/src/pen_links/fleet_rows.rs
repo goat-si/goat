@@ -1,0 +1,242 @@
+//! Fleet relay usage and machine rows, forget and trust.
+
+use super::*;
+
+impl PenLinks {
+    /// Project all bound current mesh members into [FleetMachine] entries for `FleetSnapshot`.
+    /// The local Pen report is filtered against current members and bindings on every read.
+    pub fn fleet_relay_usage(&self) -> Option<goat2_contracts::FleetRelayUsage> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return None;
+        }
+        let members = self.members.lock().unwrap_or_else(|p| p.into_inner());
+        let report = self
+            .relay_day_bytes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let by_device = report
+            .as_ref()?
+            .iter()
+            .filter_map(|(node, bytes)| {
+                if !members.contains_key(node) || self.alerts.claimed(node).is_some() {
+                    return None;
+                }
+                self.bindings.device_of(node).map(|device| (device, *bytes))
+            })
+            .collect();
+        goat2_fleet::fleet_relay_usage(by_device)
+    }
+
+    pub fn fleet_machines(&self) -> Vec<FleetMachine> {
+        let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+        let mut machines = Vec::new();
+        for (node_id, m) in held.iter() {
+            let Some(device_id) = self.bindings.device_of(node_id) else {
+                continue;
+            };
+            let name = if m.info.name.trim().is_empty() {
+                m.last_hello
+                    .as_ref()
+                    .map(|h| h.machine.name.clone())
+                    .unwrap_or_else(|| device_id.clone())
+            } else {
+                m.info.name.clone()
+            };
+            let Some(machine) = goat2_fleet::machine_ref(&device_id, &name) else {
+                continue;
+            };
+            let has_link = self.links.has_link(&device_id);
+            let connected = m.connected && has_link;
+            let state = if connected {
+                MachineState::Online
+            } else if m.version_mismatch {
+                MachineState::UpdateNeeded
+            } else if has_link {
+                // Wanted/subscribed link currently disconnected.
+                MachineState::Offline
+            } else if m.host_unreachable {
+                // Unlinked peer whose GOAT host failed to answer (dropped link or failed dial/status):
+                // report `goat_off` when Pen still sees the machine online, never `online` with stale counters.
+                if m.info.online {
+                    MachineState::GoatOff
+                } else {
+                    MachineState::Offline
+                }
+            } else if m.info.online {
+                MachineState::Online
+            } else {
+                MachineState::Offline
+            };
+            let version = m
+                .last_status
+                .as_ref()
+                .map(|s| s.server_version.clone())
+                .or_else(|| m.last_hello.as_ref().map(|h| h.hello.host_version.clone()));
+            let sample = m.last_status.as_ref().and_then(|s| s.sample.clone());
+            let work = m.last_status.as_ref().and_then(|s| s.work.clone());
+            let cached = (!connected && (sample.is_some() || work.is_some())).then_some(true);
+            // Only a path Pen named counts: a link whose pipe wrote no path line (Pen older than 1.9) shows no path,
+            // never "direct" (GOAT 1 said "route not confirmed", HubLinkLines.tsx:26 @ 916b5ccc1b2).
+            let (path, direct_route) = if connected {
+                self.active_route_for_node(node_id)
+            } else {
+                (None, None)
+            };
+            machines.push(FleetMachine {
+                status: MachineStatus {
+                    link: Some(if self.machine_enabled(&device_id) == Some(true) {
+                        m.link_status.clone().unwrap_or_else(idle_link_status)
+                    } else {
+                        idle_link_status()
+                    }),
+                    enabled: self.machine_enabled(&device_id),
+                    machine,
+                    state,
+                    path,
+                    direct_route,
+                    last_seen_at: m.last_seen_at.clone(),
+                    version,
+                },
+                sample,
+                cached,
+                work,
+            });
+        }
+        machines.sort_by(|a, b| a.status.machine.node_id.cmp(&b.status.machine.node_id));
+        machines
+    }
+
+    /// Every bound machine's provider limits from its last status (lane goat2_p6_fleet_usage):
+    /// the readings the unlinked probe and the status monitor already fetch every 15 s, so this
+    /// opens no connection. State and last-seen as [Self::fleet_machines] shows them; a machine
+    /// whose last status has no provider reading is left out. Sorted by node id.
+    pub fn fleet_usage_machines(&self) -> Vec<goat2_contracts::FleetMachineUsage> {
+        let mut providers: HashMap<String, Vec<goat2_contracts::FleetProviderUsage>> = {
+            let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+            held.iter()
+                .filter_map(|(node_id, m)| {
+                    let device_id = self.bindings.device_of(node_id)?;
+                    let status = m.last_status.as_ref()?;
+                    let readings = status
+                        .providers
+                        .iter()
+                        .filter_map(|p| {
+                            Some(goat2_contracts::FleetProviderUsage {
+                                instance_id: p.instance_id.clone(),
+                                driver: p.driver.clone(),
+                                display_name: p.display_name.clone(),
+                                usage: p.usage.clone()?,
+                            })
+                        })
+                        .collect();
+                    Some((device_id, readings))
+                })
+                .collect()
+        };
+        self.fleet_machines()
+            .into_iter()
+            .filter_map(|machine| {
+                let readings = providers.remove(&machine.status.machine.node_id)?;
+                goat2_fleet::usage::machine_usage(
+                    machine.status.machine,
+                    machine.status.state,
+                    machine.status.last_seen_at,
+                    readings,
+                )
+            })
+            .collect()
+    }
+
+    /// forget_machine: a bound device id drops its binding and link (its cards go with one scoped reset); only its own
+    /// node may bind it again for [FORGET_HOLD], which its next hello does. Never moves a device id to another node.
+    /// False when no such device id is bound.
+    pub fn forget(self: &Arc<Self>, device: &str) -> bool {
+        {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return false;
+            }
+            let Some(node) = self.bindings.forget_device(device) else {
+                return false;
+            };
+            self.links.remove(device);
+            self.close_mux_peer(&node);
+            {
+                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(m) = held.get_mut(&node) {
+                    m.link_gen = self.next_gen();
+                    m.link_status = None;
+                    m.connected = false;
+                    m.last_hello = None;
+                    m.last_status = None;
+                    m.version_mismatch = false;
+                    m.host_unreachable = false;
+                    m.reachability_seq = self.next_gen();
+                    if let Some(st) = m.status_task.take() {
+                        st.abort();
+                    }
+                }
+            }
+            self.record_connection_disconnected(&node);
+            self.restart_members(&[node.as_str()]);
+            self.reconcile_links_locked();
+        }
+        self.notify_change();
+        true
+    }
+
+    /// trust_machine: bind the device id the person saw to the refused node, if that is still what the node claims
+    /// and the device id is still bound to another node (else Changed; NoAlert without an alert for the node).
+    pub fn trust(self: &Arc<Self>, pen_node: &str, device: &str) -> Trust {
+        {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return Trust::Changed;
+            }
+            let Some(claimed) = self.alerts.claimed(pen_node) else {
+                return Trust::NoAlert;
+            };
+            let holder = self.bindings.node_of(device);
+            if claimed != device || holder.is_none() || holder.as_deref() == Some(pen_node) {
+                return Trust::Changed;
+            }
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            self.bindings.rebind(device, pen_node, &now);
+            self.alerts.clear(pen_node);
+            self.links.remove(device);
+            self.close_mux_peer(pen_node);
+            if let Some(former) = holder.as_deref() {
+                self.close_mux_peer(former);
+                {
+                    let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                    for id in [pen_node, former] {
+                        if let Some(m) = held.get_mut(id) {
+                            m.link_gen = self.next_gen();
+                            m.link_status = None;
+                            m.connected = false;
+                            m.last_status = None;
+                            m.version_mismatch = false;
+                            m.host_unreachable = false;
+                            m.reachability_seq = self.next_gen();
+                            if let Some(st) = m.status_task.take() {
+                                st.abort();
+                            }
+                        }
+                    }
+                }
+                self.record_connection_disconnected(pen_node);
+                self.record_connection_disconnected(former);
+                self.restart_members(&[pen_node, former]);
+            }
+            self.reconcile_links_locked();
+        }
+        self.notify_change();
+        Trust::Done
+    }
+}
