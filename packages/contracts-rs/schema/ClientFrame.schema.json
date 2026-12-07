@@ -9883,6 +9883,10 @@
           "maxLength": 256,
           "type": "string"
         },
+        "prTemplatesTargetParent": {
+          "description": "Resolve the template base in the verified fork parent repository.",
+          "type": "boolean"
+        },
         "refreshUpstream": {
           "description": "When true, run an isolated non-interactive upstream fetch before reading local status\nso `behindCount` reflects recent remote pushes (default false).",
           "type": "boolean"
@@ -10003,6 +10007,10 @@
           "type": "string"
         },
         "prDraft": {
+          "type": "boolean"
+        },
+        "prTargetParent": {
+          "description": "Create in the verified fork parent rather than the primary remote.",
           "type": "boolean"
         },
         "prTemplatePath": {

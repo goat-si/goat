@@ -556,6 +556,11 @@ macro_rules! client_frame_threads_git {
                 #[ts(optional)]
                 #[schemars(with = "String", length(max = 256))]
                 pr_templates_base: Option<String>,
+                /// Resolve the template base in the verified fork parent repository.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                pr_templates_target_parent: Option<bool>,
                 /// Explicitly read the primary GitHub remote's fork parent.
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
@@ -650,6 +655,11 @@ macro_rules! client_frame_threads_git {
                     regex(pattern = r"^(?!.*(?:^|/)\.{1,2}(?:/|$))[^/\\:\x00]+(?:/[^/\\:\x00]+)*$")
                 )]
                 pr_template_path: Option<String>,
+                /// Create in the verified fork parent rather than the primary remote.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                pr_target_parent: Option<bool>,
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 #[schemars(with = "bool")]

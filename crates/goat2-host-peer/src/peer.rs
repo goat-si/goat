@@ -151,6 +151,8 @@ pub const MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS: &str = "ui_remote_panels.pr_deploym
 pub const MESH_CAP_UI_REMOTE_PR_TEMPLATES: &str = "ui_remote_panels.pr_templates/1";
 /// Peer accepts the on-demand repository parent read field.
 pub const MESH_CAP_UI_REMOTE_REPOSITORY_PARENT: &str = "ui_remote_panels.repository_parent/1";
+/// Peer accepts creation of pull requests in a verified fork parent.
+pub const MESH_CAP_UI_REMOTE_CREATE_PR_FORK: &str = "ui_remote_panels.create_pr_fork/1";
 /// Peer streams live `HostFrame::GitActionProgress` frames for `ClientFrame::GitRunAction` over
 /// [PEER_PANEL_STREAM_PATH].
 pub const MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM: &str = "ui_remote_git_action_stream/1";
@@ -327,6 +329,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS,
     MESH_CAP_UI_REMOTE_PR_TEMPLATES,
     MESH_CAP_UI_REMOTE_REPOSITORY_PARENT,
+    MESH_CAP_UI_REMOTE_CREATE_PR_FORK,
     MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM,
     MESH_CAP_UI_REMOTE_VCS_STATUS,
     MESH_CAP_UI_REMOTE_SETTINGS,

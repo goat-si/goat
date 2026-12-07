@@ -29,4 +29,8 @@ prTemplates?: boolean,
 /**
  * The target peer accepts on-demand repository parent reads.
  */
-repositoryParent?: boolean, };
+repositoryParent?: boolean,
+/**
+ * The target peer supports creating a PR in a verified fork parent.
+ */
+createPrFork?: boolean, };

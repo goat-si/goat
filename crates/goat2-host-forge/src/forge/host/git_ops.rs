@@ -78,7 +78,7 @@ impl ForgeHost {
     /// ready (HostStatus.gitTextGeneration); otherwise the action runs as without a generator.
     pub async fn git_run_action_guarded(
         &self,
-        input: StackedActionInput,
+        mut input: StackedActionInput,
         thread_id: Option<ThreadId>,
         options: &GitTextOptions,
         _guard: Option<&tokio::sync::OwnedMutexGuard<()>>,
@@ -93,6 +93,26 @@ impl ForgeHost {
             });
         }
         let cwd = input.cwd.clone();
+        // Never trust a client-supplied remote as the parent. Re-read the parent and bind both
+        // repository identities before any branch, commit, or push mutation.
+        input.validated_fork_target = None;
+        if input.pr_target_parent {
+            let target = async {
+                if !matches!(input.action, goat2_contracts::GitStackedAction::CreatePr | goat2_contracts::GitStackedAction::CommitPushPr) {
+                    return Err(ForgeHostError::InvalidRequest("The fork parent is only available when creating a pull request.".into()));
+                }
+                let verified = self.git_repository_parent(&cwd).await?;
+                let parent = verified.parent.as_ref().ok_or_else(|| ForgeHostError::Precondition("This repository is not a fork with a known parent.".into()))?;
+                let remote = self.git_repository_parent_remote(&cwd, &verified).await?.ok_or_else(|| ForgeHostError::Precondition("Add and fetch a remote for the fork parent before creating a pull request there.".into()))?;
+                Ok(super::git_actions::ValidatedForkTarget {
+                    remote,
+                    primary_remote: verified.remote,
+                    parent: format!("{}/{parent}", verified.host),
+                    fork: format!("{}/{}", verified.host, verified.repository),
+                })
+            }.await.map_err(|error| GitRunActionError { error, mutated: false, completed: None })?;
+            input.validated_fork_target = Some(target);
+        }
         match run_stacked_action_with_text_options(
             &self.git,
             self.pr_driver.as_ref(),

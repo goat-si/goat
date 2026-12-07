@@ -506,6 +506,7 @@ async fn remote_options_return_peer_projects_and_enabled_providers() {
         serde_json::to_value(&actual).unwrap()["repositoryParent"],
         true
     );
+    assert_eq!(serde_json::to_value(&actual).unwrap()["createPrFork"], true);
     assert_eq!(
         actual.projects,
         b.host.watch_projects().unwrap().borrow().clone()

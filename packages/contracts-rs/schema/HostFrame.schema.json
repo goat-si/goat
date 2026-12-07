@@ -7565,6 +7565,10 @@
           ],
           "type": "array"
         },
+        "repositoryParentRemote": {
+          "description": "Local remote whose fetch URL matches the verified parent, if one exists.",
+          "type": "string"
+        },
         "sourceControlProvider": {
           "$ref": "#/$defs/SourceControlProviderInfo"
         },
@@ -10722,6 +10726,10 @@
       "properties": {
         "addProject": {
           "description": "The machine takes a person's Add project (browse, open or create a folder) from another\nmachine (lane RP). Set by the host that asked, from the machine's own\n`ui_remote_panels.add_project/1` in its hello; omitted when false.",
+          "type": "boolean"
+        },
+        "createPrFork": {
+          "description": "The target peer supports creating a PR in a verified fork parent.",
           "type": "boolean"
         },
         "prTemplates": {

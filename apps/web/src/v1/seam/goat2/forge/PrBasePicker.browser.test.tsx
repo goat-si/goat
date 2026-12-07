@@ -162,3 +162,117 @@ it("does not request GitHub fork metadata for a known GitLab remote", async () =
   await expect.element(page.getByRole("option", { name: "main" })).toBeInTheDocument();
   expect(loadParent).not.toHaveBeenCalled();
 });
+
+it("chooses parent remote branches and permits a same-named fork head", async () => {
+  const client = { listRefs: async (input: { limit?: number }) => ({ ok: true, value: { isRepo: true, hasPrimaryRemote: true, primaryRemote: "origin", nextCursor: null, totalCount: 3, refs: input.limit === 1 ? [] : [
+    { name: "origin/main", remoteName: "origin" }, { name: "upstream/main", remoteName: "upstream" }, { name: "upstream/team/release", remoteName: "upstream" },
+  ] } }) } as unknown as HostClient;
+  const loadParent = async () => ({ repository: "fork/project", parent: "upstream/project", parentRemote: "upstream" });
+  const changes: boolean[] = [];
+  function Example() { const [targetParent, setTargetParent] = useState(false); return <PrBasePicker client={client} cwd="/repo" threadId="t1" head="main" value="" onChange={() => {}} loadParent={loadParent} targetParent={targetParent} onTargetParent={(value) => { changes.push(value); setTargetParent(value); }} />; }
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<V1Boundary><Example /></V1Boundary>);
+  await page.getByRole("checkbox", { name: "Create in upstream/project" }).click();
+  await expect.element(page.getByRole("option", { name: "team/release" })).toBeInTheDocument();
+  await expect.element(page.getByRole("option", { name: "main" })).toBeInTheDocument();
+  expect(changes).toEqual([true]);
+});
+
+it("sends the selected parent target and base branch when creating", async () => {
+  const sent: Array<{ prTargetParent?: boolean; prBaseBranch?: string }> = [];
+  const base = createTestForgePort({ enabled: true, onGitAction: (action) => sent.push(action) });
+  installForgePort({ ...base, supportsPrBaseSelection: () => true, supportsRepositoryParent: () => true, supportsForkCreate: () => true,
+    getRepositoryParent: async () => ({ repository: "fork/project", parent: "upstream/project", parentRemote: "upstream" }),
+  });
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }),
+    watchHostStatus: (callback: (status: { gitTextGeneration: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; },
+    listRefs: async (input: { limit?: number }) => ({ ok: true, value: { isRepo: true, hasPrimaryRemote: true, primaryRemote: "origin", nextCursor: null, totalCount: 1, refs: input.limit === 1 ? [] : [{ name: "upstream/main", remoteName: "upstream" }] } }),
+  } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" /></V1Boundary></HostProvider>);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Create PR" }).click();
+  await page.getByRole("checkbox", { name: "Create in upstream/project" }).click();
+  await expect.element(page.getByRole("option", { name: "main" })).toBeInTheDocument();
+  await page.getByRole("combobox", { name: "Base branch" }).selectOptions("main");
+  await page.getByRole("button", { name: "Create PR", exact: true }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toMatchObject({ prTargetParent: true, prBaseBranch: "main" });
+});
+
+it("explains when a parent has no local remote", async () => {
+  const client = { listRefs: async () => ({ ok: true, value: { isRepo: true, hasPrimaryRemote: true, primaryRemote: "origin", nextCursor: null, totalCount: 0, refs: [] } }) } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<V1Boundary><PrBasePicker client={client} cwd="/repo" threadId="t1" head="feature" value="" onChange={() => {}} loadParent={async () => ({ repository: "fork/project", parent: "upstream/project" })} onTargetParent={() => {}} /></V1Boundary>);
+  await expect.element(page.getByText("Add a Git remote for the parent repository and fetch its branches to create there.")).toBeInTheDocument();
+  expect(document.querySelector('[role="checkbox"]')).toBeNull();
+});
+
+it("does not show fork branches while parent branches are loading", async () => {
+  let parentSelected = false; let release: (() => void) | undefined;
+  const client = { listRefs: async (input: { limit?: number }) => {
+    if (input.limit === 1) return { ok: true, value: { isRepo: true, hasPrimaryRemote: true, primaryRemote: "origin", nextCursor: null, totalCount: 0, refs: [] } };
+    if (parentSelected) await new Promise<void>((resolve) => { release = resolve; });
+    return { ok: true, value: { isRepo: true, hasPrimaryRemote: true, primaryRemote: "origin", nextCursor: null, totalCount: 2, refs: [{ name: "origin/fork-only", remoteName: "origin" }, { name: "upstream/main", remoteName: "upstream" }] } };
+  } } as unknown as HostClient;
+  const loadParent = async () => ({ repository: "fork/project", parent: "upstream/project", parentRemote: "upstream" });
+  function Example() { const [targetParent, setTargetParent] = useState(false); return <PrBasePicker client={client} cwd="/repo" threadId="t1" head="feature" value="" onChange={() => {}} loadParent={loadParent} targetParent={targetParent} onTargetParent={(value) => { parentSelected = value; setTargetParent(value); }} />; }
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { release?.(); root.unmount(); el.remove(); };
+  root.render(<V1Boundary><Example /></V1Boundary>);
+  await expect.element(page.getByRole("option", { name: "fork-only" })).toBeInTheDocument();
+  await page.getByRole("checkbox", { name: "Create in upstream/project" }).click();
+  expect(document.querySelector('option[value="fork-only"]')).toBeNull();
+  await expect.poll(() => !!release).toBe(true);
+  release?.();
+  await expect.element(page.getByRole("option", { name: "main" })).toBeInTheDocument();
+});
+
+it("creates against the parent on a supporting remote peer", async () => {
+  const sent: Array<{ prTargetParent?: boolean; prBaseBranch?: string }> = [];
+  const base = createTestForgePort({ enabled: true, onGitAction: (action) => sent.push(action) });
+  installForgePort({ ...base, supportsPrBaseSelection: () => false, supportsRepositoryParent: () => false, supportsForkCreate: () => false,
+    getRepositoryParent: async () => ({ repository: "fork/project", parent: "upstream/project", parentRemote: "upstream" }),
+  });
+  const client = { setDocumentHidden: () => {}, subscribe: () => () => {}, getSnapshot: () => ({ connection: "open", state: { cards: {} } }),
+    command: async () => ({ ok: true, value: { machineNewThreadOptions: { repositoryParent: true, createPrFork: true } } }),
+    watchHostStatus: (callback: (status: { gitTextGeneration: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; },
+    listRefs: async (input: { limit?: number }) => ({ ok: true, value: { isRepo: true, hasPrimaryRemote: true, primaryRemote: "origin", nextCursor: null, totalCount: 1, refs: input.limit === 1 ? [] : [{ name: "upstream/main", remoteName: "upstream" }] } }),
+  } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId={threadKey("t1", { nodeId: "peer" })} gitCwd="/repo" displayMode="toolbar" /></V1Boundary></HostProvider>);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Create PR" }).click();
+  await page.getByRole("checkbox", { name: "Create in upstream/project" }).click();
+  await expect.element(page.getByRole("option", { name: "main" })).toBeInTheDocument();
+  await page.getByRole("combobox", { name: "Base branch" }).selectOptions("main");
+  await page.getByRole("button", { name: "Create PR", exact: true }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toMatchObject({ prTargetParent: true, prBaseBranch: "main" });
+});
+
+it("does not silently create in the fork if parent capability disappears", async () => {
+  let supported = true; const sent: unknown[] = [];
+  const base = createTestForgePort({ enabled: true, onGitAction: (action) => sent.push(action) });
+  installForgePort({ ...base, supportsPrBaseSelection: () => true, supportsRepositoryParent: () => true, supportsForkCreate: () => supported,
+    getRepositoryParent: async () => ({ repository: "fork/project", parent: "upstream/project", parentRemote: "upstream" }),
+  });
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }),
+    watchHostStatus: (callback: (status: { gitTextGeneration: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; },
+    listRefs: async (input: { limit?: number }) => ({ ok: true, value: { isRepo: true, hasPrimaryRemote: true, primaryRemote: "origin", nextCursor: null, totalCount: 1, refs: input.limit === 1 ? [] : [{ name: "upstream/main", remoteName: "upstream" }] } }),
+  } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" /></V1Boundary></HostProvider>);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Create PR" }).click();
+  await page.getByRole("checkbox", { name: "Create in upstream/project" }).click();
+  supported = false;
+  await page.getByRole("textbox", { name: "Pull request title" }).fill("Fork change");
+  await page.getByRole("button", { name: "Create PR", exact: true }).click();
+  expect(sent).toEqual([]);
+});

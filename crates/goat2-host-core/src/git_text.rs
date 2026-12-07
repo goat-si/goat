@@ -428,6 +428,8 @@ mod tests {
             pr_body: None,
             pr_base_branch: None,
             pr_template_path: None,
+            pr_target_parent: false,
+            validated_fork_target: None,
             pr_draft: false,
         };
         // Not ready yet (providers not probed): the generator is not called, so an empty commit

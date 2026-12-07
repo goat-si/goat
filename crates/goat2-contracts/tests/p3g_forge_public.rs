@@ -47,7 +47,7 @@ fn forge_and_git_client_frames_are_closed_and_never_echo_rejected_inputs() {
         json!({"type":"git_status","reqId":"r1","clientRequestId":"c1","cwd":"/work/repo"}),
         json!({"type":"git_status","reqId":"r2","clientRequestId":"c2","cwd":"/work/repo","threadId":"t1","includePr":true}),
         json!({"type":"git_status","reqId":"templates","clientRequestId":"templates","cwd":"/work/repo","prTemplatesBase":"main"}),
-        json!({"type":"git_status","reqId":"both","clientRequestId":"both","cwd":"/work/repo","prTemplatesBase":"main","includeRepositoryParent":true}),
+        json!({"type":"git_status","reqId":"both","clientRequestId":"both","cwd":"/work/repo","prTemplatesBase":"main","prTemplatesTargetParent":true,"includeRepositoryParent":true}),
         json!({"type":"git_run_action","reqId":"r3","clientRequestId":"c3","cwd":"/work/repo","action":"commit_push_pr","commitMessage":"feat: test","threadId":"t1"}),
         json!({"type":"git_run_action","reqId":"r3b","clientRequestId":"c3b","cwd":"/work/repo","action":"create_pr","prTemplatePath":".github/PULL_REQUEST_TEMPLATE/bug.md"}),
         json!({"type":"forge_providers","reqId":"r4","clientRequestId":"c4"}),
@@ -70,6 +70,7 @@ fn forge_and_git_client_frames_are_closed_and_never_echo_rejected_inputs() {
 
     // Invalid payloads must fail closed without echoing input.
     for bad in [
+        json!({"type":"git_status","reqId":"r","clientRequestId":"c","cwd":"/w","prTemplatesBase":"main","prTemplatesTargetParent":null}),
         json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/w","action":"commit","commitMessage":"   "}),
         json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/w","action":"commit","filePaths":[]}),
         json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/w","action":"create_pr","prTemplatePath":"../../secret"}),
@@ -178,4 +179,14 @@ fn pr_read_schema_rejects_empty_diff_arguments() {
         assert!(!validator.is_valid(&frame), "{frame}");
         assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(frame).is_err());
     }
+}
+
+#[test]
+fn git_run_action_fork_target_is_additive_and_closed() {
+    let input = serde_json::json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/repo","action":"create_pr","prBaseBranch":"main","prTargetParent":true});
+    let frame: goat2_contracts::ClientFrame = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap()["prTargetParent"], true);
+    let mut null = input;
+    null["prTargetParent"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(null).is_err());
 }

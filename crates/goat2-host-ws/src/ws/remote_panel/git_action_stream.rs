@@ -13,7 +13,7 @@ use goat2_contracts::{
     AgentSurfaceErrorCode, ClientFrame, CommandError, GitActionProgressEvent, HostFrame, MachineRef,
 };
 use goat2_host_ports::ws::remote_panel::clear_panel_machine;
-use goat2_host_ports::ws::remote_panel::requires_pr_templates;
+use goat2_host_ports::ws::remote_panel::{requires_fork_create, requires_pr_templates};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 use super::panel_thread_id;
@@ -23,8 +23,9 @@ use super::stream::{
 };
 use crate::api::{Reason, command_error};
 use crate::ws::peer::{
-    MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM, MESH_CAP_UI_REMOTE_PANELS,
-    MESH_CAP_UI_REMOTE_PR_TEMPLATES, PEER_CARDS_PATH, PEER_PANEL_STREAM_PATH, PeerIo,
+    MESH_CAP_UI_REMOTE_CREATE_PR_FORK, MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM,
+    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PR_TEMPLATES, PEER_CARDS_PATH,
+    PEER_PANEL_STREAM_PATH, PeerIo,
 };
 use crate::ws::{
     MAX_GIT_ACTION_LIFECYCLE_EVENTS, MAX_GIT_ACTION_OUTPUT_FRAMES, Tx, WsHost, send,
@@ -100,6 +101,15 @@ pub(super) async fn forward_git_run_action_stream(
                 Err(OpenPanelError::Transport) => return StreamSetup::Unreachable,
             };
         drop(cards);
+        if requires_fork_create(&frame)
+            && !hello
+                .hello
+                .capabilities
+                .iter()
+                .any(|c| c == MESH_CAP_UI_REMOTE_CREATE_PR_FORK)
+        {
+            return StreamSetup::Outdated;
+        }
         if requires_pr_templates(&frame)
             && !hello
                 .hello
@@ -137,7 +147,13 @@ pub(super) async fn forward_git_run_action_stream(
                             .hello
                             .capabilities
                             .iter()
-                            .any(|c| c == MESH_CAP_UI_REMOTE_PR_TEMPLATES)) =>
+                            .any(|c| c == MESH_CAP_UI_REMOTE_PR_TEMPLATES))
+                    && (!requires_fork_create(&frame)
+                        || panel_hello
+                            .hello
+                            .capabilities
+                            .iter()
+                            .any(|c| c == MESH_CAP_UI_REMOTE_CREATE_PR_FORK)) =>
             {
                 StreamSetup::Ready(Box::new(socket), panel_hello.machine)
             }
