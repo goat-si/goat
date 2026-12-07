@@ -72,6 +72,7 @@ async function session(run: (request: (method: string, params?: unknown) => Prom
     cwd: scratch, env: { HOME: scratch, PATH: "", NODE_PATH: "", LANG: "C" }, stdio: ["pipe", "pipe", "pipe"],
   });
   await once(child, "spawn");
+  child.stdin.on("error", () => {});
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString().slice(0, Math.max(0, 4096 - stderr.length)); });
   const pending = new Map<number, { resolve: (frame: Frame) => void; reject: (error: Error) => void }>();

@@ -7,6 +7,14 @@ const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number
 const credential = { provider: "github", origin: "https://example.test", account: null,
   sourceFingerprint: "fixture", value: "fixture-secret" };
 
+test("comment deletion only accepts GitHub and a typed comment without a body", () => {
+  for (const kind of ["delete-issue-comment", "delete-review-comment"]) {
+    assert.deepEqual(parseWriteRequest("pr.update_comment", { ...key, credential, commentId: "abc", kind, body: "" }).input, { commentId: "abc", kind, body: "" });
+    assert.throws(() => parseWriteRequest("pr.update_comment", { ...key, credential: { ...credential, provider: "gitlab" }, commentId: "abc", kind, body: "" }));
+    assert.throws(() => parseWriteRequest("pr.update_comment", { ...key, credential, commentId: "abc", kind, body: "text" }));
+  }
+});
+
 test("viewed mutation reports unknown outcomes and is never retried", async () => {
   const responses: Array<Record<string, unknown>> = [];
   let calls = 0;

@@ -46,6 +46,11 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
   - **Notification Center**: swipe down from top-left / top-center (`edge: "top"`).
 - Wait for animations to settle (`await sleep(300)` or `waitStable()` where exposed) before calling `await phone.observe()`.
 
+### Screen orientation & rotation
+- To rotate an iOS Simulator, Android Emulator, or Android device between portrait and landscape via `agent-device`, run `agent-device orientation <portrait|landscape> --config <cfg> --session <sess>` (note: `rotate` was renamed to `orientation`; `gesture rotate` is for two-finger on-screen rotation gestures, not changing device orientation).
+- After rotating, call `await phone.describe()` / `await phone.observe()` (or `agent-device snapshot -i`) so geometry and element coordinates match the new orientation.
+- On physical iOS, hardware orientation is accelerometer-driven; `phone.describe()` reports the current orientation (`portrait`, `portrait_upside_down`, `landscape_left`, `landscape_right`) for coordinate mapping.
+
 ### Korean / CJK IME input & readback verification
 - Mobile IMEs (iOS Hangul / CJK keyboards and Android IMEs) compose syllables across keystrokes and may leave uncommitted preedit text or autocomplete bars.
 - Type with `await phone.type("@eN", text)` (target FIRST, text SECOND), then **always verify readback** with `await phone.observe({ screenshot: true })` before tapping Submit / Send.

@@ -57,6 +57,7 @@ export function usePrDiscussion(port: ForgePort, scope: PrActionScope, scopeKey:
     draft: (key: string, fallback: string) => snapshot.drafts[key] ?? fallback,
     setDraft: (key: string, value: string | null) => update((current) => { const drafts = { ...current.drafts }; if (value === null) delete drafts[key]; else drafts[key] = value; return { ...current, drafts }; }),
     edit: (input: PullRequestCommentUpdateWireInput) => { const run = port.updatePrComment; return run ? execute("pull_request_update_comment", (id) => run({ ...scope, input }, id), `comment:${input.commentId}`) : Promise.resolve(false); },
+    deleteComment: (input: PullRequestCommentUpdateWireInput) => { const run = port.updatePrComment; return run ? execute("pull_request_update_comment", (id) => run({ ...scope, input }, id)) : Promise.resolve(false); },
     react: (input: PullRequestReactionWireInput) => { const run = port.setPrReaction; return run ? execute("pull_request_set_reaction", (id) => run({ ...scope, input }, id)) : Promise.resolve(false); },
     reply: (input: PullRequestThreadReplyWireInput) => { const run = port.replyPrThread; return run ? execute("pull_request_reply_thread", (id) => run({ ...scope, input }, id), `reply:${input.threadId}`) : Promise.resolve(false); },
     resolve: (input: PullRequestThreadResolutionWireInput) => { const run = port.setPrThreadResolution; return run ? execute("pull_request_set_thread_resolution", (id) => run({ ...scope, input }, id)) : Promise.resolve(false); },

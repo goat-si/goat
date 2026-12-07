@@ -28,6 +28,9 @@ import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.
 import { readWorkflowJobs, readWorkflowRuns } from "./github-workflow-runs.ts";
 import { cancelWorkflowRun } from "./github-cancel-run.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
+import { makeCommentWriteClient } from "./github-comment-graphql.ts";
+import { commentDeleteScope, deleteGitHubComment } from "./github-comment-writes.ts";
+import { isSubjectOfPullRequest } from "../../v1/packages/source-control-github/src/server/gitHubReviewThreadScope.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
 import type { PullRequestThreadCommentsResult } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
@@ -185,6 +188,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     quota: GitHubQuota.GitHubQuota,
     raw: GitHubPullRequestApi.GitHubPullRequestApi,
     rest: GitHubRest.GitHubRest,
+    commentClient: makeCommentWriteClient,
     viewed: GraphQLClient.make(GraphQLGroup.make(PullRequestFilesViewed).middleware(GitHubGraphQlClient.GitHubGraphQlAuth)).pipe(Effect.provide(GitHubGraphQlClient.layer)),
   }), services));
   const pr = instance.pullRequests;
@@ -237,7 +241,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         // Re-running failed jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
           ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const] : viewerPermissions.actions;
-        return { capabilities: { ...pr.capabilities, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const] },
+        return { capabilities: { ...pr.capabilities, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
           maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), actions }, ...capabilityMetadata(detail, identity) };
@@ -290,7 +294,28 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         }
         case "pr.update": if (!pr.updateChangeRequest) throw new ForgeError("unavailable"); await invoke(pr.updateChangeRequest(args as Parameters<NonNullable<typeof pr.updateChangeRequest>>[0])); break;
         case "pr.comment": await invoke(pr.comment(args as Parameters<typeof pr.comment>[0])); break;
-        case "pr.update_comment": if (!pr.updateComment) throw new ForgeError("unavailable"); await invoke(pr.updateComment(args as Parameters<NonNullable<typeof pr.updateComment>>[0])); break;
+        case "pr.update_comment": {
+          if (input.kind === "delete-issue-comment" || input.kind === "delete-review-comment") {
+            const [owner, name, ...extra] = key.repository.split("/");
+            if (!owner || !name || extra.length || typeof input.commentId !== "string") throw new WritePreconditionError();
+            const id = input.commentId;
+            const kind = input.kind === "delete-issue-comment" ? "issue-comment" : "review-comment";
+            const target = { host: key.host, operation: "deleteComment" };
+            await deleteGitHubComment({ id, kind }, async () => {
+              const subject = await read(instance.commentClient.PullRequestSubject({ owner, name, number: key.number, subjectId: id }).pipe(GitHubGraphQlClient.call(target)), key, credential, signal);
+              if (!isSubjectOfPullRequest(subject)) return { belongs: false, authored: false };
+              const scope = await read(instance.commentClient.CommentDeleteScope({ owner, name, number: key.number, id }).pipe(GitHubGraphQlClient.call(target)), key, credential, signal);
+              return commentDeleteScope(scope, kind);
+            }, async (commentKind) => {
+              const result = await invoke((commentKind === "issue-comment" ? instance.commentClient.DeleteIssueComment({ id }) : instance.commentClient.DeleteReviewComment({ id })).pipe(GitHubGraphQlClient.call(target)));
+              if (Object.values(result).some((value) => value === null)) throw new ForgeError("result_unknown");
+            });
+          } else {
+            if (!pr.updateComment) throw new ForgeError("unavailable");
+            await invoke(pr.updateComment(args as Parameters<NonNullable<typeof pr.updateComment>>[0]));
+          }
+          break;
+        }
         case "pr.submit_review": await invoke(pr.submitReview(args as Parameters<typeof pr.submitReview>[0])); break;
         case "pr.reply_thread": await invoke(pr.replyToThread(args as Parameters<typeof pr.replyToThread>[0])); break;
         case "pr.set_thread_resolution": await invoke(pr.setThreadResolution(args as Parameters<typeof pr.setThreadResolution>[0])); break;
@@ -467,7 +492,9 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       const started = Date.now();
       const result = await read(pr.getChangeRequest(key), key, credential, signal);
       verifyUrl(key, result.url);
-      const detail = toDetail(key, result, new Date().toISOString());
+      const detail = { ...toDetail(key, result, new Date().toISOString()),
+        ...(result.maintainerCanModify === undefined ? {} : { maintainerCanModify: result.maintainerCanModify }),
+        ...(result.viewerPermissions.maintainerEdits === undefined ? {} : { canEditMaintainerEdits: result.viewerPermissions.maintainerEdits }) };
       // The optional read shares the host's deadline: it starts only with time left and never delays the core detail past it.
       const budget = closingIssuesBudgetMs(Date.now() - started);
       if (budget === 0) return detail;

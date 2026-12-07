@@ -294,6 +294,7 @@ export function MemoryOverviewTab({
           ) : (
             <MemoryFileView
               file={activeFile}
+              entry={activeFile ? files.find((candidate) => candidate.path === activeFile.path) : undefined}
               loading={fileLoading}
               loadingHistory={fileLoading && showHistory}
               error={fileError}

@@ -101,8 +101,8 @@ function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: B
   const archived = Boolean(bot?.archivedAt);
   const editable = online && !archived;
   return (
-    <div data-bot-settings="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
-      <div style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 20, maxWidth: 1000, paddingBlock: 28, paddingInline: 32, width: "100%" }}>
+    <div data-bot-settings="" style={{ alignItems: "flex-start", backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+      <div style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 20, maxWidth: 1000, minHeight: "100%", paddingBlock: 28, paddingInline: 32, width: "100%" }}>
         <header style={{ alignItems: "flex-start", display: "flex", gap: 16, justifyContent: "space-between" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
             <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{tr("settings.bot.title")}</h1>

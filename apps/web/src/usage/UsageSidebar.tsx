@@ -103,6 +103,21 @@ function ChevronRightGlyph() {
   );
 }
 
+function DashedCircleGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <path d="M10.1 2.18a9.93 9.93 0 0 1 3.8 0" />
+      <path d="M17.6 3.71a9.95 9.95 0 0 1 2.69 2.7" />
+      <path d="M21.82 10.1a9.93 9.93 0 0 1 0 3.8" />
+      <path d="M20.29 17.6a9.95 9.95 0 0 1-2.7 2.69" />
+      <path d="M13.9 21.82a9.94 9.94 0 0 1-3.8 0" />
+      <path d="M6.4 20.29a9.95 9.95 0 0 1-2.69-2.7" />
+      <path d="M2.18 13.9a9.93 9.93 0 0 1 0-3.8" />
+      <path d="M3.71 6.4a9.95 9.95 0 0 1 2.7-2.69" />
+    </svg>
+  );
+}
+
 function SidebarRow({
   active,
   icon,
@@ -110,6 +125,8 @@ function SidebarRow({
   trailing,
   onClick,
   dataAttr,
+  title,
+  link = false,
 }: {
   readonly active: boolean;
   readonly icon: ReactNode;
@@ -117,13 +134,17 @@ function SidebarRow({
   readonly trailing?: ReactNode;
   readonly onClick: () => void;
   readonly dataAttr: Record<string, string>;
+  readonly title?: string;
+  /** Opens another page instead of toggling a filter (no pressed state). */
+  readonly link?: boolean;
 }) {
   return (
     <button
       type="button"
       className="us-sb-row"
       data-active={active ? "true" : "false"}
-      aria-pressed={active}
+      {...(link ? {} : { "aria-pressed": active })}
+      {...(title === undefined ? {} : { title })}
       onClick={onClick}
       {...dataAttr}
     >
@@ -149,6 +170,12 @@ export function UsageSidebar({
 }: UsageSidebarProps) {
   const t = useWebT();
   const totalAccounts = providers.reduce((sum, item) => sum + item.accountCount, 0);
+  // A provider no machine has set up (not installed, signed out or failing everywhere) has nothing to show here; they
+  // share one "Not set up" row that opens Providers. A selected one stays so the filter can be cleared.
+  const listedProviders = providers.filter(
+    (item) => item.accountCount > 0 || item.setUp || item.kind === selectedProvider,
+  );
+  const notSetUp = providers.filter((item) => !listedProviders.includes(item));
 
   return (
     <nav
@@ -213,7 +240,7 @@ export function UsageSidebar({
             onClick={() => onSelectProvider(null)}
             dataAttr={{ "data-usage-nav-provider": "all" }}
           />
-          {providers.map((item) => {
+          {listedProviders.map((item) => {
             const active = selectedProvider === item.kind;
             return (
               <SidebarRow
@@ -227,6 +254,18 @@ export function UsageSidebar({
               />
             );
           })}
+          {notSetUp.length > 0 ? (
+            <SidebarRow
+              active={false}
+              icon={<DashedCircleGlyph />}
+              label={t("usage.sidebar.notSetUp")}
+              trailing={String(notSetUp.length)}
+              title={t("usage.sidebar.notSetUpTitle", { names: notSetUp.map((item) => item.label).join(", ") })}
+              onClick={onOpenProviderSettings}
+              link
+              dataAttr={{ "data-usage-nav-not-set-up": notSetUp.map((item) => item.kind).join(" ") }}
+            />
+          ) : null}
         </div>
 
         {/* Fleet Scope Section */}

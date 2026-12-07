@@ -39,7 +39,15 @@ use uuid::Uuid;
 
 use super::boilerplate::{TurnOriginKind, is_mostly_boilerplate, strip_orchestration_boilerplate};
 use super::extract::{EpisodicProvenance, scan_for_secrets_and_pii};
-use super::service::MemoryService;
+use super::service::{FamilyWrite, FamilyWriteOutcome, MemoryService};
+
+#[cfg(test)]
+mod family_tests;
+mod page_family;
+mod topic_routing;
+
+use page_family::PageFamily;
+use topic_routing::ConceptFactIndex;
 
 const DREAM_ACTOR: &str = "memory-dream";
 const WATERMARK_DIR: &str = ".dream";
@@ -1966,6 +1974,7 @@ async fn demote_oversized_l1(service: &MemoryService, dry_run: bool) -> Result<(
     }
     let mut groups: BTreeMap<String, Vec<ParsedBullet>> = BTreeMap::new();
     let page_exists = memory_page_exists(service);
+    let facts = ConceptFactIndex::load(service).await?;
     for bullet in moved {
         // L1 carries no project key; reuse the normal no-project topic routing.
         let entry = CollectedEpisodicEntry {
@@ -1978,7 +1987,7 @@ async fn demote_oversized_l1(service: &MemoryService, dry_run: bool) -> Result<(
             bullets: vec![bullet.clean_text.clone()],
         };
         groups
-            .entry(topic_path_for_episodic(&entry, &page_exists))
+            .entry(topic_path_for_episodic(&entry, &page_exists, &facts))
             .or_default()
             .push(bullet);
     }
@@ -3857,6 +3866,12 @@ struct StagedFileEntry {
     base_sha256: String,
     new_sha256: String,
     is_l1: bool,
+    /// Main page of the page family; recovery stops a family at its first member it cannot
+    /// roll forward (members are staged in dependency order).
+    #[serde(default)]
+    family: Option<String>,
+    #[serde(default)]
+    allow_shrink: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4161,39 +4176,49 @@ impl MemoryDreamEngine {
                 StagingState::Committing => {
                     // Enforce dependency order: topic pages first, L1 last.
                     manifest.entries.sort_by_key(|e| e.is_l1);
-                    for entry in &manifest.entries {
-                        let staged_abs = dir_path.join(&entry.staged_rel);
-                        let Ok(staged_content) = fs::read_to_string(&staged_abs) else {
-                            continue;
+                    // A family rolls forward through one store-locked call: members already at
+                    // their new hash are skipped, any member edited since the crash stops the whole
+                    // family before a write, and a missing staged file ends it at that member.
+                    let mut i = 0;
+                    while i < manifest.entries.len() {
+                        let end = match &manifest.entries[i].family {
+                            Some(root) => {
+                                i + manifest.entries[i..]
+                                    .iter()
+                                    .take_while(|e| e.family.as_ref() == Some(root))
+                                    .count()
+                            }
+                            None => i + 1,
                         };
-                        let current_doc = match service.read_file(entry.path.clone(), false).await {
-                            Ok(d) => Some(d),
-                            Err(MemoryError::NotFound { .. }) => None,
-                            Err(_) => continue,
-                        };
-                        let current_sha = current_doc
-                            .as_ref()
-                            .map(|d| sha256_str_hex(&d.content))
-                            .unwrap_or_else(|| sha256_str_hex(""));
-                        if current_sha == entry.new_sha256 {
-                            continue; // Already committed before crash.
+                        let group = &manifest.entries[i..end];
+                        i = end;
+                        let mut writes = Vec::with_capacity(group.len());
+                        for entry in group {
+                            let staged_abs = dir_path.join(&entry.staged_rel);
+                            let Ok(staged_content) = fs::read_to_string(&staged_abs) else {
+                                break;
+                            };
+                            writes.push(FamilyWrite {
+                                req: EditRequest {
+                                    path: entry.path.clone(),
+                                    content: staged_content,
+                                    base_revision: None,
+                                    require_base_if_exists: false,
+                                    allow_shrink: entry.allow_shrink,
+                                    actor: DREAM_ACTOR.to_owned(),
+                                    source: Some(format!("dream-recovery:{}", manifest.run_id)),
+                                },
+                                base_sha256: entry.base_sha256.clone(),
+                                new_sha256: entry.new_sha256.clone(),
+                            });
                         }
-                        if current_sha != entry.base_sha256 {
-                            continue; // User edited file since crash; do not overwrite.
+                        if !writes.is_empty() {
+                            let _ = service
+                                .write_family_v2(writes, dream_commit_write_options())
+                                .await;
                         }
-                        let req = EditRequest {
-                            path: entry.path.clone(),
-                            content: staged_content,
-                            base_revision: current_doc.map(|d| d.revision),
-                            require_base_if_exists: false,
-                            allow_shrink: false,
-                            actor: DREAM_ACTOR.to_owned(),
-                            source: Some(format!("dream-recovery:{}", manifest.run_id)),
-                        };
-                        let _ = service
-                            .write_file_v2(req, dream_commit_write_options())
-                            .await;
                     }
+
                     let _ = fs::remove_dir_all(&dir_path);
                     summary.rolled_forward_runs.push(manifest.run_id);
                 }
@@ -4515,12 +4540,14 @@ impl MemoryDreamEngine {
         let mut user_l1_candidates: Vec<(String, String, String)> = Vec::new();
         let mut rules_l1_candidates: Vec<(String, String, String)> = Vec::new();
         let mut facts_extracted: u32 = 0;
+        let concept_facts = ConceptFactIndex::load(service).await?;
 
         for entry in &entries {
             if self.cancel_flag.load(Ordering::SeqCst) {
                 return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
             }
-            let target_topic = topic_path_for_episodic(entry, &memory_page_exists(service));
+            let target_topic =
+                topic_path_for_episodic(entry, &memory_page_exists(service), &concept_facts);
             let targets = entry_target_paths
                 .entry(entry.entry_id.clone())
                 .or_default();
@@ -4583,35 +4610,72 @@ impl MemoryDreamEngine {
             new_content: String,
             facts_added: u32,
             facts_moved_to_history: u32,
+            /// Main page of the page family this file belongs to (all members commit together, in
+            /// `family_order`, and are skipped together).
+            family: Option<String>,
+            family_order: u32,
+            /// `(base, new)` the claim gate checks instead of this file alone: the whole family.
+            gate: Option<(String, String)>,
+            allow_shrink: bool,
         }
 
         let mut plans: Vec<CandidateFilePlan> = Vec::new();
         let mut deferred_entry_ids = BTreeSet::new();
         let mut deferred_contradictions: u32 = 0;
+        // Pages whose family split was refused before the gate (entries stay unconsumed).
+        let mut skipped_paths_pre: BTreeSet<String> = BTreeSet::new();
+        let mut family_conflicts: Vec<MemoryDreamConflict> = Vec::new();
 
-        // Build topic page updates first.
+        // Build topic page updates first: each page is consolidated with its part and history
+        // pages as one family, gated as a whole, then laid back out over its files.
         for (path, group) in &topic_proposals {
-            let (base_content, base_revision) = match service.read_file(path.clone(), false).await {
-                Ok(doc) => (doc.content, Some(doc.revision)),
-                Err(MemoryError::NotFound { .. }) => (String::new(), None),
-                Err(e) => return Err(e),
-            };
-            let base_sha256 = sha256_str_hex(&base_content);
-            let (new_content, added, moved, deferred, count) =
-                consolidate_topic_page(path, &base_content, group, &today, &tombstones);
+            let family = PageFamily::load(service, path).await?;
+            let merged_base = family.merged_base();
+            let family_tombstones = family.family_tombstones(&tombstones);
+            let (consolidated, added, moved, deferred, count) =
+                consolidate_topic_page(path, &merged_base, group, &today, &family_tombstones);
             deferred_entry_ids.extend(deferred);
             deferred_contradictions = deferred_contradictions.saturating_add(count);
-            if new_content != base_content {
+            if consolidated == merged_base {
+                continue;
+            }
+            let outputs = match family.split(&consolidated, &today) {
+                Ok(outputs) => outputs,
+                Err(reason) => {
+                    skipped_paths_pre.insert(path.clone());
+                    family_conflicts.push(MemoryDreamConflict {
+                        path: path.clone(),
+                        kind: MemoryDreamConflictKind::UnverifiedClaim,
+                        existing_fact: String::new(),
+                        candidate_fact: reason,
+                        source_turn_id: None,
+                        resolution: "rejected_by_family_split".to_owned(),
+                    });
+                    continue;
+                }
+            };
+            // The gate always checks the whole family (identical to the page alone when it has no
+            // members); members commit and fail together.
+            let is_family = family.has_members() || outputs.iter().any(|o| o.path != *path);
+            let mut first = true;
+            for out in outputs {
                 plans.push(CandidateFilePlan {
-                    path: path.clone(),
+                    path: out.path,
                     is_l1: false,
-                    base_content,
-                    base_revision,
-                    base_sha256,
-                    new_content,
-                    facts_added: added,
-                    facts_moved_to_history: moved,
+                    base_sha256: sha256_str_hex(&out.base_content),
+                    base_content: out.base_content,
+                    base_revision: out.base_revision,
+                    new_content: out.new_content,
+                    // Fact counts are reported once per family.
+                    facts_added: if first { added } else { 0 },
+                    facts_moved_to_history: if first { moved } else { 0 },
+                    family: Some(path.clone()),
+                    family_order: out.order,
+                    gate: Some((merged_base.clone(), consolidated.clone())),
+                    // A split shrinks single files; the family gate above already proved no loss.
+                    allow_shrink: is_family,
                 });
+                first = false;
             }
         }
 
@@ -4665,6 +4729,10 @@ impl MemoryDreamEngine {
                     new_content,
                     facts_added: added,
                     facts_moved_to_history: 0,
+                    family: None,
+                    family_order: 0,
+                    gate: None,
+                    allow_shrink: false,
                 });
             }
         }
@@ -4755,6 +4823,10 @@ impl MemoryDreamEngine {
                         new_content,
                         facts_added: added,
                         facts_moved_to_history: 0,
+                        family: None,
+                        family_order: 0,
+                        gate: None,
+                        allow_shrink: false,
                     });
                 }
             }
@@ -4768,19 +4840,38 @@ impl MemoryDreamEngine {
 
         let mut gated_plans: Vec<CandidateFilePlan> = Vec::new();
         let mut conflicts: Vec<MemoryDreamConflict> = l1_conflicts;
-        let mut skipped_paths: BTreeSet<String> = BTreeSet::new();
+        conflicts.extend(family_conflicts);
+        let mut skipped_paths: BTreeSet<String> = skipped_paths_pre;
         let mut facts_rejected: u32 = 0;
+        let mut failed_families: BTreeSet<String> = BTreeSet::new();
 
         for plan in plans {
-            // Claim-level diff gate + secret/PII + shrink + L1 budget.
-            if let Err(gate_err) = validate_claim_level_diff_gate(
-                &plan.path,
-                &plan.base_content,
-                &plan.new_content,
-                &tombstones,
-            ) {
+            if plan
+                .family
+                .as_ref()
+                .is_some_and(|f| failed_families.contains(f))
+            {
+                skipped_paths.insert(plan.path.clone());
+                continue;
+            }
+            // Claim-level diff gate + secret/PII + shrink + L1 budget; a page family is gated as
+            // one page (its merged base against its consolidated result).
+            let (gate_path, gate_base, gate_new) = match (&plan.family, &plan.gate) {
+                (Some(root), Some((base, new))) => (root.as_str(), base.as_str(), new.as_str()),
+                _ => (
+                    plan.path.as_str(),
+                    plan.base_content.as_str(),
+                    plan.new_content.as_str(),
+                ),
+            };
+            if let Err(gate_err) =
+                validate_claim_level_diff_gate(gate_path, gate_base, gate_new, &tombstones)
+            {
                 facts_rejected = facts_rejected.saturating_add(1);
                 skipped_paths.insert(plan.path.clone());
+                if let Some(root) = &plan.family {
+                    failed_families.insert(root.clone());
+                }
                 conflicts.push(MemoryDreamConflict {
                     path: plan.path.clone(),
                     kind: MemoryDreamConflictKind::UnverifiedClaim,
@@ -4801,6 +4892,9 @@ impl MemoryDreamEngine {
             let latest_sha = sha256_str_hex(&latest_content);
             if latest_sha != plan.base_sha256 {
                 skipped_paths.insert(plan.path.clone());
+                if let Some(root) = &plan.family {
+                    failed_families.insert(root.clone());
+                }
                 conflicts.push(MemoryDreamConflict {
                     path: plan.path.clone(),
                     kind: MemoryDreamConflictKind::Contradiction,
@@ -4814,6 +4908,21 @@ impl MemoryDreamEngine {
 
             gated_plans.push(plan);
         }
+        // A family commits whole or not at all: drop members of failed families (the main path
+        // stays skipped so the family's entries are retried).
+        for root in &failed_families {
+            skipped_paths.insert(root.clone());
+        }
+        gated_plans.retain(|p| {
+            let failed = p
+                .family
+                .as_ref()
+                .is_some_and(|f| failed_families.contains(f));
+            if failed {
+                skipped_paths.insert(p.path.clone());
+            }
+            !failed
+        });
 
         // Also validate pending MEMORY.md approval through the same gate and optimistic SHA check.
         if let Some(ref pending) = pending_l1 {
@@ -4853,8 +4962,16 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Strict commit ordering: topic pages FIRST, L1 LAST.
-        gated_plans.sort_by_key(|p| (p.is_l1, p.path.clone()));
+        // Strict commit ordering: topic pages FIRST, L1 LAST; inside a page family, the order in
+        // which every file receiving lines precedes the file losing them.
+        gated_plans.sort_by_key(|p| {
+            (
+                p.is_l1,
+                p.family.clone().unwrap_or_else(|| p.path.clone()),
+                p.family_order,
+                p.path.clone(),
+            )
+        });
 
         if opts.dry_run {
             let mut file_changes = Vec::new();
@@ -4954,6 +5071,8 @@ impl MemoryDreamEngine {
                 base_sha256: plan.base_sha256.clone(),
                 new_sha256: sha256_str_hex(&plan.new_content),
                 is_l1: plan.is_l1,
+                family: plan.family.clone(),
+                allow_shrink: plan.allow_shrink,
             });
         }
 
@@ -4978,92 +5097,116 @@ impl MemoryDreamEngine {
 
         let mut file_changes = Vec::new();
         let mut facts_written: u32 = 0;
-
-        for plan in &gated_plans {
-            // Re-check SHA-256 right before commit to guard against race with active editor.
-            let live_doc = match service.read_file(plan.path.clone(), false).await {
-                Ok(doc) => Some(doc),
-                Err(MemoryError::NotFound { .. }) => None,
-                Err(e) => return Err(e),
+        // Each topic page family (a lone topic page is a family of one) commits through one
+        // store-locked call that re-checks every member's hash first, so no sync, edit or forget can
+        // land between members; a family stops at its first failed member, whose later members
+        // only lose lines to earlier ones, and its main path stays skipped for a retry.
+        let mut idx = 0;
+        while idx < gated_plans.len() {
+            let end = match &gated_plans[idx].family {
+                Some(root) => {
+                    idx + gated_plans[idx..]
+                        .iter()
+                        .take_while(|p| p.family.as_ref() == Some(root))
+                        .count()
+                }
+                None => idx + 1,
             };
-            let live_sha = live_doc
-                .as_ref()
-                .map(|d| sha256_str_hex(&d.content))
-                .unwrap_or_else(|| sha256_str_hex(""));
-            if live_sha != plan.base_sha256 {
-                skipped_paths.insert(plan.path.clone());
-                conflicts.push(MemoryDreamConflict {
-                    path: plan.path.clone(),
-                    kind: MemoryDreamConflictKind::Contradiction,
-                    existing_fact: String::new(),
-                    candidate_fact: String::new(),
-                    source_turn_id: None,
-                    resolution: "skipped_concurrent_user_edit".to_owned(),
-                });
-                continue;
-            }
-
-            // One `Dreaming` run for the whole commit is recorded by the service; each file pins
+            let group = &gated_plans[idx..end];
+            idx = end;
+            // One Dreaming run for the whole commit is recorded by the service; each file pins
             // its pre- and after-image so 1-click revert can reverse-merge it later.
-            let edit_res = service
-                .write_file_v2(
-                    EditRequest {
+            let writes: Vec<FamilyWrite> = group
+                .iter()
+                .map(|plan| FamilyWrite {
+                    req: EditRequest {
                         path: plan.path.clone(),
                         content: plan.new_content.clone(),
-                        base_revision: live_doc.map(|d| d.revision),
+                        base_revision: None,
                         require_base_if_exists: false,
-                        allow_shrink: false,
+                        allow_shrink: plan.allow_shrink,
                         actor: DREAM_ACTOR.to_owned(),
                         source: Some(format!("dream:{run_id}")),
                     },
-                    dream_commit_write_options(),
-                )
+                    base_sha256: plan.base_sha256.clone(),
+                    new_sha256: sha256_str_hex(&plan.new_content),
+                })
+                .collect();
+            let concurrent_edit = |path: &str| MemoryDreamConflict {
+                path: path.to_owned(),
+                kind: MemoryDreamConflictKind::Contradiction,
+                existing_fact: String::new(),
+                candidate_fact: String::new(),
+                source_turn_id: None,
+                resolution: "skipped_concurrent_user_edit".to_owned(),
+            };
+            let results = match service
+                .write_family_v2(writes, dream_commit_write_options())
                 .await
-                .map(|(res, _)| res);
-
-            match edit_res {
-                Ok(res) => {
-                    facts_written = facts_written.saturating_add(plan.facts_added);
-                    file_changes.push(DreamRunFileChange {
-                        path: plan.path.clone(),
-                        before_content: plan.base_content.clone(),
-                        after_content: plan.new_content.clone(),
-                        before_revision: plan.base_revision.clone(),
-                        after_revision: Some(res.revision),
-                        unified_diff: build_simple_unified_diff(
-                            &plan.path,
-                            &plan.base_content,
-                            &plan.new_content,
-                        ),
-                        facts_added: plan.facts_added,
-                        facts_moved_to_history: plan.facts_moved_to_history,
-                        facts_removed: 0,
-                    });
-                }
+            {
+                Ok(results) => results,
                 Err(MemoryError::Conflict { .. }) => {
-                    skipped_paths.insert(plan.path.clone());
-                    conflicts.push(MemoryDreamConflict {
-                        path: plan.path.clone(),
-                        kind: MemoryDreamConflictKind::Contradiction,
-                        existing_fact: String::new(),
-                        candidate_fact: String::new(),
-                        source_turn_id: None,
-                        resolution: "skipped_concurrent_user_edit".to_owned(),
-                    });
+                    for plan in group {
+                        skipped_paths.insert(plan.path.clone());
+                    }
+                    if let Some(root) = &group[0].family {
+                        skipped_paths.insert(root.clone());
+                    }
+                    conflicts.push(concurrent_edit(&group[0].path));
+                    continue;
                 }
-                Err(err) if is_fatal_store_error(&err) => return Err(err),
-                Err(err) => {
-                    facts_rejected = facts_rejected.saturating_add(1);
-                    skipped_paths.insert(plan.path.clone());
-                    conflicts.push(MemoryDreamConflict {
-                        path: plan.path.clone(),
-                        kind: MemoryDreamConflictKind::UnverifiedClaim,
-                        existing_fact: String::new(),
-                        candidate_fact: String::new(),
-                        source_turn_id: None,
-                        resolution: format!("skipped_write_error:{err}"),
-                    });
+                Err(e) => return Err(e),
+            };
+            let mut results = results.into_iter();
+            let mut stopped = false;
+            for plan in group {
+                match results.next() {
+                    Some(Ok(FamilyWriteOutcome::Written(res))) => {
+                        facts_written = facts_written.saturating_add(plan.facts_added);
+                        file_changes.push(DreamRunFileChange {
+                            path: plan.path.clone(),
+                            before_content: plan.base_content.clone(),
+                            after_content: plan.new_content.clone(),
+                            before_revision: plan.base_revision.clone(),
+                            after_revision: Some(res.revision),
+                            unified_diff: build_simple_unified_diff(
+                                &plan.path,
+                                &plan.base_content,
+                                &plan.new_content,
+                            ),
+                            facts_added: plan.facts_added,
+                            facts_moved_to_history: plan.facts_moved_to_history,
+                            facts_removed: 0,
+                        });
+                    }
+                    Some(Ok(FamilyWriteOutcome::AlreadyWritten)) => {}
+                    Some(Err(MemoryError::Conflict { .. })) => {
+                        stopped = true;
+                        skipped_paths.insert(plan.path.clone());
+                        conflicts.push(concurrent_edit(&plan.path));
+                    }
+                    Some(Err(err)) if is_fatal_store_error(&err) => return Err(err),
+                    Some(Err(err)) => {
+                        stopped = true;
+                        facts_rejected = facts_rejected.saturating_add(1);
+                        skipped_paths.insert(plan.path.clone());
+                        conflicts.push(MemoryDreamConflict {
+                            path: plan.path.clone(),
+                            kind: MemoryDreamConflictKind::UnverifiedClaim,
+                            existing_fact: String::new(),
+                            candidate_fact: String::new(),
+                            source_turn_id: None,
+                            resolution: format!("skipped_write_error:{err}"),
+                        });
+                    }
+                    None => {
+                        stopped = true;
+                        skipped_paths.insert(plan.path.clone());
+                    }
                 }
+            }
+            if stopped && let Some(root) = &group[0].family {
+                skipped_paths.insert(root.clone());
             }
         }
 
@@ -5140,15 +5283,17 @@ impl MemoryDreamEngine {
         // Apply episodic retention pruning (`Never | 30d | 90d`), preserving provenance stub,
         // emitting deletion tombstones into `forgotten.jsonl` + Pen 2 `sync_db`, and suppressing
         // watcher self-echo on the pruned shards.
-        // Deferred entries remain in their shards until the next run has retried them.
-        let pruned_episodic_shards = if deferred_contradictions == 0 {
-            service
-                .prune_expired_episodic(opts.episodic_retention, now)
-                .await?
-                .pruned_shards
-        } else {
-            0
-        };
+        // Deferred entries, and entries whose target page or family was skipped, remain in their
+        // shards until a later run has consumed them.
+        let pruned_episodic_shards =
+            if deferred_contradictions == 0 && consumed_count == entries.len() {
+                service
+                    .prune_expired_episodic(opts.episodic_retention, now)
+                    .await?
+                    .pruned_shards
+            } else {
+                0
+            };
 
         let report = MemoryDreamReport {
             run_id,
@@ -5615,10 +5760,7 @@ fn first_url_host(text: &str) -> Option<String> {
     // Byte offsets come from `text` itself: Unicode lowercasing can change byte lengths (`İ`), so a
     // lowercased copy's offsets must never index the original.
     let mut search_from = 0;
-    loop {
-        let Some(start) = find_ascii_ci(text, "http", search_from) else {
-            break;
-        };
+    while let Some(start) = find_ascii_ci(text, "http", search_from) {
         let tail = &text[start..];
         search_from = start + "http".len();
         let scheme_len = if starts_with_ascii_ci(tail, "https://") {
@@ -5683,13 +5825,15 @@ fn site_page_for_host(host: &str) -> String {
 /// Topic page an episodic entry consolidates into.
 ///
 /// A project entry goes to its project page. Otherwise an entry with a real `http(s)` URL goes to
-/// `sites/<hostname>.md`; text that merely mentions `portal` or a URL-less subject goes to
-/// `concepts/general.md`. Back-compat: before hostname routing, URL/`portal` entries went to
+/// `sites/<hostname>.md`. Anything else goes to the concept page that already holds one of its
+/// facts, else `concepts/<domain>.md` by keyword domain, else `concepts/inbox.md` (it no longer
+/// piles into `concepts/general.md`). Back-compat: before hostname routing, URL/`portal` entries went to
 /// `sites/<subject slug>.md`; when that legacy page already exists (`page_exists`), it keeps
 /// receiving the subject's updates so its facts and history are never split across two pages.
 fn topic_path_for_episodic(
     entry: &CollectedEpisodicEntry,
     page_exists: &dyn Fn(&str) -> bool,
+    facts: &ConceptFactIndex,
 ) -> String {
     if let Some(ref pk) = entry.project_key {
         let slug = sanitize_slug(pk);
@@ -5709,7 +5853,12 @@ fn topic_path_for_episodic(
     if let Some(host) = entry.bullets.iter().find_map(|b| first_url_host(b)) {
         return site_page_for_host(&host);
     }
-    "concepts/general.md".to_owned()
+    // A fact already on a concept page (legacy `concepts/general.md` included) returns there so a
+    // correction supersedes it in place; otherwise the entry's domain, or the inbox.
+    if let Some(page) = entry.bullets.iter().find_map(|b| facts.page_for_bullet(b)) {
+        return page.to_owned();
+    }
+    topic_routing::concept_page_for_bullets(&entry.bullets)
 }
 
 /// [topic_path_for_episodic]'s `page_exists` for the live store: a regular file at the logical
@@ -6044,6 +6193,50 @@ fn consolidate_topic_page(
         return (base_content.to_owned(), 0, 0, deferred_ids, deferred_count);
     }
 
+    (
+        render_topic_page(path, &parsed, today),
+        facts_added,
+        facts_moved,
+        deferred_ids,
+        deferred_count,
+    )
+}
+
+/// Renders one `## Current` item (a claim keeps its original comment and bullet lines).
+fn render_current_item(out: &mut String, item: &CurrentItem, today: &str) {
+    match item {
+        CurrentItem::RawLine(line) => {
+            out.push_str(line);
+            out.push('\n');
+        }
+        CurrentItem::Claim(claim) => {
+            if let Some(ref raw_bullet) = claim.raw_bullet {
+                if let Some(ref raw_comment) = claim.raw_comment {
+                    out.push_str(raw_comment);
+                    out.push('\n');
+                }
+                out.push_str(raw_bullet);
+                out.push('\n');
+            } else {
+                let obs = if claim.observed.is_empty() {
+                    today
+                } else {
+                    &claim.observed
+                };
+                out.push_str(&format!(
+                    "<!-- fact:{} observed:{} src:{} -->\n- {}\n",
+                    sanitize_comment_token(&claim.key),
+                    sanitize_comment_token(obs),
+                    sanitize_comment_token(&claim.provenance),
+                    claim.text
+                ));
+            }
+        }
+    }
+}
+
+/// Renders a topic page from its sections; a page without frontmatter gets a generated one.
+fn render_topic_page(path: &str, parsed: &ParsedTopicSections, today: &str) -> String {
     let mut out = String::new();
     if parsed.frontmatter.is_empty() {
         let title = path
@@ -6074,35 +6267,7 @@ fn consolidate_topic_page(
 
     out.push_str("## Current\n");
     for item in &parsed.current_items {
-        match item {
-            CurrentItem::RawLine(line) => {
-                out.push_str(line);
-                out.push('\n');
-            }
-            CurrentItem::Claim(claim) => {
-                if let Some(ref raw_bullet) = claim.raw_bullet {
-                    if let Some(ref raw_comment) = claim.raw_comment {
-                        out.push_str(raw_comment);
-                        out.push('\n');
-                    }
-                    out.push_str(raw_bullet);
-                    out.push('\n');
-                } else {
-                    let obs = if claim.observed.is_empty() {
-                        today
-                    } else {
-                        &claim.observed
-                    };
-                    out.push_str(&format!(
-                        "<!-- fact:{} observed:{} src:{} -->\n- {}\n",
-                        sanitize_comment_token(&claim.key),
-                        sanitize_comment_token(obs),
-                        sanitize_comment_token(&claim.provenance),
-                        claim.text
-                    ));
-                }
-            }
-        }
+        render_current_item(&mut out, item, today);
     }
 
     for sec_lines in &parsed.extra_sections {
@@ -6121,7 +6286,7 @@ fn consolidate_topic_page(
         }
     }
 
-    (out, facts_added, facts_moved, deferred_ids, deferred_count)
+    out
 }
 
 /// Appends deduplicated `src:user` claims to an L1 file (`USER.md` or `MEMORY.md`) under its
@@ -6397,7 +6562,7 @@ mod tests {
             .unwrap()
             .content;
         let l2 = svc
-            .read_file("concepts/general.md".into(), false)
+            .read_file("concepts/inbox.md".into(), false)
             .await
             .unwrap()
             .content;
@@ -6417,14 +6582,14 @@ mod tests {
         let marker = format!("<!-- demoted:{} -->", sha256_str_hex(&block));
         fs::create_dir_all(root.join("concepts")).unwrap();
         fs::write(
-            root.join("concepts/general.md"),
+            root.join("concepts/inbox.md"),
             format!("## History\n{marker}\n"),
         )
         .unwrap();
         fs::write(root.join("MEMORY.md"), original).unwrap();
         demote_oversized_l1(&svc, false).await.unwrap();
         let history = svc
-            .read_file("concepts/general.md".into(), false)
+            .read_file("concepts/inbox.md".into(), false)
             .await
             .unwrap()
             .content;
@@ -6473,12 +6638,12 @@ mod tests {
         }
         fs::write(root.join("MEMORY.md"), content).unwrap();
         demote_oversized_l1(&svc, false).await.unwrap();
-        let general = svc
-            .read_file("concepts/general.md".to_owned(), false)
+        let inbox = svc
+            .read_file("concepts/inbox.md".to_owned(), false)
             .await
             .unwrap()
             .content;
-        assert!(general.contains(fact));
+        assert!(inbox.contains(fact));
         assert!(!root.join("sites").exists(), "no sites/ page without a URL");
     }
 
@@ -6501,7 +6666,7 @@ mod tests {
             .unwrap()
             .content;
         let history = svc
-            .read_file("concepts/general.md".into(), false)
+            .read_file("concepts/inbox.md".into(), false)
             .await
             .unwrap()
             .content;
@@ -6779,14 +6944,18 @@ mod tests {
     fn sites_route_by_parsed_hostname_only() {
         let none = |_: &str| false;
         let route = |bullets: &[&str], pk: Option<&str>| {
-            topic_path_for_episodic(&plain_entry(bullets, pk), &none)
+            topic_path_for_episodic(
+                &plain_entry(bullets, pk),
+                &none,
+                &ConceptFactIndex::default(),
+            )
         };
         assert_eq!(
             route(
                 &["Owner request KST tomorrow: check the portal login"],
                 None
             ),
-            "concepts/general.md"
+            "concepts/inbox.md"
         );
         assert_eq!(
             route(
@@ -6801,11 +6970,11 @@ mod tests {
         );
         assert_eq!(
             route(&["router at https://192.168.0.1/admin"], None),
-            "concepts/general.md"
+            "concepts/inbox.md"
         );
         assert_eq!(
             route(&["a bare https:// prefix"], None),
-            "concepts/general.md"
+            "concepts/inbox.md"
         );
         assert_eq!(
             route(&["see https://bücher.example/a"], None),
@@ -6823,9 +6992,9 @@ mod tests {
         let expanding = format!("{} see HTTPS://Docs.Example.org/x", "İ".repeat(40));
         assert_eq!(route(&[&expanding], None), "sites/docs.example.org.md");
         let expanding_no_url = format!("{}httpx {}", "İ".repeat(40), "İ".repeat(40));
-        assert_eq!(route(&[&expanding_no_url], None), "concepts/general.md");
-        assert_eq!(route(&["http"], None), "concepts/general.md");
-        assert_eq!(route(&["ends with https://"], None), "concepts/general.md");
+        assert_eq!(route(&[&expanding_no_url], None), "concepts/inbox.md");
+        assert_eq!(route(&["http"], None), "concepts/inbox.md");
+        assert_eq!(route(&["ends with https://"], None), "concepts/inbox.md");
         assert_eq!(
             route(&["https://github.com/goat/pulls"], Some("proj-1")),
             "projects/proj-1.md",
@@ -6839,9 +7008,12 @@ mod tests {
         let legacy = format!("sites/{}.md", sanitize_slug(&extract_subject(bullet)));
         let exists = |p: &str| p == legacy;
         let entry = plain_entry(&[bullet], None);
-        assert_eq!(topic_path_for_episodic(&entry, &exists), legacy);
         assert_eq!(
-            topic_path_for_episodic(&entry, &|_: &str| false),
+            topic_path_for_episodic(&entry, &exists, &ConceptFactIndex::default()),
+            legacy
+        );
+        assert_eq!(
+            topic_path_for_episodic(&entry, &|_: &str| false, &ConceptFactIndex::default()),
             "sites/github.com.md"
         );
         let portal = plain_entry(
@@ -6855,7 +7027,10 @@ mod tests {
             ))
         );
         let exists = |p: &str| p == portal_legacy;
-        assert_eq!(topic_path_for_episodic(&portal, &exists), portal_legacy);
+        assert_eq!(
+            topic_path_for_episodic(&portal, &exists, &ConceptFactIndex::default()),
+            portal_legacy
+        );
     }
 
     #[test]
@@ -8590,6 +8765,8 @@ mod tests {
                 base_sha256: sha256_str_hex(""),
                 new_sha256: sha256_str_hex("## Current\n- Should rollback.\n"),
                 is_l1: false,
+                family: None,
+                allow_shrink: false,
             }],
         };
         fs::write(
@@ -8614,6 +8791,8 @@ mod tests {
                 base_sha256: sha256_str_hex(""),
                 new_sha256: sha256_str_hex(rf_body),
                 is_l1: false,
+                family: None,
+                allow_shrink: false,
             }],
         };
         fs::write(

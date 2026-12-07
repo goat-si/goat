@@ -5,21 +5,45 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AgentScreenCardsToggle } from "./AgentScreenCardsToggle.tsx";
 import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
+import { reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../browser/personHold.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
 const state = vi.hoisted(() => ({
-  cards: [] as Array<{ id: string; threadId: string; target: string; thread: string; status: "working"; kind: "desktop" | "browser" | "unresolved" }>,
+  cards: [] as Array<{ id: string; threadId: string; target: string; thread: string; status: "working"; kind: "desktop" | "browser" | "unresolved"; tabId?: string }>,
   desktopActive: undefined as boolean | undefined,
   stop: vi.fn(),
   command: vi.fn(),
+  devices: [] as Array<Record<string, unknown>>,
+  sessions: [] as Array<Record<string, unknown>>,
+  pausePhysicalIos: vi.fn().mockResolvedValue({ ok: true }),
+  pauseDevice: vi.fn().mockResolvedValue({ ok: true }),
 }));
 vi.mock("./useComputerUseSessions.ts", () => ({
   useComputerUseSessions: () => ({
     cards: state.cards,
     desktopActive: state.desktopActive,
     stopped: false,
-    client: { stopComputerUse: state.stop, command: state.command },
+    client: {
+      stopComputerUse: state.stop,
+      command: state.command,
+      getSnapshot: () => ({ state: { threads: {} } }),
+    },
   }),
 }));
+vi.mock("../../state/device.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../state/device.ts")>();
+  return {
+    ...actual,
+    useDeviceState: () => ({
+      state: { hostStatus: "ready", devices: state.devices, sessions: state.sessions },
+      loaded: true,
+      error: null,
+      refresh: vi.fn(),
+    }),
+    devicePhysicalPause: state.pausePhysicalIos,
+    devicePause: state.pauseDevice,
+  };
+});
 vi.mock("../../assets/assetUrls.ts", () => ({ useAssetUrls: () => [], useAssetUrlState: () => ({ _tag: "Failure" }) }));
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
@@ -27,8 +51,13 @@ afterEach(() => {
   act(() => root.render(null));
   state.cards = [];
   state.desktopActive = undefined;
+  state.devices = [];
+  state.sessions = [];
   state.stop.mockClear();
   state.command.mockClear();
+  state.pausePhysicalIos.mockClear();
+  state.pauseDevice.mockClear();
+  reloadPersonHoldsForTests();
   usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {}, narrow: false });
 });
 const card: PreviewCard & { threadId: string; status: "working"; kind: "desktop" } = { id: "s", threadId: "one", target: "Calendar", thread: "Thread", status: "working", kind: "desktop" };
@@ -50,26 +79,51 @@ it("hides the list toggle without sessions, honors desktopActive, and offers hos
   expect(host.querySelector("[data-agent-screen-stop-all]")).toBeNull();
 });
 
-it("counts active browser cards and stops both browser threads and active desktop sessions", async () => {
-  const browser = { ...card, id: "tab", kind: "browser" as const };
-  state.cards = [browser];
-  state.desktopActive = false;
-  await act(async () => root.render(<AgentScreenCardsToggle threadId="one" />));
-  expect(host.querySelector('[aria-label="Stop all screen sessions"]')).not.toBeNull();
-  expect(host.querySelector('[data-agent-screen-toggle]')).not.toBeNull();
-  await click('[aria-label="Stop all screen sessions"]');
-  expect(state.stop).not.toHaveBeenCalled();
-  expect(state.command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "one" });
+it("stops desktop CUA, browser agent control, and active devices without ever calling stop_thread", async () => {
+  const setExplicitHumanTakeover = vi.fn().mockResolvedValue(undefined);
+  const prevDesktop = (window as unknown as { goat2Desktop?: unknown }).goat2Desktop;
+  (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = {
+    preview: { setExplicitHumanTakeover },
+  };
+  try {
+    const browser = { ...card, id: "tab", kind: "browser" as const, tabId: "tab-1" };
+    const runtimeTabId = JSON.stringify([GOAT2_ENVIRONMENT_ID, "one", null, "tab-1"]);
+    state.cards = [browser];
+    state.desktopActive = false;
+    await act(async () => root.render(<AgentScreenCardsToggle threadId="one" />));
+    expect(host.querySelector('[aria-label="Stop all screen sessions"]')).not.toBeNull();
+    expect(host.querySelector('[data-agent-screen-toggle]')).not.toBeNull();
+    await click('[aria-label="Stop all screen sessions"]');
+    expect(state.stop).not.toHaveBeenCalled();
+    expect(state.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
+    expect(setExplicitHumanTakeover).toHaveBeenCalledWith(runtimeTabId, true);
+    expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[runtimeTabId]).toBe("one");
 
-  state.stop.mockClear();
-  state.command.mockClear();
-  state.cards = [browser, { ...card, threadId: "other" }];
-  state.desktopActive = true;
-  await act(async () => root.render(<AgentScreenCardsToggle threadId="one" />));
-  expect(host.querySelector('[aria-label="Stop all screen sessions"]')).not.toBeNull();
-  await click('[aria-label="Stop all screen sessions"]');
-  expect(state.stop).toHaveBeenCalledWith("Stopped by user");
-  expect(state.command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "one" });
+    reloadPersonHoldsForTests();
+    state.stop.mockClear();
+    state.command.mockClear();
+    setExplicitHumanTakeover.mockClear();
+    state.cards = [browser, { ...card, threadId: "other" }];
+    state.desktopActive = true;
+    state.devices = [
+      { hostId: "local", id: "00008130-IOS", platform: "ios", physical: true, paused: false },
+      { hostId: "local", id: "SIM-1", platform: "ios", physical: false },
+    ];
+    state.sessions = [
+      { threadId: "one", hostId: "local", deviceId: "00008130-IOS", platform: "ios" },
+      { threadId: "other", hostId: "local", deviceId: "SIM-1", platform: "ios" },
+    ];
+    await act(async () => root.render(<AgentScreenCardsToggle threadId="one" />));
+    expect(host.querySelector('[aria-label="Stop all screen sessions"]')).not.toBeNull();
+    await click('[aria-label="Stop all screen sessions"]');
+    expect(state.stop).toHaveBeenCalledWith("Stopped by user");
+    expect(setExplicitHumanTakeover).toHaveBeenCalledWith(runtimeTabId, true);
+    expect(state.pausePhysicalIos).toHaveBeenCalledWith({ udid: "00008130-IOS" }, GOAT2_ENVIRONMENT_ID);
+    expect(state.pauseDevice).toHaveBeenCalledWith({ hostId: "local", deviceId: "SIM-1" }, GOAT2_ENVIRONMENT_ID);
+    expect(state.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
+  } finally {
+    (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = prevDesktop;
+  }
 });
 
 it("shows the unresolved card toggle without offering desktop stop", async () => {

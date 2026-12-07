@@ -121,7 +121,7 @@ export function NewThreadMachinePicker() {
       if (!active) return;
       const options = result.value?.machineNewThreadOptions;
       if (!result.ok || !options) { setError((result.error?.message ? localizeHostError(result.error.message) : null) ?? t("newThread.machineOptionsError")); return; }
-      setRemoteNewThreadOptions(machine, options.projects, options.providers, options.worktreeProjectIds);
+      setRemoteNewThreadOptions(machine, options.projects, options.providers, options.worktreeProjectIds, options.addProject === true);
       setMachineProjects(machine.nodeId, { status: "ready", at: Date.now(), titles: projectTitles(options.projects), projects: options.projects.filter((p) => !p.archivedAt && !p.deletedAt) });
     }).catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : t("newThread.machineOptionsError")); });
     return () => { active = false; };

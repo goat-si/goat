@@ -116,6 +116,92 @@ impl std::error::Error for SendFenceBusy {}
 /// ([MemoryService::send_fence_pause]).
 pub const SEND_FENCE_PAUSE_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// One member write of [MemoryService::write_family_v2]: applied only while the file still hashes
+/// to `base_sha256` (an empty file hashes like `""`); a file already at `new_sha256` is skipped.
+#[derive(Debug, Clone)]
+pub struct FamilyWrite {
+    pub req: EditRequest,
+    pub base_sha256: String,
+    pub new_sha256: String,
+}
+
+/// Outcome of one member of [MemoryService::write_family_v2].
+#[derive(Debug, Clone)]
+pub enum FamilyWriteOutcome {
+    Written(MemoryEditResult),
+    AlreadyWritten,
+}
+
+fn current_sha(s: &MemoryStore, path: &str) -> Result<String, MemoryError> {
+    let current = match s.read_file(path, false) {
+        Ok(doc) => doc.content,
+        Err(MemoryError::NotFound { .. }) => String::new(),
+        Err(e) => return Err(e),
+    };
+    Ok(goat2_memory::io::sha256_hex(current.as_bytes()))
+}
+
+/// Body of [MemoryService::write_family_v2] (run under the store lock). Every member's hash is
+/// checked before the first write; then, right before each further write, every member this call
+/// already wrote (or found written) is re-read from disk and must still hold exactly its new
+/// content. An external editor that changed a receiver after it was written therefore stops the
+/// family before the member losing lines to that receiver is written. `after_write` runs after
+/// each successful write (watcher bookkeeping; tests use it to mutate the disk in between).
+pub(crate) fn apply_family_writes(
+    s: &mut MemoryStore,
+    writes: Vec<FamilyWrite>,
+    opts: &WriteV2Options,
+    mut after_write: impl FnMut(&str),
+) -> Result<Vec<Result<FamilyWriteOutcome, MemoryError>>, MemoryError> {
+    let conflict = |path: &str| MemoryError::Conflict {
+        current_revision: path.to_owned(),
+        current_content: String::new(),
+    };
+    let mut already = Vec::with_capacity(writes.len());
+    for w in &writes {
+        let sha = current_sha(s, &w.req.path)?;
+        if sha == w.new_sha256 {
+            already.push(true);
+        } else if sha == w.base_sha256 {
+            already.push(false);
+        } else {
+            return Err(conflict(&w.req.path));
+        }
+    }
+    let mut results = Vec::with_capacity(writes.len());
+    let mut settled: Vec<(String, String)> = Vec::new();
+    for (w, done) in writes.into_iter().zip(already) {
+        for (path, sha) in &settled {
+            if current_sha(s, path)? != *sha {
+                results.push(Err(conflict(path)));
+                return Ok(results);
+            }
+        }
+        let path = w.req.path.clone();
+        if done {
+            results.push(Ok(FamilyWriteOutcome::AlreadyWritten));
+            settled.push((path, w.new_sha256));
+            continue;
+        }
+        if current_sha(s, &path)? != w.base_sha256 {
+            results.push(Err(conflict(&path)));
+            return Ok(results);
+        }
+        match s.write_file_v2(w.req, opts.clone()) {
+            Ok((res, _)) => {
+                after_write(&path);
+                results.push(Ok(FamilyWriteOutcome::Written(res)));
+                settled.push((path, w.new_sha256));
+            }
+            Err(e) => {
+                results.push(Err(e));
+                break;
+            }
+        }
+    }
+    Ok(results)
+}
+
 /// Host-wide memory service shared by MCP handlers, UI WebSocket commands, session context
 /// injection, `/mesh/memory` peer streams, outbound Pen 2 memory sync links, dreaming
 /// consolidation, per-turn memory receipts, and unified bot-notes search.
@@ -1982,6 +2068,35 @@ impl MemoryService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// Writes the files of one page family in order under one store lock. Every member's hash is
+    /// checked before the first write, so no other store write (sync apply, edit, forget, revert)
+    /// can land between the check and the writes. A member that matches neither its base nor its
+    /// new hash fails the whole family with `Conflict` before anything is written; a member
+    /// already at its new hash is skipped (recovery); a write error stops the family there, so
+    /// later members (which only lose lines to earlier ones) stay untouched. The result has one
+    /// entry per member reached, in order.
+    pub async fn write_family_v2(
+        &self,
+        writes: Vec<FamilyWrite>,
+        opts: WriteV2Options,
+    ) -> Result<Vec<Result<FamilyWriteOutcome, MemoryError>>, MemoryError> {
+        let watcher = self.watcher_handle();
+        let out = self
+            .run_blocking(move |s| {
+                let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
+                apply_family_writes(s, writes, &opts, |path| {
+                    if let Some(guard) = mutation.as_ref() {
+                        guard.record_sync_from_disk(path);
+                    }
+                })
+            })
+            .await?;
+        self.model_manager.mark_files_stale(1);
+        self.mark_status_dirty();
+        let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        Ok(out)
     }
 
     /// Runs `f` against the store synchronously (for callbacks already off the async runtime).

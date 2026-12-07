@@ -8,6 +8,7 @@ import { useSyncExternalStore } from "react";
 
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { browseErrorMessage } from "../goat2/palette/browse";
+import { addProjectMachineFor } from "../goat2/palette/addProjectTarget";
 import { currentPalettePort, palettePortGeneration, subscribePalettePort } from "../goat2/palette/palettePort";
 
 const unavailable = new Error("GOAT 2 cannot read workspace files from the UI yet.");
@@ -60,11 +61,14 @@ const browseFamily = Atom.family((key: string) =>
       live = false;
     });
     const port = currentPalettePort();
-    if (target.environmentId !== GOAT2_ENVIRONMENT_ID || port === null) {
+    // Lane RP: the New chat's other machine browses its own folders.
+    const machine = addProjectMachineFor(target.environmentId);
+    if ((target.environmentId !== GOAT2_ENVIRONMENT_ID && machine === null) || port === null) {
       return AsyncResult.failure(Cause.fail(new Error("This environment is not connected.")));
     }
-    void port
-      .browse(target.input.partialPath, target.input.cwd)
+    void (machine === null
+      ? port.browse(target.input.partialPath, target.input.cwd)
+      : port.browse(target.input.partialPath, target.input.cwd, machine))
       .then((response) => {
         if (!live) return;
         if ("error" in response) {
@@ -116,7 +120,7 @@ export function useFilesystemReadAccess(environmentId: EnvironmentId | null): {
     () => browseAccessRefusal,
     () => null,
   );
-  if (environmentId !== GOAT2_ENVIRONMENT_ID) {
+  if (environmentId !== GOAT2_ENVIRONMENT_ID && addProjectMachineFor(environmentId) === null) {
     return { canReadFiles: false, isPending: false, error: "This environment is not connected." };
   }
   if (refusal !== null) {

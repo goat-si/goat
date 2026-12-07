@@ -677,6 +677,7 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "artifact.read",
             "artifact.list",
             "artifact.delete",
+            "artifact.promote",
         ],
     },
     CatalogGroup {

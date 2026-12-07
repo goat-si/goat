@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { link, mkdtemp, rm, symlink, truncate, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  ImageReadError,
   MAX_IMAGE_BYTES,
   MAX_TOTAL_IMAGE_BYTES,
   buildMuseInputParts,
+  readRegularImageFile,
+  sameFileIdentity,
 } from "../src/engines/muse/attachments.ts";
 import { museEngine } from "../src/engines/muse/index.ts";
 import type { EngineEvent, EngineInput, InitializeParams } from "../src/protocol.ts";
@@ -340,4 +343,110 @@ test("Muse startTurn and steer send image attachments to the fake SDK and declin
     delete process.env.GOAT2_ENGINE_HELPER_SDK_MUSE;
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("readRegularImageFile refuses symlinks even when O_NOFOLLOW is unavailable (node-windows-no-nofollow-flag)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "muse-nofollow-"));
+  try {
+    const target = join(dir, "real.png");
+    const linkPath = join(dir, "link.png");
+    const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await writeFile(target, payload);
+
+    // Regular file succeeds when noFollowFlag is undefined (Windows simulation & real Windows NTFS).
+    const read = await readRegularImageFile(target, MAX_IMAGE_BYTES, { noFollowFlag: undefined });
+    assert.deepEqual(Buffer.from(read), payload);
+
+    // Symlink MUST still be refused when O_NOFOLLOW is undefined (skip symlink creation on
+    // non-Developer-Mode Windows where creating a file symlink returns EPERM).
+    let symlinkCreated = false;
+    try {
+      await symlink(target, linkPath);
+      symlinkCreated = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EPERM") {
+        throw error;
+      }
+    }
+    if (symlinkCreated) {
+      await assert.rejects(
+        readRegularImageFile(linkPath, MAX_IMAGE_BYTES, { noFollowFlag: undefined }),
+        (err: unknown) => err instanceof ImageReadError && err.code === "unreadable",
+      );
+    }
+
+    // Deterministic TOCTOU race: swapping a verified regular file to a different file (via symlink
+    // or hardlink) between pre-open lstat and open MUST fail closed because handle identity differs
+    // from pre-open lstat identity.
+    const decoy = join(dir, "decoy.png");
+    const secret = join(dir, "secret.png");
+    await writeFile(decoy, payload);
+    await writeFile(secret, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02, 0x03, 0x04]));
+    await assert.rejects(
+      readRegularImageFile(decoy, MAX_IMAGE_BYTES, {
+        noFollowFlag: undefined,
+        onBeforeOpenForTest: async () => {
+          await unlink(decoy);
+          await link(secret, decoy);
+        },
+      }),
+      (err: unknown) => err instanceof ImageReadError && err.code === "unreadable",
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("sameFileIdentity handles Windows NTFS lstat dev=0n vs fstat volume serial and rejects mismatches", () => {
+  // Real Windows NTFS observed on DESKTOP-7ITA50E: lstat() yields dev=0n while fstat() yields
+  // the NTFS volume serial number, with identical 64-bit FileId ino and birthtimeNs.
+  assert.equal(
+    sameFileIdentity(
+      { dev: 0n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { dev: 4030177466n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { allowZeroDev: true },
+    ),
+    true,
+  );
+  // Strict mode (POSIX and handle-to-handle comparison) MUST reject dev=0n vs non-zero dev.
+  assert.equal(
+    sameFileIdentity(
+      { dev: 0n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { dev: 4030177466n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { allowZeroDev: false },
+    ),
+    false,
+  );
+  // Different non-zero devices with colliding inode MUST fail closed even with allowZeroDev.
+  assert.equal(
+    sameFileIdentity(
+      { dev: 100n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { dev: 200n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { allowZeroDev: true },
+    ),
+    false,
+  );
+  // Different birthtimeNs with colliding inode MUST fail closed even when dev=0n.
+  assert.equal(
+    sameFileIdentity(
+      { dev: 0n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { dev: 4030177466n, ino: 5629499537766426n, birthtimeNs: 1796654800886690999n },
+      { allowZeroDev: true },
+    ),
+    false,
+  );
+  // Different inodes MUST fail closed even when dev=0n.
+  assert.equal(
+    sameFileIdentity(
+      { dev: 0n, ino: 5629499537766426n },
+      { dev: 4030177466n, ino: 5629499537766427n },
+      { allowZeroDev: true },
+    ),
+    false,
+  );
+  // Missing/zero inode MUST fail closed.
+  assert.equal(
+    sameFileIdentity({ dev: 4030177466n, ino: 0n }, { dev: 4030177466n, ino: 0n }, { allowZeroDev: true }),
+    false,
+  );
 });

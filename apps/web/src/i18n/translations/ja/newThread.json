@@ -1,5 +1,7 @@
 {
-  "newThread.addProject.remoteUnavailable": "ここから {name} にプロジェクトを追加することはまだできません。{name} で GOAT を開いて追加するか、「実行先」を「このマシン」にしてここに追加してください。",
+  "newThread.addProject.remoteOutdated": "{name} の GOAT 2 は古く、別のマシンからプロジェクトを追加できません。フリートから更新するか、{name} で GOAT を開いてそこで追加してください。",
+  "newThread.addProject.remoteUnknown": "{name} からまだ応答がないため、ここからプロジェクトを追加できません。接続されるまで待ってから、もう一度お試しください。",
+  "newThread.addProject.sourcesOn": "{name} にプロジェクトを追加",
   "newThread.currentWorkspace": "現在のワークスペース",
   "newThread.machine.empty": "一致するマシンはありません。",
   "newThread.machine.heldCount": "開始待ち {count}",

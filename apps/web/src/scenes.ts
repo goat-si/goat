@@ -19,6 +19,9 @@ export function sceneUi(scene: string): Partial<UiState> {
     // goat2_ts_agents_panel_render verification scenes (not boards): subagents panel with app_owned + provider_native rows.
     case "agents-running": case "agents-native": return { ...base, mode: "threads", threadId: "t-coordinator" };
     case "settings-general": return { ...base, mode: "settings", settingsPath: "/settings/general", settingsSearch: {} };
+    // #4245 verification scenes (not boards): Settings > Appearance; the Reviewer bot with a long table-and-code answer.
+    case "settings-appearance": return { ...base, mode: "settings", settingsPath: "/settings/appearance", settingsSearch: {} };
+    case "bot-long-answer": return base;
     // Part 2 provider boards (design/paper/part2, GOAT 2 redesign): Providers list + detail, sign-in, catalog, cloud
     // opt-in, repair; the bot's model page.
     case "1PBB-2": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: { instanceId: "codex" } };
@@ -29,6 +32,8 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "2LEV-2": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: {} };
     case "1QM8-2": return { ...base, botId: "main" };
     case "1QYE-2": return { ...base, botId: "main", mode: "settings", settingsPath: "/settings/goat-bot", settingsSearch: { botId: "main" } };
+    // #4245 verification scene (not a board): a member bot's settings, whose Lifecycle card can archive and delete it.
+    case "settings-bot-member": return { ...base, mode: "settings", settingsPath: "/settings/goat-bot", settingsSearch: { botId: "reviewer" } };
     // Mandatory Cloud Auth Gate & Unified Fleet+Devices Control Center verification scenes (#260 / #265).
     case "auth-gate":
     case "auth-gate-device":

@@ -694,6 +694,50 @@ export const devicePhysicalControlMode = (input: { udid: string; allowControl: b
 export const devicePhysicalPause = (input: { udid: string }, env?: EnvironmentId) => physicalMutation(input.udid, "pause", {}, env);
 export const devicePhysicalResume = (input: { udid: string }, env?: EnvironmentId) => physicalMutation(input.udid, "resume", {}, env);
 export const devicePhysicalStopAllStreams = (input: { udid: string }, env?: EnvironmentId) => physicalMutation(input.udid, "stop-all-streams", {}, env);
+/** Operator-only pause of any device session (simulator, emulator, or physical) without closing its card (`POST /api/device/pause`). */
+export async function devicePause(
+  input: { readonly deviceId: string; readonly hostId?: string },
+  environmentId?: EnvironmentId,
+): Promise<DeviceServiceState> {
+  const deviceId = input.deviceId.trim();
+  if (!deviceId) throw new Error("Device ID is required.");
+  const state = await deviceHttpRequest<DeviceServiceState>("/api/device/pause", {
+    method: "POST",
+    body: { deviceId, ...(input.hostId ? { hostId: input.hostId } : {}) },
+  });
+  if (isRecord(state) && Array.isArray(state.devices)) {
+    if (environmentId !== undefined) storeForEnvironment(environmentId).applyState(state);
+    else for (const store of storesByEnvironment.values()) store.applyState(state);
+  } else if (environmentId !== undefined) {
+    void storeForEnvironment(environmentId).fetchState();
+  } else {
+    for (const store of storesByEnvironment.values()) void store.fetchState();
+  }
+  return state;
+}
+
+/** Operator-only resume of any paused device session (`POST /api/device/resume`). */
+export async function deviceResume(
+  input: { readonly deviceId: string; readonly hostId?: string },
+  environmentId?: EnvironmentId,
+): Promise<DeviceServiceState> {
+  const deviceId = input.deviceId.trim();
+  if (!deviceId) throw new Error("Device ID is required.");
+  const state = await deviceHttpRequest<DeviceServiceState>("/api/device/resume", {
+    method: "POST",
+    body: { deviceId, ...(input.hostId ? { hostId: input.hostId } : {}) },
+  });
+  if (isRecord(state) && Array.isArray(state.devices)) {
+    if (environmentId !== undefined) storeForEnvironment(environmentId).applyState(state);
+    else for (const store of storesByEnvironment.values()) store.applyState(state);
+  } else if (environmentId !== undefined) {
+    void storeForEnvironment(environmentId).fetchState();
+  } else {
+    for (const store of storesByEnvironment.values()) void store.fetchState();
+  }
+  return state;
+}
+
 /** Operator-only resume of a physical Android phone that emergency stop paused (`POST /api/device/android/resume`). */
 export async function deviceAndroidResume(input: { serial: string; hostId?: string }, environmentId?: EnvironmentId) {
   const serial = input.serial.trim();
@@ -718,6 +762,8 @@ export const deviceEnvironment = {
   physicalControlMode: makeDeviceCommand("device.physicalControlMode", (env, input: { udid: string; allowControl: boolean }) => devicePhysicalControlMode(input, env)),
   physicalPause: makeDeviceCommand("device.physicalPause", (env, input: { udid: string }) => devicePhysicalPause(input, env)),
   physicalResume: makeDeviceCommand("device.physicalResume", (env, input: { udid: string }) => devicePhysicalResume(input, env)),
+  pause: makeDeviceCommand("device.pause", (env, input: { deviceId: string; hostId?: string }) => devicePause(input, env)),
+  resume: makeDeviceCommand("device.resume", (env, input: { deviceId: string; hostId?: string }) => deviceResume(input, env)),
   androidResume: makeDeviceCommand("device.androidResume", (env, input: { serial: string; hostId?: string }) => deviceAndroidResume(input, env)),
   list: makeDeviceCommand<DeviceListInput, DeviceServiceState>("device.list", (envId, input) =>
     deviceList(input, envId),

@@ -15,6 +15,7 @@ import { usePalettePort } from "../goat2/palette/palettePort";
 import { InCommandPalette } from "../goat2/palette/inCommandPalette.ts";
 import { InNewThreadHero } from "../goat2/inNewThreadHero";
 import { readNewThreadDraft, subscribeNewThreadDraft } from "../goat2/newThreadDraft";
+import { addProjectMachineFor, machineLabel } from "../goat2/palette/addProjectTarget";
 
 export interface EnvironmentPresentation {
   readonly environmentId: EnvironmentId;
@@ -93,6 +94,12 @@ export function useEnvironments() {
     () => null,
   );
   const inPalette = useContext(InCommandPalette);
+  // Lane RP: inside the palette the New chat's other machine is an Add project target; follow the draft.
+  const paletteDraft = useSyncExternalStore(
+    inPalette ? subscribeNewThreadDraft : NO_SUBSCRIBE,
+    inPalette ? readNewThreadDraft : () => null,
+    () => null,
+  );
   const client = useOptionalHostClient();
   const palettePort = usePalettePort();
   const hostCards = useSyncExternalStore(
@@ -129,8 +136,12 @@ export function useEnvironments() {
   }
   const environments: EnvironmentPresentation[] = [local];
   const presentationById = new Map<EnvironmentId, EnvironmentPresentation>([[local.environmentId, local]]);
+  // Lane RP: the machine New chat runs on is connected for Add project when it takes it from here; the others stay
+  // offline, so the palette never offers another machine's sources by itself.
+  const addProjectMachine = paletteDraft?.machine ? addProjectMachineFor(paletteDraft.machine.nodeId) : null;
+  if (addProjectMachine) remoteLabels.set(addProjectMachine.nodeId, machineLabel(addProjectMachine));
   for (const [nodeId, label] of remoteLabels) {
-    const remote = remotePresentation(nodeId, label);
+    const remote = remotePresentation(nodeId, label, nodeId === addProjectMachine?.nodeId ? "connected" : "offline");
     environments.push(remote);
     presentationById.set(remote.environmentId, remote);
   }
@@ -183,4 +194,4 @@ export function useEnvironmentIdentities() {
 }
 
 // Lane RP: the machine Add project works on (the New chat's Run on machine), for the lifted CommandPalette.
-export { addProjectTargetMachine, remoteAddProjectRefusal } from "../goat2/palette/addProjectTarget";
+export { addProjectSourcesLabel, addProjectTargetMachine, remoteAddProjectTarget } from "../goat2/palette/addProjectTarget";

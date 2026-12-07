@@ -31,6 +31,7 @@ pub mod tool_redaction;
 pub mod usage_antigravity;
 pub mod usage_grok;
 mod wake;
+mod windows_shim;
 pub mod wire;
 
 pub use engine::{

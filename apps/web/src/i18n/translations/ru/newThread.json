@@ -1,5 +1,7 @@
 {
-  "newThread.addProject.remoteUnavailable": "Добавить проект на {name} отсюда пока нельзя. Откройте GOAT на {name}, чтобы добавить его там, или выберите «Запуск на» → «Эта машина», чтобы добавить его здесь.",
+  "newThread.addProject.remoteOutdated": "На {name} установлена старая версия GOAT 2, которая не может добавлять проекты с другой машины. Обновите её в разделе «Парк машин» или откройте GOAT на {name}, чтобы добавить проект там.",
+  "newThread.addProject.remoteUnknown": "{name} ещё не ответила, поэтому добавить туда проект отсюда нельзя. Дождитесь подключения и повторите попытку.",
+  "newThread.addProject.sourcesOn": "Добавить проект на {name}",
   "newThread.currentWorkspace": "Текущая рабочая область",
   "newThread.machine.empty": "Нет подходящих машин.",
   "newThread.machine.heldCount": "Ждут запуска: {count}",

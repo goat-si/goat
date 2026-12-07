@@ -4,7 +4,7 @@ import type { DevicePlatform, EnvironmentId } from "@goat/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
@@ -109,7 +109,6 @@ export function DeviceStreamView(props: {
   const [resetFailed, setResetFailed] = useState(false);
   const mountedRef = useRef(true);
   const activeDeviceKeyRef = useRef(`${props.hostId}:${props.deviceId}`);
-  activeDeviceKeyRef.current = `${props.hostId}:${props.deviceId}`;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -117,6 +116,7 @@ export function DeviceStreamView(props: {
     };
   }, []);
   useEffect(() => {
+    activeDeviceKeyRef.current = `${props.hostId}:${props.deviceId}`;
     setResetFailed(false);
     setResettingStream(false);
   }, [props.hostId, props.deviceId]);
@@ -127,12 +127,12 @@ export function DeviceStreamView(props: {
   const cancelPhoneInputRef = useRef<(() => void) | null>(null);
   const cancelPhoneInput = () => cancelPhoneInputRef.current?.();
   const resetViewRef = useRef<(() => void) | null>(null);
-  const onResetReady = (reset: (() => void) | null) => {
+  const onResetReady = useCallback((reset: (() => void) | null) => {
     resetViewRef.current = reset;
-  };
-  const onInputCancel = (cancel: (() => void) | null) => {
+  }, []);
+  const onInputCancel = useCallback((cancel: (() => void) | null) => {
     cancelPhoneInputRef.current = cancel;
-  };
+  }, []);
   const access = useDeviceHubAccess(props.environmentId, props.hostId);
   const documentVisible = useDocumentVisible();
   const activeVisible = props.visible && documentVisible;
@@ -159,16 +159,22 @@ export function DeviceStreamView(props: {
   const streamError = session?.state.streamError;
   const phoneUnavailable = session?.state.phoneUnavailable ?? false;
   const foldAngle = useAtomValue(androidFoldViewAtom(deviceScreenKey(props.environmentId, props.hostId, props.deviceId))).angle;
-  const attachMjpegImage = (image: HTMLImageElement | null) => {
-    if (!client || !image) return;
-    client.setMjpegImage(image);
-    return () => client.setMjpegImage(null);
-  };
-  const mountCanvas = (node: HTMLDivElement | null) => {
-    if (!node || !canvas) return;
-    node.append(canvas);
-    return () => canvas.remove();
-  };
+  const attachMjpegImage = useCallback(
+    (image: HTMLImageElement | null) => {
+      if (!client || !image) return;
+      client.setMjpegImage(image);
+      return () => client.setMjpegImage(null);
+    },
+    [client],
+  );
+  const mountCanvas = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node || !canvas) return;
+      node.append(canvas);
+      return () => canvas.remove();
+    },
+    [canvas],
+  );
 
   useEffect(() => {
     if (props.allowPhoneView && activeVisible && presentation === "phone" && !isDuo)
@@ -200,7 +206,7 @@ export function DeviceStreamView(props: {
   // Fit the frame in both dimensions; pinned CSS height plus a width clamp distorts aspect-ratio.
   const [host, setHost] = useState({ width: 0, height: 0 });
   const hostContainerRef = useRef<HTMLDivElement | null>(null);
-  const hostRef = (element: HTMLDivElement | null) => {
+  const hostRef = useCallback((element: HTMLDivElement | null) => {
     hostContainerRef.current = element;
     if (!element) return;
     const update = () => {
@@ -213,7 +219,7 @@ export function DeviceStreamView(props: {
     };
     update();
     return observeResize(element, update);
-  };
+  }, []);
   const frame = fitDeviceFrame(aspect, host.width, host.height, controlsInset, props.allowPhoneView ? 16 : 0);
 
   const rotation = screenRotation(props.platform, screen);

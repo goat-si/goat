@@ -691,3 +691,126 @@ fn presence_parsers_read_usbmuxd_serials_and_adb_states() {
         ]
     );
 }
+
+#[tokio::test]
+async fn pause_and_resume_simulator_and_android_preserve_session_and_block_agent_proxy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
+    let ios_sim = DeviceSummary {
+        host_id: LOCAL_DEVICE_HOST_ID.into(),
+        id: "SIM-IOS-1".into(),
+        platform: DevicePlatform::Ios,
+        name: "iPhone 18 Sim".into(),
+        version: "iOS 27.0".into(),
+        booted: true,
+        physical: false,
+        transport: None,
+        paused: None,
+        allow_control: None,
+        locked: None,
+        wait_auth: None,
+    };
+    let android_emu = DeviceSummary {
+        host_id: LOCAL_DEVICE_HOST_ID.into(),
+        id: "emulator-5554".into(),
+        platform: DevicePlatform::Android,
+        name: "Pixel Emu".into(),
+        version: "Android 16.0".into(),
+        booted: true,
+        physical: false,
+        transport: None,
+        paused: None,
+        allow_control: None,
+        locked: None,
+        wait_auth: None,
+    };
+    {
+        let mut guard = svc.inner.lock().unwrap();
+        guard.state.devices = vec![
+            ios_sim.clone(),
+            android_emu.clone(),
+            physical_android("R5CT1"),
+        ];
+        guard.state.sessions = vec![
+            DeviceSession {
+                thread_id: "thr-1".into(),
+                host_id: LOCAL_DEVICE_HOST_ID.into(),
+                device_id: "SIM-IOS-1".into(),
+                platform: DevicePlatform::Ios,
+                opened_at: "2026-12-07T00:00:00Z".into(),
+            },
+            DeviceSession {
+                thread_id: "thr-1".into(),
+                host_id: LOCAL_DEVICE_HOST_ID.into(),
+                device_id: "emulator-5554".into(),
+                platform: DevicePlatform::Android,
+                opened_at: "2026-12-07T00:00:01Z".into(),
+            },
+            DeviceSession {
+                thread_id: "thr-1".into(),
+                host_id: LOCAL_DEVICE_HOST_ID.into(),
+                device_id: "R5CT1".into(),
+                platform: DevicePlatform::Android,
+                opened_at: "2026-12-07T00:00:02Z".into(),
+            },
+        ];
+    }
+
+    for id in ["SIM-IOS-1", "emulator-5554", "R5CT1"] {
+        let paused = svc.pause_device(None, id).await.unwrap();
+        assert_eq!(
+            paused.sessions.len(),
+            3,
+            "pause must preserve active session card"
+        );
+        let dev = paused.devices.iter().find(|d| d.id == id).unwrap();
+        assert_eq!(dev.paused, Some(true));
+        assert!(svc.agent_proxy.is_device_paused(LOCAL_DEVICE_HOST_ID, id));
+    }
+
+    // Discovery refresh rebuilds summaries without paused flag; overlay keeps all 3 paused.
+    let refreshed = svc.publish(true, |cur, _| {
+        let mut next = cur.clone();
+        next.devices = vec![
+            ios_sim.clone(),
+            android_emu.clone(),
+            physical_android("R5CT1"),
+        ];
+        next
+    });
+    for id in ["SIM-IOS-1", "emulator-5554", "R5CT1"] {
+        let dev = refreshed.devices.iter().find(|d| d.id == id).unwrap();
+        assert_eq!(dev.paused, Some(true));
+    }
+
+    // Resume clears paused flag and proxy block cleanly.
+    for id in ["SIM-IOS-1", "emulator-5554"] {
+        let resumed = svc.resume_device(None, id).await.unwrap();
+        let dev = resumed.devices.iter().find(|d| d.id == id).unwrap();
+        assert_eq!(dev.paused, None);
+        assert!(!svc.agent_proxy.is_device_paused(LOCAL_DEVICE_HOST_ID, id));
+    }
+    let resumed_android = svc.resume_physical_android(None, "R5CT1").await.unwrap();
+    assert_eq!(
+        resumed_android
+            .devices
+            .iter()
+            .find(|d| d.id == "R5CT1")
+            .unwrap()
+            .paused,
+        None
+    );
+    assert!(
+        !svc.agent_proxy
+            .is_device_paused(LOCAL_DEVICE_HOST_ID, "R5CT1")
+    );
+
+    assert_eq!(
+        svc.pause_device(None, "MISSING").await.unwrap_err().code,
+        "device_not_found"
+    );
+    assert_eq!(
+        svc.resume_device(None, "MISSING").await.unwrap_err().code,
+        "device_not_found"
+    );
+}

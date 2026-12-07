@@ -7,8 +7,14 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { currentPalettePort } from "../goat2/palette/palettePort";
 import { formatCloneFailureMessage } from "../goat2/projectCloneFormatting";
 import { findHostProjectClone } from "./projectClones";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 
 export const REMOTE_PROJECT_CLONE_SUPPORTED: boolean = true;
+/** Lane RP: cloning runs on this machine's host only; Add project on another machine offers its folders (browse, new
+ * folder) until clone travels there too, so the palette hides the clone sources for that machine. */
+export function projectCloneSupportedIn(environmentId: EnvironmentId): boolean {
+  return environmentId === GOAT2_ENVIRONMENT_ID;
+}
 const unavailable = new Error("Cloning remote repositories is not available.");
 const EMPTY_DISCOVERY = Atom.make<AsyncResult.AsyncResult<SourceControlDiscoveryResult, Error>>(AsyncResult.initial(false));
 const FAILING_REPOSITORY = Atom.make<AsyncResult.AsyncResult<SourceControlRepositoryInfo, Error>>(AsyncResult.failure<SourceControlRepositoryInfo, Error>(Cause.fail(unavailable)));

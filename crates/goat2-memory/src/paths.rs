@@ -236,6 +236,25 @@ pub fn classify_path(raw: &str) -> Result<MemoryPathInfo, MemoryError> {
                     MEMORY_PAGE_MAX_BYTES,
                 )
             }
+            [dir, stem, file] if crate::parts::FAMILY_PAGE_DIRS.contains(dir) => {
+                validate_slug(stem, &norm)?;
+                if crate::parts::parse_member_file(file).is_none() {
+                    return Err(MemoryError::InvalidPath {
+                        path: norm.clone(),
+                        reason: "page family member must be part-<n>.md (n >= 2) or history.md"
+                            .to_owned(),
+                    });
+                }
+                // A member inherits its parent page's kind and sync flag.
+                let parent = classify_path(&format!("{dir}/{stem}.md"))?;
+                (
+                    parent.kind,
+                    parent.synced,
+                    false,
+                    true,
+                    MEMORY_PAGE_MAX_BYTES,
+                )
+            }
             _ => {
                 return Err(MemoryError::InvalidPath {
                     path: norm.clone(),
