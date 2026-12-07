@@ -9,7 +9,7 @@ apps/web/src/components/chat/TimelineRowParts.tsx
 apps/web/src/components/chat/TimelineToolActivityIcon.tsx
 apps/web/src/components/chat/selectionClick.ts
 apps/web/src/components/chat/timelineRowContext.ts
-adapted:apps/web/src/components/chat/MessagesTimeline.logic.ts 5b4c5d08ec5c6dfd2ff3a194244e9905787a5cc32eabdf2e9f9f9e688e8197ef  # GOAT 2: memory activity in timeline work; goat2_chat_media_parity S2: promote completed generated/viewed tool output images inline below collapsed work groups; multi-segment turn copy text; UX2 runtime i18n
+adapted:apps/web/src/components/chat/MessagesTimeline.logic.ts b0d090c61b89b5c2b5cfba8c4d5947de40905e5b1efc007c4f07681883e889f3  # GOAT 2: memory activity in timeline work; goat2_chat_media_parity S2: promote completed generated/viewed tool output images inline below collapsed work groups; multi-segment turn copy text; UX2 runtime i18n
 adapted:apps/web/src/components/ui/button.tsx 0fe61e17595ca8ee47a85431633690f8ac3f47eeebb79bfa53061044e5da8403  # GOAT 2 PERF-P0-04: no standing will-change (docs/parity/button-will-change.md)
 apps/web/src/components/ui/spinner.tsx
 apps/web/src/components/ui/popover.tsx
@@ -176,4 +176,4 @@ apps/web/src/hooks/useIncrementalTimelineEntries.ts
 adapted:apps/web/src/sessionRevert.ts dbca92a31abcccc2f7d9d75122f7fa5e99da8fa0b85dcb24583b89aa36c54ea1  # GOAT 2: revert mapping skips unresolved summaries (checkpointTurnCount -1); type narrowed for optional stats
 adapted:apps/web/src/types.ts f1ea2184dbc241867f5e75c2227ad6a40a8368dd7bcc76f83dc52b9e3d6f2c66  # GOAT 2: TurnDiffFileChange/turn totals additions and deletions optional so unknown stats stay unknown, plus optional TurnDiffSummary.reverted
 
-adapted:packages/client-runtime/src/work-log/presentation.ts 6a1d14dac9b7a62694db5e972f12266380cb51ddabdf07c023b5d8cbe7414f21  # UX2 localizes work summaries via a web callback
+adapted:packages/client-runtime/src/work-log/presentation.ts b532e2c21f452c72bccbd747b2059898105e230dc69dedf9cd2cb07cc1dd6b7d  # UX2 localizes work summaries via a web callback
