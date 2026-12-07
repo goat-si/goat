@@ -100,7 +100,65 @@ Baseline `origin/goat2` 356f01d5f9 (2026-12-07). Inferred from reading code at t
     mcp::remote_dispatch 39, remote_dispatch_pen2 88, remote_attachments_pen2 9.
 
 ## Open
-- PR 4 artifact transfer (wp4).
+- PR 4 artifact transfer (wp4): local review, then the PR.
+
+## PR 3 landed
+- #4278 squash 1fcdc7f21a. Fast CI on head a8d45b2f12: Fast Rust, Fast TypeScript, Windows check,
+  PR Fast Gate, Repo Hygiene pass. Missed: goat2-host-mcp `registry_schema_fields_match_structs` keeps
+  its own `origin.report` field list and failed on the new `attachments` (fast CI checks, it does not
+  run that crate's tests); fixed forward in PR 4.
+
+## PR 4 (wp4): artifact.pull / artifact.push
+- `remote_dispatch.artifacts/1` (`MESH_CAP_REMOTE_ARTIFACTS`): `ArtifactOpen` / `ArtifactRead` (reads),
+  `ArtifactPutBegin` / `ArtifactPutChunk` (agent writes, brain-fenced), 1 MiB chunks, 1 GiB cap.
+- Owner (crates/goat2-host-core/src/mcp/artifact_transfer.rs, a child module of remote_dispatch): Open
+  authorizes like a remote thread.read (launcher binding, else a full peer), admits the path inside
+  that thread's boundary (`admit_in_thread`, same walk as attachments), hashes it from the opened
+  handle and pins the handle in a read session (2 min idle, 4 per peer, 16 per host; ends after its
+  last bytes). Put authorizes like SendThread, validates a one-component name, size and digest, keeps
+  10 GiB free, writes an owner-named `.agent-put-*` part in the thread's `artifacts/` (anchored on
+  Unix), publishes no-replace (`name-N`; same bytes answer the existing file) after the digest check;
+  a session's end removes its part (60 s idle, 2 per peer, 4 per host).
+- Caller: keyed receipts (`pull:` / `push:` namespaces of the sender launch receipt); pull writes
+  `.<sha>.part` in its own `artifacts/`, resumes it, checks the digest before publishing
+  (`artifact_changed` removes the part); push streams the admitted handle.
+- MCP: catalog/artifact_transfer.json (name agreed with lane ART-A), host-api args, ports trait, router
+  arms, Antigravity allowlist, bundled docs.
+- Tests: remote_dispatch_pen2 `artifacts` (A4 50 MB pull, keyed replay and mismatch, resume from a
+  correct 7 MiB part, wrong part -> artifact_changed then whole copy, outside / .env / folder refused,
+  full peer reads another thread, 50 MB push, same bytes -> same file, other bytes -> upload-2.bin,
+  hidden name refused, no part left; older peer -> remote_outdated with 0 frames); artifact_transfer
+  unit tests (names, no-replace publish, linked artifacts/ refused, pinned read handle, session bounds,
+  put part removed on end).
+- NOT RUN: full `cargo test -p goat2-engine-acp` (a test there ran over 9 minutes and was stopped; the
+  allowlist tests pass); Windows locally (CI Windows check).
+- Local review r1 (d5eb708c44, gpt-6.1-terra) FAIL, 3 P1 + 2 P2, fixed:
+  - keys reserved before anything moves (the reserve call was missing) and pinned to the bytes of the
+    first attempt (`SentLaunch::pin_digest`): other arguments are `idempotency_mismatch`, other bytes
+    under a reserved key `idempotency_conflict`, also after a failure or lost answer;
+  - the destination `artifacts/` is walked from the data folder component by component without
+    following links (a link at `threads`, the thread's folder or `artifacts` is refused);
+  - parts are created read-write, hashed through their own handle (not by name, not from the chunks)
+    and the published entry must be that same inode (a part swapped for a link or another file is
+    removed and refused). Residual: a same-user process can still rewrite that inode in place after the
+    check, as any file of a thread folder;
+  - P2: idle put sessions are ended by a reaper task while any is open; one pull per digest part.
+  - Tests: a_thread_folder_that_is_a_link_is_refused, a_part_swapped_before_publishing_is_refused,
+    a_transfer_key_is_reserved_with_its_arguments_and_bytes; pen2: a failed pull keeps its key.
+- Local review r2 (0c52675b3d) FAIL, 3 P1 + 1 P2, fixed (last round; landed on these proofs):
+  - publish: the part must be the hashed handle's file before it gets a name (identity checked
+    first), Linux links the handle itself through `/proc/self/fd` (`anchored::link_fd_at`), other
+    systems link by name and check the entry again; Windows compares volume serial and file index
+    (`GetFileInformationByHandle`). A same-user writer able to swap the part could equally write the
+    final name itself, so the short name-link window on macOS/Windows adds no capability;
+  - a digest pin whose write failed is taken back in memory (a retry pins again);
+  - owner receipts: `ArtifactPutBegin` carries the caller's key; the owner records each published push
+    by `<peer>:<caller>:<key>` (`artifact_puts`) and answers a retry with that file (or
+    `idempotency_conflict` for other bytes), never by scanning names;
+  - P2: a pull resumed from a whole part reads its last byte so the owner ends that session.
+  - Tests: a_pin_that_cannot_be_written_is_taken_back, a_push_key_answers_the_file_it_published_even_when_names_changed
+    (first push lands as out-2.log, out.log removed, retry answers out-2.log with no second copy),
+    pen2 five whole-part resumes in a row never `busy`.
 
 ## PR 2 landed
 - #4231 squash 7b874842ed. Fast CI on head 10000b5257: Fast Rust, Fast TypeScript, Windows check,

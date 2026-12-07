@@ -144,6 +144,37 @@ pub fn create_new_at(dir: &OwnedFd, segment: &OsStr, mode: u32) -> io::Result<Fi
     Ok(File::from(fd))
 }
 
+/// The existing file `segment` inside `dir` opened for reading and writing, never through a link
+/// (non-blocking open, as [open_file_at]; the caller checks the kind).
+pub fn open_rw_at(dir: &OwnedFd, segment: &OsStr) -> io::Result<File> {
+    let segment = name(segment)?;
+    // SAFETY: valid descriptor and NUL-terminated name.
+    let fd = owned(unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            segment.as_ptr(),
+            libc::O_RDWR | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    })?;
+    Ok(File::from(fd))
+}
+
+/// A new file `segment` inside `dir` (`O_EXCL`, never through a link) for reading and writing, so
+/// the creator can hash what it wrote through its own descriptor.
+pub fn create_new_rw_at(dir: &OwnedFd, segment: &OsStr, mode: u32) -> io::Result<File> {
+    let segment = name(segment)?;
+    // SAFETY: valid descriptor and NUL-terminated name.
+    let fd = owned(unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            segment.as_ptr(),
+            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            mode as libc::c_uint,
+        )
+    })?;
+    Ok(File::from(fd))
+}
+
 /// `(dev, inode, is a regular file)` of `segment` inside `dir`, not following a link.
 pub fn identity_at(dir: &OwnedFd, segment: &OsStr) -> io::Result<(u64, u64, bool)> {
     let segment = name(segment)?;
@@ -176,6 +207,25 @@ pub fn link_at(dir: &OwnedFd, from: &OsStr, to: &OsStr) -> io::Result<()> {
             dir.as_raw_fd(),
             to.as_ptr(),
             0,
+        )
+    })
+}
+
+/// A name `to` inside `dir` for the very file `file` holds (Linux: through `/proc/self/fd`, no
+/// path of the file is involved); `AlreadyExists` when `to` is taken.
+#[cfg(target_os = "linux")]
+pub fn link_fd_at(file: &File, dir: &OwnedFd, to: &OsStr) -> io::Result<()> {
+    let to = name(to)?;
+    let proc = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: valid descriptors and NUL-terminated names.
+    check(unsafe {
+        libc::linkat(
+            libc::AT_FDCWD,
+            proc.as_ptr(),
+            dir.as_raw_fd(),
+            to.as_ptr(),
+            libc::AT_SYMLINK_FOLLOW,
         )
     })
 }

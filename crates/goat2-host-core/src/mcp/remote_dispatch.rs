@@ -433,10 +433,23 @@ impl SentLaunch {
         client_request_id: Option<&str>,
         fingerprint: String,
     ) -> Result<Option<Self>, SurfaceResult> {
+        Self::check_in(host, "sent", caller, client_request_id, fingerprint)
+    }
+
+    /// [SentLaunch::check] for another keyed call of this machine to another (`namespace` keeps
+    /// their keys apart: `pull`, `push` for artifacts).
+    #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+    pub(crate) fn check_in(
+        host: &Host,
+        namespace: &str,
+        caller: &Caller,
+        client_request_id: Option<&str>,
+        fingerprint: String,
+    ) -> Result<Option<Self>, SurfaceResult> {
         let Some(k) = client_request_id else {
             return Ok(None);
         };
-        let key = format!("sent:{}:{k}", caller.thread_id);
+        let key = format!("{namespace}:{}:{k}", caller.thread_id);
         let guard = crate::mcp::agent_attachments::guard(host, &key)?;
         let state = host
             .inner
@@ -530,6 +543,56 @@ impl SentLaunch {
             tracing::warn!(%error, "keyed remote launch answer not recorded");
         }
     }
+
+    /// Pins the content a reserved transfer moves (artifacts, PR 4 review r1): the first attempt's
+    /// digest is kept with the reservation, and a retry of the key whose file now holds other bytes
+    /// is refused rather than moving them.
+    #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+    pub(crate) fn pin_digest(&self, host: &Host, digest: &str) -> Result<(), SurfaceResult> {
+        let mut state = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let Some(receipt) = state
+            .persisted
+            .launch_receipts
+            .get_mut(&self.key)
+            .filter(|r| receipt_pending(r))
+        else {
+            return Ok(());
+        };
+        match receipt.attachments.as_deref() {
+            Some(pinned) if pinned == digest => Ok(()),
+            Some(_) => Err(SurfaceResult::err(
+                ErrorCode::Conflict,
+                "idempotency_conflict",
+                "the file changed since this clientRequestId was first used; use a new clientRequestId",
+                false,
+            )),
+            None => {
+                receipt.attachments = Some(digest.to_owned());
+                // Only a pin on disk counts: one that could not be written is taken back, so a
+                // retry pins again (PR 4 review r2).
+                match host.inner.remote_dispatch.persist_checked(&state.persisted) {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        if let Some(receipt) = state.persisted.launch_receipts.get_mut(&self.key) {
+                            receipt.attachments = None;
+                        }
+                        tracing::warn!(%error, "keyed transfer not recorded");
+                        Err(SurfaceResult::err(
+                            ErrorCode::Unavailable,
+                            "not_available",
+                            "This machine could not record the transfer, so nothing was moved; try again.",
+                            true,
+                        ))
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A cancel of a dispatched thread waiting to reach its machine ([PersistedState::pending_cancels]).
@@ -603,6 +666,10 @@ struct PersistedState {
     /// Correlation id -> the thread that waits on that launch's or dispatch's result.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     awaited_results: HashMap<String, AwaitedResult>,
+    /// Artifact pushes this host published, by `<peer>:<caller thread>:<clientRequestId>` (lane AT
+    /// PR 4 review r2): a retry of the key answers the file it published.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    artifact_puts: HashMap<String, artifact_transfer::PutReceipt>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -770,6 +837,8 @@ pub struct RemoteDispatchService {
     state: Mutex<DispatchState>,
     /// A person's attachments arriving from another machine for this host's threads.
     attachments: crate::mcp::remote_attachments::Receiver,
+    /// Artifact read and put sessions other machines hold here (lane AT PR 4).
+    artifacts: artifact_transfer::Sessions,
     /// Tests only: act as if every peer lacked [goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL].
     legacy_cancel_for_tests: std::sync::atomic::AtomicBool,
     /// Serializes computing the launched-child machines and handing them to the mesh, so an older
@@ -1078,6 +1147,7 @@ impl RemoteDispatchService {
                 next_remote_view: 0,
             }),
             attachments: Default::default(),
+            artifacts: Default::default(),
             legacy_cancel_for_tests: std::sync::atomic::AtomicBool::new(false),
             child_refresh: Mutex::new(()),
         })
@@ -1665,6 +1735,8 @@ pub(crate) struct PeerRpcClient {
     supports_agent_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS].
     supports_report_attachments: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ARTIFACTS].
+    supports_artifacts: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -2051,6 +2123,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS),
+        supports_artifacts: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_ARTIFACTS),
         deadline,
     })
 }
@@ -7780,6 +7857,55 @@ async fn handle_peer_rpc_body(
             )
             .await
         }
+        PeerRpcBody::ArtifactOpen {
+            caller_thread_id,
+            thread_id,
+            path,
+        } => {
+            artifact_transfer::owner_open(
+                host,
+                peer,
+                caller_thread_id,
+                thread_id,
+                path,
+                access.map(Arc::as_ref),
+            )
+            .await
+        }
+        PeerRpcBody::ArtifactRead {
+            session,
+            offset,
+            len,
+        } => artifact_transfer::owner_read(host, peer, session, offset, len).await,
+        PeerRpcBody::ArtifactPutBegin {
+            caller_thread_id,
+            caller_runtime_mode,
+            thread_id,
+            name,
+            size_bytes,
+            sha256,
+            key,
+        } => {
+            artifact_transfer::owner_put_begin(
+                host,
+                peer,
+                caller_thread_id,
+                caller_runtime_mode,
+                thread_id,
+                name,
+                size_bytes,
+                sha256,
+                key,
+                access.map(Arc::as_ref),
+            )
+            .await
+        }
+        PeerRpcBody::ArtifactPutChunk {
+            session,
+            offset,
+            data,
+            last,
+        } => artifact_transfer::owner_put_chunk(host, peer, session, offset, data, last).await,
         PeerRpcBody::ReadThread {
             caller_thread_id,
             thread_id,
@@ -12334,6 +12460,9 @@ async fn handle_deliver_origin_report(
 }
 
 // ------------------------------------------------------------------ Completion watchers
+
+#[path = "artifact_transfer.rs"]
+pub(crate) mod artifact_transfer;
 
 #[path = "completion_gate.rs"]
 mod completion_gate;

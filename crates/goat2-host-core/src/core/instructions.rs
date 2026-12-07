@@ -481,6 +481,8 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "task.read",
             "task.cancel",
             "origin.report",
+            "artifact.pull",
+            "artifact.push",
             "mailbox.register",
             "mailbox.send",
             "mailbox.read",

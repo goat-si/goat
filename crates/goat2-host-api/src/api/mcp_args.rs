@@ -139,6 +139,36 @@ pub struct ThreadSendArgs {
     pub attachments: Option<Vec<String>>,
 }
 
+/// `artifact.pull`: copy one file of a thread on a linked machine into this thread's `artifacts/`
+/// folder (lane AT, docs/design/agent-attachments.md section 2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactPullArgs {
+    /// The machine: a linked peer's name, nodeId or bound deviceId.
+    pub host: String,
+    /// The thread on that machine whose boundary holds the file.
+    pub thread_id: ThreadId,
+    /// Absolute path of the file on that machine.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+}
+
+/// `artifact.push`: copy one file of this thread's boundary into a thread's `artifacts/` folder on
+/// a linked machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactPushArgs {
+    /// The machine: a linked peer's name, nodeId or bound deviceId.
+    pub host: String,
+    /// The thread on that machine that receives the file.
+    pub thread_id: ThreadId,
+    /// Absolute path of the file on this machine.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+}
+
 /// `thread.send` `mode`: one of the known [goat2_contracts::InputMode] values. The error names no
 /// value, so the reply never quotes what the caller sent.
 fn known_send_mode<'de, D: serde::Deserializer<'de>>(
