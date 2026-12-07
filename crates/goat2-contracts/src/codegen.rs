@@ -1328,6 +1328,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_ref",
         "pull_request_detail",
         "pull_request_merge_queue_removal",
+        "pull_request_closing_issue",
+        "pull_request_closing_issues",
         "pull_request_check",
         "pull_request_reaction_content",
         "pull_request_comment_kind",

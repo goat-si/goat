@@ -90,7 +90,9 @@ export type AzureRoute =
 
 export interface AzureRequestOptions {
   readonly searchParams?: Readonly<Record<string, string | number>>;
-  readonly method?: "GET" | "POST";
+  readonly method?: "GET" | "POST" | "PATCH" | "PUT";
+  /** A write: a refused API version is not retried (nothing is ever sent twice). */
+  readonly mutation?: boolean;
   readonly body?: string;
   readonly accept?: "json" | "zip";
   /** Routes Azure only serves as -preview (policy evaluations). */
@@ -199,7 +201,7 @@ export async function azureRequest(
     }
     if (status === 400) {
       const body = new TextDecoder().decode(await readBounded(response, 64 * 1024).catch(() => new Uint8Array()));
-      if (attempt < MAX_REQUEST_ATTEMPTS && recordApiVersionRejection(url, body)) continue;
+      if (options.mutation !== true && attempt < MAX_REQUEST_ATTEMPTS && recordApiVersionRejection(url, body)) continue;
       throw new AzureRestError("transport");
     }
     await response.body?.cancel().catch(() => {});
