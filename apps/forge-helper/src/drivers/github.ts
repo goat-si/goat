@@ -31,6 +31,19 @@ import type { ProviderChangeRequestActivity } from "../../v1/packages/source-con
 import type { PullRequestThreadCommentsResult } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
 
 const CLOSING_ISSUES_TIMEOUT_MS = 5_000;
+/** The host gives a detail read 30 s (crates/goat2-host-forge/src/forge/helper.rs); core plus optional reads stay within 20 s. */
+const DETAIL_READ_BUDGET_MS = 20_000;
+
+/** Time left for the optional closing-issues read after the core detail read took elapsedMs; 0 skips it. */
+export function closingIssuesBudgetMs(elapsedMs: number): number {
+  const left = DETAIL_READ_BUDGET_MS - Math.max(0, elapsedMs);
+  return left < 250 ? 0 : Math.min(CLOSING_ISSUES_TIMEOUT_MS, left);
+}
+
+function isIssueUrl(value: string): boolean {
+  try { const url = new URL(value); return (url.protocol === "https:" || url.protocol === "http:") && url.username === "" && url.password === ""; }
+  catch { return false; }
+}
 const MAX_ISSUE_TITLE_CHARS = 256;
 type ClosingIssues = NonNullable<PullRequestDetail["closingIssues"]>;
 
@@ -43,7 +56,7 @@ export function boundedClosingIssues(value: ClosingIssues | undefined): ClosingI
     const parts = issue.repository.split("/");
     if (!Number.isInteger(issue.number) || issue.number < 1 || issue.number > 0xffff_ffff ||
         (issue.state !== "open" && issue.state !== "closed") ||
-        !issue.url || issue.url !== issue.url.trim() || issue.url.length > 4096 ||
+        !issue.url || issue.url !== issue.url.trim() || issue.url.length > 4096 || !isIssueUrl(issue.url) ||
         parts.length !== 2 || parts.some((part) => !part || part.length > 100 || part === "." || part === ".." || !/^[A-Za-z0-9_.-]+$/u.test(part))) return undefined;
     const title = Array.from(issue.title);
     issues.push({ ...issue, title: title.length > MAX_ISSUE_TITLE_CHARS ? title.slice(0, MAX_ISSUE_TITLE_CHARS - 1).join("") + "…" : issue.title });
@@ -387,11 +400,15 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         ...(page.continues && page.truncated && fetched.length ? { nextCursor: listCursorAt(key, fetched, page.cursorAdvance ?? items.length, page.resumeAfter) } : {}) };
     },
     async getPullRequestDetail(key, credential, signal) {
+      const started = Date.now();
       const result = await read(pr.getChangeRequest(key), key, credential, signal);
       verifyUrl(key, result.url);
       const detail = toDetail(key, result, new Date().toISOString());
+      // The optional read shares the host's deadline: it starts only with time left and never delays the core detail past it.
+      const budget = closingIssuesBudgetMs(Date.now() - started);
+      if (budget === 0) return detail;
       try {
-        const optionalSignal = AbortSignal.any([signal, AbortSignal.timeout(CLOSING_ISSUES_TIMEOUT_MS)]);
+        const optionalSignal = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
         const closingIssues = boundedClosingIssues(await read(instance.raw.getPullRequestClosingIssues(key), key, credential, optionalSignal, fixedFailure, true));
         return closingIssues === undefined ? detail : { ...detail, closingIssues };
       } catch {
