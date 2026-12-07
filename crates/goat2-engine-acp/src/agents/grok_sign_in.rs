@@ -476,6 +476,9 @@ async fn run_official_grok_login_with_timeout(
         .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
+    // No Node inspector in the child: a followed npm shim starts node.exe itself
+    // (goat2_engine_api::node_inspector; Terra r1 of R-FP-6).
+    goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), false);
     let mut child = crate::process::spawn_retrying_text_busy(&mut cmd)
         .map_err(|_| "Could not start `grok login`.".to_owned())?;
     let mut group = crate::probe::support::GroupGuard::new(child.id());

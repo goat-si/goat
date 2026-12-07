@@ -97,16 +97,21 @@ fn absolute_folders(path: Option<&str>) -> Vec<String> {
 }
 
 /// What Windows starts for `program` with this PATH and PATHEXT, when that is an npm shim GOAT can
-/// follow (or, for a bare name, a native program found on PATH). None: leave it to std.
+/// follow and std's own launch would not start a native program. None: leave it to std.
 ///
-/// A bare name is searched in the absolute PATH folders with each PATHEXT extension; the first hit
-/// counts. An absolute `.cmd`/`.bat` is read as it is; an absolute `.ps1`, or a path without an
+/// A bare name is changed only where std fails: std looks for `<name>.exe` in every PATH folder
+/// (relative ones included) and in its own folders (`std_folders`: the host's program folder, the
+/// system folders and the host's PATH), and any hit there is std's, so a `.cmd` in an earlier
+/// folder never displaces an `.exe` std would have started. Otherwise the absolute PATH folders are
+/// searched with each PATHEXT extension and the first hit counts. A bare name with its own extension
+/// is std's. An absolute `.cmd`/`.bat` is read as it is; an absolute `.ps1`, or a path without an
 /// extension that has no `.exe` beside it, is read through the `.cmd` npm writes next to it. A
 /// relative or drive-relative program is left to std.
 pub fn resolve(
     program: &str,
     path: Option<&str>,
     pathext: Option<&str>,
+    std_folders: &[String],
     files: &Files<'_>,
 ) -> Option<ShimLaunch> {
     if program.is_empty() {
@@ -129,19 +134,28 @@ pub fn resolve(
     if program.contains(is_separator) || program.contains(':') {
         return None;
     }
-    let extensions = path_extensions(pathext);
-    let candidates: Vec<String> = match extension(program) {
-        Some(ext) if extensions.contains(&ext) => vec![program.to_owned()],
-        _ => extensions
-            .iter()
-            .flat_map(|ext| {
-                [
-                    format!("{program}{ext}"),
-                    format!("{program}{}", ext.to_ascii_lowercase()),
-                ]
-            })
-            .collect(),
-    };
+    if extension(program).is_some() {
+        return None;
+    }
+    let native = format!("{program}.exe");
+    let std_starts_native = goat2_engine_api::path_env::split_windows(path.unwrap_or_default())
+        .into_iter()
+        .map(|entry| entry.trim().to_owned())
+        .chain(std_folders.iter().cloned())
+        .filter(|folder| !folder.is_empty())
+        .any(|folder| (files.is_file)(Path::new(&join(&folder, &native))));
+    if std_starts_native {
+        return None;
+    }
+    let candidates: Vec<String> = path_extensions(pathext)
+        .iter()
+        .flat_map(|ext| {
+            [
+                format!("{program}{ext}"),
+                format!("{program}{}", ext.to_ascii_lowercase()),
+            ]
+        })
+        .collect();
     for folder in absolute_folders(path) {
         for candidate in &candidates {
             let hit = join(&folder, candidate);
@@ -150,7 +164,7 @@ pub fn resolve(
             }
             // The first hit is what Windows runs: one GOAT cannot follow is left to std.
             return match extension(candidate).as_deref() {
-                Some(".EXE" | ".COM") => Some(ShimLaunch::Program(PathBuf::from(hit))),
+                Some(".COM") => Some(ShimLaunch::Program(PathBuf::from(hit))),
                 Some(".CMD" | ".BAT") => follow_cmd_shim(&hit, path, files),
                 _ => None,
             };
@@ -226,10 +240,27 @@ pub fn resolve_on_host(
     path: Option<&OsStr>,
     pathext: Option<&OsStr>,
 ) -> Option<ShimLaunch> {
+    // Where std's own lookup also looks for `<name>.exe` (Rust's Windows `resolve_exe`).
+    let mut std_folders: Vec<String> = Vec::new();
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().and_then(Path::to_str).map(str::to_owned))
+    {
+        std_folders.push(dir);
+    }
+    if let Some(root) = std::env::var("SystemRoot").ok().filter(|r| !r.is_empty()) {
+        std_folders.push(join(&root, "System32"));
+        std_folders.push(join(&root, "System"));
+        std_folders.push(root);
+    }
+    if let Ok(host_path) = std::env::var("PATH") {
+        std_folders.extend(goat2_engine_api::path_env::split_windows(&host_path));
+    }
     resolve(
         program.to_str()?,
         path.and_then(OsStr::to_str),
         pathext.and_then(OsStr::to_str),
+        &std_folders,
         &Files {
             read: &read_head,
             is_file: &|p: &Path| p.is_file(),
@@ -267,6 +298,7 @@ mod tests {
             program,
             Some(path),
             Some(PATHEXT),
+            &[],
             &Files {
                 read: &|p: &Path| files.get(p.to_str().unwrap()).cloned(),
                 is_file: &|p: &Path| files.contains_key(p.to_str().unwrap()),
@@ -342,6 +374,7 @@ mod tests {
                 &program,
                 Some(PATH),
                 Some(PATHEXT),
+                &[],
                 &Files {
                     read: &lookup,
                     is_file: &|p: &Path| lookup(p).is_some(),
@@ -377,16 +410,39 @@ mod tests {
         );
     }
 
+    /// Terra r1: a bare name std would start as a native `.exe` stays std's wherever that `.exe` is,
+    /// even after an npm shim in an earlier PATH folder, so a `.cmd` dropped into an earlier folder
+    /// cannot take over the launch.
     #[test]
-    fn a_native_exe_first_on_path_wins() {
-        let mut files = gemini_install();
-        files.insert(r"C:\Windows\system32\gemini.exe".to_owned(), String::new());
-        assert_eq!(
-            run(&files, "gemini", PATH),
-            Some(ShimLaunch::Program(PathBuf::from(
-                r"C:\Windows\system32\gemini.exe"
-            )))
+    fn an_exe_std_would_start_is_left_to_std() {
+        let later = format!("{PATH};C:\\tools");
+        for exe in [
+            r"C:\Windows\system32\gemini.exe",
+            r"C:\tools\gemini.exe",
+            r"relative\gemini.exe",
+        ] {
+            let mut files = gemini_install();
+            files.insert(exe.to_owned(), String::new());
+            let path = format!("{later};relative");
+            assert_eq!(run(&files, "gemini", &path), None, "{exe}");
+        }
+        // Only in std's own folders (the host's program folder, system folders, host PATH).
+        let files = gemini_install();
+        let mut with_exe = files.clone();
+        with_exe.insert(r"C:\goat\gemini.exe".to_owned(), String::new());
+        let found = resolve(
+            "gemini",
+            Some(PATH),
+            Some(PATHEXT),
+            &[r"C:\goat".to_owned()],
+            &Files {
+                read: &|p: &Path| with_exe.get(p.to_str().unwrap()).cloned(),
+                is_file: &|p: &Path| with_exe.contains_key(p.to_str().unwrap()),
+            },
         );
+        assert_eq!(found, None);
+        // A bare name with its own extension is std's.
+        assert_eq!(run(&files, "gemini.cmd", PATH), None);
     }
 
     /// Anything GOAT cannot follow is left to std: an unknown batch file, a shim whose target is

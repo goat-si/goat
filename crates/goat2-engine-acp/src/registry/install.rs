@@ -265,8 +265,10 @@ fn install_homes(env: Option<&Environment>) -> Vec<String> {
 
 /// v1 `AcpRegistrySupport.ts:717-800`: run a package-manager command without a shell, keep at
 /// most `max_stdout` bytes of stdout and the last 1000 characters of stderr. The child is killed
-/// when the timeout drops it. (Windows `.cmd` managers run through `cmd.exe` with Rust's own
-/// argument escaping, where v1 builds the escaped line itself, `shell.ts:774-845`.)
+/// when the timeout drops it. (Windows: an npm cmd-shim manager such as `npm.cmd` runs as the
+/// `node.exe` and script it names, crate::process::resolve_launch; any other `.cmd` runs through
+/// `cmd.exe` with Rust's own argument escaping, where v1 builds the escaped line itself,
+/// `shell.ts:774-845`.)
 ///
 /// v1 names the command by its path and keeps the raw stderr tail (`:760-790`). GOAT 2 names it by
 /// [RunOptions::label] (else its path from `~`) and cleans stderr line by line before keeping it
@@ -291,19 +293,21 @@ pub(crate) async fn run_command(
     let run = async {
         // A bare name is resolved against the child's PATH first so std keeps posix_spawn
         // (crate::process module docs). Callers pass resolved paths today; this keeps it so.
-        let child_path = match options.env {
-            Some(env) => env.get("PATH").map(std::ffi::OsString::from),
-            None => std::env::var_os("PATH"),
+        let child_var = |name: &str| match options.env {
+            Some(env) => crate::probe::support::env_get(env, name).map(std::ffi::OsString::from),
+            None => std::env::var_os(name),
         };
-        let program = crate::process::resolve_program(
+        let (program, lead_args) = crate::process::resolve_launch(
             std::path::Path::new(command),
-            child_path.as_deref(),
+            child_var("PATH").as_deref(),
+            child_var("PATHEXT").as_deref(),
             None,
         )
         .map_err(|_| could_not_run())?;
         let mut cmd = tokio::process::Command::new(program);
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
-        cmd.args(args)
+        cmd.args(lead_args)
+            .args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
