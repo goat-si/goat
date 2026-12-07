@@ -52,7 +52,10 @@ pub fn derive_file_labels(path: &str, content: &str) -> FileLabels {
         .or_else(heading_title)
         .map(|t| clip(&t, LABEL_TITLE_MAX_CHARS));
     let subtitle = episodic_date_from_path(path).map(str::to_owned);
-    let summary = body
+    // Comments can span lines (`<!--\nmetadata\n-->`): strip them across the whole body first so
+    // their text never becomes a summary.
+    let visible_body = strip_html_comments(body);
+    let summary = visible_body
         .lines()
         .filter_map(summary_line)
         .next()
@@ -76,8 +79,7 @@ fn summary_line(line: &str) -> Option<String> {
     {
         return None;
     }
-    let mut text = strip_html_comments(trimmed);
-    text = text.trim().to_owned();
+    let mut text = trimmed.to_owned();
     for marker in ["- [ ] ", "- [x] ", "- ", "* ", "+ "] {
         if let Some(rest) = text.strip_prefix(marker) {
             text = rest.trim_start().to_owned();
@@ -163,6 +165,34 @@ mod tests {
         assert_eq!(
             labels.summary.as_deref(),
             Some("Rotated the staging certificates.")
+        );
+    }
+
+    #[test]
+    fn multiline_comments_never_become_the_summary() {
+        let page = "## Current\n<!--\ninternal metadata\n-->\n- actual fact\n";
+        assert_eq!(
+            derive_file_labels("concepts/x.md", page).summary.as_deref(),
+            Some("actual fact")
+        );
+        let inline = "- <!-- fact:a --> first <!-- x -->fact\n";
+        assert_eq!(
+            derive_file_labels("concepts/x.md", inline)
+                .summary
+                .as_deref(),
+            Some("first fact")
+        );
+        let unterminated = "- kept\n<!-- never closed\n- hidden\n";
+        assert_eq!(
+            derive_file_labels("concepts/x.md", unterminated)
+                .summary
+                .as_deref(),
+            Some("kept")
+        );
+        let only_unterminated = "<!-- never closed\n- hidden\n";
+        assert_eq!(
+            derive_file_labels("concepts/x.md", only_unterminated).summary,
+            None
         );
     }
 

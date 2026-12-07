@@ -5612,19 +5612,25 @@ fn claim_has_key(existing: &TopicClaim, key: &str) -> bool {
 /// Normalized hostname of the first parseable `http(s)://` URL in `text` (lowercase, `www.`
 /// dropped, port dropped, IDNA as punycode). IP-address hosts and unparsable URLs return `None`.
 fn first_url_host(text: &str) -> Option<String> {
-    let lower = text.to_lowercase();
+    // Byte offsets come from `text` itself: Unicode lowercasing can change byte lengths (`İ`), so a
+    // lowercased copy's offsets must never index the original.
     let mut search_from = 0;
     loop {
-        let rest = &lower[search_from..];
-        let Some(rel) = [rest.find("https://"), rest.find("http://")]
-            .into_iter()
-            .flatten()
-            .min()
-        else {
+        let Some(start) = find_ascii_ci(text, "http", search_from) else {
             break;
         };
-        let start = search_from + rel;
         let tail = &text[start..];
+        search_from = start + "http".len();
+        let scheme_len = if starts_with_ascii_ci(tail, "https://") {
+            "https://".len()
+        } else if starts_with_ascii_ci(tail, "http://") {
+            "http://".len()
+        } else {
+            continue;
+        };
+        if tail.len() == scheme_len {
+            continue;
+        }
         let end = tail
             .find(|c: char| {
                 c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`' | ')' | ']' | '}')
@@ -5641,9 +5647,26 @@ fn first_url_host(text: &str) -> Option<String> {
                 return Some(host);
             }
         }
-        search_from = start + "http://".len();
     }
     None
+}
+
+/// Byte offset of the first ASCII-case-insensitive match of ASCII `needle` in `hay` at or after
+/// `from` (always a char boundary: the match starts with an ASCII byte).
+fn find_ascii_ci(hay: &str, needle: &str, from: usize) -> Option<usize> {
+    let bytes = hay.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || from >= bytes.len() || bytes.len() < n.len() {
+        return None;
+    }
+    (from..=bytes.len().saturating_sub(n.len()))
+        .find(|&i| bytes[i..i + n.len()].eq_ignore_ascii_case(n))
+}
+
+fn starts_with_ascii_ci(hay: &str, prefix: &str) -> bool {
+    hay.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
 }
 
 /// `sites/<host>.md` for a hostname: the host itself when it is a valid page slug, else its
@@ -6796,6 +6819,13 @@ mod tests {
             route(&["http://a.example then https://b.example"], None),
             "sites/a.example.md"
         );
+        // Lowercasing `İ` grows its UTF-8 length; offsets must come from the original text.
+        let expanding = format!("{} see HTTPS://Docs.Example.org/x", "İ".repeat(40));
+        assert_eq!(route(&[&expanding], None), "sites/docs.example.org.md");
+        let expanding_no_url = format!("{}httpx {}", "İ".repeat(40), "İ".repeat(40));
+        assert_eq!(route(&[&expanding_no_url], None), "concepts/general.md");
+        assert_eq!(route(&["http"], None), "concepts/general.md");
+        assert_eq!(route(&["ends with https://"], None), "concepts/general.md");
         assert_eq!(
             route(&["https://github.com/goat/pulls"], Some("proj-1")),
             "projects/proj-1.md",
