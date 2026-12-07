@@ -352,6 +352,8 @@ pub enum PullRequestAction {
     DisableAutoMerge,
     Revert,
     ApproveWorkflows,
+    /// Re-run the failed jobs of the failed check runs on the pull request's head (GitHub Actions).
+    RerunFailedChecks,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]

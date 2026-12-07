@@ -311,12 +311,16 @@ async fn tree_of(
     .await
     .ok()??;
     let index = tmp.join("index");
+    // `common_dir` is canonical, so on Windows it is verbatim (`\\?\C:\...`), and git for Windows
+    // exits 128 on a verbatim `--git-dir`: git gets the plain form of every path it is handed
+    // (docs/design/windows-landmine-audit.md WA-6).
+    use goat2_engine_api::verbatim::plain_path;
     let env = vec![(
         "GIT_INDEX_FILE".to_string(),
-        index.to_string_lossy().into_owned(),
+        plain_path(&index).to_string_lossy().into_owned(),
     )];
-    let git_dir = format!("--git-dir={}", common_dir.display());
-    let work_tree = format!("--work-tree={}", moved.display());
+    let git_dir = format!("--git-dir={}", plain_path(common_dir).display());
+    let work_tree = format!("--work-tree={}", plain_path(moved).display());
     let run = |args: Vec<String>| {
         let env = env.clone();
         async move {
