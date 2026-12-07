@@ -88,8 +88,13 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   const select = (instanceId: string) => setUi((s) => ({ settingsSearch: withScopeSearch(s, { instanceId }) }));
   const openCatalog = () => setUi((s) => ({ settingsSearch: withScopeSearch(s, { view: "add" }) }));
   // Drill-down (narrow pages): a picked provider or the catalog opens the detail; the first run has no list to go back to.
-  const showList = () => setUi((s) => ({ settingsSearch: withScopeSearch(s, {}) }));
-  const detailOpen = view === "add" || added.length === 0 || (wanted !== undefined && added.some((e) => e.instanceId === wanted));
+  // Back keeps the selection (the list marks and focuses the row that was open); `list` only says the list is showing.
+  const showList = () => setUi((s) => {
+    const open = s.settingsSearch?.instanceId;
+    return { settingsSearch: withScopeSearch(s, { ...(open ? { instanceId: open } : {}), list: "1" }) };
+  });
+  const listShown = ui.settingsSearch?.list === "1";
+  const detailOpen = added.length === 0 || (!listShown && (view === "add" || (wanted !== undefined && added.some((e) => e.instanceId === wanted))));
   // Switched off here: stays listed. Switched on or added again: no longer hidden.
   const setKeptOff = (instanceId: string, kept: boolean) => setUi((s) => {
     const list = (s.providersKeptOff ?? []).filter((id) => id !== instanceId);

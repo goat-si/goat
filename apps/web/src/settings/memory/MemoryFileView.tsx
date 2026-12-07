@@ -422,7 +422,7 @@ export function MemoryFileView({
           </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flex: "0 1 auto", minWidth: 0 }}>
           <Button onClick={onEdit}>
             <EditIcon size={13} />
             {webT("settings.memory.file.edit")}

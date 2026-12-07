@@ -116,3 +116,71 @@ test("at 1280 px Providers and Machines keep the list beside the detail and no B
   await expect(page.getByRole("button", { name: "Back to Machines" })).toBeHidden();
   await page.screenshot({ path: test.info().outputPath("machines-1280.png") });
 });
+
+test("Back keeps the provider that was open: the list marks and focuses it", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.goto("/?fake=1PBB-2");
+  await page.getByRole("button", { name: "Back to Providers" }).click();
+  const list = page.getByRole("navigation", { name: "Providers" });
+  const second = list.locator("[data-provider-row]").nth(1);
+  const id = await second.getAttribute("data-provider-row");
+  await second.click();
+  await expect(page.locator(`[data-provider-detail="${id}"]`)).toBeVisible();
+  await page.getByRole("button", { name: "Back to Providers" }).click();
+  await expect(list).toBeVisible();
+  await expect(list.locator(`[data-provider-row="${id}"]`)).toHaveAttribute("aria-current", "page");
+  await expect(list.locator(`[data-provider-row="${id}"]`)).toBeFocused();
+});
+
+test("Machines at 768 px with no machine to list keeps its status in view", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await openMachines(page);
+  await page.evaluate(() => {
+    (window as unknown as { __goat2FakeHost: { showFleetSnapshot(s: unknown): void } }).__goat2FakeHost.showFleetSnapshot({ machines: [], alerts: [] });
+  });
+  await expect(page.locator("[data-settings-ld-detail]").getByRole("status")).toBeVisible();
+});
+
+test("Machines details at 390 px put each label above its value", async ({ page }) => {
+  // The settings nav is a drawer at 390 px: open Machines wide, then narrow the window.
+  await page.setViewportSize({ width: 768, height: 844 });
+  await openMachines(page);
+  await page.getByRole("navigation", { name: "Machines", exact: true }).getByRole("button", { name: /This device/ }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: /^Details/ }).click();
+  const panel = page.locator("[data-machine-details-panel]");
+  await expect(panel).toBeVisible();
+  const label = await box(panel.locator(":scope > span").first());
+  const value = await box(panel.locator(":scope > div").first());
+  expect(value.y).toBeGreaterThanOrEqual(label.y + label.height - 1);
+  // Nothing in the machine's detail runs past the window (the pairing header's buttons were cut off).
+  expect(await page.locator("[data-settings-ld-detail]").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  await page.screenshot({ path: test.info().outputPath("machines-details-390.png") });
+});
+
+for (const scheme of ["light", "dark"] as const) test(`${scheme}: the Memory browser at 768 px lists files, opens one under Back, and Back keeps it`, async ({ page }) => {
+  await page.emulateMedia({ colorScheme: scheme });
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.goto("/?fake=memory");
+  await expect(page.locator("[data-bot-row]").first()).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.getByText("Memory & Storage", { exact: true }).first().click();
+  const browser = page.locator("[data-memory-browser]");
+  const list = browser.locator("[data-settings-ld-list]");
+  await expect(list).toBeVisible();
+  // The file list has the card's width (the tree was 220-260 px beside a ~230 px file pane).
+  expect((await box(list)).width).toBeGreaterThan((await box(browser)).width - 4);
+  await expect(browser.locator("[data-settings-ld-detail]")).toBeHidden();
+  await page.screenshot({ path: test.info().outputPath(`memory-768-list-${scheme}.png`) });
+  await list.getByRole("button", { name: /^MEMORY\.md/ }).click();
+  await expect(list).toBeHidden();
+  const back = page.getByRole("button", { name: "Back to Memory files" });
+  await expect(back).toBeFocused();
+  // The file's actions wrap inside the card instead of running past it.
+  const view = browser.locator("[data-memory-file-view]");
+  expect(await view.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  await page.screenshot({ path: test.info().outputPath(`memory-768-file-${scheme}.png`) });
+  await back.click();
+  await expect(list.getByRole("button", { name: /^MEMORY\.md/ })).toHaveAttribute("aria-current", "true");
+  await expect(list.getByRole("button", { name: /^MEMORY\.md/ })).toBeFocused();
+});

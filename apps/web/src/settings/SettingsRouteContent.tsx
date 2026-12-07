@@ -359,9 +359,11 @@ export function SettingsRouteContent({
             }));
           }}
           onOpenFleetControlCenter={() => navigateSettings(SETTINGS_FLEET_PATH)}
+          listShown={resolvedSearch.list === "1"}
           onShowList={() => {
             setSettingsHash("");
-            setUi((s) => ({ settingsSearch: withPreservedScope(s.settingsSearch, {}) }));
+            const open = resolvedSearch.machineId;
+            setUi((s) => ({ settingsSearch: withPreservedScope(s.settingsSearch, { ...(open ? { machineId: open } : {}), list: "1" }) }));
           }}
         />
       );
