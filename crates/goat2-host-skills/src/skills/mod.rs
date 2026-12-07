@@ -11,6 +11,7 @@
 
 pub mod builtin;
 pub mod frontmatter;
+pub mod phone_use;
 pub mod plugins;
 pub mod provider;
 
@@ -341,6 +342,28 @@ impl GlobalSkills {
                     also_in: None,
                 });
             }
+            for &(slug, display_name, description) in builtin::EXTRA_NAMED_BUILT_IN_SKILLS {
+                if !seen_disk_slugs.insert(slug.to_owned()) {
+                    continue;
+                }
+                skills.push(GlobalSkillEntry {
+                    name: slug.to_owned(),
+                    path: format!("goat:builtin/{slug}"),
+                    scope: SkillSource::Builtin.as_str().to_owned(),
+                    enabled: !disabled_builtin.contains(slug),
+                    display_name: Some(display_name.to_owned()),
+                    description: Some(description.to_owned()),
+                    user_invocation_only: None,
+                    user_invocable: None,
+                    source: Some(SkillSource::Builtin),
+                    slug: Some(slug.to_owned()),
+                    realpath: None,
+                    content_hash: None,
+                    aliases: None,
+                    plugin_name: None,
+                    also_in: None,
+                });
+            }
         }
 
         GlobalSkillsInventory {
@@ -600,17 +623,14 @@ impl GlobalSkills {
                 continue;
             }
 
-            // 4. Named built-in skills ($goat-discipline, $goat-docs) at lowest precedence.
-            if let Some(skill) = builtin::parse_built_in_skill(raw) {
-                if builtin::is_named_built_in_skill(skill)
-                    && !disabled_builtin.contains(builtin::built_in_skill_str(skill))
-                    && let Some(body) = builtin::named_built_in_skill_body(skill, &listed)
-                {
-                    resolved.push(ResolvedSource::BuiltIn {
-                        name: raw.clone(),
-                        body,
-                    });
-                }
+            // 4. Named built-in skills ($goat-discipline, $goat-docs, $phone-use) at lowest precedence.
+            if !disabled_builtin.contains(raw.as_str())
+                && let Some(body) = builtin::named_built_in_skill_body_by_name(raw, &listed)
+            {
+                resolved.push(ResolvedSource::BuiltIn {
+                    name: raw.clone(),
+                    body,
+                });
                 continue;
             }
         }
@@ -2317,6 +2337,12 @@ mod tests {
                     Some(SkillSource::Builtin),
                     Some("goat-docs"),
                     false
+                ),
+                (
+                    "phone-use",
+                    Some(SkillSource::Builtin),
+                    Some("phone-use"),
+                    true
                 ),
             ]
         );

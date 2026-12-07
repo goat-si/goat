@@ -2420,6 +2420,14 @@ mod tests {
         assert!(l0_block.contains("RefusedResult"));
         assert!(l0_block.contains("verdict: \"unverifiable\""));
         assert!(l0_block.contains("NEVER confirmation"));
+        assert!(l0_block.contains("bundleId"));
+        assert!(l0_block.contains("windowId"));
+        assert!(l0_block.contains("observe({ query:"));
+        assert!(l0_block.contains("app.bringToFront()"));
+        assert!(
+            !l0_block.contains("foreground: true"),
+            "L0 <computer_use> must not suggest `foreground: true` on click/adapt:\n{l0_block}"
+        );
         assert!(
             !l0_block.contains("System Settings"),
             "L0 <computer_use> must never recommend excluded app System Settings"
@@ -2431,5 +2439,23 @@ mod tests {
                 "non-macOS L0 <computer_use> leaked macOS-only token `{macos_only}`"
             );
         }
+
+        // <screen_code> compact summary documents screen.tab(), screen.app(), and screen.phone().
+        let sc_start = composed
+            .find("<screen_code>")
+            .expect("composed instructions contain <screen_code>");
+        let sc_end = composed[sc_start..]
+            .find("</screen_code>")
+            .map(|rel| sc_start + rel + "</screen_code>".len())
+            .expect("composed instructions close </screen_code>");
+        let sc_block = &composed[sc_start..sc_end];
+        assert!(
+            sc_block.len() <= 350,
+            "resident <screen_code> summary must stay compact (<= 350 B), got {} B:\n{sc_block}",
+            sc_block.len()
+        );
+        assert!(sc_block.contains("screen.tab()"));
+        assert!(sc_block.contains("screen.app()"));
+        assert!(sc_block.contains("screen.phone()"));
     }
 }

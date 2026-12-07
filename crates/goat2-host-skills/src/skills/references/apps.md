@@ -4,9 +4,11 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 
 ## Native apps vs browser windows and dialogs
 
-- Use `screen.app({ bundle_id, window_id })` (or `{ name, window_id }`) for native desktop applications and for a browser's own native OS chrome or dialogs (such as permission prompts, native save/print sheets, or profile pickers).
+- Use `screen.app({ bundleId, windowId })` or `screen.app({ name, windowId })` (snake_case `bundle_id` / `window_id` aliases are also accepted) for native desktop applications and for a browser's own native OS chrome or dialogs (such as permission prompts, native save/print sheets, or profile pickers).
+- Always call `await app.observe()` before using numeric element indices in the same cell, and nest search filters inside `query` (`await app.observe({ query: { text } })` or `await app.observe({ query: { name } })` — never pass top-level `text` or `name` to `observe()`).
 - Never bind a browser with `screen.app()` to load web pages, type into the address bar, enter Korean/CJK web text, or click page elements: background accessibility input can drop IME composition and the Return that loads an address, and GOAT refuses web content/address-bar targets with `browser_surface_required`. Use `screen.tab()` or `screen.openTab({ url })` for web pages in Chrome, Edge, Brave, Firefox, Chromium, Arc, or Safari.
 - Bound app targets expose `app.note` when the host attaches a per-app runtime note. Always inspect `app.note` and `app.observe()` before acting.
+- Note on screenshots: `screen.screenshot()` via `goat_call` returns an `imageRef`, while `goat_screen_run` (`tab.observe({ screenshot: true })` / `app.screenshot()`) returns visible image blocks directly in the tool result.
 
 ## Excluded apps and protected surfaces (Tier 1 Hard-Block)
 
@@ -40,7 +42,7 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 
 ### KakaoTalk (`com.kakao.kakaotalkmac`, macOS)
 
-- Open a chat by double-clicking its row in the chat list by number or handle: `await app.click(row, { count: 2 })`, then observe that the chat window opened (`windows.opened`, `otherWindows`, or `windowsOpened`) and bind it before continuing. Enter is refused here except as a requested send, and point clicks are refused, so neither opens a chat.
+- Open a chat by double-clicking its row in the chat list by number or handle: `await app.click(row, { count: 2 })`, then observe that the chat window opened (check `res.note` `"windows opened [...]"`, cell `windowsOpened`, or next `observe().otherWindows` — `Done` has NO `windows` property) and bind it before continuing. Enter is refused here except as a requested send, and point clicks are refused, so neither opens a chat.
 - Opening a chat marks its messages read for the sender. When only reading, inspect the chat list previews and do not open the chat.
 - Inside a chat window, locate the composer with `await app.observe({ query: { role: "AXTextArea" } })` (labelled "Enter a message", "Enter public message", or a localized equivalent) and read its accessibility `id` to distinguish it from message bubbles.
 - Type drafts with `await app.type(text, { id })` and read the draft back. Element numbers shift as messages arrive and the field's name changes as you type, so always address the composer by `{ id }`.
@@ -96,7 +98,9 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 - Modifiers: `cmd` / `command` is Command and `alt` / `option` is Option.
 - Tier 1 permissions: Accessibility and Screen Recording must be granted by the person at the Mac; if `accessibility_denied`, `screen_recording_denied`, or `permission_denied` occurs, name the missing permission and stop (AppleScript or shell commands are no substitute).
 - Only the person can answer a macOS Automation prompt (`automation_denied`, `automation_not_allowed`, or `automation_pending`); tell the person which app requested access, wait until they allow it, and observe before retrying.
-- Minimized windows and windows on another Space may be unavailable or stale (Chromium windows on another Space show old trees and pixels until shown); call `screen.discover()` to check `window_id` and ask before moving windows.
+- Minimized windows and windows on another Space may be unavailable or stale (covered/background Chromium/Electron windows can update their title/URL while `AXWebArea` stops painting until brought to front via `await app.bringToFront()` or uncovered by the user — do not repeat error-free actions while a refresh notice is deferred); call `screen.discover()` to check `windowId` and ask before moving windows across Spaces.
+- Pop-up buttons (`AXPopUpButton`): set macOS pop-up buttons via `await app.setValue(target, value)` rather than clicking them open in background apps (opening a native pop-up menu in the background steals focus or fails).
+- Windowless running apps (`TextEdit`, `Preview`, `Finder`): when the app is running with no open window, invoke `await app.menu(["File", "New"])` (or `["File", "New Finder Window"]` in Finder) to open a document window cleanly.
 - Quit apps you launched normally via `app.menu(...)` or `cmd+q` before asking for help with an unresponsive app. A background app (seen with Calculator and KakaoTalk) can refuse both with `window_not_key`; call `await app.bringToFront()`, quit, then `await app.endForeground()`, or tell the person the app is still open.
 <!-- os:macos:end -->
 <!-- os:windows:start -->
@@ -116,7 +120,7 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 - Modifiers: `ctrl` is Control and `alt` is Alt (never send `cmd` or `option`).
 - X11 vs Wayland: X11 sessions support direct capture and input cleanly. On Wayland, the person must approve screen capture and input through the desktop portal (`xdg-desktop-portal` ScreenCast / RemoteDesktop — Tier 1 hard-block); report missing portal consent and never try to bypass it.
 - AT-SPI2 availability: without AT-SPI, the accessibility tree is unavailable and only screenshots, pointer clicks (`[x, y]` from a fresh screenshot with proven window geometry), and keyboard actions can run.
-- `background_unavailable`: when a Linux compositor/toolkit refuses background delivery, treat it as a Tier 2 operational refusal — do not stop; adapt using foreground delivery (`app.bringToFront()` / `delivery_mode: "foreground"`, releasing with `app.endForeground()`) when permitted, or request `foreground: true` via `computer_use.request` if strict guards require it.
+- `background_unavailable`: when a Linux compositor/toolkit refuses background delivery, treat it as a Tier 2 operational refusal — do not stop; adapt using `await app.bringToFront()` (releasing with `await app.endForeground()`; never `click(t, { foreground: true })`) when permitted, or request `foreground: true` via `computer_use.request` if strict guards require it.
 <!-- os:linux:end -->
 
 ## Background delivery, 2-tier refusals, and safety
@@ -124,7 +128,8 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 - Keep background delivery by default: elements, keys, and point clicks work in the background without stealing the person's cursor or focus when the OS/toolkit supports it.
 - **2-Tier Refusal Rule**:
   - Stop and ask the human **only** on **Tier 1 Hard-Blocks** (`accessibility_denied`, `screen_recording_denied`, `automation_denied`, `user_in_control`/`Esc`/`stopped_by_person`, `app_excluded`/private/secret surfaces, explicit confirmation/plan-mode guards, OS lock screen, Windows UAC/UIPI/Session 0, Linux Wayland portal consent).
-  - On **all Tier 2 operational and unknown/unmapped driver refusals** (`driver_refused`, `not_editable`, `window_not_key`, `input_busy`, `control_unsupported`, `background_unavailable`, `stale_basis`, or any unfamiliar code), **do not stop** — inspect the returned `RefusedResult`, re-observe, and adapt (click-then-type, `setValue`, `app.menu(...)`/shortcut, or foreground delivery when warranted).
+  - On **all Tier 2 operational and unknown/unmapped driver refusals** (`driver_refused`, `not_editable`, `window_not_key`, `input_busy`, `control_unsupported`, `background_unavailable`, `stale_basis`, or any unfamiliar code), **do not stop** — inspect the returned `RefusedResult`, re-observe, and adapt (click-then-type, `setValue`, `app.menu(...)`/shortcut, or `await app.bringToFront()` followed by `await app.endForeground()` — never `click(t, { foreground: true })`).
 - GOAT's own input guards (chat sends without `{ send: true }`, chat point clicks, paste, table name cells, off-window clicks, approved-app lists, pointer lock, and foreground ordering) refuse only when the person turns on strict input guards; OS and driver refusals always come back.
-- Use foreground (`app.bringToFront()` or `delivery_mode: "foreground"`, releasing with `app.endForeground()`) only when background input does not land; tell the person why focus may briefly move and return. With strict guards off, turns have foreground authority; with strict guards on, full-access turns have it and other turns request it via `computer_use.request` with `foreground: true` (without `apps`) and wait. Pause, Stop, and turn end revoke it; never restore focus manually.
+- Use foreground (`await app.bringToFront()` -> act -> `await app.endForeground()`; ONLY `app.press()` supports `{ delivery_mode: "foreground" }` / `{ deliveryMode: "foreground" }`, never with `send: true`, and `click`/`type`/`setValue`/`drag`/`menu` reject it unsent) only when background input does not land or a covered Chromium/Electron window stops painting its webview; tell the person why focus may briefly move and return. With strict guards off, turns have foreground authority; with strict guards on, full-access turns have it and other turns request it via `computer_use.request` with `foreground: true` (without `apps`) and wait. Pause, Stop, and turn end revoke it; never restore focus manually.
+- Cooperative human-input yield: on `user_interacting`, yield with `await sleep(3000)` (or `retryAfterMs`), re-observe, and preserve any edits the person made before continuing.
 - Before the first action in an app, state in one sentence which app you will use and why. Never read, capture, or type into password, one-time-code, payment, or passkey fields; hand those to the person and observe once they finish. A `stopped` or `stopped_by_person` refusal ends computer use for the turn: say so in one line and stop.

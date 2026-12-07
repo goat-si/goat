@@ -14,7 +14,12 @@ Use this playbook for native modal sheets, macOS XPC Open/Save panels (`NSOpenPa
 - **Guarded Save / Overwrite / Delete dialogs (Tier 1 confirmation)**:
   - Never click Save/Overwrite/Replace/Delete on user files or destructive confirmation sheets unless the person explicitly asked for that exact file operation. Stop and confirm with the person first.
 
-## 3. File-path & Go to Folder sheets
-- On macOS Go to Folder (`cmd+shift+g`) or cross-platform file dialogs, observe the active sheet first, type the exact path without trailing `\n`, read the field value back via `app.observe()`, and confirm only after verifying the path matches verbatim.
+## 3. File-path & macOS Save/Open sheet recipe
+- **Exact macOS Save/Open sheet recipe**:
+  1. In a Save sheet, set the filename field first (`await app.setValue(filenameField, "report.txt")` or click + type) and verify via `app.observe()`.
+  2. Open Go to Folder with `await app.press("cmd+shift+g")` and `await app.observe()` to confirm the path sheet mounted.
+  3. Type the exact folder path without trailing `\n`, verify the field value via `await app.observe()`, then press `Return` (`await app.press("Return")`) to navigate the sheet to that folder.
+  4. Verify the sheet updated to the target folder, then press `Return` (or click Save/Open) to confirm.
+- For cross-platform file dialogs, observe the active sheet first, type the exact path without trailing `\n`, read the field value back via `app.observe()`, and confirm only after verifying the path matches verbatim.
 - Verify the resulting directory title or dialog dismissal with `app.observe()` or `app.waitFor(...)` before continuing.
 - For browser file inputs (`<input type="file">`), never open a native picker — use `await tab.upload(target, ["/abs/path"])` instead.

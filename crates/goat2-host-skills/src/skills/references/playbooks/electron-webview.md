@@ -14,7 +14,7 @@ Use this playbook for Chromium/Electron desktop shells (Slack, Discord, VS Code,
   3. Insert text with `await app.type(text)` (without embedded `\n` unless submit is intended).
   4. **Readback Honesty**: `verdict: "unverifiable"` is never confirmation that text landed. Call `await app.observe({ query: ... })` or `await app.screenshot()` to verify the text actually rendered in the field before pressing Enter or claiming success.
 
-## 3. Tier 2 adaptation & stale trees
-- Chromium windows on another macOS Space or minimized on Windows/Linux can return stale trees and pixels; verify active visibility first.
-- On Tier 2 refusals (`driver_refused`, `not_editable`, `window_not_key`, `input_busy`, `control_unsupported`), treat `RefusedResult` as pass-through: re-observe to pick the inner editable node, use click-then-type, or escalate to foreground delivery (`app.bringToFront()` / `delivery_mode: "foreground"`) when background input does not land.
+## 3. Tier 2 adaptation & covered paint-freeze
+- **Covered background paint-freeze**: covered or background Chromium/Electron windows (or windows on another macOS Space / minimized on Windows/Linux) can update their title/URL while their embedded webview (`AXWebArea` on macOS) freezes painting until brought to front or uncovered. Call `await app.bringToFront()` (or ask the user to uncover the window), re-observe or screenshot, and release afterward with `await app.endForeground()`. Do **not** repeat error-free actions just because a deferred refresh notice hasn't painted yet — bring the window forward and inspect first.
+- On Tier 2 refusals (`driver_refused`, `not_editable`, `window_not_key`, `input_busy`, `control_unsupported`), treat `RefusedResult` as pass-through: follow `res.nextStep` / `res.nextCall`, re-observe to pick the inner editable node, use click-then-type, or call `await app.bringToFront()` -> act -> `await app.endForeground()` (ONLY `app.press()` accepts `delivery_mode: "foreground"`, never with `send: true`; `click`/`type`/`setValue`/`drag`/`menu` reject it unsent).
 - For IDEs like VS Code, prefer workspace/file/shell tools over GUI automation whenever possible.

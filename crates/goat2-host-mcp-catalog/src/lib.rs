@@ -28,7 +28,7 @@ type Target = ElementHandle | number | string | { window: [x: number, y: number]
 // macOS app points stay usable after input until the window moves or resizes (observe first after input that changed content); tab [x, y] survive clicks and end on other input, the next observe() or screenshot(), or a new page.
 // Linux and Windows apps take points only in click: [x, y] pixels of a screenshot whose window position the driver proved (else unsupported, nothing sent), usable after input until the window moves, resizes or rescales (stale_reference: take a new screenshot); other app actions there use observe() numbers.
 type Done = { ok: true; verdict: "confirmed" | "unverifiable" | "suspected_noop"; note?: string; warnings?: string[]; result?: { debug: { value?: unknown; evidence: string[] } } };
-type RefusedResult = { ok: false; verdict: "refused"; code: string; refused?: string; detail?: unknown; nothingSent: boolean; effectStarted?: boolean; nextStep?: string; message?: string };
+type RefusedResult = { ok: false; verdict: "refused"; recoverable: true; effectStarted: boolean; nothingSent: boolean; code: string; refusalCode: string; recoveryAction: "retry" | "use_different_tool"; reason: string; nextStep: string; nextCall?: string; playbook?: string; retryAfterMs?: number; warnings?: string[]; result?: { debug: { value?: unknown; evidence: string[] } } };
 // suspected_noop: sent, but its effect was not seen; later inputs still run; observe when the next step depends on it.
 // warnings: driver notes that may change what you believe (focus restoration, disabled actions).
 // screen.debug = true adds diagnostic details to every input in this cell; verify: true on a supported app input reads evidence and adds details for that call.
@@ -67,19 +67,19 @@ interface Observation extends ReadTime { ref(n: number): ElementHandle; effect?:
 interface TargetBase { kind: "app" | "tab"; identity: string; environment: string; generation: number;
   owner?: string; // tabs: agent, unclaimed or human; profile and privacy too when the host knows them
   capabilities: string[]; note?: string; // note: GOAT's own notes for this app or site
-  observe(o?: { diff?: boolean; screenshot?: boolean; interactiveOnly?: boolean }): Promise<Observation>; // a diff after the first; app numbers from the latest full read stay valid until rows are added, removed or renumbered, then apply diffs and use the latest observation, or diff: false for the whole tree
-  screenshot(): Promise<ReadTime & Shot>; // tabs: the image of observe({ screenshot: true }), no options; element numbers then need a new observe()
-  click(t: Target, o?: { button?: "right"; count?: number; send?: boolean; timeoutMs?: number; checked?: boolean; action?: "press" | "show_menu" | "pick" | "confirm" | "cancel" | "open" | "show_alternate_ui" | "show_default_ui" | string; modifiers?: ("cmd" | "shift" | "alt" | "ctrl")[]; verify?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // tabs: count 1, 2 or 3; tabs only: timeoutMs waits for the target (5 s), checked sets a checkbox, radio or switch, clicking only when it differs; apps only: action. Tab verify adds diagnostics without extra reads. App verify: true reads the window list before and after the input, beside a read of the acted element when a unique label with text or selection names it; with no new window it relists up to 3 more times, 100 ms apart (4 for one that opens or closes a window). Element changes are evidence only; a window proven opened or closed confirms. A suspected_noop right after a whole observe gets one more window read whose changed rows confirm it (never a close); that read replaces earlier numbers
-  type(text: string, t?: Target, o?: { send?: boolean; replace?: boolean; verify?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // verify: as on click; apps only: replace
-  press(key: string, t?: Target, o?: { send?: boolean; verify?: boolean; holdMs?: number; delivery_mode?: "foreground" | "background"; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // "Enter", "cmd+a" (macOS) / "ctrl+a" (Win/Linux); apps focus the target, tabs click it first; apps only: holdMs 0..30000 (driver support), foreground after a non-menu backgroundUnavailable refusal, not with send
+  observe(o?: { diff?: boolean; screenshot?: boolean; interactiveOnly?: boolean; fullPage?: boolean; scope?: string; selector?: string; baseObservationId?: string }): Promise<Observation>; // defaults to diff: true after the first observe; pass { diff: false } for a fresh full snapshot; fullPage/scope/selector/baseObservationId are tabs only; app numbers from the latest full read stay valid until rows are added, removed or renumbered, then apply diffs and use the latest observation, or diff: false for the whole tree
+  screenshot(): Promise<ReadTime & Shot>; // tabs: the image of observe({ screenshot: true }), or { region?, format?, quality? }; element numbers then need a new observe()
+  click(t: Target, o?: { button?: "right"; count?: number; send?: boolean; timeoutMs?: number; checked?: boolean; action?: "press" | "show_menu" | "pick" | "confirm" | "cancel" | "open" | "show_alternate_ui" | "show_default_ui" | string; modifiers?: ("cmd" | "shift" | "alt" | "ctrl")[]; verify?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // tabs: count 1, 2 or 3; tabs only: timeoutMs waits for the target (5 s), checked sets a checkbox, radio or switch, clicking only when it differs; apps only: action. Never pass foreground/delivery_mode to click (use app.bringToFront()). Tab verify adds diagnostics without extra reads. App verify: true reads the window list before and after the input, beside a read of the acted element when a unique label with text or selection names it; with no new window it relists up to 3 more times, 100 ms apart (4 for one that opens or closes a window). Element changes are evidence only; a window proven opened or closed confirms. A suspected_noop right after a whole observe gets one more window read whose changed rows confirm it (never a close); that read replaces earlier numbers
+  type(text: string, t?: Target, o?: { send?: boolean; replace?: boolean; verify?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // text FIRST, target SECOND (opposite of phone.type(target, text)); verify: as on click; apps only: replace
+  press(key: string, t?: Target, o?: { send?: boolean; verify?: boolean; holdMs?: number; delivery_mode?: "foreground" | "background"; deliveryMode?: "foreground" | "background"; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // "Enter", "cmd+a" (macOS) / "ctrl+a" (Win/Linux); apps focus the target, tabs click it first; apps only: holdMs 0..30000 (driver support), delivery_mode/deliveryMode: "foreground" ONLY on app.press() (never with send: true; other actions use app.bringToFront())
   scroll(t: Target | null, direction: "up" | "down" | "left" | "right", amount?: number): Promise<Done | RefusedResult>;
   setValue(t: Target, value: string): Promise<Done | RefusedResult>;
-  drag(from: Target, to: Target, o?: { send?: boolean; verify?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>;
-  waitFor(c: Condition, o?: number | { timeoutMs?: number }): Promise<{ met: boolean; download?: object }>; // tabs 15 s default, apps 10 s max; answers within the cell; download: the file a tab's { download: true } took
+  drag(from: Target | { x: number; y: number }, to: Target | { x: number; y: number }, o?: { send?: boolean; verify?: boolean; steps?: number; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>;
+  waitFor(c: Condition, o?: number | { timeoutMs?: number }): Promise<{ met: boolean }>; // tabs 15 s default, apps 10 s max; answers within the cell; tabs refuse waitFor({ download }) as unsupported
   verify(c: Condition): Promise<{ met: boolean }> }
-// Tab Condition: { text } | { url } | { load: "load" | "domContentLoaded" | "networkIdle" } | { download: true } | { target } | { role, name? },
+// Tab Condition: { text } | { url } | { load: "load" | "domContentLoaded" | "networkIdle" } | { target } | { role, name? },
 // and with target or role: enabled?, value?, checked?, selected? (true/false or exact value of the one match) and state?: "attached" | "detached" | "visible" | "hidden".
-// url: a substring, or with * a glob of the whole URL (* spans anything, / included). download: one started after this tab's latest input has saved; each wait takes the next.
+// url: a substring, or with * a glob of the whole URL (* spans anything, / included). Tabs refuse { download } as unsupported.
 // text is visible page text, not the title. After goto, back, forward or reload the same tab acts on the new page.
 // Never click a file input: upload() it. Custom dropdown: click, observe(), click the option.
 // Read typed CJK or autocomplete text back before Enter.
@@ -126,9 +126,10 @@ declare const screen: {
   // path: a launch_path list_apps lists (macOS) picks the copy to launch.
   // A string is the app's name, or its bundle id when no app has that name. bundleId and windowId are aliases.
   app(q: string | { bundle_id?: string; bundleId?: string; name?: string; path?: string; window_id?: number; windowId?: number }): Promise<App>;
+  phone(q?: string | { deviceId?: string; device_id?: string; target?: string }): Promise<Phone>; // physical iPhone (USB/Wi-Fi), iOS Simulator, Android/foldable; read-only until claimControl() (0 args)
   launch(q: { bundle_id?: string; bundleId?: string; name?: string; path?: string }): Promise<{ pid: number; windows: object[] }>; // starts it, binds nothing
   menuBarExtras(o?: { pid?: number; owner_pid?: number }): Promise<object>; // lists menu bar extras (macOS)
-  tab(q: string | { tabId?: string; url?: string; mentionId?: string }): Promise<Tab>; // a string is a tab id or URL; reuse a matching open tab
+  tab(q: string | { tabId?: string; url?: string; mentionId?: string; identity?: string } | object): Promise<Tab>; // accepts a listTabs() summary entry directly; reuse a matching open tab
   openTab(q: { url: string }): Promise<Tab>; // http(s) only; serve local files over http://127.0.0.1; an address that does not connect throws and closes its tab, or names it if it could not
   listTabs(): Promise<object[]>; // lists live browser tabs without listing desktop apps
   discover(): Promise<{ apps: unknown; windows: unknown; tabs: unknown; unavailable: object }>; // app and window rows another thread now uses carry inUse: true and holderThreadId (it may have just finished); holdersUnknown: true: some rows were not checked
@@ -137,6 +138,20 @@ declare const screen: {
   debug: boolean; // initially false
   cursor: { state(): Promise<object>; setEnabled(enabled: boolean): Promise<object> };
 };
+type PhoneTarget = ElementHandle | string | { ref: string; snapshotId?: string }; // @eN string, { ref, snapshotId? }, or obs.ref(n) handle
+interface Phone { kind: "phone"; identity: string; deviceId?: string; environment: string; generation: number; controlEpoch?: number; capabilities: string[];
+  describe(): Promise<object>;
+  observe(o?: { includeMedia?: boolean; screenshot?: boolean; maxElements?: number }): Promise<object & { snapshotId?: string; ref(idOrIndex: number | string): ElementHandle }>;
+  tap(t: PhoneTarget | { x: number; y: number }): Promise<object>;
+  type(t: PhoneTarget, text: string): Promise<object>; // TARGET FIRST, TEXT SECOND (opposite of tab.type/app.type!)
+  swipe(from: { x: number; y: number }, to: { x: number; y: number }, o?: { durationMs?: number; motion?: "flick" | "place"; edge?: "none" | "top" | "bottom" | "left" | "right" }): Promise<object>;
+  press(button: string): Promise<object>;
+  openApp(bundleId: string): Promise<object>;
+  fillSecret(handle: string, mode?: "keypad" | "ax_press" | "text"): Promise<object>;
+  claimControl(): Promise<object>; // 0 arguments (no guest preempt/owner); required before mutations
+  releaseControl(): Promise<object>; // 0 arguments
+  emergencyStop(): Promise<object>; // 0 arguments
+}
 // Batch decided steps in one cell and observe once at the end. A failed cell still returns its
 // receipts; an uncaught host failure is reported as that call's receipt, and a cell that fails in its own
 // code also returns value.partial: each call's return before the failure. Every cell outcome, result or error, carries windowsOpened (plus windowsOpenedTruncated, windowsOpenedUnverified): windows listed as newly opened for the apps the cell used."#;
@@ -144,62 +159,88 @@ declare const screen: {
 /// Compact core TypeScript contract for `screen.run` attached by default to `goat_describe`
 /// (`<= 2,400 B`), preventing Antigravity's 8 KiB outbound tool-result truncation while retaining
 /// every interface, `RefusedResult`, and method signature. Detailed prose is split by `topic`
-/// (`"tab"`, `"app"`, `"errors"`, `"all"`).
+/// (`"tab"`, `"app"`, `"phone"`, `"errors"`, `"all"`).
 pub const SCREEN_TARGET_API_CORE: &str = r#"// screen-target/36 cell API. Await calls (max 4 pending); return JSON.
 type ElementHandle = { readonly elementHandle: string };
 type Target = ElementHandle|number|string|{window:[number,number]}|[number,number]|{role?:string;name:string}|{id:string};
 type Done = { ok: true; verdict: "confirmed" | "unverifiable" | "suspected_noop"; note?: string; warnings?: string[] };
-type RefusedResult = { ok:false; verdict:"refused"; code:string; refused?:string; detail?:unknown; nothingSent:boolean; nextStep?:string };
-type R = Done|RefusedResult;
-type Shot = { imageRef: string; pixelWidth: number; pixelHeight: number; omitted?: boolean };
-// Tier 2/unknown refusals return RefusedResult (opt-in {throwOnRefusal:true}); Tier 1 throws ScreenError{code,message,nothingSent,effectStarted?,nextStep?,refused?,detail?}.
-interface TargetBase { kind:"app"|"tab"; identity:string; capabilities:string[]; note?:string; observe(o?); screenshot():Promise<Shot>; click(t:Target,o?):Promise<R>; type(s:string,t?:Target,o?):Promise<R>; press(k:string,t?:Target,o?):Promise<R>; scroll(t:Target|null,d:"up"|"down"|"left"|"right",n?):Promise<R>; setValue(t:Target,v:string):Promise<R>; drag(a:Target,b:Target,o?):Promise<R>; waitFor(c,o?); verify(c) }
-interface Tab extends TargetBase { status(); claim(); keep(r?:string); hover(t:Target,o?); goto(u:string); back(); forward(); reload(); close(); select(t:Target,v:any); read(): Promise<object>; fetch(u:string,o?); fillLogin(r:string,t?); fillCard(r:string,t?); fillOneTimeCode(r:string,t?); fillSecret(t:Target|{selector:string},r:string); upload(t:Target,f:string[]); dialog(a:"accept"|"dismiss",p?); evaluate(e:string); logs(o?) }
-interface App extends TargetBase { menu(path: string[],o?); launch(); bringToFront(); endForeground(); selectText(t:Target,s:string,o?); windowId?:number; launched:boolean }
-declare const screen: { app(q:any):Promise<App>; launch(q:any); menuBarExtras(o?:any); tab(q:any):Promise<Tab>; openTab(q:{url:string}):Promise<Tab>; listTabs():Promise<any[]>; discover(): Promise<any>; state: object; values: object; debug: boolean; cursor:{state();setEnabled(on:boolean)} };
-// Topics: goat_describe {path:"screen.run",detail:"full",topic:"tab"|"app"|"errors"|"all"}."#;
+type RefusedResult = {ok:false;verdict:"refused";recoverable:true;effectStarted:boolean;nothingSent:boolean;code:string;refusalCode:string;recoveryAction:"retry"|"use_different_tool";reason:string;nextStep:string;nextCall?:string;playbook?:string;retryAfterMs?:number;warnings?:string[];result?:object};
+type Shot = {imageRef:string;pixelWidth:number;pixelHeight:number;omitted?:boolean};
+// Tier 2/unknown -> RefusedResult ({throwOnRefusal:true} throws); Tier 1 -> ScreenError.
+interface TargetBase {kind:"app"|"tab";identity:string;capabilities:string[];note?:string;observe(o?);screenshot():Promise<Shot>;click(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c)}
+interface Tab extends TargetBase {status();claim();keep(r?);hover(t,o?);goto(u);back();forward();reload();close();select(t,v);read(): Promise<object>;fetch(u,o?);fillLogin(r,t?);fillCard(r,t?);fillOneTimeCode(r,t?);fillSecret(t,r);upload(t,f);dialog(a,p?);evaluate(e);logs(o?)}
+interface App extends TargetBase {menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);windowId?:number;launched:boolean}
+interface Phone {kind:"phone";deviceId?:string;controlEpoch?:number;describe();observe(o?);tap(t);type(t,text:string);swipe(a,b,o?);press(btn);openApp(id);fillSecret(h,m?);claimControl();releaseControl();emergencyStop()}
+declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover(): Promise<any>;state: object;values:object;debug: boolean;cursor:{state();setEnabled(on)}};
+// Traps: tab/app.type(text,target) vs phone.type(target,text) vs setValue/select/upload(target,val).
+// Topics: goat_describe {path:"screen.run",detail:"full",topic:"tab"|"app"|"phone"|"errors"|"all"}."#;
 
 /// Detailed browser / `Tab` topic notes for `goat_describe { path: "screen.run", topic: "tab" }`.
 pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract screen-target/36): browser tabs via screen.tab() / screen.openTab().
-// Never drive web pages with screen.app(). Reuse a matching open tab from screen.discover() before opening one.
+// Never drive web pages with screen.app(). Reuse a matching open tab from screen.discover() or screen.listTabs() before opening one.
+// screen.tab(...) accepts { tabId }, { url }, { mentionId }, { identity }, or a listTabs() summary entry directly; <a target="_blank"> / window.open popups appear in listTabs() as :popup:<n> (bind via entry or { tabId: entry.tabId }, not bare string).
 // openTab({ url }): http(s) only; serve local files over http://127.0.0.1; an address that does not connect throws and closes its tab.
-// Tab Condition: { text } | { url } | { load: "load" | "domContentLoaded" | "networkIdle" } | { download: true } | { target } | { role, name? },
+// Tab.observe({ diff?, screenshot?, interactiveOnly?, fullPage?, scope?, selector?, baseObservationId? }): defaults to diff: true after the first observe (+/~/- rows); pass { diff: false } for a fresh full snapshot; selector aliases scope.
+// Tab Condition: { text } | { url } | { load: "load" | "domContentLoaded" | "networkIdle" } | { target } | { role, name? },
 // and with target or role: enabled?, value?, checked?, selected? (true/false or exact value of the one match) and state?: "attached" | "detached" | "visible" | "hidden".
-// url: a substring, or with * a glob of the whole URL (* spans anything, / included). download: one started after this tab's latest input has saved; each wait takes the next.
+// url: a substring, or with * a glob of the whole URL (* spans anything, / included). Tabs refuse waitFor({ download }) as unsupported.
 // text is visible page text, not the title. After goto, back, forward or reload the same tab acts on the new page.
-// Never click a file input: upload(target, files) it. Custom dropdown: click, observe(), click the option.
-// Read typed CJK or autocomplete text back before Enter.
+// Never click a file input: upload(target, files) it. Native <select>: tab.select(target, value | string[] | { value?, label?, values? }). Custom dropdown: click, observe(), click the option.
+// Dialogs (alert/confirm/prompt): non-blocking; observe() returns { dialog: { type, message } } immediately; answer via tab.dialog("accept" | "dismiss", promptText?) without retrying the click.
+// Tab.evaluate(expression): read-only exact selectors only; JS exceptions return evaluation_failed (not unknown_outcome); document.cookie / cookieStore is refused pre-execution with redaction_refused (nothingSent: true).
+// Tab.drag(from, to, { steps? }): two elements, two [x, y] screenshot points, or two positional { x, y } viewport points (or { from, to, path?, steps? }).
+// Verify typed CJK or autocomplete text visually via tab.observe({ screenshot: true }) (ahead of standalone tab.screenshot()) before Enter.
 // A canvas, map or drawing has no elements inside: click [x, y] from tab.screenshot(); other input retires those points (stale_reference: take a new one).
 // A selector still matching nothing 2 s after its page loaded throws target_missing, nothing sent; waitFor({ target }) waits for one that appears later.
 // Tab click options: count 1, 2 or 3; timeoutMs waits for the target (5 s); checked sets a checkbox, radio or switch, clicking only when it differs.
-// Tab.fetch runs in the page (CORS/CSP apply; failure detail is cors, csp, dns or network).
+// Tab.read(): extracts page text (and PDF text or structured fallback on inline PDFs). Tab.fetch runs in the page (CORS/CSP apply; failure detail is cors, csp, dns or network).
 // Tab.fillSecret(target | { selector }, secretRef): observed elements and exact observed names are focused first; any other string is a CSS selector.
 // Tab.logs({ since }): since is an inclusive ISO 8601 instant. Tab.close(): closes a tab this agent opened. Tabs you opened need no claim()."#;
 
 /// Detailed desktop / `App` topic notes for `goat_describe { path: "screen.run", topic: "app" }`.
 pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract screen-target/36): native apps & browser dialogs via screen.app().
-// app() without window_id: a running app with one window on screen binds it, never opening another; several windows or processes are ambiguous; for a minimized/hidden window pass window_id from screen.discover().
-// A closed app is launched in the background and its first window bound in the same call; a running one is never relaunched (no window throws; retry once shown; sought for 5 s + 2 s last check).
-// Several installed copies: a running one wins, else /Applications; path (launch_path from discover) picks a copy on macOS. bundleId and windowId are aliases.
+// app() without windowId: a running app with one window on screen binds it, never opening another; several windows or processes are ambiguous; for a minimized/hidden window pass windowId from screen.discover().
+// A closed app is launched in the background and its first window bound in the same call; a running one is never relaunched (no window throws; for windowless macOS apps like TextEdit/Preview/Finder use app.menu(["File", "New"])).
+// Several installed copies: a running one wins, else /Applications; path (launch_path from discover) picks a copy on macOS. bundleId and windowId are preferred camelCase keys (bundle_id / window_id aliases accepted).
 // { window: [x, y] }: macOS app window points from window top-left (usable until window moves/resizes); Linux/Windows apps take points only in click as [x, y] screenshot pixels.
 // App Condition: { role?, name?, value?, enabled?, selected? } | { window: "exists" | "gone" | "hidden" }. "gone" is met only when the driver proves the window closed.
 // waitFor({ gone: true, role?, name? }) requires a complete check; else { met: false, reason: "still_present" | "incomplete_read" }. Narrow with { role: "AXStaticText", value } or { name, value }.
-// Large windows: app.observe({ depth: 1..10 }) maps to depth with "(+K)" omitted counts; app.observe({ within: n }) shows [n]'s subtree from the same read; app.observe({ after: n }) paginates; app.observe({ query: { role?, name?, text?, id? } }) searches up to 4,096 elements.
+// Large windows: call app.observe() before numeric indices in the same cell; app.observe({ depth: 1..10 }) maps to depth with "(+K)" omitted counts; app.observe({ within: n }) shows [n]'s subtree from the same read; app.observe({ after: n }) paginates; app.observe({ query: { role?, name?, text?, id? } }) searches up to 4,096 elements (never top-level text/name).
 // Batch decided steps in one app window with Promise.all([...]) to send one GOAT-side group in order; awaiting in a for-loop sends each alone. With strict input guards on, later group members skip after a failed step.
-// Bind newly opened windows from otherWindows: screen.app({ bundle_id, window_id }).
-// App.press supports holdMs 0..30000 and delivery_mode: "foreground" after a non-menu backgroundUnavailable refusal (not with send). Use app.bringToFront() / app.endForeground() when foreground handoff is needed; request foreground:true via computer_use.request if strict guards require approval.
-// Modifiers: cmd/option on macOS; ctrl/alt on Windows and Linux. Windows pixel clicks require proven window geometry (stale_basis/stale_reference after move/resize/DPI change -> re-screenshot); Linux Wayland may return background_unavailable (adapt with foreground when permitted).
+// Bind newly opened windows from res.note ("windows opened [...]"), cell windowsOpened, or next observe().otherWindows (Done has NO windows property): screen.app({ bundleId, windowId }).
+// Foreground: ONLY App.press supports delivery_mode / deliveryMode: "foreground" (and NOT with send: true); click/type/setValue/drag/menu reject it unsent. For all other actions or when a covered Chromium/Electron window stops painting its webview, call await app.bringToFront(), act, then await app.endForeground() (request foreground:true via computer_use.request only if strict guards require approval).
+// Modifiers: cmd/option on macOS; ctrl/alt on Windows and Linux. Set macOS pop-up buttons via setValue rather than clicking them open in background. Windows pixel clicks require proven window geometry (stale_basis/stale_reference after move/resize/DPI change -> re-screenshot); Linux Wayland may return background_unavailable (adapt with app.bringToFront() when permitted).
 // screen.menuBarExtras({ pid?, owner_pid? }) lists menu bar extras (macOS).
 // App.selectText (macOS): selects text by number/id/role+name (never point) without modifying value; occurrence/prefix/suffix disambiguate; selection: "text" | "cursor_before" | "cursor_after".
 // App verify: true reads window list before/after (plus acted element when uniquely named), relisting up to 3x (100 ms apart); a suspected_noop right after a whole observe gets one extra window read."#;
+
+/// Detailed mobile / `Phone` topic notes for `goat_describe { path: "screen.run", topic: "phone" }`.
+pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (contract screen-target/36): physical iPhone (USB/Wi-Fi), iOS Simulator, and Android / foldable via screen.phone().
+// Bind: const phone = await screen.phone() (auto) or await screen.phone(deviceId) / await screen.phone({ deviceId?, device_id?, target? }).
+// Read-only by default until device support & operator control are enabled. Call await phone.claimControl() with ZERO arguments (no guest preempt/owner) before any mutating call; release with await phone.releaseControl() or halt with await phone.emergencyStop().
+// CRITICAL ARG-ORDER TRAP: phone.type(target, text) is TARGET FIRST, TEXT SECOND — OPPOSITE of tab.type(text, target) and app.type(text, target)! target must be an @eN ref, { ref, snapshotId? }, or obs.ref(n) handle (never { x, y }).
+// Methods:
+// - phone.describe(): device geometry, orientation, lock/control state (0 args).
+// - phone.observe({ includeMedia?, screenshot?, maxElements? }): maxElements 1..512; returns { snapshotId, elements, ..., ref(idOrIndex) }. Always observe before tapping or typing.
+// - phone.tap(target): accepts "@eN", { ref: "@eN", snapshotId? }, obs.ref(n), or { x, y }.
+// - phone.type(target, text): target first, text second; verify Korean/CJK IME text via phone.observe({ screenshot: true }) before submit.
+// - phone.swipe({ x, y }, { x, y }, { durationMs?, motion?: "flick" | "place", edge?: "none" | "top" | "bottom" | "left" | "right" }): durationMs 1..30000.
+// - phone.press(button): hardware/system button name ("home", "lock", "volume_up", "volume_down", "back").
+// - phone.openApp(bundleId): launches/activates app by bundle/package ID.
+// - phone.fillSecret(handle, mode?: "keypad" | "ax_press" | "text"): default "keypad"; fills agreed secret without echoing plaintext.
+// Safety & taint_abort: fail-closed on privacy curtain, lock screen, incoming call, AXSecureTextField, FLAG_SECURE. An unverifiable/unknown phone effect aborts the cell with uncatchable abortReason: "taint_abort" (pierces try/catch) and subsequent mutations refuse with tainted_session until a fresh phone.observe() clears taint.
+// Phone refusal codes: privacy_curtain_active, stale_control_epoch, control_locked, control_paused, emergency_stopped, tainted_session, stale_reference, wait_auth_pending, incoming_call_active, no_secure_target_detected, device_not_found, invalid_argument, policy_denied (plus host-policy device_support_disabled, device_agent_access_disabled, device_control_unapproved, control_disabled, computer_use_emergency_stopped)."#;
 
 /// Detailed error, verdict, guard, and receipt notes for `goat_describe { path: "screen.run", topic: "errors" }`.
 pub const SCREEN_TARGET_API_ERRORS: &str = r#"// screen.run topic=errors (contract screen-target/36): verdicts, RefusedResult, ScreenError, guards, and receipts.
 // Done.verdict: "confirmed" (effect proven), "unverifiable" (sent, effect unproven — NEVER confirmation that text/action landed: verify with observe()/waitFor()/readback before claiming success, and never resend blindly), "suspected_noop" (sent, no effect seen; observe if next step depends on it).
 // 2-Tier Refusal Pass-Through:
-// - Tier 2 operational & unknown/unmapped driver refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, or any unfamiliar code) return RefusedResult { ok: false, verdict: "refused", code, refused?, detail?, nothingSent, nextStep? } non-throwing by default so the cell can adapt, re-observe, or try fallbacks (click-then-type, setValue, menu/shortcut, foreground:true if warranted). Pass { throwOnRefusal: true } to opt in to throwing ScreenError.
-// - Tier 1 hard-blocks (accessibility_denied, screen_recording_denied, automation_denied, stopped_by_person/user_in_control/Esc, app_excluded/private/secret, explicit confirmation/plan-mode guard, Windows UAC/UIPI/Session 0, Linux Wayland portal consent, OS lock screen) and malformed calls throw ScreenError { code, message, nothingSent, effectStarted?, nextStep?, safety?, refused?, detail? }.
+// - Tier 2 operational & unknown/unmapped driver refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, background_unavailable, stale_basis, or any unfamiliar code) return RefusedResult { ok: false, verdict: "refused", recoverable: true, effectStarted, nothingSent, code, refusalCode, recoveryAction, reason, nextStep, nextCall?, playbook?, retryAfterMs?, warnings?, result? } non-throwing by default. Follow res.nextStep, res.nextCall, and references/playbooks/<res.playbook>.md; adapt with click-then-type, setValue, menu/shortcut, or await app.bringToFront() (never click(t, { foreground: true })). Pass { throwOnRefusal: true } to opt in to throwing ScreenError.
+// - Tier 1 hard-blocks (accessibility_denied, screen_recording_denied, automation_denied, stopped_by_person/user_in_control/Esc, app_excluded/private/secret, explicit confirmation/plan-mode guard, Windows UAC/UIPI/Session 0, Linux Wayland portal consent, OS lock screen) and malformed calls throw ScreenError { code, message, nothingSent, effectStarted?, nextStep?, safety?, refused?, detail?, rawCode?, recoveryAction?, retryAfterMs? }.
+// - Phone taint_abort: an unverifiable/unknown phone mutation aborts the cell with uncatchable taint_abort (piercing try/catch); re-observe with phone.observe() before retrying.
+// - Browser tab errors: evaluation_failed (JS exception in tab.evaluate, NOT unknown_outcome), redaction_refused (document.cookie / cookieStore or sensitive content, nothingSent: true), stale_generation, field_mismatch, params_not_allowed.
 // after nothingSent the cell continues; an unknown key in options/query/condition is refused unsent (invalid_argument).
+// Cooperative yield on user_interacting: await sleep(3000), re-observe, and preserve the person's edits.
 // Strict input guards (Settings > Computer use): a failed write that may have landed stops later input; chat sends without { send: true }, chat point clicks, paste (unless copied by this cell), and table name cells are refused unsent.
 // Pass { send: true } only on the final action that submits/sends a message after the person confirmed; never on drafts or search Enter.
 // nothingSent covers only its own call: a cell ending on it after an earlier input keeps that input's safety and names it in nextStep; observe before resending.
@@ -210,12 +251,13 @@ pub const SCREEN_TARGET_API_ERRORS: &str = r#"// screen.run topic=errors (contra
 // screen.state and screen.values survive turns until reset: true (lost on context_reset after cut cell or 10 idle minutes); targets survive cells within one turn and must be rebound each turn."#;
 
 /// Looks up a `screen.run` API documentation slice by topic (`"core"`, `"tab"`, `"app"`,
-/// `"errors"`, or `"all"`).
+/// `"phone"`, `"errors"`, or `"all"`).
 pub fn screen_target_api_topic(topic: &str) -> Option<&'static str> {
     match topic {
         "core" => Some(SCREEN_TARGET_API_CORE),
         "tab" => Some(SCREEN_TARGET_API_TAB),
         "app" => Some(SCREEN_TARGET_API_APP),
+        "phone" => Some(SCREEN_TARGET_API_PHONE),
         "errors" => Some(SCREEN_TARGET_API_ERRORS),
         "all" => Some(SCREEN_TARGET_API),
         _ => None,
@@ -223,7 +265,7 @@ pub fn screen_target_api_topic(topic: &str) -> Option<&'static str> {
 }
 
 /// Supported topic names for `goat_describe { path: "screen.run", topic }`.
-pub const SCREEN_TARGET_API_TOPICS: &[&str] = &["core", "tab", "app", "errors", "all"];
+pub const SCREEN_TARGET_API_TOPICS: &[&str] = &["core", "tab", "app", "phone", "errors", "all"];
 
 pub fn registry() -> &'static Vec<Value> {
     static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
@@ -410,5 +452,136 @@ mod tests {
         assert!(SCREEN_TARGET_API_APP.contains("menuBarExtras"));
         assert!(SCREEN_TARGET_API_APP.contains("stale_basis"));
         assert!(SCREEN_TARGET_API_APP.contains("background_unavailable"));
+    }
+
+    #[test]
+    fn catalog_has_zero_goat_preview_leaks_and_matches_runtime_contracts() {
+        // P0 #1: zero stale GOAT 1 `goat_preview_*` references anywhere in registry or screen API.
+        for e in registry() {
+            let serialized = serde_json::to_string(e).expect("serialize catalog entry");
+            assert!(
+                !serialized.contains("goat_preview_"),
+                "catalog entry `{}` still references deleted GOAT 1 tool `goat_preview_*`",
+                e["path"]
+            );
+        }
+        for (name, slice) in [
+            ("SCREEN_TARGET_API", SCREEN_TARGET_API),
+            ("SCREEN_TARGET_API_CORE", SCREEN_TARGET_API_CORE),
+            ("SCREEN_TARGET_API_TAB", SCREEN_TARGET_API_TAB),
+            ("SCREEN_TARGET_API_APP", SCREEN_TARGET_API_APP),
+            ("SCREEN_TARGET_API_PHONE", SCREEN_TARGET_API_PHONE),
+            ("SCREEN_TARGET_API_ERRORS", SCREEN_TARGET_API_ERRORS),
+        ] {
+            assert!(
+                !slice.contains("goat_preview_"),
+                "{name} must never reference deleted `goat_preview_*`"
+            );
+        }
+
+        // handoff.create references live goat_screen_run fill methods and alone-in-turn rule.
+        let handoff = entry("handoff.create").expect("handoff.create in catalog");
+        let handoff_guide = handoff["guide"].as_str().expect("handoff guide");
+        for required in [
+            "alone in its turn",
+            "tab.fillSecret(target, secretRef)",
+            "tab.fillLogin(secretRef, target?)",
+            "tab.fillOneTimeCode(secretRef, target?)",
+            "tab.fillCard(secretRef, target?)",
+            "phone.fillSecret(handle, mode?)",
+        ] {
+            assert!(
+                handoff_guide.contains(required),
+                "handoff.create guide missing `{required}`"
+            );
+        }
+
+        // P0 #2: screen.phone() + topic="phone" + arg-order trap + device.json cross-links.
+        assert!(SCREEN_TARGET_API_TOPICS.contains(&"phone"));
+        let phone_doc = screen_target_api_topic("phone").expect("phone topic");
+        assert!(
+            SCREEN_TARGET_API_CORE.contains("screen.phone")
+                || SCREEN_TARGET_API_CORE.contains("phone(q?:any):Promise<Phone>")
+        );
+        for required in [
+            "screen.phone(",
+            "phone.claimControl()",
+            "phone.type(target, text)",
+            "TARGET FIRST",
+            "phone.fillSecret(",
+            "taint_abort",
+            "privacy_curtain_active",
+            "stale_control_epoch",
+            "control_locked",
+            "control_paused",
+            "emergency_stopped",
+            "tainted_session",
+            "stale_reference",
+            "wait_auth_pending",
+            "incoming_call_active",
+            "no_secure_target_detected",
+            "device_not_found",
+            "invalid_argument",
+            "policy_denied",
+        ] {
+            assert!(
+                phone_doc.contains(required),
+                "SCREEN_TARGET_API_PHONE missing `{required}`"
+            );
+        }
+        for path in ["device.list", "device.open", "device.screenshot"] {
+            let guide = entry(path).expect(path)["guide"].as_str().expect("guide");
+            assert!(
+                guide.contains("screen.phone("),
+                "{path} guide should cross-link screen.phone()"
+            );
+        }
+
+        // P0 #3: RefusedResult exact fields matching prelude.js.
+        for (name, slice) in [
+            ("SCREEN_TARGET_API", SCREEN_TARGET_API),
+            ("SCREEN_TARGET_API_CORE", SCREEN_TARGET_API_CORE),
+            ("SCREEN_TARGET_API_ERRORS", SCREEN_TARGET_API_ERRORS),
+        ] {
+            for field in [
+                "recoverable",
+                "effectStarted",
+                "nothingSent",
+                "code",
+                "refusalCode",
+                "recoveryAction",
+                "reason",
+                "nextStep",
+                "nextCall",
+                "playbook",
+                "retryAfterMs",
+                "warnings",
+                "result",
+            ] {
+                assert!(
+                    slice.contains(field),
+                    "{name} RefusedResult missing exact prelude.js field `{field}`"
+                );
+            }
+        }
+
+        // P0 #5: tab.waitFor({ download: true }) must NOT be advertised as working.
+        for (name, slice) in [
+            ("SCREEN_TARGET_API", SCREEN_TARGET_API),
+            ("SCREEN_TARGET_API_TAB", SCREEN_TARGET_API_TAB),
+        ] {
+            assert!(
+                !slice.contains("{ download: true }"),
+                "{name} must not advertise unsupported tab.waitFor({{ download: true }})"
+            );
+            assert!(
+                !slice.contains("download?: object"),
+                "{name} must not advertise unsupported download return field"
+            );
+            assert!(
+                slice.contains("refuse"),
+                "{name} should note that tabs refuse waitFor({{ download }})"
+            );
+        }
     }
 }
