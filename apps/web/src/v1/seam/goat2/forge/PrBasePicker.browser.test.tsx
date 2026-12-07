@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { HostClient } from "../../../../host/client";
 import { HostProvider } from "../../../../host/HostProvider";
+import { threadKey } from "../../../../host/threadIdentity";
 import { V1Boundary } from "../../V1Boundary";
 import { PrBasePicker } from "./PrBasePicker";
 import { V1GitActionsControl } from "./V1GitActionsControl";
@@ -80,4 +81,21 @@ it.each([true, false])("sends a base only when the host supports it (%s)", async
   await page.getByRole("button", { name: "Create PR", exact: true }).click();
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]?.prBaseBranch).toBe(supported ? "main" : undefined);
+});
+
+it("does not offer the local host capability to a remote thread without a loaded card", async () => {
+  const listRefs = vi.fn(async () => ({ ok: true, value: { isRepo: true, hasPrimaryRemote: true, primaryRemote: "origin", nextCursor: null, totalCount: 1, refs: [{ name: "origin/main", remoteName: "origin" }] } }));
+  const base = createTestForgePort({ enabled: true });
+  installForgePort({ ...base, supportsPrBaseSelection: () => true });
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }), listRefs,
+    watchHostStatus: (callback: (status: { gitTextGeneration: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; },
+  } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId={threadKey("t1", { nodeId: "peer" })} gitCwd="/repo" displayMode="toolbar" /></V1Boundary></HostProvider>);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Create PR" }).click();
+  await expect.element(page.getByRole("heading", { name: "Create PR" })).toBeVisible();
+  expect(document.querySelector('select[aria-label="Base branch"]')).toBeNull();
+  expect(listRefs).not.toHaveBeenCalled();
 });

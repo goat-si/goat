@@ -52,6 +52,10 @@ The existing old-host quick-action unit test failed when the dialog was made unc
 action now opens the dialog only when the picker is available or manual text is needed; the full
 forge UI unit file then passed 15 tests, and the base-picker browser file passed four.
 
+The picker capability is now disabled for a remote thread even before its card loads. A browser
+test using a machine-qualified thread key failed before this guard and passed afterward; the full
+base-picker browser file passed five tests.
+
 The temporary Playwright spec passed and captured `gh16-base-picker.png` using the Vite demo
 host. Its create dialog was mounted with an in-memory forge fixture after opening a demo PR;
 it is a UI rendering proof, not a live Git integration test.

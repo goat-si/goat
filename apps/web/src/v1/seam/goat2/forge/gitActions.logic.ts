@@ -8,6 +8,18 @@ export type GitActionIconName = "commit" | "push" | "pr";
 export type GitDialogAction = "commit" | "push" | "create_pr";
 export type DefaultBranchConfirmableAction = "push" | "commit_push" | "create_pr" | "commit_push_pr";
 
+export interface PendingDefaultBranchAction {
+  readonly action: DefaultBranchConfirmableAction;
+  readonly branchName: string;
+  readonly includesCommit: boolean;
+  readonly commitMessage?: string;
+  readonly filePaths?: ReadonlyArray<string>;
+  readonly prDraft?: boolean;
+  readonly prTitle?: string;
+  readonly prBody?: string;
+  readonly prBaseBranch?: string;
+}
+
 export interface GitActionMenuItem {
   readonly id: "commit" | "push" | "pr";
   readonly label: string;
