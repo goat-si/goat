@@ -89,3 +89,10 @@ review fix, contract generation passed six tests, both picker browser files pass
 forge UI and port unit tests passed 37, fake-host unit tests passed 29, workspace typechecking,
 ratchets, formatting, and `scripts/test-v1-lift.sh` passed. The lane target is about 16 GiB;
 kache owns trimming and no build output was deleted.
+
+Rebased onto `ac7deec638` after GH-16 landed. The new integration commit changes the forge
+helper conditional cache, not the PR template code. On that rebased code, all-target clippy
+passed for contracts, host-forge, host-peer, host-ports, host-ws, host-core and host;
+workspace typechecking, v1-lift, both picker browser files (14 tests), and fake-host unit
+checks (29 tests) passed. The host-core and host `--tests` check passed immediately before
+this helper-only rebase. Additional Rust tests are waiting for the machine load to fall below 16.
