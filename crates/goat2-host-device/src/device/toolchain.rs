@@ -665,6 +665,22 @@ pub fn device_host_env_overrides() -> HashMap<String, String> {
 mod tests {
     use super::*;
 
+    /// A bare `npm` must reach Node's `npm.cmd` on Windows: std appends only `.exe` to a bare
+    /// program, so before WA-2 every device tool install there failed with NotFound
+    /// (docs/design/windows-landmine-audit.md, spawn-npm-enoent-einval).
+    #[cfg(windows)]
+    #[ignore = "needs Node's npm on PATH; run on a Windows machine with --ignored"]
+    #[tokio::test]
+    async fn bare_npm_runs_on_windows() {
+        let out = match run_installer_command("npm", &["--version"]).await {
+            Ok(out) => out,
+            Err(InstallerSpawnError::NotFound) => panic!("npm not found"),
+            Err(InstallerSpawnError::Other(e)) => panic!("npm failed to start: {e}"),
+        };
+        assert!(out.status.success(), "npm --version exited {:?}", out.status);
+        assert!(!String::from_utf8_lossy(&out.stdout).trim().is_empty());
+    }
+
     #[test]
     fn pinned_versions_match_embedded_json() {
         let versions = pinned_versions();
