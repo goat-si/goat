@@ -56,8 +56,11 @@ export function usePanelTabLayout(input: {
 
   const prepareClose = useStableCallback((id: string) => {
     const viewport = viewportOf(rootRef.current);
-    const tabs = rootRef.current?.querySelectorAll<HTMLElement>('[role="tab"]');
-    const width = tabs?.[0]?.getBoundingClientRect().width;
+    // GOAT 2: a tab's visual box is its wrapper (the tab plus its audio / close buttons); the bare tab is narrower.
+    const first =
+      rootRef.current?.querySelector<HTMLElement>("[data-right-panel-tab]") ??
+      rootRef.current?.querySelector<HTMLElement>('[role="tab"]');
+    const width = first?.getBoundingClientRect().width;
     if (!viewport || !width || input.ids.length <= 1) {
       release();
       return;

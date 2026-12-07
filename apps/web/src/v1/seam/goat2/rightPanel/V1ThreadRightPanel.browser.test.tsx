@@ -49,7 +49,9 @@ function openTerminals(count: number) {
 }
 
 const tabs = (row: HTMLElement) => [...row.querySelectorAll<HTMLElement>('[role="tab"]')];
-const widths = (row: HTMLElement) => tabs(row).map((tab) => Math.round(tab.getBoundingClientRect().width));
+// The visual tab is the wrapper that holds the tab and its audio / close buttons.
+const widths = (row: HTMLElement) =>
+  tabs(row).map((tab) => Math.round((tab.closest<HTMLElement>("[data-right-panel-tab]") ?? tab).getBoundingClientRect().width));
 const arrows = (row: HTMLElement) => row.querySelector('[aria-label="Scroll panel tabs"]');
 
 it("shrinks seven tabs to one equal width and shows arrows only once tabs reach the 96px floor", async () => {
@@ -72,7 +74,7 @@ it("keeps tabs at 192px when there is room, and the top row holds only tabs, +, 
   const row = await mount(1100);
   await expect.poll(() => widths(row)).toEqual([192, 192]);
   const bar = row.querySelector<HTMLElement>("[data-right-panel-tabbar]")!;
-  const buttons = [...bar.querySelectorAll<HTMLElement>("button")].filter((button) => !button.closest('[role="tab"]'));
+  const buttons = [...bar.querySelectorAll<HTMLElement>("button")].filter((button) => !button.closest("[data-right-panel-tab]"));
   expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
     "Add panel surface",
     "Restore panel size",
@@ -87,7 +89,7 @@ it("keeps the panel toggle last when open and hides maximize when closed", async
   const row = await mount(1100);
   const bar = row.querySelector<HTMLElement>("[data-right-panel-tabbar]")!;
   const controls = () => [...bar.querySelectorAll<HTMLButtonElement>("button")]
-    .filter((button) => !button.closest('[role="tab"]'))
+    .filter((button) => !button.closest("[data-right-panel-tab]"))
     .map((button) => button.getAttribute("aria-label"));
   expect(controls().slice(-2)).toEqual(["Maximize panel", "Toggle right panel"]);
   await userEvent.click(bar.querySelector<HTMLButtonElement>('[aria-label="Toggle right panel"]')!);

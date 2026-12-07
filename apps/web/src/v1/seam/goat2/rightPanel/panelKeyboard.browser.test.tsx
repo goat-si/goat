@@ -110,7 +110,7 @@ it("Cmd+Shift+T brings back a Browser tab a person closed, at the page it showed
   await expect.poll(() => webviewSrcs()).toEqual(["https://example.com/"]);
 
   // A person closes it with the tab's x: tab and page go.
-  await userEvent.click(tabs()[0]!.querySelector<HTMLElement>('button[aria-label^="Close"]')!);
+  await userEvent.click(tabs()[0]!.closest<HTMLElement>("[data-right-panel-tab]")!.querySelector<HTMLElement>('button[aria-label^="Close"]')!);
   await expect.poll(() => tabs().length).toBe(0);
   await expect.poll(() => webviewSrcs()).toEqual([]);
 

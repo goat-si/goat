@@ -126,7 +126,8 @@ test("bot chat exposes the finished turn's files and opens Diff", async ({ page 
   await card.locator('[data-changed-file-row="README.md"]').click();
   await expect(page.locator("[data-diff-panel-not-git]")).toBeVisible();
   await page.getByRole("tab", { name: "Diff" }).hover();
-  await page.getByRole("button", { name: "Close Diff" }).click();
+  // The tab's x is mouse-only (aria-hidden; the keyboard closes a tab with Delete).
+  await page.locator('[data-right-panel-tabbar] button[aria-label="Close Diff"]').click();
   await expect(page.getByRole("button", { name: "Back to overview" })).toHaveCount(0);
 });
 
