@@ -34,7 +34,7 @@ test("verifies job head and never sends credentials to storage", async () => {
 
 test("refuses untrusted redirects and handles unavailable logs", async () => {
   const input = { host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head" };
-  const rest = async () => ({ status: 200, body: JSON.stringify({ head_sha: "head" }), headers: {} });
+  const rest = async () => ({ status: 200, body: JSON.stringify({ head_sha: "head", run_id: 1 }), headers: {} });
   const location = async () => ({ status: 302, location: "https://evil.example/file" });
   let called = false;
   const storage = async () => { called = true; return new Response("bad"); };
@@ -44,7 +44,7 @@ test("refuses untrusted redirects and handles unavailable logs", async () => {
 });
 
 test("storage fetch omits credentials and bounds the body", async () => {
-  const input = { host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest: async () => ({ status: 200, body: JSON.stringify({ head_sha: "head" }), headers: {} }), location: async () => ({ status: 302, location: "https://logs.actions.githubusercontent.com/file" }) };
+  const input = { host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest: async () => ({ status: 200, body: JSON.stringify({ head_sha: "head", run_id: 1 }), headers: {} }), location: async () => ({ status: 302, location: "https://logs.actions.githubusercontent.com/file" }) };
   const lines = Array.from({ length: 205 }, (_, i) => `line ${i}`);
   const result = await readCheckLog({ ...input, storage: async (_url, init) => {
     assert.equal(init.credentials, "omit");
@@ -77,7 +77,25 @@ test("authenticated location request is manual, bounded and sanitizes failures",
 
 test("does not return a signed storage URL contained in the response", async () => {
   const signed = "https://logs.actions.githubusercontent.com/file?sig=private";
-  const result = await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest: async () => ({ status: 200, body: '{"head_sha":"head"}', headers: {} }), location: async () => ({ status: 302, location: signed }), storage: async () => new Response(signed) });
+  const result = await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest: async () => ({ status: 200, body: '{"head_sha":"head","run_id":1}', headers: {} }), location: async () => ({ status: 302, location: signed }), storage: async () => new Response(signed) });
   assert.equal(result.log, null);
   assert.equal(JSON.stringify(result).includes("private"), false);
+});
+
+test("a job from another run than the check names is refused", async () => {
+  const { readCheckLog } = await import("../src/drivers/github-check-log.ts");
+  let located = false;
+  const result = await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head",
+    rest: async () => ({ status: 200, body: JSON.stringify({ head_sha: "head", run_id: 9 }), headers: {} }),
+    location: async () => { located = true; return { status: 302, location: "https://logs.actions.githubusercontent.com/file" }; },
+    storage: async () => new Response("never") });
+  assert.equal(result.log, null);
+  assert.equal(located, false);
+});
+
+test("a tail of very long lines stays inside the frame budget", () => {
+  const long = "x".repeat(10_000);
+  const tail = tailLog(Array.from({ length: 200 }, () => long).join("\n"));
+  assert.equal(tail.length, 256 * 1024);
+  assert.ok(tail.endsWith("x"));
 });
