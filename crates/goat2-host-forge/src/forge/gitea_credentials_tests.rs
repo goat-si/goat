@@ -224,3 +224,31 @@ async fn a_failed_or_invalid_account_read_yields_no_snapshot() {
     );
     assert!(creds.resolve("gitea.example.com").await.is_err());
 }
+
+#[tokio::test]
+async fn each_environment_token_is_bound_to_one_server_whatever_host_is_asked() {
+    // GITEA_TOKEN belongs to server A (GITEA_CLI_HOST wins); GITEA_SERVER_URL names server B for
+    // GITEA_SERVER_TOKEN. Resolving B must never send A's token to B.
+    let fake = reader(&[
+        ("https://a.gitea.test", "tok-a", "alice"),
+        ("https://b.gitea.test", "tok-b", "bob"),
+    ]);
+    let pairs = [
+        ("GITEA_TOKEN", "tok-a"),
+        ("GITEA_CLI_HOST", "https://a.gitea.test"),
+        ("GITEA_SERVER_TOKEN", "tok-b"),
+        ("GITEA_SERVER_URL", "https://b.gitea.test"),
+    ];
+    let (creds, _dir) = credentials(&pairs, None, fake.clone());
+    let b = creds.resolve("b.gitea.test").await.unwrap();
+    assert_eq!(b.value().map(SecretValue::expose), Some("tok-b"));
+    let a = creds.resolve("a.gitea.test").await.unwrap();
+    assert_eq!(a.value().map(SecretValue::expose), Some("tok-a"));
+
+    // Without GITEA_SERVER_TOKEN, GITEA_SERVER_URL does not make B a server for GITEA_TOKEN.
+    let fake = reader(&[("https://b.gitea.test", "tok-a", "mallory")]);
+    let (creds, _dir) = credentials(&[pairs[0], pairs[1], pairs[3]], None, fake.clone());
+    assert!(creds.source_for("b.gitea.test").await.is_none());
+    assert!(creds.resolve("b.gitea.test").await.is_err());
+    assert!(fake.calls.lock().unwrap().is_empty());
+}

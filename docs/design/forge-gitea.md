@@ -63,12 +63,18 @@ one P1 and three P2 folded in below). Owner request: forge large item L4, the "G
   does not store, so a capped scan is never cached as "no PR" (review P2).
 - `host.rs`: the `#[path]` module line and one `match` before `self.pr_driver.find_open_prs` in
   `discover_open_prs_cached`; caching, single-flight and epochs are unchanged.
+- Switch `AMBIENT_GITEA_HOSTS` (`gitea.rs`, off): a host known as Gitea only from tea or the environment is routed
+  to Gitea discovery once lane F wires `GiteaCredentials` into `resolve_credential_source_typed` and turns it on
+  (AGENTS.md: features split across lanes ship behind a switch). Until then such a host keeps the gh path it had
+  before, and recognized names (`codeberg.org`, `gitea`/`forgejo` labels) use the stored credential (review R2 P1).
 - `src/forge/gitea_credentials.rs` (new; lane F wires it into the order, per their contract):
   `GiteaCredentials::source_for(host) -> Option<Arc<dyn CredentialSource>>`, `Some` only for a host configured as
   Gitea.
-  - Environment, bound to its own host: `GITEA_SERVER_TOKEN` with `GITEA_SERVER_URL` (tea), `GITEA_TOKEN` with
-    `GITEA_CLI_HOST`, `GITEA_INSTANCE_URL` or `GITEA_SERVER_URL` (gt; a value without a scheme is https). A token
-    without a URL naming this host is ignored. Environment wins over tea, as GH_TOKEN wins over gh.
+  - Environment, each token bound to exactly one server URL, chosen without looking at the host asked for:
+    `GITEA_SERVER_TOKEN` to `GITEA_SERVER_URL` (tea), `GITEA_TOKEN` to the first set of `GITEA_CLI_HOST`,
+    `GITEA_INSTANCE_URL`, `GITEA_SERVER_URL` (gt; a value without a scheme is https). So a token never reaches a
+    second server another variable names (review R2 P1). A token without a URL is ignored. Environment wins over
+    tea, as GH_TOKEN wins over gh.
   - tea's `config.yml` (`$XDG_CONFIG_HOME/tea`, else `~/.config/tea` on Linux, `~/Library/Application
     Support/tea` on macOS, `%LOCALAPPDATA%\tea` on Windows): the `logins` whose `url` origin is this host. Several:
     the one with `default: true`, else none (ambiguous fails closed). A small strict reader for tea's flat YAML (no

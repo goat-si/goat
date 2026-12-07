@@ -32,12 +32,17 @@ snapshot without a verified account. Design: [forge-gitea.md](../forge-gitea.md)
 - `cargo test -p goat2-host-forge` -> 315 passed, 0 failed (includes 8 `gitea_credentials`, 4 `gitea` and the
   `forgejo_token_account` probe test).
 - Plan review: gpt-6.1-terra xhigh, CHANGES (P1 account cache key, three P2), all folded into the design.
-- NOT RUN: a live Gitea or Forgejo server (rule: fake transports only); macOS and Windows runs of the new tests;
-  `cargo clippy`.
+- Code review R2 (same reviewer, continueFrom) on `ac86371f151`: round-1 fixes confirmed; CHANGES with two P1:
+  `GITEA_TOKEN` bound to every URL variable (fixed: one binding per token, independent of the asked host;
+  `each_environment_token_is_bound_to_one_server_whatever_host_is_asked` failed before the fix, passes after) and
+  the unwired ambient source (fixed: `AMBIENT_GITEA_HOSTS` switch off until lane F wires the resolver).
+- After the R2 fixes: `cargo test -p goat2-host-forge` 319 passed; `cargo clippy -p goat2-host-forge --all-targets
+  --locked -- -D warnings` exit 0.
+- NOT RUN: a live Gitea or Forgejo server (rule: fake transports only); macOS and Windows runs of the new tests.
 
 ## Open Gaps
-1. Lane F wires `GiteaCredentials::source_for` into `resolve_credential_source_typed`; until then Gitea reads use a
-   stored credential only.
+1. Lane F wires `GiteaCredentials::source_for` into `resolve_credential_source_typed` and turns on
+   `AMBIENT_GITEA_HOSTS`; until then Gitea reads use a stored credential only.
 2. Stored credentials are looked up as `https://<host>`; `http://` servers need the scheme in lane F's resolver.
 3. Fork-to-upstream discovery, subpath installs, SSH remotes with a non-default web port.
 4. `pr.activity` check runs for pr_watch on Gitea.

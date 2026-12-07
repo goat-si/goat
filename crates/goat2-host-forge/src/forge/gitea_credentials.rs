@@ -5,9 +5,10 @@
 //! names as a Gitea server, so a repository remote naming another host never receives a token.
 //!
 //! Sources, freshly read for every snapshot (CredentialSource contract, credentials.rs):
-//! 1. Environment, each token bound to the server URL beside it: `GITEA_SERVER_TOKEN` with
-//!    `GITEA_SERVER_URL` (tea), `GITEA_TOKEN` with `GITEA_CLI_HOST`, `GITEA_INSTANCE_URL` or
-//!    `GITEA_SERVER_URL` (gt). Orca binds its token the same way (src/main/gitea/auth-config.ts:79-95
+//! 1. Environment, each token bound to exactly one server URL: `GITEA_SERVER_TOKEN` to
+//!    `GITEA_SERVER_URL` (tea), `GITEA_TOKEN` to the first set of `GITEA_CLI_HOST`,
+//!    `GITEA_INSTANCE_URL`, `GITEA_SERVER_URL` (gt), whatever host is asked for, so a token never
+//!    reaches a second server named by another variable. Orca binds its token the same way (src/main/gitea/auth-config.ts:79-95
 //!    @ 1ff2ea4ccf4, MIT, Copyright (c) 2026 Lovecast Inc.). The environment wins over tea, as
 //!    GH_TOKEN wins over gh.
 //! 2. tea's `config.yml` `logins` whose `url` is this host. Several: the `default: true` one, else
@@ -212,9 +213,9 @@ pub async fn is_configured_host(config: &GiteaCredentialConfig, host: &str) -> b
     let Some(host) = normalize_host(host) else {
         return false;
     };
-    if env_urls(config)
+    if env_bindings(config)
         .iter()
-        .any(|(_, origin)| authority(origin).as_deref() == Some(host.as_str()))
+        .any(|(origin, _)| authority(origin).as_deref() == Some(host.as_str()))
     {
         return true;
     }
@@ -228,21 +229,15 @@ async fn candidate(
     config: &GiteaCredentialConfig,
     host: &str,
 ) -> Result<Option<Candidate>, CredentialError> {
-    for (token_name, url_names) in ENV_TOKENS {
-        let Some(token) = var(config, token_name).filter(|t| valid_token(t)) else {
-            continue;
-        };
-        for url_name in *url_names {
-            if let Some(origin) = var(config, url_name).and_then(|url| origin_of(&url))
-                && authority(&origin).as_deref() == Some(host)
-            {
-                return Ok(Some(Candidate {
-                    origin,
-                    token: SecretValue::new(token),
-                    recorded_user: None,
-                }));
-            }
-        }
+    if let Some((origin, token)) = env_bindings(config)
+        .into_iter()
+        .find(|(origin, _)| authority(origin).as_deref() == Some(host))
+    {
+        return Ok(Some(Candidate {
+            origin,
+            token: SecretValue::new(token),
+            recorded_user: None,
+        }));
     }
     let mut matching: Vec<TeaLogin> = tea_logins(config)
         .await
@@ -278,13 +273,16 @@ fn var(config: &GiteaCredentialConfig, key: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-/// (variable, origin) for every server URL variable bound to a set token.
-fn env_urls(config: &GiteaCredentialConfig) -> Vec<(&'static str, String)> {
+/// (origin, token) for each set token variable, bound to the first of its URL variables that is
+/// set. That choice never depends on the host being resolved; an unusable first URL binds nothing.
+fn env_bindings(config: &GiteaCredentialConfig) -> Vec<(String, String)> {
     ENV_TOKENS
         .iter()
-        .filter(|(token, _)| var(config, token).is_some_and(|t| valid_token(&t)))
-        .flat_map(|(_, urls)| urls.iter())
-        .filter_map(|name| Some((*name, origin_of(&var(config, name)?)?)))
+        .filter_map(|(token_name, url_names)| {
+            let token = var(config, token_name).filter(|t| valid_token(t))?;
+            let url = url_names.iter().find_map(|name| var(config, name))?;
+            Some((origin_of(&url)?, token))
+        })
         .collect()
 }
 
