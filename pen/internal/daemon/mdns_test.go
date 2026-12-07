@@ -398,3 +398,32 @@ func TestMDNSFollowsTheListenerOnlyAfterDirectSet(t *testing.T) {
 		t.Fatalf("after direct.set lan: mDNS %v, listener %q", mdnsRunning(a.d), a.d.DirectAddr())
 	}
 }
+
+// A failed direct.set lan leaves no mDNS running, even mDNS that ran before the switch took over (review r1 P2).
+func TestDirectSetBindFailureStopsMDNS(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	st := shortDir(t)
+	if _, err := mesh.Found(st, identity(t, st, rs.URL, "a"), "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startMDNSNode(t, ctx, rs, st, mdns.NewMemoryBus(), "node-a", []netip.Addr{netip.MustParseAddr("192.168.50.20")}, "")
+	if !mdnsRunning(a.d) {
+		t.Fatal("legacy mDNS did not run")
+	}
+	a.d.opt.DirectLAN = taken.Addr().String()
+	res, err := a.d.do(ctx, Request{Op: "direct.set", LAN: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := res.(DirectSetResult); r.Direct != "failed" || mdnsRunning(a.d) {
+		t.Fatalf("bind failure: reply %+v mdns %v, want failed and no mDNS", r, mdnsRunning(a.d))
+	}
+}

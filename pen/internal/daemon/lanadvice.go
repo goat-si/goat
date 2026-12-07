@@ -45,15 +45,12 @@ func (d *Daemon) lanAdviceLoop(ctx context.Context) {
 	}
 }
 
-// decideLANAdvice is one look at the inputs; "" means undecided. A deletion hold keeps relays configured but down, so
-// it counts as no usable relay.
+// decideLANAdvice is one look at the inputs; "" means undecided. A relay counts once its uplink reached up during
+// this run, even if it dropped again (latched in setUplinkState); a deletion hold keeps every uplink down, so it
+// counts as no usable relay.
 func (d *Daemon) decideLANAdvice(windowOver bool) string {
-	if !d.deletionHolds() {
-		for _, r := range d.relayStates() {
-			if r.Uplink == "up" {
-				return "off"
-			}
-		}
+	if d.relayReachedUp.Load() {
+		return "off"
 	}
 	if !windowOver {
 		return ""

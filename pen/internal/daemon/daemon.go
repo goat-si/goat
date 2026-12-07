@@ -209,6 +209,8 @@ type Daemon struct {
 
 	mdnsMu sync.Mutex
 	mdns   *mdnsState
+	// relayReachedUp is set when any relay uplink reaches "up" during this run (lanadvice.go).
+	relayReachedUp atomic.Bool
 	// lanAdvice is this run's migration advice ("off" or "lan"; "" while undecided), under mu (lanadvice.go).
 	lanAdvice string
 
@@ -589,6 +591,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	case <-d.stopCh:
 	}
 	d.stopDashboard(true)
+	d.endDirect()
 	d.stopMDNS()
 	d.stopUplinks("stopped")
 	cancel()
@@ -764,6 +767,10 @@ func (d *Daemon) setUplinkState(sl *uplinkSlot, state string) {
 	d.relaysMu.Lock()
 	defer d.relaysMu.Unlock()
 	sl.set(state)
+	if state == "up" {
+		// Latched at the transition, so a relay that comes up and drops between two looks still counts (lanadvice.go).
+		d.relayReachedUp.Store(true)
+	}
 	d.publishRelaysLocked()
 }
 

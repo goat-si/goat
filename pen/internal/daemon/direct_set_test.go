@@ -257,3 +257,116 @@ func statusOf(t *testing.T, ctx context.Context, n *node) Status {
 	}
 	return res.(Status)
 }
+
+// runHeldAtStartup runs a founder node whose startup stops inside the direct listener's startup (op held) until
+// release is closed; entered closes when it gets there.
+func runHeldAtStartup(t *testing.T, ctx context.Context, rs *relaytest.Server) (d *Daemon, entered, release chan struct{}) {
+	t.Helper()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	if _, err := mesh.Found(st, id, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(Options{Store: st, HostKeyGlob: "none", KnownHosts: "none", MDNSDisabled: true, Logf: t.Logf,
+		DirectListen: "127.0.0.1:0", InterfaceAddrs: noInterfaces})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release = make(chan struct{}), make(chan struct{})
+	d.direct.startupHook = func() {
+		close(entered)
+		<-release
+	}
+	done := make(chan error, 1)
+	go func() { done <- d.Run(ctx) }()
+	t.Cleanup(func() { d.Stop(); <-done })
+	return d, entered, release
+}
+
+// A direct.set that arrives while startup opens the listener waits for it and then applies: off wins over the
+// startup listener, and on leaves exactly the one listener startup opened (review r1 P1).
+func TestDirectSetDuringStartupAppliesAfterIt(t *testing.T) {
+	for _, lan := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		rs := relaytest.New()
+		d, entered, release := runHeldAtStartup(t, ctx, rs)
+		<-entered
+		answered := make(chan DirectSetResult, 1)
+		go func() {
+			res, err := d.do(ctx, Request{Op: "direct.set", LAN: lan})
+			if err != nil {
+				t.Error(err)
+			}
+			r, _ := res.(DirectSetResult)
+			answered <- r
+		}()
+		close(release)
+		res := <-answered
+		addr := d.DirectAddr()
+		switch {
+		case !lan && (addr != "" || res.Direct != "off"):
+			t.Fatalf("direct.set off during startup: addr %q reply %+v, want off", addr, res)
+		case lan && (addr == "" || res.Direct != addr):
+			t.Fatalf("direct.set lan during startup: addr %q reply %+v, want the startup listener", addr, res)
+		}
+		cancel()
+		rs.Close()
+	}
+}
+
+// direct.set is refused before the run starts and once it is stopping, and then takes nothing over.
+func TestDirectSetOutsideTheRunIsRefused(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	if _, err := mesh.Found(st, identity(t, st, rs.URL, "a"), "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(Options{Store: st, HostKeyGlob: "none", KnownHosts: "none", MDNSDisabled: true, Logf: t.Logf, DirectLAN: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.do(ctx, Request{Op: "direct.set", LAN: true}); err == nil || d.directControlled() || d.DirectAddr() != "" {
+		t.Fatalf("before Run: err %v controlled %v addr %q", err, d.directControlled(), d.DirectAddr())
+	}
+	a := switchableFounder(t, ctx, rs, "127.0.0.1:0")
+	a.d.Stop()
+	runErr := <-a.done
+	a.done <- runErr
+	if _, err := a.d.do(ctx, Request{Op: "direct.set", LAN: true}); err == nil || a.d.DirectAddr() != "" || mdnsRunning(a.d) {
+		t.Fatalf("after Stop: err %v addr %q mdns %v", err, a.d.DirectAddr(), mdnsRunning(a.d))
+	}
+}
+
+// A relay uplink that was up once during the run decides the advice off, even when it is down by the time the advice
+// is looked at (review r1 P1: a 5 s sample could miss it).
+func TestLANAdviceCountsARelayThatWasUpOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	st := shortDir(t)
+	if _, err := mesh.Found(st, identity(t, st, rs.URL, "a"), "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) { o.LANAdviceWindow = time.Hour })
+	rs.Close()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) { // discipline-allow: test-fixed-sleep bounded poll for the uplink to drop, 10 s deadline, no fake child
+		down := true
+		for _, r := range a.d.relayStates() {
+			if r.Uplink == "up" {
+				down = false
+			}
+		}
+		if down {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the uplink stayed up after the relay closed")
+		}
+	}
+	if got := a.d.decideLANAdvice(true); got != "off" {
+		t.Fatalf("advice after a relay that was up once: %q, want off", got)
+	}
+}

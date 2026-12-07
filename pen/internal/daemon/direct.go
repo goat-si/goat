@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
@@ -27,8 +28,14 @@ type directState struct {
 	runCtx context.Context
 	// controlled is set by the first direct.set: from then on mDNS follows the listener (docs/design/pen-lan-off.md).
 	controlled bool
-	// op serializes opens and closes (startup and direct.set).
+	// stopping is set under op when the run ends: no direct.set opens, starts mDNS or spawns after it.
+	stopping bool
+	// op serializes startup, opens, closes and the run's end.
 	op sync.Mutex
+	// addrsQueued coalesces the addrs checks toggles ask for into one pending check.
+	addrsQueued atomic.Bool
+	// startupHook, when set, runs inside startup with op held (tests).
+	startupHook func()
 }
 
 // DirectAddr is the address the direct listener serves on, or "" when none runs.
@@ -53,16 +60,33 @@ func (d *Daemon) directReport() (state, failure string) {
 
 // startDirect opens the direct listener when Options.DirectListen names one. Its sessions join the uplinks' on
 // d.accept, so everything after the handshake is the same whichever path a session took.
+// The run context is published under op, so a direct.set either comes before it (and is refused) or after the
+// startup open (and sees its listener).
 func (d *Daemon) startDirect(ctx context.Context) {
+	d.direct.op.Lock()
+	defer d.direct.op.Unlock()
 	d.direct.mu.Lock()
 	d.direct.runCtx = ctx
+	hook := d.direct.startupHook
 	d.direct.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	if d.opt.DirectListen == "" {
 		return
 	}
+	d.openDirectLocked(ctx, d.opt.DirectListen, d.opt.DirectPrivatePeersOnly)
+}
+
+// endDirect marks the run as ending, under op: an in-flight direct.set finishes first, and none starts a listener,
+// mDNS or a goroutine afterwards. The listener itself closes with the run's context.
+func (d *Daemon) endDirect() {
 	d.direct.op.Lock()
 	defer d.direct.op.Unlock()
-	d.openDirectLocked(ctx, d.opt.DirectListen, d.opt.DirectPrivatePeersOnly)
+	d.direct.mu.Lock()
+	d.direct.stopping = true
+	d.direct.runCtx = nil
+	d.direct.mu.Unlock()
 }
 
 // openDirectLocked listens on addr; d.direct.op is held and no listener runs.
@@ -99,6 +123,8 @@ func (d *Daemon) openDirectLocked(ctx context.Context, addr string, privateOnly 
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			d.opt.Logf("direct: %v", err)
 		}
+		// However Serve ended, this generation is over: end its sockets too, so its goroutines finish now.
+		stop()
 		// The listener is gone from here on, whatever ended it; a newer listener's state is not this one's to clear.
 		d.direct.mu.Lock()
 		if d.direct.gen == gen {
@@ -141,33 +167,45 @@ type DirectSetResult struct {
 func (d *Daemon) setDirect(lan bool) (DirectSetResult, error) {
 	d.direct.op.Lock()
 	d.direct.mu.Lock()
-	ctx := d.direct.runCtx
-	d.direct.controlled = true
+	ctx, stopping := d.direct.runCtx, d.direct.stopping
 	running := d.direct.addr != ""
 	d.direct.mu.Unlock()
-	if ctx == nil {
+	if ctx == nil || stopping {
 		d.direct.op.Unlock()
-		return DirectSetResult{}, errors.New("direct.set before the daemon runs")
+		return DirectSetResult{}, errors.New("direct.set while the daemon is not running")
 	}
-	if lan && !running {
-		addr, privateOnly := d.opt.DirectListen, d.opt.DirectPrivatePeersOnly
-		if addr == "" {
-			addr, privateOnly = d.opt.DirectLAN, true
-		}
-		if addr == "" {
-			d.direct.op.Unlock()
-			return DirectSetResult{}, errors.New("no address for connections on this network (GOAT2_PEN_DIRECT)")
-		}
+	addr, privateOnly := d.opt.DirectListen, d.opt.DirectPrivatePeersOnly
+	if addr == "" {
+		addr, privateOnly = d.opt.DirectLAN, true
+	}
+	if lan && addr == "" {
+		d.direct.op.Unlock()
+		return DirectSetResult{}, errors.New("no address for connections on this network (GOAT2_PEN_DIRECT)")
+	}
+	d.direct.mu.Lock()
+	d.direct.controlled = true
+	d.direct.mu.Unlock()
+	switch {
+	case lan && !running:
 		if d.openDirectLocked(ctx, addr, privateOnly) {
 			d.startMDNSOnce(ctx)
+		} else {
+			// No listener, so no mDNS either, whatever ran before the switch took over.
+			d.stopMDNS()
 		}
-	} else if !lan {
+	case !lan:
 		d.stopMDNS()
 		d.closeDirectLocked()
 	}
+	// Withdraw or republish the signed addresses now, not on the periodic pass (one pending check at a time), and
+	// tell snapshot watchers. Spawned under op, so never after endDirect.
+	if d.direct.addrsQueued.CompareAndSwap(false, true) {
+		d.spawn(func() {
+			d.direct.addrsQueued.Store(false)
+			d.checkAddrs(ctx)
+		})
+	}
 	d.direct.op.Unlock()
-	// Withdraw or republish the signed addresses now, not on the periodic pass, and tell snapshot watchers.
-	d.spawn(func() { d.checkAddrs(ctx) })
 	d.mu.Lock()
 	d.publishSnapshotLocked()
 	d.mu.Unlock()
