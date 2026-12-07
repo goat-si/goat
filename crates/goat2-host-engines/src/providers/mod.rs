@@ -303,17 +303,23 @@ fn for_file(instances: &[ProviderInstance]) -> Vec<ProviderInstance> {
 
 /// What a check says about a GOAT-decided slot's install state: `Some(false)` when the
 /// provider is known missing, `Some(true)` when known present, `None` when the check could
-/// not tell (a timeout or a failure before the provider was found keeps the slot as it is).
+/// not tell: a [status_only] row (a timeout, a failure before the provider was found, a driver
+/// that cannot report) says `installed: true` without knowing, and keeps the slot as it is.
 fn install_known(probe: &ProviderProbeResult) -> Option<bool> {
+    let status_only = probe.version.is_none()
+        && probe.cli.is_none()
+        && probe.binary_path.is_none()
+        && probe.models.is_empty()
+        && matches!(
+            probe.status,
+            ServerProviderState::Error | ServerProviderState::Warning
+        );
     if !probe.installed || probe.cli == Some(goat2_contracts::ServerProviderCli::Missing) {
         Some(false)
-    } else if probe.cli == Some(goat2_contracts::ServerProviderCli::Present)
-        || probe.version.is_some()
-        || probe.status != ServerProviderState::Error
-    {
-        Some(true)
-    } else {
+    } else if status_only {
         None
+    } else {
+        Some(true)
     }
 }
 
@@ -1159,11 +1165,20 @@ impl Providers {
                                     }
                                 }
                                 // Switched off as not installed, and this check could not
-                                // tell: the slot keeps its row.
+                                // tell: the slot keeps its not-installed row (rebuilt after a
+                                // restart, when no row is held yet).
                                 None if !slot.enabled => {
-                                    if let Some(previous) = st.probes.get(&id) {
-                                        probe = previous.clone();
-                                    }
+                                    probe = match st.probes.get(&id) {
+                                        Some(previous)
+                                            if install_known(previous) == Some(false) =>
+                                        {
+                                            previous.clone()
+                                        }
+                                        _ => not_installed_row(ProviderProbeResult {
+                                            message: None,
+                                            ..probe
+                                        }),
+                                    };
                                 }
                                 None => {}
                             }
@@ -1265,9 +1280,14 @@ impl Providers {
 
     /// Save what the checks decided for GOAT-decided slots, so the next start begins from it.
     /// Through the writer like every settings write; a failed save only means the next start
-    /// decides again.
+    /// decides again. Never creates the file: a host whose list is only GOAT's defaults has no
+    /// file, so the GOAT 2 (Dev) import (`import_if_absent`, under the same writer) still offers
+    /// the person's own settings; such a host decides again at each start.
     fn save_decided(&self) {
         let _writer = self.writer.lock().expect("provider settings writer");
+        if std::fs::symlink_metadata(&self.path).is_err() {
+            return;
+        }
         let instances = self.state.lock().expect("providers").instances.clone();
         if let Err(err) = save(&self.path, &instances) {
             tracing::warn!(%err, "provider defaults decided by their checks not saved");

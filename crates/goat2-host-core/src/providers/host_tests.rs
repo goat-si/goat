@@ -3149,17 +3149,21 @@ mod first_run_tests {
 
     /// A built-in driver whose check answers what the test last set.
     struct Driver {
-        probe: Mutex<ProviderProbeResult>,
+        probe: Mutex<Result<ProviderProbeResult, String>>,
     }
 
     impl Driver {
         fn new(probe: ProviderProbeResult) -> Arc<Self> {
             Arc::new(Self {
-                probe: Mutex::new(probe),
+                probe: Mutex::new(Ok(probe)),
             })
         }
         fn answer(&self, probe: ProviderProbeResult) {
-            *self.probe.lock().unwrap() = probe;
+            *self.probe.lock().unwrap() = Ok(probe);
+        }
+        /// A check that cannot tell (the driver failed before it found the provider).
+        fn fail(&self, why: &str) {
+            *self.probe.lock().unwrap() = Err(why.to_owned());
         }
     }
 
@@ -3178,7 +3182,11 @@ mod first_run_tests {
             &self,
             _: &ProviderTarget,
         ) -> Result<ProviderProbeResult, EngineError> {
-            Ok(self.probe.lock().unwrap().clone())
+            self.probe
+                .lock()
+                .unwrap()
+                .clone()
+                .map_err(EngineError::Unavailable)
         }
     }
 
@@ -3375,12 +3383,11 @@ mod first_run_tests {
             Some(crate::ws::peer::PeerProviderNeed::SignIn)
         );
         assert_eq!(status_row(&host, "codex").needs, None);
-        saved(&path, "cursor", |i| {
-            i["enabled"] == false && i["autoEnabled"] == true
-        })
-        .await;
+        // Only GOAT's defaults: no settings file, so the GOAT 2 (Dev) import is still offered.
+        refresh(&host, "all-checked").await;
+        assert!(!path.join("provider-instances.json").exists());
 
-        // A restart keeps it off; installing it later switches it on at the next check.
+        // A restart decides again (off); installing it later switches it on at the next check.
         host.shutdown().await;
         drop(host);
         let host = open(&path, &drivers).await;
@@ -3389,8 +3396,25 @@ mod first_run_tests {
         refresh(&host, "installed-later").await;
         let on = settled(&host, "cursor", |e| e.enabled).await;
         assert_eq!(on.probe.status, ServerProviderState::Ready);
-        saved(&path, "cursor", |i| {
-            i["enabled"] == true && i["autoEnabled"] == true
+
+        // The Dev import, after every first check is in, still writes the person's providers.
+        let imported = host
+            .inner
+            .providers
+            .import_if_absent(
+                &host,
+                vec![crate::providers::ProviderInstance {
+                    instance_id: "codex".into(),
+                    driver: "codex".into(),
+                    enabled: true,
+                    display_name: Some("Personal".into()),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        assert_eq!(imported, Some(1));
+        saved(&path, "codex", |i| {
+            i["displayName"] == "Personal" && i["autoEnabled"] == false
         })
         .await;
         host.shutdown().await;
@@ -3468,6 +3492,25 @@ mod first_run_tests {
             status_row(&host, "claudeAgent").needs,
             Some(crate::ws::peer::PeerProviderNeed::Install)
         );
+        // The decision is saved (this machine has a settings file) ...
+        saved(&path, "cursor", |i| {
+            i["enabled"] == false && i["autoEnabled"] == true
+        })
+        .await;
+        // ... and a restart whose first check cannot tell keeps it off and not installed.
+        host.shutdown().await;
+        drop(host);
+        cursor.fail("the status check failed");
+        let host = open(
+            &path,
+            &[
+                ("codex", &codex),
+                ("claudeAgent", &claude),
+                ("cursor", &cursor),
+            ],
+        )
+        .await;
+        not_installed_off(&settled(&host, "cursor", |_| true).await);
         host.shutdown().await;
     }
 }
