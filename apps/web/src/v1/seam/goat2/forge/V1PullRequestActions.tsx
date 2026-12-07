@@ -63,6 +63,13 @@ export function PrRerunFailedChecks({ detail, state, port }: { detail: PullReque
   if (detail.summary.state !== "open" || !failed || !headSha || !actionPolicy(detail, state, port).action("rerun-failed-checks")) return null;
   return <div className="flex items-center justify-end text-xs"><Button size="xs" variant="outline" data-pr-rerun-failed-checks="" disabled={state.pending} onClick={() => { if (!armed) { setArmed(true); return; } setArmed(false); void state.perform("action", { action: "rerun-failed-checks", headSha }); }}>{armed ? t("pullRequestPanel.confirmRerun") : t("pullRequestPanel.rerunFailedChecks")}</Button></div>;
 }
+export function PrRerunAllChecks({ detail, state, port }: { detail: PullRequestDetail; state: State; port: ForgePort }) {
+  const t = useWebT();
+  const [armed, setArmed] = useState(false);
+  const headSha = detail.headSha;
+  if (detail.summary.state !== "open" || !detail.checks?.length || !headSha || !actionPolicy(detail, state, port).action("rerun-all-checks")) return null;
+  return <div className="flex items-center justify-end text-xs"><Button size="xs" variant="outline" disabled={state.pending} onClick={() => { if (!armed) { setArmed(true); return; } setArmed(false); void state.perform("action", { action: "rerun-all-checks", headSha }); }}>{armed ? t("pullRequestPanel.confirmRerunAll") : t("pullRequestPanel.rerunAllChecks")}</Button></div>;
+}
 export function PrApproveWorkflows({ detail, state, port }: { detail: PullRequestDetail; state: State; port: ForgePort }) {
   const t = useWebT();
   const [armed, setArmed] = useState(false);

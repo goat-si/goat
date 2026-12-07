@@ -759,12 +759,24 @@ fn authorize(
             if input.contains_key("headSha")
                 && (!matches!(
                     action,
-                    "merge" | "enable-auto-merge" | "rerun-failed-checks" | "cancel-workflow-run"
+                    "merge"
+                        | "enable-auto-merge"
+                        | "rerun-failed-checks"
+                        | "cancel-workflow-run"
+                        | "rerun-all-checks"
                 ) || input.contains_key("stackNumber"))
             {
                 return Err(deny());
             }
             if action == "rerun-failed-checks" && !input.contains_key("headSha") {
+                return Err(invalid());
+            }
+            if action == "rerun-all-checks"
+                && (!input.contains_key("headSha")
+                    || input
+                        .keys()
+                        .any(|key| !["action", "headSha"].contains(&key.as_str())))
+            {
                 return Err(invalid());
             }
             if action == "cancel-workflow-run" {
