@@ -275,6 +275,7 @@ export function V1PullRequestDetailSurface({
   const capabilities = prActions.permissions?.capabilities, viewer = prActions.permissions?.viewerPermissions;
   const viewedEnabled = visible && !!cwd && capabilities?.viewedFiles === "host" && port.supportsPrMethod?.("pull_request_viewed_files") === true;
   const viewed = useViewedFiles(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey, prActions.permissions?.accountId, viewedEnabled, version, refreshTick);
+  const localViewedKey = activeDetail?.headSha && (capabilities?.viewedFiles === undefined || capabilities.viewedFiles === "environment") && (prActions.permissions !== null || !prActions.canLoad) && port.supportsPullRequestDiff?.() ? JSON.stringify([machineNodeId, reference.host ?? null, reference.repository, reference.number, activeDetail.headSha]) : null;
   const provider = summary ? sourceControlClients.findByChangeRequestUrl(summary.url)?.kind : undefined;
   const markdownDefinition = summary ? sourceControlClients.findByChangeRequestUrl(summary.url) : undefined;
   const markdownContext = { remarkPlugins: pullRequestMarkdownPlugins(markdownDefinition && summary ? { provider: markdownDefinition.kind, url: summary.url } : null), lineBreaks: markdownDefinition?.hardLineBreaks ?? false, threadRef: null, repository: reference.repository };
@@ -456,7 +457,7 @@ export function V1PullRequestDetailSurface({
 
       {/* Tab Body */}
       {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && port.supportsPullRequestDiff?.() && port.getPullRequestDiff ? (
-        <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} viewedEnabled={viewedEnabled} viewedState={viewed} localViewedKey={activeDetail?.headSha && (capabilities?.viewedFiles === undefined || capabilities.viewedFiles === "environment") && (prActions.permissions !== null || !prActions.canLoad) && port.supportsPullRequestDiff?.() ? JSON.stringify([machineNodeId, reference.host ?? null, reference.repository, reference.number, activeDetail.headSha]) : null} /></Suspense></PullRequestMarkdownContext>
+        <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={`${actionScopeKey}:${localViewedKey ?? ""}`} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} viewedEnabled={viewedEnabled} viewedState={viewed} localViewedKey={localViewedKey} /></Suspense></PullRequestMarkdownContext>
       ) : <ScrollArea className="min-h-0 flex-1">
         <div className="min-w-0 space-y-4 p-3 text-sm">
           {error ? (

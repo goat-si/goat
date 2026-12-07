@@ -29,6 +29,7 @@ it("persists local range marks, folds files, and resets on a new head", async ()
   await expect.poll(() => [...document.querySelectorAll("diffs-container")].map((node) => node.shadowRoot?.textContent ?? "").join(" ")).not.toContain("new b.ts");
   cleanup(); mount();
   await expect.element(page.getByRole("checkbox", { name: "Viewed b.ts" })).toBeChecked();
-  head = "head-two"; cleanup(); mount();
+  head = "head-two";
+  await page.getByRole("button", { name: "Refresh pull request" }).click();
   await expect.element(page.getByRole("checkbox", { name: "Viewed b.ts" })).not.toBeChecked();
 });
