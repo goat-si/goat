@@ -2263,7 +2263,7 @@ impl MemoryStore {
             Some(tid) => ThreadPurgeScope::OnlyThread(tid),
             None => ThreadPurgeScope::All,
         };
-        let res = self.execute_forget_scoped(
+        let mut res = self.execute_forget_scoped(
             &tombstone,
             !unsynced_path_target,
             !unsynced_path_target,
@@ -2272,6 +2272,35 @@ impl MemoryStore {
             None,
             now_ms(),
         )?;
+
+        // Forgetting a whole page forgets the whole logical page: every part and history page
+        // existing now gets its own whole-path tombstone (own HLC and content hash), so each member
+        // keeps the same causal checks as any page against delayed Puts, snapshots and newer
+        // writes, and no content the page moved into a member survives the forget.
+        if is_whole_path
+            && let Some(main) = path.as_deref()
+            && parts::member_page_path(main, parts::FamilyMember::History).is_some()
+        {
+            for (_, member) in parts::list_family_members(&self.root, main)? {
+                let sub = self.forget_with_bot_scope(
+                    ForgetRequest {
+                        path: Some(member),
+                        actor: tombstone.actor.clone(),
+                        caller_thread_id: req.caller_thread_id.clone(),
+                        ..ForgetRequest::default()
+                    },
+                    bot_scope,
+                )?;
+                res.removed_files.extend(sub.removed_files);
+                res.updated_files.extend(sub.updated_files);
+                res.scrubbed_history_entries = res
+                    .scrubbed_history_entries
+                    .saturating_add(sub.scrubbed_history_entries);
+                res.purged_ops = res.purged_ops.saturating_add(sub.purged_ops);
+                res.removed_conflicts = res.removed_conflicts.saturating_add(sub.removed_conflicts);
+                res.noop &= sub.noop;
+            }
+        }
         Ok(res)
     }
 

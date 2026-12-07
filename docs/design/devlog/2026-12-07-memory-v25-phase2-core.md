@@ -29,8 +29,10 @@ updating unchanged.
   `<dir>/<stem>/history.md` for projects, machines, companies, concepts, agent, people and sites.
   Members inherit their parent's kind and sync flag (`projects/local-*` members stay local), are
   listed, searched, snapshotted, scrubbed by forget (a page-scoped sentence/id/source selector
-  reaches all members, also when a delayed remote Put of a member arrives; a whole-path forget stays
-  exact-path, so each member keeps its own causal HLC check) and written through the normal store,
+  reaches all members, also when a delayed remote Put of a member arrives; forgetting a whole page
+  issues one independently stamped whole-path tombstone per member existing at that moment, so
+  nothing moved into a member survives and each member keeps the normal per-path causal checks
+  against delayed Puts, snapshots and newer writes) and written through the normal store,
   so history and revert record them; reverting any member of a run reverts the whole family.
   `threads/` never has members: `classify_path` refuses `threads/<id>/...`, and
   `access.rs` already refuses every nested path of another thread.
@@ -46,8 +48,11 @@ updating unchanged.
 - **Commit safety**: members commit in an order where every file receiving lines precedes the file
   losing them (history page, then parts before main on a first split, main before parts otherwise),
   through `MemoryService::write_family_v2`: one store-locked call checks every member's hash before
-  the first write (no sync apply, edit, forget or revert can land between members) and stops at the
-  first write error. Crash recovery rolls a family forward through the same call (manifest entries
+  the first write (no sync apply, edit, forget or revert can land between members), re-reads every
+  member it already wrote from disk right before each further write (an external editor that changed
+  a receiver stops the family before the source loses lines), and stops at the first write error.
+  The remaining window between that re-read and the write is the same check-then-write window every
+  single-page dream write already has. Crash recovery rolls a family forward through the same call (manifest entries
   carry `family` and `allowShrink`, `serde(default)` for old manifests). Any prefix leaves exact
   duplicates at worst, which the next merge drops; the main path stays skipped so the entries are
   retried, and episodic retention prunes nothing in a run that left any entry unconsumed.
@@ -72,6 +77,13 @@ updating unchanged.
   `a_skipped_page_keeps_its_expired_episodic_shard`; new green:
   `a_family_write_checks_every_member_before_writing_any`, `merging_drops_only_exact_crash_copies`,
   the delayed member Put case in `forget_reaches_part_and_history_pages`.
+- Terra round 2 on `7ad752d933a`: REVISE, 2 P1 (exact-path whole-page forget left moved contents
+  in members; the store lock does not fence external editors between member writes) and P2
+  (history overflow accumulates on main). Fixed after the final round (no round 3 by the two-round
+  rule), each red without the fix and green with it: `forget_reaches_part_and_history_pages`
+  (whole-page forget removes members with their own tombstones; an older delayed member Put stays
+  forgotten, a newer one lands) and `an_external_edit_to_a_written_receiver_stops_the_family`.
+  P2 fixes forward: segment the history page once it fills (`history-2.md`).
 - New green: `an_interrupted_family_commit_heals_without_loss`,
   `access::tests::nested_thread_paths_never_reach_another_threads_memory`, `parts`, `search_meta`
   and `topic_routing` unit tests. Four Phase 1 demotion tests now expect `concepts/inbox.md`.
@@ -84,6 +96,7 @@ updating unchanged.
   by snapshot inclusion and classification only), 50-run load proof (no child-process tests added).
 
 ## Open
+- History segments past the 48 KiB history page (Terra round 2 P2).
 - Hand-maintained `TAXONOMY.md` could extend the domain table later.
 - Settings tree shows members as separate files (UI lane `MEM-V25-P2-UI`).
 

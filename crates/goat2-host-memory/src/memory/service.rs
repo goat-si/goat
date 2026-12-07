@@ -132,6 +132,76 @@ pub enum FamilyWriteOutcome {
     AlreadyWritten,
 }
 
+fn current_sha(s: &MemoryStore, path: &str) -> Result<String, MemoryError> {
+    let current = match s.read_file(path, false) {
+        Ok(doc) => doc.content,
+        Err(MemoryError::NotFound { .. }) => String::new(),
+        Err(e) => return Err(e),
+    };
+    Ok(goat2_memory::io::sha256_hex(current.as_bytes()))
+}
+
+/// Body of [MemoryService::write_family_v2] (run under the store lock). Every member's hash is
+/// checked before the first write; then, right before each further write, every member this call
+/// already wrote (or found written) is re-read from disk and must still hold exactly its new
+/// content. An external editor that changed a receiver after it was written therefore stops the
+/// family before the member losing lines to that receiver is written. `after_write` runs after
+/// each successful write (watcher bookkeeping; tests use it to mutate the disk in between).
+pub(crate) fn apply_family_writes(
+    s: &mut MemoryStore,
+    writes: Vec<FamilyWrite>,
+    opts: &WriteV2Options,
+    mut after_write: impl FnMut(&str),
+) -> Result<Vec<Result<FamilyWriteOutcome, MemoryError>>, MemoryError> {
+    let conflict = |path: &str| MemoryError::Conflict {
+        current_revision: path.to_owned(),
+        current_content: String::new(),
+    };
+    let mut already = Vec::with_capacity(writes.len());
+    for w in &writes {
+        let sha = current_sha(s, &w.req.path)?;
+        if sha == w.new_sha256 {
+            already.push(true);
+        } else if sha == w.base_sha256 {
+            already.push(false);
+        } else {
+            return Err(conflict(&w.req.path));
+        }
+    }
+    let mut results = Vec::with_capacity(writes.len());
+    let mut settled: Vec<(String, String)> = Vec::new();
+    for (w, done) in writes.into_iter().zip(already) {
+        for (path, sha) in &settled {
+            if current_sha(s, path)? != *sha {
+                results.push(Err(conflict(path)));
+                return Ok(results);
+            }
+        }
+        let path = w.req.path.clone();
+        if done {
+            results.push(Ok(FamilyWriteOutcome::AlreadyWritten));
+            settled.push((path, w.new_sha256));
+            continue;
+        }
+        if current_sha(s, &path)? != w.base_sha256 {
+            results.push(Err(conflict(&path)));
+            return Ok(results);
+        }
+        match s.write_file_v2(w.req, opts.clone()) {
+            Ok((res, _)) => {
+                after_write(&path);
+                results.push(Ok(FamilyWriteOutcome::Written(res)));
+                settled.push((path, w.new_sha256));
+            }
+            Err(e) => {
+                results.push(Err(e));
+                break;
+            }
+        }
+    }
+    Ok(results)
+}
+
 /// Host-wide memory service shared by MCP handlers, UI WebSocket commands, session context
 /// injection, `/mesh/memory` peer streams, outbound Pen 2 memory sync links, dreaming
 /// consolidation, per-turn memory receipts, and unified bot-notes search.
@@ -2015,47 +2085,12 @@ impl MemoryService {
         let watcher = self.watcher_handle();
         let out = self
             .run_blocking(move |s| {
-                let mut already = Vec::with_capacity(writes.len());
-                for w in &writes {
-                    let current = match s.read_file(&w.req.path, false) {
-                        Ok(doc) => doc.content,
-                        Err(MemoryError::NotFound { .. }) => String::new(),
-                        Err(e) => return Err(e),
-                    };
-                    let sha = goat2_memory::io::sha256_hex(current.as_bytes());
-                    if sha == w.new_sha256 {
-                        already.push(true);
-                    } else if sha == w.base_sha256 {
-                        already.push(false);
-                    } else {
-                        return Err(MemoryError::Conflict {
-                            current_revision: w.req.path.clone(),
-                            current_content: String::new(),
-                        });
-                    }
-                }
                 let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
-                let mut results = Vec::with_capacity(writes.len());
-                for (w, done) in writes.into_iter().zip(already) {
-                    if done {
-                        results.push(Ok(FamilyWriteOutcome::AlreadyWritten));
-                        continue;
+                apply_family_writes(s, writes, &opts, |path| {
+                    if let Some(guard) = mutation.as_ref() {
+                        guard.record_sync_from_disk(path);
                     }
-                    let path = w.req.path.clone();
-                    match s.write_file_v2(w.req, opts.clone()) {
-                        Ok((res, _)) => {
-                            if let Some(guard) = mutation.as_ref() {
-                                guard.record_sync_from_disk(&path);
-                            }
-                            results.push(Ok(FamilyWriteOutcome::Written(res)));
-                        }
-                        Err(e) => {
-                            results.push(Err(e));
-                            break;
-                        }
-                    }
-                }
-                Ok(results)
+                })
             })
             .await?;
         self.model_manager.mark_files_stale(1);

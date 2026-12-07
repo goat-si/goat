@@ -626,3 +626,62 @@ fn merging_drops_only_exact_crash_copies() {
     );
     assert_eq!(merged.matches("- Same words.").count(), 2, "{merged}");
 }
+
+#[test]
+fn an_external_edit_to_a_written_receiver_stops_the_family() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = goat2_memory::MemoryStore::open(dir.path(), "home-mac").unwrap();
+    let main_base = "## Current\n- a\n- b\n";
+    store
+        .write_file(EditRequest {
+            path: "projects/goat2.md".to_owned(),
+            content: main_base.to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "test".to_owned(),
+            source: None,
+        })
+        .unwrap();
+    let main_base = store.read_file("projects/goat2.md", false).unwrap().content;
+    let w = |path: &str, base: &str, new: &str| FamilyWrite {
+        req: EditRequest {
+            path: path.to_owned(),
+            content: new.to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: DREAM_ACTOR.to_owned(),
+            source: None,
+        },
+        base_sha256: sha256_str_hex(base),
+        new_sha256: sha256_str_hex(new),
+    };
+    let root = dir.path().to_path_buf();
+    // An editor rewrites the receiver on disk (outside the store lock) right after it was written
+    // and before the main page would drop the moved claim.
+    let results = crate::memory::service::apply_family_writes(
+        &mut store,
+        vec![
+            w("projects/goat2/part-2.md", "", "## Current\n- b\n"),
+            w("projects/goat2.md", &main_base, "## Current\n- a\n"),
+        ],
+        &dream_commit_write_options(),
+        |path| {
+            if path == "projects/goat2/part-2.md" {
+                fs::write(root.join(path), "## Current\n- edited away\n").unwrap();
+            }
+        },
+    )
+    .unwrap();
+    assert!(matches!(results[0], Ok(FamilyWriteOutcome::Written(_))));
+    assert!(
+        matches!(results[1], Err(MemoryError::Conflict { .. })),
+        "{results:?}"
+    );
+    let main = store.read_file("projects/goat2.md", false).unwrap().content;
+    assert!(
+        main.contains("- b"),
+        "main shrank after its receiver changed: {main}"
+    );
+}

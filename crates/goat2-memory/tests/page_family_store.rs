@@ -173,8 +173,8 @@ fn forget_reaches_part_and_history_pages() {
         .content;
     assert!(!part.contains("drawer nine"), "{part}");
 
-    // Forgetting the whole main page is exact-path, as for every page: members keep their own
-    // causal history and are forgotten by their own paths.
+    // Forgetting the whole page forgets the whole logical page: every member existing now gets
+    // its own whole-path tombstone, so nothing the page moved into a member survives.
     store
         .forget(ForgetRequest {
             path: Some("concepts/ops.md".to_owned()),
@@ -182,8 +182,57 @@ fn forget_reaches_part_and_history_pages() {
             ..ForgetRequest::default()
         })
         .unwrap();
-    assert!(store.read_file("concepts/ops.md", false).is_err());
-    assert!(store.read_file("concepts/ops/history.md", false).is_ok());
+    for p in [
+        "concepts/ops.md",
+        "concepts/ops/part-2.md",
+        "concepts/ops/history.md",
+    ] {
+        assert!(
+            store.read_file(p, false).is_err(),
+            "{p} survived a whole-page forget"
+        );
+    }
+    let tombstones = std::fs::read_to_string(dir.path().join("forgotten.jsonl")).unwrap();
+    for p in ["concepts/ops/part-2.md", "concepts/ops/history.md"] {
+        assert!(
+            tombstones.contains(&format!("\"{p}\"")),
+            "no own tombstone for {p}"
+        );
+    }
+    // Per-member causality: a delayed Put stamped before the forget stays forgotten, a Put
+    // stamped after it is a new write and lands.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let put = |seq: u64, ms: u64, body: &str| MemorySyncOp {
+        op_id: format!("dev-y:{seq}"),
+        origin: "dev-y".to_owned(),
+        seq,
+        hlc: MemoryHlc { ms, c: 0 },
+        path: "concepts/ops/part-2.md".to_owned(),
+        kind: MemoryOpKind::Put,
+        content_sha256: None,
+        body: Some(body.to_owned()),
+        forget_target: None,
+        base_hlc: None,
+        base_origin: None,
+    };
+    store
+        .apply_remote_ops(&[put(1, 5, "## Current\n- Stale member line.\n")], now_ms)
+        .unwrap();
+    assert!(store.read_file("concepts/ops/part-2.md", false).is_err());
+    store
+        .apply_remote_ops(
+            &[put(2, now_ms + 5_000, "## Current\n- Fresh member line.\n")],
+            now_ms + 5_000,
+        )
+        .unwrap();
+    let fresh = store
+        .read_file("concepts/ops/part-2.md", false)
+        .unwrap()
+        .content;
+    assert!(fresh.contains("Fresh member line."), "{fresh}");
 }
 
 #[test]
