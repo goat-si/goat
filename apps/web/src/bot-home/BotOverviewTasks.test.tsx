@@ -357,11 +357,11 @@ describe("BotOverviewTasks list states (UX-STATE-01)", () => {
     expect(withTasks.querySelector('[data-task="a"]')).not.toBeNull();
   });
 
-  it("explains an empty list and names the next action, in EN and KO", () => {
+  it("renders a single compact empty row inside the card without verbose prose, and localizes offline state in KO", () => {
     setWebLocaleForTest("en");
     const host = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
     expect(host.querySelector("[data-tasks-empty]")?.textContent).toBe("No tasks yet.");
-    expect(host.querySelector("[data-tasks-empty-hint]")?.textContent).toBe("Ask in the chat; work the bot starts shows up here.");
+    expect(host.querySelector("[data-tasks-empty-hint]")).toBeNull();
     cleanup?.();
     cleanup = null;
     setWebLocaleForTest("ko");

@@ -1,0 +1,143 @@
+/* Unified BotSidebar top header row matching Threads SidebarThreadHeader:
+   transparent 32px inline search row with subtle hover/focus-within inset ring
+   and right-aligned 30x30 icon-only ghost compose button. */
+
+.bh-header-row {
+  align-items: center;
+  display: flex;
+  gap: 4px;
+  padding-bottom: 8px;
+}
+
+.bh-header-search {
+  align-items: center;
+  background: transparent;
+  border-radius: 6px;
+  box-sizing: border-box;
+  color: var(--goat2-muted, #595D66);
+  display: flex;
+  flex: 1 1 0%;
+  gap: 8px;
+  height: 32px;
+  min-width: 0;
+  padding: 0 8px;
+  transition: background-color 120ms ease, box-shadow 120ms ease, color 120ms ease;
+}
+
+.bh-header-search:hover {
+  background: var(--goat2-surface-muted, #F3F3F4);
+  color: var(--goat2-ink, #111215);
+}
+
+.bh-header-search:focus-within {
+  background: var(--goat2-surface-muted, #F3F3F4);
+  box-shadow: inset 0 0 0 1px var(--goat2-focus-ring, #0169CC);
+  color: var(--goat2-ink, #111215);
+}
+
+.bh-header-search-icon {
+  color: var(--goat2-muted, #595D66);
+  display: inline-flex;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.bh-header-search:hover .bh-header-search-icon,
+.bh-header-search:focus-within .bh-header-search-icon {
+  color: var(--goat2-ink-secondary, #383B42);
+}
+
+.bh-header-search-input {
+  appearance: none;
+  background: transparent;
+  border: none;
+  box-sizing: border-box;
+  color: var(--goat2-ink, #111215);
+  flex: 1 1 0%;
+  font: inherit;
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  height: 100%;
+  line-height: 18px;
+  min-width: 0;
+  outline: none;
+  padding: 0;
+  width: 100%;
+}
+
+.bh-header-search-input::placeholder {
+  color: var(--goat2-muted, #595D66);
+  font-weight: 500;
+  opacity: 1;
+}
+
+.bh-header-search-input::-webkit-search-cancel-button,
+.bh-header-search-input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.bh-header-search-clear {
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  box-sizing: border-box;
+  color: var(--goat2-muted, #595D66);
+  cursor: pointer;
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 20px;
+  justify-content: center;
+  padding: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+  width: 20px;
+}
+
+.bh-header-search-clear:hover {
+  background: var(--goat2-selected-strong, #EFEFF0);
+  color: var(--goat2-ink, #111215);
+}
+
+.bh-header-search-clear:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring, #0169CC);
+  outline-offset: 1px;
+}
+
+.bh-header-icon-btn {
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  box-sizing: border-box;
+  color: var(--goat2-muted, #595D66);
+  cursor: pointer;
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 30px;
+  justify-content: center;
+  padding: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+  width: 30px;
+}
+
+.bh-header-icon-btn:hover {
+  background: var(--goat2-surface-muted, #F3F3F4);
+  color: var(--goat2-ink, #111215);
+}
+
+.bh-header-icon-btn:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring, #0169CC);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bh-header-search,
+  .bh-header-search-clear,
+  .bh-header-icon-btn {
+    transition: none;
+  }
+}

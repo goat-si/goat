@@ -239,6 +239,21 @@ describe("Settings > Bots identity, instructions and memory", () => {
     expect(identity.textContent).toContain("GOAT's face is fixed");
   });
 
+  it("highlights the active color swatch and renders the hex fill when a bot stores its face color as hex", () => {
+    const transport = new ManualTransport();
+    const { host } = mount(transport, { botId: "scout" });
+    const subId = transport.cardsSub();
+    act(() => {
+      transport.emit({ type: "bot_changed", subId, bot: MAIN });
+      transport.emit({ type: "bot_changed", subId, bot: { ...SCOUT, face: { shape: "round", color: "#d6a23f", goat: false } } });
+      transport.emit({ type: "cards_caught_up", subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    });
+    const identity = cardOf(host, "Identity")!;
+    expect(identity.querySelector<HTMLButtonElement>('button[data-color="wheat"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(identity.querySelector<HTMLButtonElement>('button[data-color="zinc"]')?.getAttribute("aria-pressed")).toBe("false");
+    expect(identity.querySelector<SVGPathElement>('[data-part="body"]')?.getAttribute("fill")).toBe("#D6A23F");
+  });
+
   it("saves instructions, clears them with an empty string and guards the 16,384 limits", async () => {
     const { host, sent } = await mountFake("scout");
     const card = cardOf(host, "Instructions")!;

@@ -1,0 +1,133 @@
+// Real-Chromium browser regression test for the 4-group · 13-page Settings IA:
+// Fleet, Machines, and Devices live as three separate first-class pages inside Settings with zero redirect bounce,
+// zero horizontal overflow across Light Carbon & OLED Dark at 1280×800, and live cross-navigation.
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { HostClient } from "../../../host/client.ts";
+import { demoWorld } from "../../../host/demoWorld.ts";
+import { FakeHost } from "../../../host/fakeHost.ts";
+import { HostProvider } from "../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../host/outbox.ts";
+import { setWebLocaleForTest } from "../../../i18n/index.ts";
+import { DEFAULT_UI, UiStore, useUi } from "../../../ui-state/uiState.ts";
+import { resolveGoat2RailDestinations } from "./sidebar/railPrefs.ts";
+import { SettingsRouteContent } from "../../../settings/SettingsRouteContent.tsx";
+import "../../../app.css";
+
+const cleanups: Array<() => void> = [];
+const FIXED_NOW = new Date("2026-12-07T00:00:00.000Z");
+
+afterEach(() => {
+  for (const fn of cleanups.splice(0).reverse()) fn();
+  document.documentElement.classList.remove("dark");
+  document.documentElement.removeAttribute("data-theme");
+  setWebLocaleForTest(null);
+});
+
+function SettingsHarness({ store }: { readonly store: UiStore }) {
+  const [ui, setUi] = useUi(store);
+  const [settingsHash, setSettingsHash] = useState("");
+  return (
+    <div data-test-settings-root="" style={{ height: "100vh", width: "100vw", display: "flex", overflow: "hidden" }}>
+      <SettingsRouteContent
+        ui={ui}
+        setUi={setUi}
+        rail={<div data-test-rail="" style={{ width: 44, flexShrink: 0 }} />}
+        renderTopBar={(title) => <div style={{ height: 40, display: "flex", alignItems: "center", paddingInline: 12 }}>{title}</div>}
+        responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }}
+        wrapFrameSidebar={(content) => content}
+        settingsHash={settingsHash}
+        setSettingsHash={setSettingsHash}
+        railCustomized={false}
+        rows={[]}
+        cards={{}}
+        memoryReviewPending={false}
+        recoveryRoute={ui.settingsPath ?? "/settings/general"}
+      />
+    </div>
+  );
+}
+
+describe("Settings IA browser integration (Fleet, Machines, Devices inside Settings)", () => {
+  it("clicks Fleet, Machines, and Devices inside Settings with zero redirect bounce and zero outer horizontal overflow in Light & Dark", async () => {
+    await page.viewport(1280, 800);
+    setWebLocaleForTest("en");
+
+    // Fleet is off the default top-level left rail.
+    expect(resolveGoat2RailDestinations().find((d) => d.id === "fleet")?.shown).toBe(false);
+
+    const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "test" });
+    const store = new UiStore(
+      { ...DEFAULT_UI, mode: "settings", settingsPath: "/settings/fleet", settingsSearch: { scopeMachine: "local" } },
+      null,
+    );
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    root.render(
+      <HostProvider value={{ client, now: () => FIXED_NOW, desktop: false, build: null }}>
+        <SettingsHarness store={store} />
+      </HostProvider>,
+    );
+    cleanups.push(() => {
+      root.unmount();
+      client.close();
+      host.remove();
+    });
+
+    // 1. SettingsNav has 13 first-class sections and zero external jump arrows.
+    await expect.poll(() => document.querySelectorAll("[data-settings-section]").length).toBe(13);
+    expect(document.querySelector("[data-settings-jump]")).toBeNull();
+
+    // 2. /settings/fleet renders real V1FleetScreen inside Settings with Table | Routing | Analysis tabs (no duplicate Devices tab).
+    await expect.poll(() => document.querySelector('[data-settings-page="fleet"] [data-fleet-screen]')).not.toBeNull();
+    expect(store.get().mode).toBe("settings");
+    expect(store.get().settingsPath).toBe("/settings/fleet");
+    expect(document.querySelector("#fleet-tab-table")).not.toBeNull();
+    expect(document.querySelector("#fleet-tab-routing")).not.toBeNull();
+    expect(document.querySelector("#fleet-tab-analysis")).not.toBeNull();
+    expect(document.querySelector("#fleet-tab-devices")).toBeNull();
+
+    const checkNoOuterOverflow = () => {
+      const rootEl = document.querySelector<HTMLElement>("[data-test-settings-root]")!;
+      expect(rootEl.scrollWidth).toBeLessThanOrEqual(rootEl.clientWidth + 1);
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
+    };
+    checkNoOuterOverflow();
+
+    // Switch to Routing tab inside Fleet and verify OLED Dark mode stays overflow-free.
+    await userEvent.click(document.querySelector<HTMLButtonElement>("#fleet-tab-routing")!);
+    await expect.poll(() => document.querySelector("#fleet-routing-panel")).not.toBeNull();
+    document.documentElement.classList.add("dark");
+    document.documentElement.setAttribute("data-theme", "dark");
+    checkNoOuterOverflow();
+
+    // 3. Click Machines in SettingsNav -> renders MachinesSettingsMain directly inside Settings (no bounce).
+    await userEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-section="/settings/machines"]')!);
+    await expect.poll(() => document.querySelector('[data-settings-page="machines"]')).not.toBeNull();
+    expect(store.get().mode).toBe("settings");
+    expect(store.get().settingsPath).toBe("/settings/machines");
+    expect(store.get().settingsSearch?.scopeMachine).toBe("local");
+    expect(document.querySelector('[data-settings-section="/settings/machines"]')?.getAttribute("aria-current")).toBe("page");
+    checkNoOuterOverflow();
+
+    // 4. Click Devices in SettingsNav -> renders DevicesSettingsMain directly inside Settings (no bounce).
+    await userEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-section="/settings/devices"]')!);
+    await expect.poll(() => document.querySelector('[data-settings-page="devices"]')).not.toBeNull();
+    expect(store.get().mode).toBe("settings");
+    expect(store.get().settingsPath).toBe("/settings/devices");
+    expect(store.get().settingsSearch?.scopeMachine).toBe("local");
+    expect(document.querySelector('[data-settings-section="/settings/devices"]')?.getAttribute("aria-current")).toBe("page");
+    checkNoOuterOverflow();
+
+    // 5. Return to Fleet and click "Manage in Devices" footer -> lands on /settings/devices inside Settings.
+    await userEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-section="/settings/fleet"]')!);
+    await expect.poll(() => document.querySelector("[data-fleet-manage-devices]")).not.toBeNull();
+    await userEvent.click(document.querySelector<HTMLButtonElement>("[data-fleet-manage-devices]")!);
+    await expect.poll(() => document.querySelector('[data-settings-page="devices"]')).not.toBeNull();
+    expect(store.get().mode).toBe("settings");
+    expect(store.get().settingsPath).toBe("/settings/devices");
+  });
+});

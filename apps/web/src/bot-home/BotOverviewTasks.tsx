@@ -1,7 +1,7 @@
 // Bot Home Overview > Tasks priority list: single flat list sorted needs_you -> failed -> running -> done
 // (newest first within each group), with quiet remote peer pills and done-row collapse after 5 items. The list says
 // whether it is still loading, out of reach (saved cards) or settled, so a loading list never reads as empty (UX-STATE-01).
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { botTaskPullRequestsSpokenLabel, V1BotTaskPullRequestChips } from "@v1/surfaces";
 import { botTaskBucket, sortBotTasks, type BotTaskBucket } from "../host/cardSelectors.ts";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -10,7 +10,7 @@ import type { ThreadCard } from "../host/wire.ts";
 import { useWebT } from "../i18n/index.ts";
 import { duration, shortTime } from "../lib/format.ts";
 import * as P from "../paper/parts.tsx";
-import { ComputerChromeIcon } from "./BotChromeChips.tsx";
+import { ChevronRightIcon, ComputerChromeIcon } from "./BotChromeChips.tsx";
 import { useBotHomeCopy } from "./copy.ts";
 import type { TaskListState } from "./taskListState.ts";
 import { VisibleSpin } from "./VisibleSpin.tsx";
@@ -28,23 +28,20 @@ type TaskCardWithPullRequests = ThreadCard & {
 export const BOT_TASKS_DONE_LIMIT = 5;
 const SKELETON_ROWS = 3;
 
-const noteStyle = {
-  color: "var(--goat2-muted, #5D5D5D)",
-  fontFamily: FONT,
-  fontSize: 12,
-  lineHeight: "16px",
-  padding: "6px 8px",
-} as const;
-
 /** Known structure, unknown content: rows shaped like task rows, static (no shimmer to stop under reduced motion). */
 function TasksSkeleton({ label }: { readonly label: string }) {
   const bar = (width: string, height: number) => (
     <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, display: "block", height, width }} />
   );
   return (
-    <div data-tasks-loading="" role="status" aria-label={label} aria-busy="true" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+    <div className="bh-group-card" data-tasks-loading="" role="status" aria-label={label} aria-busy="true">
       {Array.from({ length: SKELETON_ROWS }, (_, i) => (
-        <div key={i} aria-hidden="true" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 10, minHeight: 44, padding: "4px 8px" }}>
+        <div
+          key={i}
+          aria-hidden="true"
+          className="bh-group-row"
+          data-divider={i > 0 ? "true" : undefined}
+        >
           <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 999, flexShrink: 0, height: 14, width: 14 }} />
           <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
             {bar(i === 1 ? "58%" : "72%", 12)}
@@ -128,6 +125,7 @@ export function BotOverviewTasks({
 }) {
   const webT = useWebT();
   const copy = useBotHomeCopy();
+  const titleId = useId();
   const [showAllDone, setShowAllDone] = useState(false);
 
   const sorted = sortBotTasks(tasks);
@@ -260,41 +258,47 @@ export function BotOverviewTasks({
   const total = sorted.length + ledgerOnly.length;
   const loadingEmpty = listState === "loading" && total === 0;
   return (
-    <P.PanelSectionCount label={webT("botHome.tasks.title")} count={loadingEmpty ? "" : total}>
+    <section aria-labelledby={titleId} className="bh-inspector-section">
+      <div className="bh-section-header">
+        <div className="bh-section-head-left">
+          <h3 id={titleId} className="bh-section-label">{webT("botHome.tasks.title")}</h3>
+        </div>
+        {!loadingEmpty && total > 0 ? <span className="bh-section-count">{total}</span> : null}
+      </div>
       {loadingEmpty ? (
         <TasksSkeleton label={copy.tasksLoading} />
       ) : listState === "offline" && total === 0 ? (
-        <div data-tasks-offline="" role="status" style={noteStyle}>{copy.tasksOffline}</div>
+        <div className="bh-group-card">
+          <div data-tasks-offline="" role="status" className="bh-group-empty">{copy.tasksOffline}</div>
+        </div>
       ) : total === 0 ? (
-        <div style={{ display: "flex", flexDirection: "column" }}>
-          <div data-tasks-empty="" style={{ ...noteStyle, color: "var(--goat2-ink, #0D0D0D)", paddingBottom: 2 }}>
-            {webT("botHome.tasks.empty")}
-          </div>
-          <div data-tasks-empty-hint="" style={{ ...noteStyle, paddingTop: 0 }}>{copy.tasksEmptyHint}</div>
+        <div className="bh-group-card">
+          <div data-tasks-empty="" className="bh-group-empty">{webT("botHome.tasks.empty")}</div>
         </div>
       ) : (
-        <div data-bot-tasks-list="" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-          {listState === "offline" ? <div data-tasks-offline="" role="status" style={noteStyle}>{copy.tasksOfflineSaved}</div> : null}
-          {ledgerOnly.map((row) => {
+        <div className="bh-group-card" data-bot-tasks-list="">
+          {listState === "offline" ? <div data-tasks-offline="" role="status" className="bh-group-status-bar">{copy.tasksOfflineSaved}</div> : null}
+          {ledgerOnly.map((row, idx) => {
             const state = ledgerStateText(row) ?? (row.state === "waiting_for_you" ? webT("botHome.tasks.statusNeedsYou") : webT("botHome.tasks.statusRunning"));
             const meta = [state, row.machine, deliverablesOf(row)].filter(Boolean).join(" · ");
             return (
-            <div
-              key={"ledger:" + row.workKey}
-              data-task-ledger={row.workKey}
-              {...(row.state === "queued" ? { "data-task-queued": row.workKey } : {})}
-              aria-label={[row.title, meta].filter(Boolean).join(", ")}
-              style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 10, minHeight: 44, padding: "4px 8px", width: "100%" }}
-            >
-              <TaskStatusGlyph bucket={row.state === "waiting_for_you" ? "needs_you" : "running"} still={STILL_STATES.has(row.state) ? row.state : undefined} />
-              <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
-                <span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: FONT, fontSize: 13, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.title}</span>
-                <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: FONT, fontSize: 12, lineHeight: "16px" }}>{meta}</span>
-              </span>
-            </div>
+              <div
+                key={"ledger:" + row.workKey}
+                className="bh-group-row"
+                data-divider={idx > 0 ? "true" : undefined}
+                data-task-ledger={row.workKey}
+                {...(row.state === "queued" ? { "data-task-queued": row.workKey } : {})}
+                aria-label={[row.title, meta].filter(Boolean).join(", ")}
+              >
+                <TaskStatusGlyph bucket={row.state === "waiting_for_you" ? "needs_you" : "running"} still={STILL_STATES.has(row.state) ? row.state : undefined} />
+                <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
+                  <span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "17px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.title}</span>
+                  <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: FONT, fontSize: 12, lineHeight: "16px" }}>{meta}</span>
+                </span>
+              </div>
             );
           })}
-          {visibleRows.map(({ card, bucket: listBucket }) => {
+          {visibleRows.map(({ card, bucket: listBucket }, idx) => {
             // The ledger knows of an open ask the card does not show yet (watchdog.rs waiting_for_you): Needs you.
             const bucket: BotTaskBucket = listBucket === "running" && rowOf(card)?.state === "waiting_for_you" ? "needs_you" : listBucket;
             // A remote card lives under its machine-scoped key; a bare id would open (or stop) a same-id local task.
@@ -313,7 +317,8 @@ export function BotOverviewTasks({
               <button
                 key={key}
                 type="button"
-                className="bh-list-row"
+                className="bh-group-row"
+                data-divider={ledgerOnly.length > 0 || idx > 0 ? "true" : undefined}
                 data-task={key}
                 data-task-status={bucket}
                 aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests)].filter(Boolean).join(", ")}
@@ -388,18 +393,19 @@ export function BotOverviewTasks({
                       ThreadCard.pullRequests; lane goat2_pr_presentation_parity S3. */}
                   <V1BotTaskPullRequestChips pullRequests={(card as TaskCardWithPullRequests).pullRequests} />
                 </span>
+                <span className="bh-row-chevron" aria-hidden="true">
+                  <ChevronRightIcon size={13} />
+                </span>
               </button>
             );
           })}
           {hiddenDoneCount > 0 ? (
             <button
               type="button"
-              className="bh-button"
-              data-variant="quiet"
+              className="bh-group-footer"
               data-tasks-done-toggle=""
               aria-expanded={showAllDone}
               onClick={() => setShowAllDone((v) => !v)}
-              style={{ justifyContent: "flex-start", padding: "4px 8px", width: "100%" }}
             >
               {showAllDone
                 ? webT("botHome.tasks.hideDone")
@@ -408,6 +414,6 @@ export function BotOverviewTasks({
           ) : null}
         </div>
       )}
-    </P.PanelSectionCount>
+    </section>
   );
 }

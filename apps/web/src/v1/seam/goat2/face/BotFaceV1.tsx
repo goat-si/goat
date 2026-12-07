@@ -16,7 +16,7 @@ import {
   goatBotFaceLabel,
   goatBotRowReadingUntil,
 } from "@goat/client-runtime/goatBot";
-import { COLORS } from "@goat2/bot-face";
+import { resolveFaceColorHex } from "@goat2/bot-face";
 import { memo, useCallback, useState } from "react";
 import { GoatBotFace } from "../../../components/goatBot/GoatBotFace";
 import { cn } from "../../../lib/utils";
@@ -97,7 +97,7 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
   const { watch, motion } = useGoatBotFaceMotion(state, { rank: FACE_MOTION_RANK[props.place], since: props.since ?? null });
   const said = goatBotFaceLabel(state);
   const label = props.title ? (said ? `${props.title}, ${said}` : props.title) : said;
-  const hex = Object.hasOwn(COLORS, props.color) ? COLORS[props.color as keyof typeof COLORS].hex : COLORS.zinc.hex;
+  const hex = resolveFaceColorHex(props.color);
   return (
     <span
       data-v1=""

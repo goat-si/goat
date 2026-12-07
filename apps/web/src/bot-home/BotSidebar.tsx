@@ -1,21 +1,23 @@
-// The bot sidebar (PRD v3 A1, A3, D3/D4): search (Cmd+K) and New, a bounded grid of pinned bot faces (two rows, then
-// Show more), the bot roster and the Connect Hub at the bottom. Only bots are listed: no Now strip, no thread rows and no
-// second "Needs you" list (threads that need the person live in Inbox and Threads). Every bot can be pinned or unpinned
-// with a visible-on-hover, keyboard-reachable button; dragging and right-click stay as shortcuts, never the only way.
+// The bot sidebar (PRD v3 A1, A3, D3/D4): inline search (with Cmd+K palette shortcut) and icon-only New bot action,
+// a bounded grid of pinned bot faces (two rows, then Show more), the bot roster and the Connect Hub at the bottom.
+// Only bots are listed: no Now strip, no thread rows and no second "Needs you" list (threads that need the person
+// live in Inbox and Threads). Every bot can be pinned or unpinned with a visible-on-hover, keyboard-reachable button;
+// dragging and right-click stay as shortcuts, never the only way.
 // A bot made with New bot gets a one-click, undoable pin offer instead of being pinned silently.
-import { useId, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { useHostContext } from "../host/HostProvider.tsx";
 import type { BotRowData } from "../host/store.ts";
 import { shortTime } from "../lib/format.ts";
 import * as P from "../paper/parts.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { pin, unpin, type UiState } from "../ui-state/uiState.ts";
-import { PinChromeIcon, PlusChromeIcon, SearchChromeIcon, WorkingPulseIcon } from "./BotChromeChips.tsx";
+import { PinChromeIcon, SearchChromeIcon, WorkingPulseIcon } from "./BotChromeChips.tsx";
 import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
 import { PINNED_COLUMNS, pinnedTiles, rosterRows } from "./pinnedBots.ts";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import "./botHome.css";
+import "./botSidebarHeader.css";
 
 const DRAG_TYPE = "text/x-goat2-bot";
 /** About three rows of 44 px tiles with their names and gaps. */
@@ -63,16 +65,40 @@ function PinGlyph({ off }: { readonly off: boolean }) {
   return <PinChromeIcon off={off} size={12} />;
 }
 
+function ComposeBotIcon({ size = 15 }: { readonly size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false" style={{ display: "block", flexShrink: 0 }}>
+      <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+      <path d="M18.375 2.625a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z" />
+    </svg>
+  );
+}
+
+function ClearSearchIcon({ size = 12 }: { readonly size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false" style={{ display: "block", flexShrink: 0 }}>
+      <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+  );
+}
+
 export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onSelectBot, connectHub }: BotSidebarProps) {
   const copy = useBotSidebarCopy();
   const { now } = useHostContext();
   const rosterTitleId = useId();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [searchQuery, setSearchQuery] = useState("");
   const [pinnedOpen, setPinnedOpen] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
   const [justPinned, setJustPinned] = useState<string | null>(null);
-  const tiles = pinnedTiles(rows, ui.pinned, pinnedOpen);
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const isSearching = trimmedQuery.length > 0;
+  const visibleRows = isSearching
+    ? rows.filter((r) => r.name.toLowerCase().includes(trimmedQuery) || r.line.toLowerCase().includes(trimmedQuery))
+    : rows;
+  const tiles = pinnedTiles(visibleRows, ui.pinned, pinnedOpen || isSearching);
   const pinnedCount = tiles.shown.length + tiles.hidden;
-  const roster = rosterRows(rows, ui.pinned);
+  const roster = rosterRows(visibleRows, ui.pinned);
   const select = (id: string) => { setUi({ mode: "bots", botId: id, panelThreadId: null }); onSelectBot?.(); };
   const isSelected = (id: string) => ui.mode === "bots" && ui.botId === id;
   const pinBot = (id: string) => setUi((s) => pin(s, id));
@@ -214,22 +240,64 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
     <P.Sidebar>
       {/* display: contents keeps the Paper sidebar's column layout and resizing; the font reaches every child. */}
       <div data-bot-sidebar="" className="bh-font" style={{ display: "contents" }}>
-      <div style={{ alignItems: "center", display: "flex", gap: 6, paddingBottom: 8 }}>
-        <button type="button" className="bh-search bh-focus" aria-label={copy.searchLabel} aria-keyshortcuts={isMac() ? "Meta+K" : "Control+K"} data-command-palette-trigger="" onClick={onOpenPalette}>
-          <span style={{ color: MUTED, display: "inline-flex", flexShrink: 0 }}><SearchChromeIcon size={14} /></span>
-          <span>{copy.search}</span>
-          <kbd className="bh-kbd bh-font" aria-hidden="true">{isMac() ? "⌘K" : "Ctrl K"}</kbd>
-        </button>
-        <button type="button" className="bh-button" data-variant="outline" data-new-bot-button="" aria-label={copy.newBotLabel} onClick={onNewBot} style={{ height: 30, padding: "0 10px" }}>
-          <PlusChromeIcon size={13} />
-          {copy.newBot}
+      <div className="bh-header-row" data-bot-sidebar-header="">
+        <div className="bh-header-search">
+          <span className="bh-header-search-icon"><SearchChromeIcon size={14} /></span>
+          <input
+            ref={searchInputRef}
+            type="search"
+            className="bh-header-search-input"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (isImeComposingEvent(e)) return;
+              if (e.key === "Escape" && searchQuery.length > 0) {
+                e.preventDefault();
+                setSearchQuery("");
+                return;
+              }
+              if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenPalette();
+              }
+            }}
+            placeholder={copy.search}
+            aria-label={copy.searchLabel}
+            aria-keyshortcuts={isMac() ? "Meta+K" : "Control+K"}
+            data-bot-sidebar-search=""
+          />
+          {searchQuery.length > 0 ? (
+            <button
+              type="button"
+              className="bh-header-search-clear"
+              data-bot-sidebar-search-clear=""
+              aria-label={copy.close}
+              onClick={() => {
+                setSearchQuery("");
+                searchInputRef.current?.focus();
+              }}
+            >
+              <ClearSearchIcon size={12} />
+            </button>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          className="bh-header-icon-btn"
+          data-new-bot-button=""
+          aria-label={copy.newBotLabel}
+          title={copy.newBotLabel}
+          onClick={onNewBot}
+        >
+          <ComposeBotIcon size={15} />
         </button>
       </div>
       {pinOffer}
       {pinnedCount > 0 ? (
         <div className="bh-pinned-frame">
-          <div role="list" aria-label={copy.pinnedLabel} data-pinned-grid="" data-pinned-count={pinnedCount} {...dropOnTiles()}
-            style={{ display: "grid", gap: 4, gridTemplateColumns: "repeat(" + PINNED_COLUMNS + ", minmax(0, 1fr))", paddingTop: 2,
+          <div role="list" aria-label={copy.pinnedLabel} data-pinned-grid="" data-pinned-columns={PINNED_COLUMNS} data-pinned-count={pinnedCount} {...dropOnTiles()}
+            style={{ display: "flex", flexWrap: "wrap", gap: 4, justifyContent: "center", paddingTop: 2,
               // Expanded, the tiles scroll inside about three rows, so Show less, the roster and the Connect Hub stay reachable.
               ...(pinnedOpen ? { maxHeight: PINNED_EXPANDED_MAX_HEIGHT, overflowY: "auto" as const } : {}) }}>
             {tiles.shown.map(tile)}

@@ -153,17 +153,23 @@ describe("Automatic updates in the Update dialog", () => {
     expect(sent?.["automaticServerUpdates"]).toBeUndefined();
   });
 
-  it("shows a Child's switches as its Home's, read-only", async () => {
-    await openWith(check([{
+  it("shows a Child's runtime switch as its Home's, read-only, and keeps its server switch its own", async () => {
+    const transport = await openWith(check([{
       host: "local",
       state: { runtimes: false, servers: true, followsHome: "mac-studio", outcome: "off", detail: "Automatic runtime updates are off (following mac-studio)" },
     }]));
 
     expect(document.querySelector("[data-fleet-auto-update-settings]")?.textContent).toContain(
-      "This machine follows mac-studio, its OpenCodex Home.");
+      "This machine follows mac-studio, its OpenCodex Home, for runtime updates.");
     expect(runtimesSwitch().getAttribute("aria-checked")).toBe("false");
     expect(runtimesSwitch().hasAttribute("data-disabled")).toBe(true);
     expect(header("local")).toContain("Automatic runtime updates are off (following mac-studio)");
+
+    const serverSwitch = document.querySelector<HTMLElement>("[data-fleet-auto-servers]");
+    expect(serverSwitch?.getAttribute("aria-checked")).toBe("true");
+    expect(serverSwitch?.hasAttribute("data-disabled")).toBe(false);
+    act(() => { serverSwitch?.click(); });
+    expect(transport.last("update_settings")?.["automaticServerUpdates"]).toBe(false);
   });
 
   it("on the desktop app, turning the app & server switch off also pauses the app's own installs", async () => {

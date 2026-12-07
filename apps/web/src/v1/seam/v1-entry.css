@@ -329,3 +329,393 @@
   max-width: 720px;
   padding-inline: 28px;
 }
+
+/* ============================================================================
+   GOAT 2 Elevated Precision Surfaces for Popups, Dialogs, Menus, Selects,
+   Tooltips, Toasts, and Command Palette (Light Carbon & OLED Dark).
+   Replaces legacy translucent frosted glass, 1px inner bevel pseudo-shadows,
+   and heavy drop shadows without modifying lifted ui/*.tsx files.
+   ============================================================================ */
+
+[data-v1] {
+  --v1-overlay-surface: var(--goat2-overlay-surface, rgb(255 255 255 / 96%));
+  --v1-overlay-surface-solid: var(--goat2-overlay-surface-solid, rgb(255 255 255));
+  --v1-overlay-dialog-surface: var(--goat2-overlay-dialog-surface, rgb(255 255 255));
+  --v1-overlay-tooltip-surface: var(--goat2-overlay-tooltip-surface, rgb(255 255 255));
+  --v1-overlay-border: var(--goat2-overlay-border, rgb(0 0 0 / 8%));
+  --v1-overlay-border-dialog: var(--goat2-overlay-border-dialog, rgb(0 0 0 / 9%));
+  --v1-overlay-divider: var(--goat2-overlay-divider, rgb(0 0 0 / 6.5%));
+  --v1-overlay-shadow: var(--goat2-overlay-shadow, 0 10px 28px -8px rgb(0 0 0 / 12%), 0 2px 6px -1px rgb(0 0 0 / 6%));
+  --v1-overlay-shadow-dialog: var(--goat2-overlay-shadow-dialog, 0 18px 48px -12px rgb(0 0 0 / 16%), 0 4px 12px -2px rgb(0 0 0 / 7%));
+  --v1-overlay-shadow-tooltip: var(--goat2-overlay-shadow-tooltip, 0 4px 14px -3px rgb(0 0 0 / 12%), 0 1px 3px rgb(0 0 0 / 6%));
+  --v1-overlay-shadow-toast: var(--goat2-overlay-shadow-toast, 0 10px 26px -8px rgb(0 0 0 / 13%), 0 2px 6px -1px rgb(0 0 0 / 6%));
+  --v1-overlay-scrim: var(--goat2-overlay-scrim, rgb(0 0 0 / 24%));
+  --v1-overlay-item-hover: var(--goat2-overlay-item-hover, rgb(0 0 0 / 4.5%));
+  --v1-overlay-item-selected: var(--goat2-overlay-item-selected, rgb(0 0 0 / 6.5%));
+  --v1-overlay-kbd-bg: var(--goat2-overlay-kbd-bg, rgb(0 0 0 / 5.5%));
+  --v1-overlay-kbd-fg: var(--goat2-overlay-kbd-fg, var(--muted-foreground));
+  --v1-overlay-footer-bg: var(--goat2-overlay-footer-bg, rgb(0 0 0 / 2.2%));
+  --v1-overlay-radius-popup: var(--goat2-overlay-radius-popup, 12px);
+  --v1-overlay-radius-dialog: var(--goat2-overlay-radius-dialog, 14px);
+  --v1-overlay-radius-tooltip: var(--goat2-overlay-radius-tooltip, 8px);
+  --v1-overlay-radius-item: var(--goat2-overlay-radius-item, 7px);
+}
+
+[data-v1]:is(.dark, .dark *) {
+  --v1-overlay-surface: var(--goat2-overlay-surface, rgb(22 22 24));
+  --v1-overlay-surface-solid: var(--goat2-overlay-surface-solid, rgb(22 22 24));
+  --v1-overlay-dialog-surface: var(--goat2-overlay-dialog-surface, rgb(17 17 19));
+  --v1-overlay-tooltip-surface: var(--goat2-overlay-tooltip-surface, rgb(28 28 31));
+  --v1-overlay-border: var(--goat2-overlay-border, rgb(255 255 255 / 10%));
+  --v1-overlay-border-dialog: var(--goat2-overlay-border-dialog, rgb(255 255 255 / 10%));
+  --v1-overlay-divider: var(--goat2-overlay-divider, rgb(255 255 255 / 7.5%));
+  --v1-overlay-shadow: var(--goat2-overlay-shadow, 0 14px 36px -10px rgb(0 0 0 / 65%), 0 0 0 1px rgb(255 255 255 / 4%));
+  --v1-overlay-shadow-dialog: var(--goat2-overlay-shadow-dialog, 0 22px 56px -12px rgb(0 0 0 / 76%), 0 0 0 1px rgb(255 255 255 / 4.5%));
+  --v1-overlay-shadow-tooltip: var(--goat2-overlay-shadow-tooltip, 0 8px 20px -6px rgb(0 0 0 / 58%), 0 0 0 1px rgb(255 255 255 / 4%));
+  --v1-overlay-shadow-toast: var(--goat2-overlay-shadow-toast, 0 14px 36px -10px rgb(0 0 0 / 65%), 0 0 0 1px rgb(255 255 255 / 4%));
+  --v1-overlay-scrim: var(--goat2-overlay-scrim, rgb(0 0 0 / 52%));
+  --v1-overlay-item-hover: var(--goat2-overlay-item-hover, rgb(255 255 255 / 6%));
+  --v1-overlay-item-selected: var(--goat2-overlay-item-selected, rgb(255 255 255 / 8.5%));
+  --v1-overlay-kbd-bg: var(--goat2-overlay-kbd-bg, rgb(255 255 255 / 7.5%));
+  --v1-overlay-kbd-fg: var(--goat2-overlay-kbd-fg, var(--muted-foreground));
+  --v1-overlay-footer-bg: var(--goat2-overlay-footer-bg, rgb(255 255 255 / 2.5%));
+}
+
+/* 1. Eliminate 1px inner bevel pseudo-shadows on all popup/dialog/overlay containers and controls inside them. */
+[data-v1] :is(
+  [data-slot="popover-popup"],
+  [data-slot="menu-popup"],
+  [data-slot="select-popup"],
+  [data-slot="select-popup"] > .dropdown-glass,
+  [data-slot="combobox-positioner"] > .dropdown-glass,
+  [data-slot="autocomplete-positioner"] > span,
+  [data-slot="tooltip-popup"],
+  [data-slot="dialog-popup"],
+  [data-slot="alert-dialog-popup"],
+  [data-slot="command-dialog-popup"],
+  [data-slot="sheet-popup"],
+  [data-slot="preview-card-popup"]
+)::before {
+  box-shadow: none;
+  content: none;
+}
+
+[data-v1] :is(
+  [data-slot="popover-popup"],
+  [data-slot="menu-popup"],
+  [data-slot="select-popup"],
+  [data-slot="dialog-popup"],
+  [data-slot="alert-dialog-popup"],
+  [data-slot="command-dialog-popup"],
+  [data-slot="sheet-popup"]
+) :is(
+  [data-slot="button"],
+  [data-slot="toggle"],
+  [data-slot="input-control"],
+  [data-slot="input-group"],
+  [data-slot="number-field-group"],
+  [data-slot="checkbox"],
+  [data-slot="select-trigger"],
+  [data-slot="empty-media"]
+)::before {
+  box-shadow: none;
+  content: none;
+}
+
+/* Suppress inset top bevel highlights on buttons inside popups and dialogs while keeping clean borders. */
+[data-v1] :is(
+  [data-slot="popover-popup"],
+  [data-slot="menu-popup"],
+  [data-slot="dialog-popup"],
+  [data-slot="alert-dialog-popup"],
+  [data-slot="command-dialog-popup"],
+  [data-slot="sheet-popup"]
+) [data-slot="button"]:not(:focus-visible) {
+  --tw-inset-shadow: 0 0 transparent;
+}
+
+/* 2. Crisp Elevated Precision Surfaces for popovers, menus, selects, comboboxes, autocompletes, and context menus. */
+[data-v1] .dropdown-glass {
+  background: var(--v1-overlay-surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid var(--v1-overlay-border);
+  box-shadow: var(--v1-overlay-shadow);
+}
+
+[data-v1] :is(
+  [data-slot="menu-popup"],
+  [data-slot="popover-popup"].dropdown-glass,
+  [data-slot="select-popup"] > .dropdown-glass,
+  [data-slot="combobox-positioner"] > .dropdown-glass,
+  [data-slot="autocomplete-positioner"] > span,
+  [data-slot="preview-card-popup"],
+  [data-context-menu="true"].dropdown-glass,
+  [data-composer-trigger-menu="true"]
+) {
+  background: var(--v1-overlay-surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid var(--v1-overlay-border);
+  border-radius: var(--v1-overlay-radius-popup);
+  box-shadow: var(--v1-overlay-shadow);
+}
+
+[data-v1] [data-slot="select-popup"] {
+  border-radius: var(--v1-overlay-radius-popup);
+}
+
+[data-v1] [data-slot="popover-popup"].dropdown-glass.rounded-md {
+  border-radius: var(--v1-overlay-radius-tooltip);
+  box-shadow: var(--v1-overlay-shadow-tooltip);
+}
+
+/* Crisp elevated dialogs, alert dialogs, command palette, and sheets. */
+[data-v1] .dialog-glass,
+[data-v1] :is(
+  [data-slot="dialog-popup"].dialog-glass,
+  [data-slot="alert-dialog-popup"].dialog-glass,
+  [data-slot="command-dialog-popup"].dialog-glass
+) {
+  background: var(--v1-overlay-dialog-surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid var(--v1-overlay-border-dialog);
+  border-radius: var(--v1-overlay-radius-dialog);
+  box-shadow: var(--v1-overlay-shadow-dialog);
+}
+
+@media (max-width: 639px) {
+  [data-v1] :is([data-slot="dialog-popup"], [data-slot="alert-dialog-popup"]).max-sm\:rounded-none {
+    border-radius: 0;
+  }
+}
+
+[data-v1] [data-slot="sheet-popup"] {
+  background: var(--v1-overlay-dialog-surface);
+  border-color: var(--v1-overlay-border-dialog);
+  box-shadow: var(--v1-overlay-shadow-dialog);
+}
+
+/* Calm subtle backdrop scrim without heavy frosted fog (media lightboxes keep their dark backdrop). */
+[data-v1] :is(
+  [data-slot="dialog-backdrop"],
+  [data-slot="alert-dialog-backdrop"],
+  [data-slot="command-dialog-backdrop"]
+).dialog-backdrop,
+[data-v1] [data-slot="sheet-backdrop"] {
+  background: var(--v1-overlay-scrim);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+
+/* Harmonized dialog & alert-dialog footers. */
+[data-v1] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]) {
+  border-bottom-left-radius: calc(var(--v1-overlay-radius-dialog) - 1px);
+  border-bottom-right-radius: calc(var(--v1-overlay-radius-dialog) - 1px);
+}
+
+[data-v1] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]).border-t {
+  background-color: var(--v1-overlay-footer-bg);
+  border-top-color: var(--v1-overlay-divider);
+}
+
+/* 3. Menu, Select, Combobox, Autocomplete & Command Palette Item Geometry. */
+[data-v1] [data-slot="menu-popup"] > div,
+[data-v1] [data-slot="select-list"],
+[data-v1] [data-slot="combobox-list"]:not(:empty),
+[data-v1] [data-slot="autocomplete-list"]:not(:empty),
+[data-v1] [data-context-menu="true"] > div {
+  padding: 6px;
+}
+
+[data-v1] :is(
+  [data-slot="menu-item"],
+  [data-slot="menu-checkbox-item"],
+  [data-slot="menu-radio-item"]:not([data-rail-account-theme]),
+  [data-slot="menu-sub-trigger"],
+  [data-slot="select-item"],
+  [data-slot="combobox-item"],
+  [data-slot="autocomplete-item"],
+  [data-slot="command-item"]
+) {
+  border-radius: var(--v1-overlay-radius-item);
+  transition-property: background-color, color;
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
+}
+
+[data-v1] :is(
+  [data-slot="menu-item"],
+  [data-slot="menu-checkbox-item"],
+  [data-slot="menu-radio-item"]:not([data-rail-account-theme]),
+  [data-slot="menu-sub-trigger"],
+  [data-slot="select-item"],
+  [data-slot="combobox-item"],
+  [data-slot="autocomplete-item"],
+  [data-slot="command-item"]
+):is([data-highlighted], [data-popup-open]):not([data-disabled]) {
+  background-color: var(--v1-overlay-item-hover);
+  box-shadow: none;
+  transition-duration: 0ms;
+}
+
+[data-v1] :is(
+  [data-slot="menu-item"]:not([data-variant="destructive"]),
+  [data-slot="menu-checkbox-item"],
+  [data-slot="menu-radio-item"]:not([data-rail-account-theme]),
+  [data-slot="menu-sub-trigger"],
+  [data-slot="select-item"],
+  [data-slot="combobox-item"],
+  [data-slot="autocomplete-item"],
+  [data-slot="command-item"]
+):is([data-highlighted], [data-popup-open]):not([data-disabled]) {
+  color: var(--foreground);
+}
+
+[data-v1] :is(
+  [data-slot="menu-radio-item"]:not([data-rail-account-theme]),
+  [data-slot="select-item"],
+  [data-slot="combobox-item"],
+  [data-slot="autocomplete-item"],
+  [data-slot="command-item"]
+):is([data-selected], [data-checked], [data-active="true"]):not([data-highlighted]):not([data-disabled]) {
+  background-color: var(--v1-overlay-item-selected);
+  color: var(--foreground);
+}
+
+[data-v1] [data-slot="menu-separator"] {
+  background-color: var(--v1-overlay-divider);
+  height: 1px;
+  margin: 4px 6px;
+}
+
+/* Borderless subtle tint kbd shortcut pills (no chunky 3D keycaps). */
+[data-v1] [data-slot="kbd"] {
+  background-color: var(--v1-overlay-kbd-bg);
+  border: 0;
+  border-radius: 5px;
+  box-shadow: none;
+  color: var(--v1-overlay-kbd-fg);
+  font-size: 11px;
+  font-weight: 500;
+  height: 20px;
+  min-width: 20px;
+  padding-inline: 5px;
+}
+
+[data-v1] :is([data-slot="menu-shortcut"], [data-slot="command-shortcut"]) {
+  background-color: var(--v1-overlay-kbd-bg);
+  border: 0;
+  border-radius: 5px;
+  box-shadow: none;
+  color: var(--v1-overlay-kbd-fg);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 16px;
+  padding: 1px 5px;
+}
+
+/* 4. Command Palette header separator, balanced list padding, and quiet footer status bar. */
+[data-v1] [data-slot="command-dialog-popup"] > .contents > .relative {
+  border-bottom: 1px solid var(--v1-overlay-divider);
+}
+
+[data-v1] [data-slot="command-dialog-popup"] [data-slot="command-list"]:not(:empty) {
+  padding: 6px;
+  scroll-padding-block: 6px;
+}
+
+[data-v1] [data-slot="command-dialog-popup"] [data-slot="command-footer"] {
+  background-color: var(--v1-overlay-footer-bg);
+  border-top: 1px solid var(--v1-overlay-divider);
+  border-bottom-left-radius: calc(var(--v1-overlay-radius-dialog) - 1px);
+  border-bottom-right-radius: calc(var(--v1-overlay-radius-dialog) - 1px);
+  font-size: 12px;
+  line-height: 16px;
+  padding: 8px 14px;
+}
+
+[data-v1] [data-slot="command-dialog-popup"] [data-slot="command-footer"] [data-slot="kbd"] {
+  background-color: var(--v1-overlay-kbd-bg);
+  color: var(--v1-overlay-kbd-fg);
+}
+
+/* 5. Tooltips & Toasts: crisp elevated surfaces, zero bevel shimmer, tight optical shadows. */
+[data-v1] [data-slot="tooltip-popup"] {
+  background: var(--v1-overlay-tooltip-surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid var(--v1-overlay-border);
+  border-radius: var(--v1-overlay-radius-tooltip);
+  box-shadow: var(--v1-overlay-shadow-tooltip);
+  color: var(--popover-foreground);
+}
+
+[data-v1] [data-slot="tooltip-popup"] [data-slot="tooltip-viewport"] {
+  padding: 4px 8px;
+}
+
+[data-v1] [data-slot="toast-viewport"] > .dropdown-glass,
+[data-v1] [data-slot="toast-popup"].dropdown-glass {
+  background: var(--v1-overlay-surface-solid);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid var(--v1-overlay-border);
+  border-radius: var(--v1-overlay-radius-popup);
+  box-shadow: var(--v1-overlay-shadow-toast);
+}
+
+[data-v1] [data-slot="toast-popup"].dropdown-glass.rounded-md {
+  border-radius: var(--v1-overlay-radius-tooltip);
+  box-shadow: var(--v1-overlay-shadow-tooltip);
+}
+
+[data-v1] [data-slot="toast-close"] {
+  background-color: var(--v1-overlay-surface-solid);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-color: var(--v1-overlay-border);
+  box-shadow: var(--v1-overlay-shadow-tooltip);
+}
+
+[data-v1] [data-slot="toast-close"]:hover {
+  background-color: var(--v1-overlay-surface-solid);
+  color: var(--foreground);
+}
+
+/* 6. Composer Trigger Menu smooth subtle entry motion (honors reduced motion). */
+@keyframes v1-popup-enter {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+[data-v1] [data-composer-trigger-menu="true"] {
+  animation: v1-popup-enter 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-v1] [data-composer-trigger-menu="true"] {
+    animation: none;
+  }
+
+  [data-v1] :is(
+    [data-slot="menu-item"],
+    [data-slot="menu-checkbox-item"],
+    [data-slot="menu-radio-item"],
+    [data-slot="menu-sub-trigger"],
+    [data-slot="select-item"],
+    [data-slot="combobox-item"],
+    [data-slot="autocomplete-item"],
+    [data-slot="command-item"]
+  ) {
+    transition: none;
+  }
+}

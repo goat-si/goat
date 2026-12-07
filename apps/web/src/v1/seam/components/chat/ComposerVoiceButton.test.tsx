@@ -142,6 +142,94 @@ describe("ComposerVoiceButton", () => {
     expect(disabledClick).not.toHaveBeenCalled();
   });
 
+  it("renders as a frameless bare SVG icon across ready, needs-model, checking, and unavailable states with subtle hover ink shift", () => {
+    const assertFramelessBareSvg = (btn: HTMLButtonElement) => {
+      expect(btn.tagName).toBe("BUTTON");
+      expect(btn.type).toBe("button");
+      expect(btn.style.backgroundColor).toBe("transparent");
+      expect(btn.style.border).not.toContain("1px");
+      expect(
+        btn.style.border === "none" ||
+          btn.style.borderStyle === "none" ||
+          btn.style.borderWidth === "0px",
+      ).toBe(true);
+      expect(btn.style.width).toBe("28px");
+      expect(btn.style.height).toBe("28px");
+      expect(btn.style.padding).toBe("0px");
+      expect(btn.className).toContain("focus-visible:ring");
+      expect(btn.querySelector("svg")).not.toBeNull();
+    };
+
+    // 1. ready state: transparent bg, zero border, muted ink at rest, primary ink on hover
+    const readyHost = render(
+      createElement(ComposerVoiceButton, {
+        onClick: vi.fn(),
+        speechStatusOverride: { backendAttached: true, state: "ready" },
+      }),
+    );
+    const readyBtn = readyHost.querySelector<HTMLButtonElement>("[data-composer-voice-button]")!;
+    expect(readyBtn.getAttribute("data-voice-state")).toBe("ready");
+    assertFramelessBareSvg(readyBtn);
+    expect(readyBtn.style.color).toContain("--goat2-muted");
+    expect(readyBtn.style.opacity).toBe("1");
+
+    act(() => {
+      readyBtn.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    assertFramelessBareSvg(readyBtn);
+    expect(readyBtn.style.color).toContain("--goat2-ink");
+
+    act(() => {
+      readyBtn.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    });
+    assertFramelessBareSvg(readyBtn);
+    expect(readyBtn.style.color).toContain("--goat2-muted");
+
+    // 2. needs-model state: frameless interactive icon
+    cleanup?.();
+    const needsModelHost = render(
+      createElement(ComposerVoiceButton, {
+        onClick: vi.fn(),
+        speechStatusOverride: {
+          backendAttached: false,
+          state: "unavailable",
+          catalog: true,
+          helperAvailable: true,
+        },
+      }),
+    );
+    const needsModelBtn = needsModelHost.querySelector<HTMLButtonElement>("[data-composer-voice-button]")!;
+    expect(needsModelBtn.getAttribute("data-voice-state")).toBe("needs-model");
+    assertFramelessBareSvg(needsModelBtn);
+    expect(needsModelBtn.style.color).toContain("--goat2-muted");
+
+    // 3. unavailable state: frameless faint icon at 0.55-0.6 opacity
+    cleanup?.();
+    const unavailableHost = render(
+      createElement(ComposerVoiceButton, {
+        onClick: vi.fn(),
+        speechStatusOverride: { backendAttached: false, state: "unavailable" },
+      }),
+    );
+    const unavailableBtn = unavailableHost.querySelector<HTMLButtonElement>("[data-composer-voice-button]")!;
+    expect(unavailableBtn.getAttribute("data-voice-state")).toBe("unavailable");
+    assertFramelessBareSvg(unavailableBtn);
+    expect(unavailableBtn.style.color).toContain("--goat2-faint");
+    expect(Number(unavailableBtn.style.opacity)).toBeGreaterThanOrEqual(0.55);
+    expect(Number(unavailableBtn.style.opacity)).toBeLessThanOrEqual(0.6);
+
+    // 4. checking state: frameless faint icon while probe is in flight
+    cleanup?.();
+    resetComposerSpeechCapabilityForTest();
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-check" };
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
+    const checkingHost = render(createElement(ComposerVoiceButton, { onClick: vi.fn() }));
+    const checkingBtn = checkingHost.querySelector<HTMLButtonElement>("[data-composer-voice-button]")!;
+    expect(checkingBtn.getAttribute("data-voice-state")).toBe("checking");
+    assertFramelessBareSvg(checkingBtn);
+    expect(checkingBtn.style.color).toContain("--goat2-faint");
+  });
+
   it("posts bounded audio to POST /api/speech/transcribe with Bearer auth and handles 200 and 503 cleanly", async () => {
     window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-tx" };
 

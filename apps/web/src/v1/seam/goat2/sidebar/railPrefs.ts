@@ -96,8 +96,8 @@ export function resolveGoat2RailDestinations(
     resolveRailItems(normalized, resolveContext(context)).map((item) => [item.id as string, item.shown]),
   );
   return orderGoat2RailDestinations(normalized.order).map((id) => {
-    if (id === "activity" || id === "scheduled") {
-      // Disabled Planned destinations stay off the default rail unless explicitly shown.
+    if (id === "activity" || id === "scheduled" || id === "fleet") {
+      // Disabled Planned destinations and Fleet (now inside Settings › Fleet) stay off the default rail unless explicitly shown.
       return { id, shown: normalized.shown.includes(id) };
     }
     const v1Shown = v1Resolved.get(id);

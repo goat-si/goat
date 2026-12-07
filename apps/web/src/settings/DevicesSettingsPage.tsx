@@ -1,17 +1,43 @@
-// Settings › Devices (lane goat2_device_settings_page): GOAT 1's Settings › Integrations › Devices section
-// (IntegrationsSettings.tsx:674-948 @ 916b5ccc1b2) as its own page, so the path the host's refusal names
-// (Settings → Devices → Agent device access) exists. The rows are v1's (seam goat2/device/DeviceSettingsScreen.tsx)
-// inside the v1 boundary. Device config belongs to the host this app is connected to, so the page edits that machine;
-// another machine picked in the scope selector gets a notice until device settings reach other machines.
-import { Suspense, useEffect, useLayoutEffect, useState } from "react";
+// Settings › Devices (first-class page in System): physical iOS & Android devices, simulators/emulators,
+// live preview & agent device access (DeviceSettingsScreen), plus paired mobile devices & QR pairing (DevicesSection).
+// Device config belongs to the host this app is connected to, so the page edits that machine; another machine picked
+// in the scope selector gets a notice until device settings reach other machines.
+import { Suspense, useEffect, useLayoutEffect, useState, type CSSProperties } from "react";
 import type { Project } from "@goat2/contracts-rs";
 import { DeviceSettingsScreen, setV1Location, V1Boundary, type V1DeviceSettingsTarget } from "@v1/surfaces";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
+import { DevicesSection } from "./DevicesSection.tsx";
 import { SETTINGS_DEVICES_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
 import { useSettingsMachineScope, type ResolvedSettingsMachineScope } from "./settingsScope.tsx";
 
 export { SETTINGS_DEVICES_PATH };
+
+const PAIRED_SECTION_STYLE: CSSProperties = {
+  borderTop: "1px solid var(--goat2-border, #ECECEC)",
+  display: "flex",
+  flexDirection: "column",
+  gap: 8,
+  paddingTop: 16,
+};
+
+const PAIRED_HEADING_STYLE: CSSProperties = {
+  color: "var(--goat2-ink, #0D0D0D)",
+  fontFamily: '"SF Pro", system-ui, sans-serif',
+  fontSize: 15,
+  fontWeight: 600,
+  margin: 0,
+};
+
+const PAIRED_UNAVAILABLE_STYLE: CSSProperties = {
+  backgroundColor: "var(--goat2-surface, #FFFFFF)",
+  border: "1px solid var(--goat2-border, #ECECEC)",
+  borderRadius: 12,
+  color: "var(--goat2-muted, #5D5D5D)",
+  fontFamily: '"SF Pro", system-ui, sans-serif',
+  fontSize: 13,
+  padding: 16,
+};
 
 /** The machine the page edits for the scope selector's choice (no scope context = this machine). */
 export function deviceSettingsTarget(scope: ResolvedSettingsMachineScope | null): V1DeviceSettingsTarget {
@@ -39,6 +65,7 @@ function useProjectTitles(): Readonly<Record<string, string>> {
 
 export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onOpenFleetControlCenter?: (() => void) | undefined } = {}) {
   const webT = useWebT();
+  const client = useOptionalHostClient();
   const target = deviceSettingsTarget(useSettingsMachineScope()?.scope ?? null);
   const projectTitles = useProjectTitles();
   // The lifted settings container reads its path from the router seam (SettingsPageLead, search targets).
@@ -47,6 +74,23 @@ export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onO
     setV1Location({ pathname: SETTINGS_DEVICES_PATH });
     return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
   }, []);
+  const pairedDevicesSlot =
+    client && target.kind === "local" ? (
+      <section
+        aria-label={webT("fleet.devices.pairedSectionTitle")}
+        data-fleet-paired-phones=""
+        style={PAIRED_SECTION_STYLE}
+      >
+        <h2 style={PAIRED_HEADING_STYLE}>{webT("fleet.devices.pairedSectionTitle")}</h2>
+        <DevicesSection
+          planned={
+            <div style={PAIRED_UNAVAILABLE_STYLE}>
+              {webT("fleet.devices.pairedUnavailable")}
+            </div>
+          }
+        />
+      </section>
+    ) : null;
   return (
     <V1Boundary
       data-settings-page="devices"
@@ -87,7 +131,7 @@ export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onO
         </div>
       ) : null}
       <Suspense fallback={null}>
-        <DeviceSettingsScreen target={target} projectTitles={projectTitles} />
+        <DeviceSettingsScreen target={target} projectTitles={projectTitles} afterDevicesSlot={pairedDevicesSlot} />
       </Suspense>
     </V1Boundary>
   );

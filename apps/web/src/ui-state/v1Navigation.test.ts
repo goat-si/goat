@@ -71,8 +71,12 @@ describe("resolveV1Navigation (CommandPalette & v1 router bridge)", () => {
     });
   });
 
-  it("routes /fleet, /usage, /decisions, user threads, and bot home threads", () => {
-    expect(resolveV1Navigation({ pathname: "/fleet" }, CTX)).toEqual({ mode: "fleet" });
+  it("routes /fleet into Settings > Fleet and routes /usage, /decisions, user threads, and bot home threads", () => {
+    expect(resolveV1Navigation({ pathname: "/fleet" }, CTX)).toEqual({
+      mode: "settings",
+      settingsPath: "/settings/fleet",
+      settingsSearch: {},
+    });
     expect(resolveV1Navigation({ pathname: "/usage" }, CTX)).toEqual({ mode: "usage" });
     expect(resolveV1Navigation({ pathname: "/usage/" }, CTX)).toEqual({ mode: "usage" });
     expect(resolveV1Navigation({ pathname: "/pull-requests" }, CTX)).toEqual({ mode: "pulls" });

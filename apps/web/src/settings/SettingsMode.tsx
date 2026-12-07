@@ -1,7 +1,7 @@
-// Canonical 4-group · 10-page Settings paths + permanent redirects for all 24 legacy routes (IA-RULE-02).
+// Canonical 4-group · 13-page Settings paths + permanent redirects for retired legacy routes (IA-RULE-02).
 import type { UiState } from "../ui-state/uiState.ts";
 
-// Canonical 10 Settings pages (4 groups):
+// Canonical 13 Settings pages (4 groups):
 // App (3): General, Appearance, Account
 export const SETTINGS_GENERAL_PATH = "/settings/general";
 export const SETTINGS_APPEARANCE_PATH = "/settings/appearance";
@@ -13,14 +13,16 @@ export const SETTINGS_SKILLS_MCP_PATH = "/settings/skills-mcp";
 // Workspace (2): Projects & Git, Memory & Storage
 export const SETTINGS_PROJECTS_GIT_PATH = "/settings/projects-git";
 export const SETTINGS_MEMORY_STORAGE_PATH = "/settings/memory-storage";
-// System (2 + jump to Fleet): Computer Use, Security & System
+// System (5): Computer Use, Security & System, Fleet, Machines, Devices
 export const SETTINGS_COMPUTER_USE_PATH = "/settings/computer-use";
 export const SETTINGS_SECURITY_SYSTEM_PATH = "/settings/security-system";
+export const SETTINGS_FLEET_PATH = "/settings/fleet";
+export const SETTINGS_MACHINES_PATH = "/settings/machines";
+export const SETTINGS_DEVICES_PATH = "/settings/devices";
 
 // Legacy paths preserved as constants for permanent redirects and backward compatibility.
 export const SETTINGS_GOAT_BOT_PATH = "/settings/goat-bot";
 export const SETTINGS_INTEGRATIONS_PATH = "/settings/integrations";
-export const SETTINGS_DEVICES_PATH = "/settings/devices";
 export const SETTINGS_KEYBINDINGS_PATH = "/settings/keybindings";
 export const SETTINGS_SHORTCUTS_PATH = "/settings/shortcuts";
 export const SETTINGS_VOICE_PATH = "/settings/voice";
@@ -37,7 +39,7 @@ export const SETTINGS_SECRETS_PATH = "/settings/secrets";
 export const SETTINGS_ROUTINES_PATH = "/settings/routines";
 export const SETTINGS_NOTIFICATIONS_LEGACY_PATH = "/settings/notifications";
 export const SETTINGS_PERMISSIONS_LEGACY_PATH = "/settings/permissions";
-export const SETTINGS_MACHINES_LEGACY_PATH = "/settings/machines";
+export const SETTINGS_MACHINES_LEGACY_PATH = SETTINGS_MACHINES_PATH;
 
 export type CanonicalSettingsPath =
   | typeof SETTINGS_GENERAL_PATH
@@ -49,11 +51,15 @@ export type CanonicalSettingsPath =
   | typeof SETTINGS_PROJECTS_GIT_PATH
   | typeof SETTINGS_MEMORY_STORAGE_PATH
   | typeof SETTINGS_COMPUTER_USE_PATH
-  | typeof SETTINGS_SECURITY_SYSTEM_PATH;
+  | typeof SETTINGS_SECURITY_SYSTEM_PATH
+  | typeof SETTINGS_FLEET_PATH
+  | typeof SETTINGS_MACHINES_PATH
+  | typeof SETTINGS_DEVICES_PATH;
 
 export type GeneralSettingsTab = "general" | "notifications" | "shortcuts";
 export type MemoryStorageTab = "memory" | "storage" | "archived";
 export type SecuritySystemTab = "secrets" | "os-permissions" | "developer" | "about";
+export type FleetSettingsTab = "table" | "routing" | "analysis";
 
 export type ResolvedSettingsRoute =
   | { readonly kind: "redirect-mode"; readonly patch: Partial<UiState> }
@@ -110,9 +116,18 @@ function resolveSecuritySystemTab(search?: Readonly<Record<string, string>>, has
   return "secrets";
 }
 
+function resolveFleetTab(search?: Readonly<Record<string, string>>, hash?: string): FleetSettingsTab {
+  const tab = search?.tab;
+  if (tab === "table" || tab === "routing" || tab === "analysis") return tab;
+  const h = cleanHash(hash);
+  if (h === "routing" || h === "tailscale" || h === "remote-mcp") return "routing";
+  if (h === "analysis") return "analysis";
+  return "table";
+}
+
 /**
  * Permanently resolves any canonical or legacy `/settings/*` path into either a top-level mode redirect
- * (Fleet, Fleet Devices, Routines) or a canonical 10-page Settings destination with preserved search & scopeMachine.
+ * (Routines) or a canonical 13-page Settings destination with preserved search & scopeMachine.
  */
 export function resolveSettingsRoute(
   rawPath: string | undefined,
@@ -123,14 +138,8 @@ export function resolveSettingsRoute(
   const search: Record<string, string> = rawSearch ? { ...rawSearch } : {};
   const hashAnchor = cleanHash(rawHash);
 
-  // Mode redirects (Dual-Home elimination: Machines/Devices -> Fleet, Routines -> Routines rail)
+  // Mode redirects (Dual-Home elimination: Routines -> Routines rail).
   // Always reset settingsPath back to General so subsequent Cmd+, / Settings clicks never loop.
-  if (path === SETTINGS_MACHINES_LEGACY_PATH || path === "/settings/connections") {
-    return { kind: "redirect-mode", patch: { mode: "fleet", fleetTab: "table", settingsPath: SETTINGS_GENERAL_PATH } };
-  }
-  if (path === SETTINGS_DEVICES_PATH) {
-    return { kind: "redirect-mode", patch: { mode: "fleet", fleetTab: "devices", settingsPath: SETTINGS_GENERAL_PATH } };
-  }
   if (path === SETTINGS_ROUTINES_PATH || path === "/settings/scheduled-tasks") {
     return { kind: "redirect-mode", patch: { mode: "routines", settingsPath: SETTINGS_GENERAL_PATH } };
   }
@@ -279,6 +288,45 @@ export function resolveSettingsRoute(
       ...(hashAnchor ? { anchor: hashAnchor } : {}),
       search: { ...search, tab },
       redirected: path !== SETTINGS_SECURITY_SYSTEM_PATH,
+    };
+  }
+
+  if (path === SETTINGS_FLEET_PATH || path === "/fleet") {
+    if (search.tab === "devices" || hashAnchor === "devices") {
+      const { tab: _droppedTab, ...restSearch } = search;
+      return {
+        kind: "settings",
+        canonicalPath: SETTINGS_DEVICES_PATH,
+        search: restSearch,
+        redirected: true,
+      };
+    }
+    const tab = resolveFleetTab(search, rawHash);
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_FLEET_PATH,
+      tab,
+      ...(hashAnchor ? { anchor: hashAnchor } : {}),
+      search: search.tab || hashAnchor === "routing" || hashAnchor === "analysis" ? { ...search, tab } : search,
+      redirected: path !== SETTINGS_FLEET_PATH,
+    };
+  }
+  if (path === SETTINGS_MACHINES_PATH || path === "/settings/connections") {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_MACHINES_PATH,
+      ...(hashAnchor ? { anchor: hashAnchor } : {}),
+      search,
+      redirected: path !== SETTINGS_MACHINES_PATH,
+    };
+  }
+  if (path === SETTINGS_DEVICES_PATH) {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_DEVICES_PATH,
+      ...(hashAnchor ? { anchor: hashAnchor } : {}),
+      search,
+      redirected: false,
     };
   }
 

@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import type { Goat2RailDestinationId } from "./railPrefs.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { GOAT2_POPUP_TEXT, popupRoot } from "../../../../popup/popupRoot.ts";
+import "../../../../popup/popupPolish.css";
 import { useWebT } from "../../../../i18n/index.ts";
 
 export interface RailMoreBotEntry {
@@ -146,20 +147,19 @@ export function RailMorePopover({
       data-rail-search=""
       style={{
         ...GOAT2_POPUP_TEXT,
-        backgroundColor: "var(--goat2-popover)",
-        border: "1px solid var(--goat2-border-strong)",
+        backgroundColor: "var(--goat2-overlay-surface-solid, var(--goat2-popover))",
+        border: "1px solid var(--goat2-overlay-border, var(--goat2-border))",
         borderRadius: 12,
-        boxShadow: "var(--goat2-shadow-popover)",
+        boxShadow: "var(--goat2-overlay-shadow, var(--goat2-shadow-popover))",
         boxSizing: "border-box",
         color: "var(--goat2-ink)",
         display: "flex",
         flexDirection: "column",
-        fontFamily: '"SF Pro", system-ui, sans-serif',
         gap: 6,
         left: geometry.left,
         maxHeight: geometry.maxHeight,
         overflowY: "auto",
-        padding: 10,
+        padding: 8,
         position: "fixed",
         top: geometry.top,
         width: POPOVER_WIDTH,
@@ -188,6 +188,7 @@ export function RailMorePopover({
                 key={dest.id}
                 type="button"
                 data-rail-hidden-jump={dest.id}
+                data-rail-more-item=""
                 aria-disabled={!dest.live ? "true" : undefined}
                 onClick={() => {
                   if (!dest.live) return;
@@ -197,7 +198,7 @@ export function RailMorePopover({
                 style={{
                   all: "unset",
                   alignItems: "center",
-                  borderRadius: 8,
+                  borderRadius: 7,
                   boxSizing: "border-box",
                   color: dest.live ? "var(--goat2-ink)" : "var(--goat2-muted)",
                   cursor: dest.live ? "pointer" : "default",
@@ -206,12 +207,6 @@ export function RailMorePopover({
                   height: 32,
                   paddingInline: 8,
                   width: "100%",
-                }}
-                onPointerEnter={(e) => {
-                  if (dest.live) e.currentTarget.style.backgroundColor = "var(--goat2-surface-muted)";
-                }}
-                onPointerLeave={(e) => {
-                  e.currentTarget.style.backgroundColor = "transparent";
                 }}
               >
                 <span style={{ alignItems: "center", display: "inline-flex", flexShrink: 0 }}>{dest.icon}</span>
@@ -240,7 +235,7 @@ export function RailMorePopover({
               </button>
             ))}
           </div>
-          <div style={{ backgroundColor: "var(--goat2-border)", height: 1, margin: "6px 2px 2px" }} />
+          <div style={{ backgroundColor: "var(--goat2-overlay-divider, var(--goat2-border))", height: 1, margin: "6px 2px 2px" }} />
         </section>
       ) : null}
 
@@ -263,7 +258,7 @@ export function RailMorePopover({
           style={{
             alignItems: "center",
             backgroundColor: "var(--goat2-input-bg)",
-            border: "1px solid var(--goat2-border)",
+            border: "1px solid var(--goat2-overlay-border, var(--goat2-border))",
             borderRadius: 8,
             boxSizing: "border-box",
             display: "flex",
@@ -303,6 +298,7 @@ export function RailMorePopover({
                 type="button"
                 data-rail-option={bot.botId}
                 data-bot-pinned={onRail ? "true" : "false"}
+                data-rail-more-item=""
                 aria-pressed={onRail}
                 disabled={isMain}
                 aria-label={
@@ -320,7 +316,7 @@ export function RailMorePopover({
                 style={{
                   all: "unset",
                   alignItems: "center",
-                  borderRadius: 8,
+                  borderRadius: 7,
                   boxSizing: "border-box",
                   cursor: isMain ? "default" : "pointer",
                   display: "flex",
@@ -328,12 +324,6 @@ export function RailMorePopover({
                   minHeight: 40,
                   padding: "4px 8px",
                   width: "100%",
-                }}
-                onPointerEnter={(e) => {
-                  if (!isMain) e.currentTarget.style.backgroundColor = "var(--goat2-surface-muted)";
-                }}
-                onPointerLeave={(e) => {
-                  e.currentTarget.style.backgroundColor = "transparent";
                 }}
               >
                 <span style={{ alignItems: "center", display: "inline-flex", flexShrink: 0 }}>{bot.face}</span>
@@ -367,8 +357,8 @@ export function RailMorePopover({
                   <span
                     style={{
                       alignItems: "center",
-                      backgroundColor: "var(--goat2-surface-muted)",
-                      border: "1px solid var(--goat2-border-strong)",
+                      backgroundColor: "var(--goat2-overlay-item-selected, var(--goat2-surface-muted))",
+                      border: "1px solid var(--goat2-overlay-border, var(--goat2-border))",
                       borderRadius: 6,
                       color: "var(--goat2-ink)",
                       display: "inline-flex",
@@ -410,7 +400,7 @@ export function RailMorePopover({
         </div>
       </section>
 
-      <div style={{ backgroundColor: "var(--goat2-border)", height: 1, margin: "2px 2px" }} />
+      <div style={{ backgroundColor: "var(--goat2-overlay-divider, var(--goat2-border))", height: 1, margin: "2px 2px" }} />
 
       {/* Section 3: Customize rail (all 7 destinations: toggle + ↑/↓ + Reset) */}
       <section aria-label={t("rail.more.customize")} data-rail-section="customize">
@@ -464,7 +454,7 @@ export function RailMorePopover({
                 data-rail-customize-row={dest.id}
                 style={{
                   alignItems: "center",
-                  borderRadius: 8,
+                  borderRadius: 7,
                   boxSizing: "border-box",
                   display: "flex",
                   gap: 8,
@@ -526,6 +516,7 @@ export function RailMorePopover({
                   <button
                     type="button"
                     data-rail-move-up={dest.id}
+                    data-rail-more-icon-btn=""
                     aria-label={t("rail.more.moveUpAria", { name: dest.label })}
                     disabled={isFirst}
                     onClick={() => onMoveDestination(dest.id, -1)}
@@ -540,12 +531,6 @@ export function RailMorePopover({
                       justifyContent: "center",
                       width: 22,
                     }}
-                    onPointerEnter={(e) => {
-                      if (!isFirst) e.currentTarget.style.backgroundColor = "var(--goat2-surface-muted)";
-                    }}
-                    onPointerLeave={(e) => {
-                      e.currentTarget.style.backgroundColor = "transparent";
-                    }}
                   >
                     <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -554,6 +539,7 @@ export function RailMorePopover({
                   <button
                     type="button"
                     data-rail-move-down={dest.id}
+                    data-rail-more-icon-btn=""
                     aria-label={t("rail.more.moveDownAria", { name: dest.label })}
                     disabled={isLast}
                     onClick={() => onMoveDestination(dest.id, 1)}
@@ -567,12 +553,6 @@ export function RailMorePopover({
                       height: 22,
                       justifyContent: "center",
                       width: 22,
-                    }}
-                    onPointerEnter={(e) => {
-                      if (!isLast) e.currentTarget.style.backgroundColor = "var(--goat2-surface-muted)";
-                    }}
-                    onPointerLeave={(e) => {
-                      e.currentTarget.style.backgroundColor = "transparent";
                     }}
                   >
                     <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">

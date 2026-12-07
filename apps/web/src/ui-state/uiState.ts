@@ -139,7 +139,27 @@ export class UiStore {
   constructor(initial: Partial<UiState>, key: string | null) {
     this.key = key;
     let saved: Partial<UiState> = {};
-    if (key) { try { saved = JSON.parse(localStorage.getItem(key) ?? "{}"); } catch { saved = {}; } }
+    if (key) {
+      try {
+        saved = JSON.parse(localStorage.getItem(key) ?? "{}");
+      } catch {
+        saved = {};
+      }
+      if (saved.mode === "fleet") {
+        const legacyTab = saved.fleetTab;
+        const migratedPath = legacyTab === "devices" ? "/settings/devices" : "/settings/fleet";
+        const migratedSearch =
+          legacyTab === "routing" || legacyTab === "analysis"
+            ? { ...(saved.settingsSearch ?? {}), tab: legacyTab }
+            : saved.settingsSearch;
+        saved = {
+          ...saved,
+          mode: "settings",
+          settingsPath: migratedPath,
+          ...(migratedSearch ? { settingsSearch: migratedSearch } : {}),
+        };
+      }
+    }
     this.state = { ...DEFAULT_UI, ...saved, ...initial };
   }
   get = () => this.state;

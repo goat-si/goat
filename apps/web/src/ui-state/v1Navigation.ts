@@ -1,7 +1,7 @@
 // Resolves lifted v1 router navigations (setV1Navigator) onto GOAT 2's UiState patches.
 import type { Project } from "@goat2/contracts-rs";
 import type { UiState } from "./uiState.ts";
-import { SETTINGS_GENERAL_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
+import { SETTINGS_FLEET_PATH, SETTINGS_GENERAL_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import { SETTINGS_MACHINES_PATH } from "../settings/MachinesSettingsPage.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 
@@ -38,8 +38,12 @@ export function resolveV1Navigation(
   if (pathname === "/decisions") {
     return { mode: "inbox" };
   }
-  if (pathname === "/fleet") {
-    return { mode: "fleet" };
+  if (pathname === "/fleet" || pathname === "/fleet/") {
+    return {
+      mode: "settings",
+      settingsPath: SETTINGS_FLEET_PATH,
+      settingsSearch: stringSearch(to.search),
+    };
   }
   if (pathname === "/usage" || pathname === "/usage/") {
     return { mode: "usage" };

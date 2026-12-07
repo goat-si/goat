@@ -12,7 +12,7 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import { resetDeviceStateStoreForTests } from "../../state/device.ts";
 import { SETTINGS_DEVICES_PATH } from "../../../../settings/SettingsMode.tsx";
-import { SETTINGS_FLEET_JUMP_PATH, SETTINGS_GROUPS, SettingsNav, searchSettingsNav } from "../../../../settings/SettingsNav.tsx";
+import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav } from "../../../../settings/SettingsNav.tsx";
 import { DevicesSettingsMain, deviceSettingsTarget } from "../../../../settings/DevicesSettingsPage.tsx";
 import type { SettingsMachineScopeContextValue } from "../../../../settings/settingsScope.tsx";
 
@@ -121,20 +121,20 @@ const buttonNamed = (container: HTMLElement, name: string) =>
 const isDisabled = (el: HTMLElement | null) => el !== null && (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true" || el.hasAttribute("data-disabled"));
 
 describe("Settings › Devices in the sidebar and search", () => {
-  it("lists Fleet & Devices jump in the sidebar and invokes onOpenFleet", () => {
-    const section = SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === SETTINGS_FLEET_JUMP_PATH);
-    expect(section?.label).toBe("Fleet & Devices");
-    expect(section?.jumpTo).toBe("fleet");
+  it("lists Devices as a first-class page in the sidebar and opens /settings/devices directly", () => {
+    const section = SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === SETTINGS_DEVICES_PATH);
+    expect(section?.label).toBe("Devices");
     expect(section?.live).toBe(true);
-    const openedFleet: number[] = [];
+    const opened: string[] = [];
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
-    act(() => root.render(<SettingsNav path="/settings/general" onOpen={() => {}} onOpenFleet={() => openedFleet.push(1)} />));
-    const button = container.querySelector<HTMLButtonElement>('[data-settings-jump="fleet"]');
-    expect(button?.textContent).toContain("Fleet & Devices");
+    act(() => root.render(<SettingsNav path="/settings/general" onOpen={(path) => opened.push(path)} />));
+    const button = container.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_DEVICES_PATH}"]`);
+    expect(button?.textContent).toContain("Devices");
+    expect(container.querySelector("[data-settings-jump]")).toBeNull();
     act(() => button?.click());
-    expect(openedFleet).toEqual([1]);
+    expect(opened).toEqual([SETTINGS_DEVICES_PATH]);
     act(() => root.unmount());
   });
 
@@ -246,6 +246,7 @@ describe("Settings › Devices page", () => {
     for (const jargon of ["Device Hub", "RSD", "DDI", "usbmuxd"]) {
       expect(container.textContent).not.toContain(jargon);
     }
+    expect(container.querySelector("[data-fleet-paired-phones]")).not.toBeNull();
   });
 
   it("does not claim there are no project overrides before the device state loads", async () => {
@@ -270,6 +271,7 @@ describe("Settings › Devices page", () => {
     cleanup = () => { act(() => root.unmount()); container.remove(); };
     await vi.waitFor(() => expect(container.textContent).toContain("Device support on mac-studio is set in GOAT on that machine."));
     expect(container.querySelector('[role="switch"]')).toBeNull();
+    expect(container.querySelector("[data-fleet-paired-phones]")).toBeNull();
   });
 });
 

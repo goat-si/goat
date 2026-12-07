@@ -22,7 +22,9 @@ export type SettingsPath =
   | "/settings/computer-use"
   | "/settings/permissions"
   | "/settings/notifications"
+  | "/settings/fleet"
   | "/settings/machines"
+  | "/settings/devices"
   | "/settings/keybindings"
   | "/settings/snap-shot"
   | "/settings/providers"
@@ -99,7 +101,9 @@ const SETTINGS_SECTION_LABELS_EN: Readonly<Record<SettingsPath, string>> = {
   "/settings/computer-use": msg("Computer use"),
   "/settings/permissions": msg("Permissions"),
   "/settings/notifications": msg("Notifications"),
+  "/settings/fleet": "Fleet",
   "/settings/machines": msg("Machines"),
+  "/settings/devices": "Devices",
   "/settings/keybindings": msg("Keybindings"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
@@ -146,6 +150,8 @@ const CATALOG_TITLE_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   "Skills & MCP": "settings.section.skillsMcp",
   Shortcuts: "settings.section.shortcuts",
   Developer: "settings.section.developer",
+  Fleet: "settings.section.fleet",
+  Devices: "settings.section.devices",
   Updates: "settings.about.updatesTitle",
 };
 
@@ -428,10 +434,22 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = ([
     searchTerms: ["thread notifications", "notifications", "alerts", "sound", "dock badge", "completed", "needs you"],
   },
   {
+    id: "fleet",
+    title: "Fleet",
+    to: "/settings/fleet",
+    searchTerms: ["fleet", "cluster", "topology", "network", "routing", "tailscale", "analysis", "control center"],
+  },
+  {
     id: "machines",
     title: "Machines",
     to: "/settings/machines",
-    searchTerms: ["machines", "connections", "fleet", "remote", "pairing", "phone"],
+    searchTerms: ["machines", "connections", "fleet", "remote", "home", "relay"],
+  },
+  {
+    id: "devices",
+    title: "Devices",
+    to: "/settings/devices",
+    searchTerms: ["devices", "simulator", "iphone", "ios", "android", "pairing", "phone", "qr", "agent device access"],
   },
   {
     id: "memory",

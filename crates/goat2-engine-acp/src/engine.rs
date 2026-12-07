@@ -686,6 +686,8 @@ struct State {
     /// Highest cumulative token usage emitted for this session so far, keeping cumulative
     /// counters monotonic even once a long session's transcript exceeds the 8 MiB tail window.
     last_token_usage: Option<ThreadTokenUsageSnapshot>,
+    /// The session's context window as the agent last reported it (ACP `usage_update.size`).
+    context_size: Option<u64>,
 }
 
 struct HeldWake {
@@ -762,7 +764,12 @@ impl State {
             return;
         };
         turn.token_usage_emitted = true;
-        let usage = merge_monotonic_token_usage(self.last_token_usage.as_ref(), usage);
+        let mut usage = merge_monotonic_token_usage(self.last_token_usage.as_ref(), usage);
+        crate::context_limits::apply(
+            &mut usage,
+            self.context_size,
+            self.model_selection.as_ref().map(|s| s.model.as_str()),
+        );
         self.last_token_usage = Some(usage.clone());
         out.push(EngineEvent::TokenUsage {
             turn_id: Some(turn_id.to_owned()),
@@ -1705,6 +1712,14 @@ impl Shared {
                         }
                         "usage_update" | "session_info_update" => {
                             counts_as_activity = false;
+                            if kind == "usage_update"
+                                && let Some(size) = update
+                                    .get("size")
+                                    .and_then(Value::as_u64)
+                                    .filter(|s| *s > 0)
+                            {
+                                state.context_size = Some(size);
+                            }
                             if let Some(turn) = turn.as_mut() {
                                 turn.projector.apply(update, &mut out);
                             }
@@ -3844,8 +3859,17 @@ impl Shared {
                 .flavor
                 .model_write_for(&settings.model_selection, &setup, &init);
             self.apply_model_write(write).await?;
-            self.state.lock().expect("state").model_selection =
-                Some(settings.model_selection.clone());
+            let mut state = self.state.lock().expect("state");
+            // Another model has another window: the agent's last reported size no longer holds
+            // until it reports again (the model table answers meanwhile).
+            if state
+                .model_selection
+                .as_ref()
+                .is_some_and(|m| m.model != settings.model_selection.model)
+            {
+                state.context_size = None;
+            }
+            state.model_selection = Some(settings.model_selection.clone());
         }
         Ok(())
     }
@@ -7731,6 +7755,52 @@ mod protocol_v2_tests {
             shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" more"}}}));
             assert!(events.try_recv().is_err(), "one offer for streamed result");
         }
+    }
+
+    /// ACP `usage_update.size` is the session's context window: the next usage snapshot carries
+    /// it as `max_tokens`, ahead of the model table; without one the selected model's documented
+    /// window fills it in.
+    #[test]
+    fn usage_update_size_becomes_the_snapshots_max_tokens() {
+        let usage = |used: u64| -> ThreadTokenUsageSnapshot {
+            serde_json::from_value(json!({ "usedTokens": used })).unwrap()
+        };
+        let (shared, _events) = test_shared();
+        shared.state.lock().unwrap().model_selection = Some(ModelSelection {
+            instance_id: "antigravity".into(),
+            model: "gemini-4-hydrogen".into(),
+            options: None,
+        });
+        shared.state.lock().unwrap().turn = Some(active_turn(1, "go"));
+        let mut out = Vec::new();
+        shared.state.lock().unwrap().emit_turn_token_usage(
+            "turn-1",
+            Some(usage(150_000)),
+            &mut out,
+        );
+        let Some(EngineEvent::TokenUsage { usage: first, .. }) = out.pop() else {
+            panic!("expected TokenUsage");
+        };
+        assert_eq!(first.max_tokens, Some(1_048_576), "the model's window");
+
+        let mut turn = active_turn(1, "again");
+        turn.turn_id = "turn-2".into();
+        shared.state.lock().unwrap().turn = Some(turn);
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"usage_update","used":150_000,"size":400_000}}));
+        let mut out = Vec::new();
+        shared.state.lock().unwrap().emit_turn_token_usage(
+            "turn-2",
+            Some(usage(160_000)),
+            &mut out,
+        );
+        let Some(EngineEvent::TokenUsage { usage: second, .. }) = out.pop() else {
+            panic!("expected TokenUsage");
+        };
+        assert_eq!(
+            second.max_tokens,
+            Some(400_000),
+            "the agent's own size wins"
+        );
     }
 
     #[tokio::test]

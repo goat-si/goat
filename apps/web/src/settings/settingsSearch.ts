@@ -23,6 +23,7 @@ export type SettingsPagePath =
   | "/settings/channels"
   | "/settings/routines"
   | "/settings/secrets"
+  | "/settings/fleet"
   | "/settings/machines"
   | "/settings/projects"
   | "/settings/projects-git"
@@ -586,11 +587,11 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     id: "page-devices",
     titleKey: "settings.section.devices",
     descriptionKey: "settings.search.pageDevices.description",
-    sectionKey: "settings.group.general",
+    sectionKey: "settings.group.system",
     path: "/settings/devices",
     pageLabelKey: "settings.section.devices",
     scope: "page",
-    keywords: ["device", "devices", "simulator", "simulators", "iphone", "ios", "emulator", "xcode"],
+    keywords: ["device", "devices", "simulator", "simulators", "iphone", "ios", "android", "emulator", "xcode", "pairing", "phone", "qr"],
   }),
   defineSettingsSearchEntry({
     id: "device-support",
@@ -738,10 +739,20 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     keywords: ["secrets", "security", "access", "vault", "api key", "token", "credentials", "rotate", "revoke", "write-only"],
   }),
   defineSettingsSearchEntry({
+    id: "page-fleet",
+    titleKey: "settings.section.fleet",
+    descriptionKey: "settings.search.pageFleet.description",
+    sectionKey: "settings.group.system",
+    path: "/settings/fleet",
+    pageLabelKey: "settings.section.fleet",
+    scope: "page",
+    keywords: ["fleet", "cluster", "topology", "network", "routing", "tailscale", "analysis", "control center", "cordon", "drain"],
+  }),
+  defineSettingsSearchEntry({
     id: "page-machines",
     titleKey: "settings.section.machines",
     descriptionKey: "settings.search.pageMachines.description",
-    sectionKey: "settings.group.machines",
+    sectionKey: "settings.group.system",
     path: "/settings/machines",
     pageLabelKey: "settings.section.machines",
     scope: "page",

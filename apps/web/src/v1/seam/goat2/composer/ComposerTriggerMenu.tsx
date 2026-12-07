@@ -458,7 +458,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
       style={portalStyle}
       data-composer-trigger-menu="true"
       data-composer-trigger-kind={triggerKind ?? ""}
-      className="pointer-events-auto overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg"
+      className="pointer-events-auto overflow-hidden rounded-[12px] border border-border bg-popover text-popover-foreground"
     >
       {showListbox ? (
         <div
@@ -531,7 +531,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                         data-trigger-option-index={flatIndex}
                         data-highlighted={isHighlighted ? "true" : undefined}
                         className={cn(
-                          "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors outline-none opacity-85",
+                          "flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-xs outline-none opacity-85",
                           isHighlighted
                             ? "bg-accent text-accent-foreground opacity-100"
                             : "text-foreground hover:bg-accent/60 hover:opacity-100",
@@ -598,7 +598,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                       data-window-nested={isNestedWindow ? "true" : undefined}
                       data-composer-cua-notice={item.kind === "cua-notice" ? "true" : undefined}
                       className={cn(
-                        "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors outline-none",
+                        "flex w-full cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-left text-xs outline-none",
                         isNestedWindow && "ps-6",
                         isOtherZoneSkill && "opacity-80",
                         isHighlighted
@@ -719,7 +719,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
               data-highlighted={isRetryHighlighted ? "true" : undefined}
               aria-disabled={isLoading ? "true" : undefined}
               className={cn(
-                "inline-flex min-h-6 shrink-0 cursor-pointer items-center rounded-md border border-border/80 bg-secondary/60 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60",
+                "inline-flex min-h-6 shrink-0 cursor-pointer items-center rounded-[7px] bg-foreground/[0.06] px-2.5 text-xs font-medium text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60",
                 isRetryHighlighted && "bg-accent text-accent-foreground ring-1 ring-ring",
               )}
               onPointerDown={(event) => {

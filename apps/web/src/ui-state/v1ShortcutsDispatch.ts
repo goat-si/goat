@@ -516,7 +516,7 @@ export function dispatchDailyShortcut(
           return true;
         }
       }
-      // Otherwise switch visible rail slots: main bot, extra rail bots, Threads, Inbox, Fleet.
+      // Otherwise switch visible rail slots: main bot, extra rail bots, Threads, Inbox.
       const slots: Array<() => void> = [];
       if (cur.main) {
         const mainId = cur.main.botId;
@@ -530,7 +530,6 @@ export function dispatchDailyShortcut(
       }
       slots.push(() => deps.setUi({ mode: "threads" }));
       slots.push(() => deps.setUi({ mode: "inbox" }));
-      slots.push(() => deps.setUi({ mode: "fleet" }));
       const pick = slots[action.index];
       if (pick) {
         event.preventDefault();

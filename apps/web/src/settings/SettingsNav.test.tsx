@@ -6,7 +6,10 @@ import {
   SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
   SETTINGS_BOTS_CHANNELS_PATH,
+  SETTINGS_DEVICES_PATH,
+  SETTINGS_FLEET_PATH,
   SETTINGS_GENERAL_PATH,
+  SETTINGS_MACHINES_PATH,
   SETTINGS_MEMORY_PATH,
   SETTINGS_MEMORY_STORAGE_PATH,
   SETTINGS_PROJECTS_GIT_PATH,
@@ -17,7 +20,7 @@ import {
   SETTINGS_SOURCE_CONTROL_PATH,
   SETTINGS_VOICE_PATH,
 } from "./SettingsMode.tsx";
-import { SETTINGS_FLEET_JUMP_PATH, SETTINGS_GROUPS, SettingsNav, searchSettingsNav, settingsSection } from "./SettingsNav.tsx";
+import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav, settingsSection } from "./SettingsNav.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import koCatalog from "../i18n/translations/ko.json";
@@ -63,7 +66,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("SettingsNav 4-group · 10-page navigation & unified keyword search", () => {
+describe("SettingsNav 4-group · 13-page navigation & unified keyword search", () => {
   it("shows a neutral Memory review badge on Memory & Storage only when a proposal is pending", () => {
     const host = render(createElement(SettingsNav, {
       path: SETTINGS_GENERAL_PATH,
@@ -149,29 +152,40 @@ describe("SettingsNav 4-group · 10-page navigation & unified keyword search", (
     expect(host.querySelector('[role="status"]')?.textContent).toBe("No setting matches.");
   });
 
-  it("groups Projects & Git, Bots & Channels, and Fleet & Devices cleanly and indexes cross-domain keywords", () => {
+  it("groups Projects & Git, Bots & Channels, and separate Fleet, Machines, Devices pages cleanly and indexes cross-domain keywords", () => {
     const onOpen = vi.fn();
-    const onOpenFleet = vi.fn();
-    const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen, onOpenFleet }));
+    const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
 
     const systemGroup = SETTINGS_GROUPS.find((g) => g.label === "System");
-    expect(systemGroup?.sections.map((s) => s.path)).toContain(SETTINGS_FLEET_JUMP_PATH);
+    expect(systemGroup?.sections.map((s) => s.path)).toContain(SETTINGS_FLEET_PATH);
+    expect(systemGroup?.sections.map((s) => s.path)).toContain(SETTINGS_MACHINES_PATH);
+    expect(systemGroup?.sections.map((s) => s.path)).toContain(SETTINGS_DEVICES_PATH);
+    expect(host.querySelector("[data-settings-jump]")).toBeNull();
 
     expect(settingsSection(SETTINGS_SOURCE_CONTROL_PATH)?.path).toBe(SETTINGS_PROJECTS_GIT_PATH);
     expect(settingsSection(SETTINGS_BOTS_CHANNELS_PATH)?.live).toBe(true);
+    expect(settingsSection(SETTINGS_FLEET_PATH)?.path).toBe(SETTINGS_FLEET_PATH);
+    expect(settingsSection(SETTINGS_MACHINES_PATH)?.path).toBe(SETTINGS_MACHINES_PATH);
+    expect(settingsSection(SETTINGS_DEVICES_PATH)?.path).toBe(SETTINGS_DEVICES_PATH);
 
     const pgBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_PROJECTS_GIT_PATH}"]`);
     expect(pgBtn).not.toBeNull();
     const bcBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_BOTS_CHANNELS_PATH}"]`);
     expect(bcBtn).not.toBeNull();
-    const fleetBtn = host.querySelector<HTMLButtonElement>(`[data-settings-jump="fleet"]`);
+    const fleetBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_FLEET_PATH}"]`);
     expect(fleetBtn).not.toBeNull();
+    const machinesBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_MACHINES_PATH}"]`);
+    expect(machinesBtn).not.toBeNull();
+    const devicesBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_DEVICES_PATH}"]`);
+    expect(devicesBtn).not.toBeNull();
 
     expect(searchSettingsNav("source control").some((i) => i.path === SETTINGS_PROJECTS_GIT_PATH || i.path === SETTINGS_SOURCE_CONTROL_PATH)).toBe(true);
     expect(searchSettingsNav("github").some((i) => i.path === SETTINGS_PROJECTS_GIT_PATH || i.path === SETTINGS_SOURCE_CONTROL_PATH)).toBe(true);
     expect(searchSettingsNav("slack").some((i) => i.path === SETTINGS_BOTS_CHANNELS_PATH)).toBe(true);
     expect(searchSettingsNav("telegram").some((i) => i.path === SETTINGS_BOTS_CHANNELS_PATH)).toBe(true);
     expect(searchSettingsNav("discord").some((i) => i.path === SETTINGS_BOTS_CHANNELS_PATH)).toBe(true);
+    expect(searchSettingsNav("fleet").some((i) => i.id === "page-fleet" && i.path === SETTINGS_FLEET_PATH)).toBe(true);
+    expect(searchSettingsNav("tailscale").some((i) => i.id === "fleet-routing" && i.path === SETTINGS_FLEET_PATH)).toBe(true);
     expect(searchSettingsNav("relay").some((i) => i.id === "machines-relay")).toBe(true);
     expect(searchSettingsNav("voters").some((i) => i.id === "machines-home")).toBe(true);
 
@@ -179,10 +193,14 @@ describe("SettingsNav 4-group · 10-page navigation & unified keyword search", (
       pgBtn?.click();
       bcBtn?.click();
       fleetBtn?.click();
+      machinesBtn?.click();
+      devicesBtn?.click();
     });
     expect(onOpen).toHaveBeenCalledWith(SETTINGS_PROJECTS_GIT_PATH);
     expect(onOpen).toHaveBeenCalledWith(SETTINGS_BOTS_CHANNELS_PATH);
-    expect(onOpenFleet).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_FLEET_PATH);
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_MACHINES_PATH);
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_DEVICES_PATH);
   });
 
   it("includes live Account nav section in App and indexes account and sign-in search keywords", () => {
@@ -242,7 +260,9 @@ describe("SettingsNav 4-group · 10-page navigation & unified keyword search", (
     expect(host.textContent).toContain(koCatalog["settings.group.app"]);
     expect(host.textContent).toContain(koCatalog["settings.group.workspace"]);
     expect(host.textContent).toContain(koCatalog["settings.section.securitySystem"]);
-    expect(host.textContent).toContain(koCatalog["settings.section.fleetDevices"]);
+    expect(host.textContent).toContain(koCatalog["settings.section.fleet"]);
+    expect(host.textContent).toContain(koCatalog["settings.section.machines"]);
+    expect(host.textContent).toContain(koCatalog["settings.section.devices"]);
   });
 
   it("renders localized search result titles and section subtitles in Korean", async () => {

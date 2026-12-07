@@ -8,6 +8,7 @@ import { useLayoutEffect, useState, type CSSProperties, type ReactNode, type Ref
 import { createPortal } from "react-dom";
 import { observeResize } from "../v1/lib/observeResize";
 import { GOAT2_POPUP_TEXT, popupRoot } from "./popupRoot.ts";
+import "./popupPolish.css";
 
 const VIEWPORT_MARGIN = 8;
 
@@ -69,7 +70,7 @@ export function AnchoredPopup({ anchor, popupRef, placement, zIndex, children, .
     // field focuses itself on mount.
   };
   return createPortal(
-    <div {...rest} data-goat2-popup="" ref={(el) => { setNode(el); if (popupRef) popupRef.current = el; }} style={style}>{children}</div>,
+    <div {...rest} data-goat2-popup="" data-goat2-popup-side={placement.side} ref={(el) => { setNode(el); if (popupRef) popupRef.current = el; }} style={style}>{children}</div>,
     popupRoot(),
   );
 }

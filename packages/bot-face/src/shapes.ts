@@ -204,6 +204,38 @@ export const COLORS = {
     "hex": "#BE5A97"
   }
 } as const;
+export type FaceColorKey = keyof typeof COLORS;
+
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+const HEX_TO_COLOR_KEY: Readonly<Record<string, FaceColorKey>> = Object.fromEntries(
+  (Object.keys(COLORS) as FaceColorKey[]).map((key) => [COLORS[key].hex.toUpperCase(), key]),
+);
+
+/** Resolves either a named palette color or a valid 3/6-digit CSS hex string to a hex fill, falling back to zinc. */
+export function resolveFaceColorHex(color: string): string {
+  const trimmed = color.trim();
+  const key = trimmed.toLowerCase();
+  if (Object.hasOwn(COLORS, key)) return COLORS[key as FaceColorKey].hex;
+  if (HEX_COLOR_RE.test(trimmed)) return trimmed.toUpperCase();
+  return COLORS.zinc.hex;
+}
+
+/** Resolves a named color or matching palette hex string (case-insensitive) to its COLORS key, or null. */
+export function resolveFaceColorKey(color: string): FaceColorKey | null {
+  const trimmed = color.trim();
+  const lower = trimmed.toLowerCase();
+  if (Object.hasOwn(COLORS, lower)) return lower as FaceColorKey;
+  if (HEX_COLOR_RE.test(trimmed)) {
+    const upper = trimmed.toUpperCase();
+    const expanded = upper.length === 4
+      ? `#${upper[1]}${upper[1]}${upper[2]}${upper[2]}${upper[3]}${upper[3]}`
+      : upper;
+    return HEX_TO_COLOR_KEY[expanded] ?? null;
+  }
+  return null;
+}
+
 // goat stays in the wire profile but no face draws horns any more (owner FACE FINAL): every new face is plain.
 export const DEFAULT_FACE: BotFace = { shape: "squircle", color: "zinc", goat: false };
 /** FNV-1a over UTF-16 gives a stable profile without external state. */

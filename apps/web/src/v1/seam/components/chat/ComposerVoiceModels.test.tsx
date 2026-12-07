@@ -52,6 +52,8 @@ describe("voice model download from the microphone", () => {
     act(() => root.render(createElement(V1I18n, null, createElement(ComposerVoiceButton, { onClick: start }))));
     await tick();
     expect(mic().dataset["voiceState"]).toBe("needs-model");
+    expect(mic().style.backgroundColor).toBe("transparent");
+    expect(mic().style.border).not.toContain("1px");
 
     act(() => mic().click()); await tick();
     expect(start).not.toHaveBeenCalled();
@@ -83,6 +85,17 @@ describe("voice model download from the microphone", () => {
     expect(row.textContent).toContain("Parakeet Unified English 0.6B (selected)");
     expect(button("Select", row).disabled).toBe(true);
     expect(mic().dataset["voiceState"]).toBe("ready");
+    expect(mic().style.backgroundColor).toBe("transparent");
+    expect(mic().style.border).not.toContain("1px");
+
+    // Closing the dialog and right-clicking the ready mic re-opens the model picker.
+    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))); await tick();
+    expect(dialog()).toBeNull();
+    act(() => {
+      mic().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    await tick();
+    expect(dialog()).not.toBeNull();
   });
 
   it("shows a failed download with its reason and lets the person retry", async () => {

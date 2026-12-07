@@ -9,9 +9,11 @@
 //!
 //! A message is fast tier only when every signal says so: at most 280 characters and 4 lines,
 //! no code fence, URL or file path, no word that asks for work (code, files, tools, a routine,
-//! a search) in English or Korean, no attachment, sent directly by the person, the bot's previous
-//! turn used no tools, and the session's context is at most 60% full. Anything else is
-//! [TurnTier::Standard], and a standard turn is sent exactly as before.
+//! a search, a look into something) in English or Korean, no attachment, sent directly by the
+//! person, the bot's previous turn used no tools, and the session's context is at most 60% full
+//! and at most [MAX_CONTEXT_TOKENS] tokens (the bot's context budget holds on 1M-token windows
+//! too, and an unknown window still has a bound). Anything else is [TurnTier::Standard], and a
+//! standard turn is sent exactly as before.
 
 /// The most characters a fast-tier message has.
 pub const MAX_CHARS: usize = 280;
@@ -19,6 +21,8 @@ pub const MAX_CHARS: usize = 280;
 pub const MAX_LINES: usize = 4;
 /// The fullest the session's context may be for a fast-tier turn.
 pub const MAX_CONTEXT_RATIO: f64 = 0.60;
+/// The most context tokens the session may hold for a fast-tier turn, whatever its window.
+pub const MAX_CONTEXT_TOKENS: u64 = 150_000;
 
 /// The hint a fast-tier turn carries ahead of the person's message (engine text only).
 pub const FAST_TIER_HINT: &str = "[Quick message: if this conversation already answers it, reply now in one short message as your final message, with no tool calls (do not call goat_send_to_user): GOAT delivers your final message.]";
@@ -36,6 +40,8 @@ pub struct FastTierInput<'a> {
     pub prior_turn_used_tools: bool,
     /// Used over maximum tokens of the session's context, when known.
     pub context_usage_ratio: Option<f64>,
+    /// Tokens the session's context holds, when known.
+    pub used_tokens: Option<u64>,
 }
 
 /// How a bot turn is prepared.
@@ -54,6 +60,9 @@ pub fn classify_fast_tier(input: &FastTierInput<'_>) -> TurnTier {
         && input
             .context_usage_ratio
             .is_none_or(|ratio| ratio <= MAX_CONTEXT_RATIO)
+        && input
+            .used_tokens
+            .is_none_or(|used| used <= MAX_CONTEXT_TOKENS)
         && !text.is_empty()
         && text.chars().count() <= MAX_CHARS
         && text.lines().count() <= MAX_LINES
@@ -169,6 +178,10 @@ const WORK_WORDS: &[&str] = &[
     "draft",
     "translate",
     "compare",
+    "investigate",
+    "inspect",
+    "explore",
+    "diff",
     "plan",
     "browse",
     "screenshot",
@@ -236,6 +249,11 @@ const WORK_STEMS_KO: &[&str] = &[
     "정리",
     "번역",
     "비교",
+    "봐봐",
+    "봐줘",
+    "살펴",
+    "보고서",
+    "들여다",
     "계획",
     "루틴",
     "매일",
@@ -257,7 +275,10 @@ fn asks_for_work(text: &str) -> bool {
     lower
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .any(|word| WORK_WORDS.contains(&word) || (word == "look" && lower.contains("look up")))
+        .any(|word| {
+            WORK_WORDS.contains(&word)
+                || (word == "look" && (lower.contains("look up") || lower.contains("look into")))
+        })
 }
 
 /// The engine text of a fast-tier turn: the hint, then the message as the person sent it (what

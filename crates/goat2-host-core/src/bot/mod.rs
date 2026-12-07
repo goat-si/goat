@@ -245,7 +245,17 @@ pub(crate) fn rotation_due(
         return None;
     }
     let bot = registry::bot_of_thread(host, &card.id)?;
-    brief::rotation_reason(host, &bot, session_ref)
+    let reason = brief::rotation_reason(host, &bot, session_ref)?;
+    let usage = card.context_usage.as_deref();
+    tracing::info!(
+        bot = %bot.bot_id,
+        thread = %card.id,
+        reason,
+        used_tokens = usage.map(|u| u.used_tokens),
+        max_tokens = usage.and_then(|u| u.max_tokens),
+        "bot session rotates: the next message starts a fresh, briefed engine session"
+    );
+    Some(reason)
 }
 
 /// Hook (an engine session started for the thread): whether its first turn must carry the brief.
@@ -575,7 +585,8 @@ pub(crate) fn frame_turn(
     let Some(input) = inputs.iter_mut().find(|i| i.input_id == q.input_id) else {
         return standard;
     };
-    let ratio = card.context_usage.as_ref().and_then(|u| {
+    let usage = card.context_usage.as_deref();
+    let ratio = usage.and_then(|u| {
         u.max_tokens
             .filter(|max| *max > 0)
             .map(|max| u.used_tokens as f64 / max as f64)
@@ -587,6 +598,7 @@ pub(crate) fn frame_turn(
         from_person: person,
         prior_turn_used_tools: false,
         context_usage_ratio: ratio,
+        used_tokens: usage.map(|u| u.used_tokens),
     };
     let mut tier = fast_tier::classify_fast_tier(&signals);
     // The log is read only for a message that is fast tier on every other signal.
@@ -598,6 +610,14 @@ pub(crate) fn frame_turn(
         // Host context before the person's words: the authored span moves with them.
         input.prepend_context(&format!("{}\n\n", fast_tier::FAST_TIER_HINT));
     }
+    tracing::info!(
+        bot = card.bot_id.as_ref().map(|b| b.as_str()),
+        thread = %card.id,
+        tier = ?tier,
+        used_tokens = signals.used_tokens,
+        max_tokens = usage.and_then(|u| u.max_tokens),
+        "bot turn tier"
+    );
     tier
 }
 

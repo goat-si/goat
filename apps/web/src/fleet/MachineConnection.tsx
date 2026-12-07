@@ -49,22 +49,52 @@ export function MachineConnection({ status, live, send, store: suppliedStore, co
     finally { store.set(key, false); }
   };
   if (!live) return null;
+  const compactButtonStyle = compact
+    ? {
+        flexShrink: 0,
+        height: 26,
+        minHeight: 26,
+        paddingBlock: 0,
+        paddingInline: 8,
+        whiteSpace: "nowrap" as const,
+      }
+    : undefined;
   return (
-    <div onClick={(event) => event.stopPropagation()} style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+    <div
+      onClick={(event) => event.stopPropagation()}
+      data-machine-connection-compact={compact ? "" : undefined}
+      style={{
+        display: "flex",
+        gap: compact ? 5 : 6,
+        alignItems: "center",
+        flexWrap: compact ? "nowrap" : "wrap",
+        ...(compact ? { flexShrink: 0, whiteSpace: "nowrap" } : {}),
+      }}
+    >
       {compact ? null : <MachineConnectionStatus status={status} />}
       {status.enabled === undefined ? null : (
         <button type="button" role="switch" className="goat2-switch-pill" aria-label={t("fleet.machineConnection.enabled", { name: status.machine.name })}
           aria-checked={status.enabled} disabled={!live || pending}
+          style={compactButtonStyle}
           onClick={() => void run({ type: "set_machine_enabled", machine: status.machine, enabled: !status.enabled })}>
           {status.enabled ? t("fleet.machineConnection.on") : t("fleet.machineConnection.off")}
         </button>
       )}
       {retry ? (
-        <button type="button" className="goat2-btn goat2-btn--sm" data-machine-retry="" disabled={pending} onClick={() => void run({ type: "retry_machine", machine: status.machine })}>
+        <button type="button" className="goat2-btn goat2-btn--sm" data-machine-retry="" disabled={pending}
+          style={compactButtonStyle}
+          onClick={() => void run({ type: "retry_machine", machine: status.machine })}>
           {t("fleet.machineConnection.retryNow")}
         </button>
       ) : null}
-      {error?.key === key ? <span role="alert"><HostErrorText message={error.message} /></span> : null}
+      {error?.key === key ? (
+        <span
+          role="alert"
+          style={compact ? { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 140 } : undefined}
+        >
+          <HostErrorText message={error.message} />
+        </span>
+      ) : null}
     </div>
   );
 }

@@ -5,7 +5,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SettingsRouteContent } from "./SettingsRouteContent.tsx";
 import { DEFAULT_UI, UiStore } from "../ui-state/uiState.ts";
 
-vi.mock("@v1/surfaces", () => ({ V1Boundary: ({ children }: any) => children, SkillsMcpSettingsScreen: () => null, scrollToSettingsTarget: () => {}, setV1Location: () => {} }));
+vi.mock("@v1/surfaces", () => ({
+  V1Boundary: ({ children }: any) => children,
+  SkillsMcpSettingsScreen: () => null,
+  scrollToSettingsTarget: () => {},
+  setV1Location: () => {},
+  targetNewThreadMachine: () => {},
+}));
 vi.mock("../host/HostProvider.tsx", () => ({ useHostSelector: () => undefined, useOptionalHostClient: () => null }));
 vi.mock("../providers/ModelChip.tsx", () => ({ DEFAULT_SELECTION: {}, useBotModelChange: () => ({}) }));
 vi.mock("./ProvidersSettingsPage.tsx", () => ({ ProvidersSettingsMain: () => <div>Providers pane</div> }));
@@ -13,8 +19,35 @@ vi.mock("./BotsChannelsSettingsPage.tsx", () => ({ BotsChannelsSettingsMain: () 
 vi.mock("./ProjectsGitSettingsPage.tsx", () => ({ ProjectsGitSettingsMain: () => <div>Projects & Git pane</div> }));
 vi.mock("./MemoryStorageSettingsPage.tsx", () => ({ MemoryStorageSettingsMain: () => <div>Memory & Storage pane</div> }));
 vi.mock("./SecuritySystemSettingsPage.tsx", () => ({ SecuritySystemSettingsMain: () => <div>Security & System pane</div> }));
+vi.mock("./FleetSettingsPage.tsx", () => ({
+  SETTINGS_FLEET_PATH: "/settings/fleet",
+  FleetSettingsMain: ({ tab, onOpenDevices, onOpenMachineSettings }: any) => (
+    <div data-mock-fleet-page="" data-tab={tab}>
+      Fleet pane ({tab})
+      <button type="button" data-mock-fleet-to-devices="" onClick={onOpenDevices}>Devices</button>
+      <button type="button" data-mock-fleet-to-machines="" onClick={() => onOpenMachineSettings("mac-b")}>Machines</button>
+    </div>
+  ),
+}));
+vi.mock("./MachinesSettingsPage.tsx", () => ({
+  SETTINGS_MACHINES_PATH: "/settings/machines",
+  MachinesSettingsMain: ({ machineId }: any) => <div data-mock-machines-page="">Machines pane ({machineId ?? "default"})</div>,
+}));
+vi.mock("./DevicesSettingsPage.tsx", () => ({
+  SETTINGS_DEVICES_PATH: "/settings/devices",
+  DevicesSettingsMain: () => <div data-mock-devices-page="">Devices pane</div>,
+}));
 vi.mock("./GeneralSettingsPage.tsx", () => ({ GeneralSettingsMain: () => <div>General pane</div> }));
-vi.mock("./AccountSettingsPage.tsx", () => ({ SETTINGS_ACCOUNT_PATH: "/settings/account", AccountSettingsMain: () => <div>Account pane</div> }));
+vi.mock("./AccountSettingsPage.tsx", () => ({
+  SETTINGS_ACCOUNT_PATH: "/settings/account",
+  AccountSettingsMain: ({ onOpenMachines, onOpenFleetControlCenter }: any) => (
+    <div>
+      Account pane
+      <button type="button" data-mock-account-machines="" onClick={onOpenMachines}>Machines</button>
+      <button type="button" data-mock-account-fleet="" onClick={onOpenFleetControlCenter}>Fleet</button>
+    </div>
+  ),
+}));
 vi.mock("./AppearanceSettingsPage.tsx", () => ({ SETTINGS_APPEARANCE_PATH: "/settings/appearance", AppearanceSettingsMain: () => { if (pending) throw pending; if (shouldFail) throw new Error("pane failed"); return <div>Appearance pane</div>; } }));
 vi.mock("./PermissionsPage.tsx", () => ({ SETTINGS_PERMISSIONS_PATH: "/settings/permissions", permissionsAvailable: () => true, PermissionsSettingsMain: () => null }));
 vi.mock("./ComputerUseSettingsPage.tsx", () => ({ SETTINGS_COMPUTER_USE_PATH: "/settings/computer-use", ComputerUseSettingsMain: () => null }));
@@ -24,31 +57,106 @@ let shouldFail = false;
 let pending: Promise<void> | null = null;
 afterEach(() => { shouldFail = false; pending = null; vi.restoreAllMocks(); });
 
-it("permanently redirects legacy /settings/devices, /settings/machines, and /settings/routines to their canonical modes and resets settingsPath so re-opening Settings never loops", () => {
-  const cases: ReadonlyArray<{ readonly path: string; readonly expected: Record<string, unknown> }> = [
-    { path: "/settings/devices", expected: { mode: "fleet", fleetTab: "devices", settingsPath: "/settings/general" } },
-    { path: "/settings/machines", expected: { mode: "fleet", fleetTab: "table", settingsPath: "/settings/general" } },
-    { path: "/settings/routines", expected: { mode: "routines", settingsPath: "/settings/general" } },
-  ];
-  for (const tc of cases) {
-    const store = new UiStore({ ...DEFAULT_UI, mode: "settings", settingsPath: tc.path }, null);
-    const setUi = vi.fn((patch) => store.set(patch));
-    const container = document.createElement("div"); document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => root.render(<SettingsRouteContent ui={store.get()} setUi={setUi} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute={tc.path} />));
-    expect(setUi).toHaveBeenCalledWith(tc.expected);
-    expect(store.get()).toMatchObject(tc.expected);
+it("renders Fleet, Machines, and Devices directly inside Settings with zero redirect bounce and preserves ?scopeMachine=", () => {
+  const store = new UiStore(
+    { ...DEFAULT_UI, mode: "settings", settingsPath: "/settings/general", settingsSearch: { scopeMachine: "node-mac-b" } },
+    null,
+  );
+  const setUi = vi.fn((patch) => store.set(patch));
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
 
-    // Re-opening Settings via Cmd+, or rail click ({ mode: "settings" }) must open General without bouncing back.
+  const renderCurrent = () =>
+    act(() =>
+      root.render(
+        <SettingsRouteContent
+          ui={store.get()}
+          setUi={setUi}
+          rail={null}
+          renderTopBar={() => null}
+          responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }}
+          wrapFrameSidebar={(content) => content}
+          settingsHash=""
+          setSettingsHash={() => {}}
+          railCustomized={false}
+          rows={[]}
+          cards={{}}
+          memoryReviewPending={false}
+          recoveryRoute={store.get().settingsPath ?? "/settings/general"}
+        />,
+      ),
+    );
+
+  renderCurrent();
+
+  for (const [targetPath, expectedText] of [
+    ["/settings/fleet", "Fleet pane (table)"],
+    ["/settings/machines", "Machines pane (default)"],
+    ["/settings/devices", "Devices pane"],
+  ] as const) {
     setUi.mockClear();
-    store.set({ mode: "settings" });
-    act(() => root.render(<SettingsRouteContent ui={store.get()} setUi={setUi} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute={store.get().settingsPath ?? "/settings/general"} />));
-    expect(setUi).not.toHaveBeenCalled();
+    const btn = container.querySelector<HTMLButtonElement>(`[data-settings-section="${targetPath}"]`);
+    expect(btn).not.toBeNull();
+    act(() => btn?.click());
     expect(store.get().mode).toBe("settings");
-    expect(store.get().settingsPath).toBe("/settings/general");
-    expect(container.textContent).toContain("General pane");
-    act(() => root.unmount()); container.remove();
+    expect(store.get().settingsPath).toBe(targetPath);
+    expect(store.get().settingsSearch?.scopeMachine).toBe("node-mac-b");
+    renderCurrent();
+    expect(store.get().mode).toBe("settings");
+    expect(container.textContent).toContain(expectedText);
   }
+
+  // Navigating from Fleet -> Machines and Fleet -> Devices stays inside Settings.
+  act(() => container.querySelector<HTMLButtonElement>('[data-settings-section="/settings/fleet"]')?.click());
+  renderCurrent();
+  act(() => container.querySelector<HTMLButtonElement>("[data-mock-fleet-to-machines]")?.click());
+  renderCurrent();
+  expect(store.get().mode).toBe("settings");
+  expect(store.get().settingsPath).toBe("/settings/machines");
+  expect(store.get().settingsSearch).toEqual({ scopeMachine: "node-mac-b", machineId: "mac-b" });
+  expect(container.textContent).toContain("Machines pane (mac-b)");
+
+  act(() => container.querySelector<HTMLButtonElement>('[data-settings-section="/settings/fleet"]')?.click());
+  renderCurrent();
+  act(() => container.querySelector<HTMLButtonElement>("[data-mock-fleet-to-devices]")?.click());
+  renderCurrent();
+  expect(store.get().mode).toBe("settings");
+  expect(store.get().settingsPath).toBe("/settings/devices");
+  expect(container.textContent).toContain("Devices pane");
+
+  // Account links to Machines and Fleet also stay inside Settings.
+  act(() => container.querySelector<HTMLButtonElement>('[data-settings-section="/settings/account"]')?.click());
+  renderCurrent();
+  act(() => container.querySelector<HTMLButtonElement>("[data-mock-account-machines]")?.click());
+  expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/machines" });
+  act(() => container.querySelector<HTMLButtonElement>('[data-settings-section="/settings/account"]')?.click());
+  renderCurrent();
+  act(() => container.querySelector<HTMLButtonElement>("[data-mock-account-fleet]")?.click());
+  expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/fleet" });
+
+  act(() => root.unmount());
+  container.remove();
+});
+
+it("permanently redirects legacy /settings/routines to Routines mode and resets settingsPath so re-opening Settings never loops", () => {
+  const store = new UiStore({ ...DEFAULT_UI, mode: "settings", settingsPath: "/settings/routines" }, null);
+  const setUi = vi.fn((patch) => store.set(patch));
+  const container = document.createElement("div"); document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => root.render(<SettingsRouteContent ui={store.get()} setUi={setUi} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute="/settings/routines" />));
+  expect(setUi).toHaveBeenCalledWith({ mode: "routines", settingsPath: "/settings/general" });
+  expect(store.get()).toMatchObject({ mode: "routines", settingsPath: "/settings/general" });
+
+  // Re-opening Settings via Cmd+, or rail click ({ mode: "settings" }) must open General without bouncing back.
+  setUi.mockClear();
+  store.set({ mode: "settings" });
+  act(() => root.render(<SettingsRouteContent ui={store.get()} setUi={setUi} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute={store.get().settingsPath ?? "/settings/general"} />));
+  expect(setUi).not.toHaveBeenCalled();
+  expect(store.get().mode).toBe("settings");
+  expect(store.get().settingsPath).toBe("/settings/general");
+  expect(container.textContent).toContain("General pane");
+  act(() => root.unmount()); container.remove();
 });
 
 it("preserves ?scopeMachine= when navigating between canonical Settings sections", () => {

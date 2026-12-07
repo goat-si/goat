@@ -130,7 +130,10 @@ export function DeviceSettingsScreen(props: Props) {
       <FallbackToastProviders>
         <SettingsPageContainer className="[html:lang(ko)_&]:break-keep">
           {props.target.kind === "local" ? (
-            <DeviceSettingsControls projectTitles={props.projectTitles} />
+            <>
+              <DeviceSettingsControls projectTitles={props.projectTitles} />
+              {props.afterDevicesSlot}
+            </>
           ) : props.target.kind === "loading" ? null : (
             <SettingsSection id="devices" title={t("settings.deviceSettings.sectionTitle")}>
               <p role="status" data-device-settings-remote="" className="px-3 py-3 text-xs text-muted-foreground sm:px-4">

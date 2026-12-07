@@ -7,6 +7,7 @@
 // sidebar row). The row has no right padding: v1's pr-24 / pr-10 (right panel open) keeps the panel controls clear of a
 // row that also holds notes and side chat, while GOAT 2's ThreadFrame gives every header control its own column
 // (data-window-controls) beside this one.
+import { FolderIcon } from "../../components/solar";
 import { MiddleTruncate } from "../../components/ui/middle-truncate";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem, WorkspaceBreadcrumbSeparator, WorkspaceBreadcrumbText } from "../../components/WorkspaceBreadcrumb";
 import { V1Boundary } from "../V1Boundary";
@@ -21,6 +22,7 @@ export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onO
             <>
               <WorkspaceBreadcrumbItem className="max-w-1/2 shrink">
                 <span data-thread-header-project="" className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-sm font-normal text-muted-foreground">
+                  <FolderIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground/85" />
                   <MiddleTruncate data-slot="workspace-breadcrumb-text" value={project} showTitle={false} variant="cap-aligned" />
                 </span>
               </WorkspaceBreadcrumbItem>

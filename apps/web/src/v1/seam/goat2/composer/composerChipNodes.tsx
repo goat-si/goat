@@ -364,7 +364,7 @@ function ComposerSkillNodeView({ node, selected }: NodeViewProps) {
       >
         <span
           aria-hidden="true"
-          className="inline-flex shrink-0 items-center"
+          className="contents"
           dangerouslySetInnerHTML={{ __html: SKILL_CHIP_ICON_SVG }}
         />
         <ContextChipLabel>{label}</ContextChipLabel>
@@ -495,7 +495,7 @@ function ComposerAppNodeView({ node, selected }: NodeViewProps) {
         <NativeAppLogo
           app={buildNativeAppIconRef({ bundlePath, bundleId, name })}
           iconUrl={iconUrl}
-          className="size-3.5"
+          className="size-3.5 self-center"
           fallback={<MonitorIcon aria-hidden="true" />}
         />
         <ContextChipLabel>{label}</ContextChipLabel>
