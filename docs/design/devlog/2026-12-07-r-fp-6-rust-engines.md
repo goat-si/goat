@@ -1,0 +1,33 @@
+# 2026-12-07 R-FP-6: npm shims, PATH casing and BOM JSON in the Rust engines
+
+Lane `goat2_r_fp_6_rust_engines`, fuck-powershell R-FP manifest batch 6 (P1 Rust engines, corpus `328df8a`).
+Base `fb6fe139a9`.
+
+## Traps and fixes
+
+- **npm-global-install-is-only-shims.** `npm i -g <pkg>` on Windows leaves only `<name>`, `<name>.cmd` and
+  `<name>.ps1` on PATH; std appends only `.exe` to a bare name, so SDK (Pi) and ACP agents installed by npm read
+  as missing, and a full `.cmd` path ran through `cmd.exe`. New pure module `windows_shim.rs` (carried
+  byte-identical in `crates/goat2-engine-sdk/src` and `crates/goat2-engine-acp/src`) reads npm's cmd-shim
+  (npm 7+) and starts what it starts: the native `.exe` it names, or `node.exe` (beside the shim, else the first
+  absolute PATH folder) with the JS entry as the first argument. Only absolute PATH folders are searched; targets
+  with `..`, `%` or `:` and non-Node interpreters are refused; anything unrecognised is left to std as before.
+  Wired through SDK `Launch::program_and_lead_args` and ACP `process::resolve_launch` (agent spawn, probes,
+  Grok initialize/login/skills).
+- **env-path-vs-PATH-casing.** Windows reports the inherited variable as `Path`. SDK/ACP `Launch::child_var_with`,
+  ACP `child_environment_from`, `probe_support::env_get_for` and the probe call sites now match names
+  case-insensitively on Windows; `registry/command_path::with_preferred_path` drops other casings on win32, where a
+  kept `Path` sorted after the new `PATH` and its stale value won in the child's environment block.
+- **windows-utf8-bom-json-parse.** Claude `skills_budget` `Budget::read` drops a leading U+FEFF (plugin
+  manifests, settings json5, SKILL.md front matter); ACP Antigravity `active.json`/release record and Grok
+  `auth.json` too.
+
+## Verification (ae25b9f9bd)
+
+- `cargo test -p goat2-engine-sdk -p goat2-engine-acp -p goat2-engine-claude`: 62 test binaries, 0 failed.
+- `cargo clippy -p goat2-engine-sdk -p goat2-engine-acp -p goat2-engine-claude --tests -- -D warnings`: clean.
+- `pnpm check:ratchets`: pass.
+- Red proof: reverting each casing/BOM fix line fails its test (ACP 5, SDK 1, Claude 1); the shim module is new
+  behaviour (before, non-Unix `resolve_program` handed std the bare name).
+- NOT RUN: Windows-target build and tests (no Windows target on the Linux lane machine); left to the lidge
+  Windows cross-check.
