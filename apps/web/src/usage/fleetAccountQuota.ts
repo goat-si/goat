@@ -333,7 +333,10 @@ function mergeLikelySameAccounts(target: Map<string, AccountBucket>): void {
       for (const via of bucket.alsoVia) alsoVia.add(via);
     }
     for (const key of keys) target.delete(key);
-    const mergedKey = `${winner.section.driver}:likely:${signatureId(signature)}`;
+    // Two signatures whose 32-bit ids collide keep both cards: the later one takes a suffix.
+    const baseKey = `${winner.section.driver}:likely:${signatureId(signature)}`;
+    let mergedKey = baseKey;
+    for (let n = 2; target.has(mergedKey); n += 1) mergedKey = `${baseKey}-${n}`;
     target.set(mergedKey, {
       winner: { ...winner, identity: { ...winner.identity, dedupeKey: mergedKey, attribution: "inferred" } },
       membersByNode,
