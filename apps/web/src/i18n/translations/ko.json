@@ -5355,6 +5355,7 @@
   "chat.revealExplorer": "파일 탐색기에서 보기",
   "chat.revealFiles": "파일에서 보기",
   "details.worktree": "워크트리",
+  "details.removeWorktree": "워크트리 제거",
   "details.newWorktree": "새 워크트리",
   "details.local": "로컬",
   "agents.row.uses": "{model} 사용",

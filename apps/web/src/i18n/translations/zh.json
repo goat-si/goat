@@ -5355,6 +5355,7 @@
   "chat.revealExplorer": "在文件资源管理器中显示",
   "chat.revealFiles": "在文件中显示",
   "details.worktree": "工作树",
+  "details.removeWorktree": "移除工作树",
   "details.newWorktree": "新工作树",
   "details.local": "本地",
   "agents.row.uses": "使用 {model}",

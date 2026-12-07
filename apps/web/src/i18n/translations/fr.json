@@ -5355,6 +5355,7 @@
   "chat.revealExplorer": "Afficher dans l’Explorateur de fichiers",
   "chat.revealFiles": "Afficher dans Fichiers",
   "details.worktree": "Worktree",
+  "details.removeWorktree": "Supprimer l’arbre de travail",
   "details.newWorktree": "Nouveau worktree",
   "details.local": "Local",
   "agents.row.uses": "Utilise {model}",
