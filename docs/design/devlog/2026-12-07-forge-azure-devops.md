@@ -36,7 +36,8 @@ summary, detail with policy checks, timeline comments and the Code tab diff, rea
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_forge_azure_devops | L3 | plan, helper reads, Rust credential source, resolver wiring | see PR |
+| goat2_forge_azure_devops | L3 | plan, helper reads, Rust credential source, resolver wiring | 2e097a77a65 READY (2026-12-07) |
+| goat2_forge_azure_devops_writes | L3 | writes, stacked on the reads branch | see READY report |
 
 ## Verification Proofs
 
@@ -50,9 +51,14 @@ summary, detail with policy checks, timeline comments and the Code tab diff, rea
 - NOT RUN: any read against a real Azure DevOps organization (rule: no real forge in tests); Windows run of
   the az launcher resolution (unit-tested on Linux with a fake install layout); the packaged app.
 
+Writes slice (2026-12-07): helper azure-devops-writes.ts, plan section 5. \`pnpm --filter @goat2/forge-helper test\`
+-> 117 + 128 pass (5 new write tests: exact-commit completion, moved/closed head refused with no write, a
+redirected or version-refused write sent once, every write's method/path/body, unsupported writes refused
+before any request); typecheck pass; check-discipline 0 findings.
+
 ## Open Gaps
 
-1. Writes: comment, approve/request changes, complete with the exact source commit (next slice).
+1. Inline review comments, thread replies/resolution, reviewer requests and auto-complete for Azure.
 2. Branch PR discovery for Azure (the host's discovery runs gh, host.rs GhCliPrDriver) and PR checkout refs.
 3. Azure DevOps Server hosts get no CLI/env login (stored credential only); a Settings action to save a token
    is lane F's item.
