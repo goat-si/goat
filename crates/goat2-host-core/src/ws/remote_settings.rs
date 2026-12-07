@@ -490,7 +490,8 @@ pub(crate) async fn execute_peer_settings_frame(
             .mcp_servers
             .get(name.as_str())
             .cloned();
-        restore_peer_hidden_mcp_values(&filter, stored.as_ref(), server)?;
+        restore_peer_hidden_mcp_values(&filter, stored.as_ref(), server)
+            .map_err(|message| command_error(Reason::InvalidRequest, message))?;
     }
     let result: Result<Value, CommandError> = async {
         match *frame {
@@ -792,7 +793,7 @@ fn restore_peer_hidden_mcp_values(
     filter: &PeerSecretFilter<'_>,
     stored: Option<&McpServerConfig>,
     server: &mut McpServerInput,
-) -> Result<(), CommandError> {
+) -> Result<(), &'static str> {
     let restore = |incoming: &mut String, stored: Option<&String>| {
         if let Some(stored) = stored {
             let shown = filter.redact_str(stored);
@@ -850,13 +851,12 @@ fn restore_peer_hidden_mcp_values(
 
 fn refuse_redaction_marks<'s>(
     mut fields: impl Iterator<Item = &'s String>,
-) -> Result<(), CommandError> {
+) -> Result<(), &'static str> {
     let mark = crate::secrets::redact::replacement();
     if fields.any(|f| f.contains(mark) || f.contains("[REDACTED]")) {
-        return Err(command_error(
-            Reason::InvalidRequest,
+        return Err(
             "Part of this command, argument or URL is hidden from other machines; type it again in full",
-        ));
+        );
     }
     Ok(())
 }

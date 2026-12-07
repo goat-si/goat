@@ -351,13 +351,13 @@ fn thread_skills_rescan_stays_a_panel_frame() {
 }
 
 #[test]
-fn skills_mcp_frames_refuse_mcp_text_threads_and_folders_on_the_target() {
-    // A full MCP server (command, arguments, URL, secret values: anything can hold a credential)
-    // never decodes on the target, with or without secrets; only patch_mcp_server crosses.
+fn skills_mcp_frames_take_whole_mcp_servers_and_refuse_threads_and_folders_on_the_target() {
+    // A full MCP server (command, arguments, URL, secret values) decodes on a target that
+    // advertises ui_remote_settings.mcp_edit/1, and a home host routes it by its machine.
     for raw in [
         json!({
             "type": "upsert_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "db",
-            "server": { "transport": "stdio", "command": "/bin/db-mcp", "args": ["credential-value"] }
+            "server": { "transport": "stdio", "command": "/bin/db-mcp", "args": ["--ro"] }
         }),
         json!({
             "type": "upsert_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "linear",
@@ -365,17 +365,33 @@ fn skills_mcp_frames_refuse_mcp_text_threads_and_folders_on_the_target() {
                 "headers": { "Authorization": { "kind": "value", "value": "Bearer sk-x" } } }
         }),
     ] {
-        serde_json::from_value::<ClientFrame>(raw.clone()).unwrap();
-        assert!(
-            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": raw.clone() })).is_err(),
-            "target must refuse {raw}"
-        );
-        // And it names no machine: a home host never routes it to another one.
+        let envelope: SettingsEnvelope =
+            serde_json::from_value(json!({ "frame": raw.clone() })).unwrap();
+        assert!(is_mcp_edit_frame(&envelope.frame), "{raw}");
+        assert!(is_mutating_settings_frame(&envelope.frame), "{raw}");
         let mut with_machine = raw.clone();
         with_machine["machine"] = json!({ "nodeId": "dev-b", "name": "Mac Studio" });
-        let frame: ClientFrame = serde_json::from_value(with_machine).unwrap();
-        assert!(settings_machine(&frame).is_none(), "{raw}");
+        let frame: ClientFrame = serde_json::from_value(with_machine.clone()).unwrap();
+        assert_eq!(
+            settings_machine(&frame).map(|m| m.node_id.as_str()),
+            Some("dev-b")
+        );
+        // The target never takes one naming a machine (no second hop).
+        assert!(
+            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": with_machine })).is_err()
+        );
     }
+    // A malformed one is refused without quoting it: its env and headers carry secrets.
+    let bad = json!({
+        "type": "upsert_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "linear",
+        "server": { "transport": "http", "url": 7,
+            "headers": { "Authorization": { "kind": "value", "value": "Bearer sk-canary-123" } } }
+    });
+    let Err(err) = serde_json::from_value::<SettingsEnvelope>(json!({ "frame": bad })) else {
+        panic!("malformed frame refused");
+    };
+    let err = err.to_string();
+    assert!(!err.contains("sk-canary-123"), "{err}");
     // Only the target's own global roots: no thread, no folder of the sender.
     for raw in [
         json!({ "type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c", "threadId": "t1" }),

@@ -52,8 +52,8 @@ pub fn deserialize_ui_settings<'de, D: serde::Deserializer<'de>>(
         ));
     }
     // A refusal never quotes the frame: an MCP server's environment and headers carry secrets.
-    let frame: ClientFrame = serde_json::from_value(value)
-        .map_err(|_| D::Error::custom("invalid UI settings frame"))?;
+    let frame: ClientFrame =
+        serde_json::from_value(value).map_err(|_| D::Error::custom("invalid UI settings frame"))?;
     if let Some(refusal) = skills_mcp_refusal(&frame) {
         return Err(D::Error::custom(refusal));
     }
