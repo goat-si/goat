@@ -34,21 +34,14 @@ pub(crate) fn ready(host: &crate::core::Host) -> bool {
     providers_ready(&host.inner.providers, &host.inner.settings)
 }
 
-/// The readiness behind HostStatus.gitTextGeneration and EngineGitTextGenerator::available.
+/// The readiness behind HostStatus.gitTextGeneration and EngineGitTextGenerator::available: some
+/// model can run, the saved one or a fallback (crate::text_generation_route, #4245).
 fn providers_ready(
     providers: &crate::providers::Providers,
     settings: &crate::settings::SettingsStore,
 ) -> bool {
-    let selection = settings.get().text_generation_model_selection;
-    if providers
-        .factory_for_start(selection.instance_id.as_str())
-        .is_err()
-    {
-        return false;
-    }
-    providers
-        .current()
-        .is_some_and(|providers| selection_ready(&selection, &providers))
+    providers.current().is_some()
+        && crate::text_generation_route::text_generation_route(providers, settings).is_some()
 }
 
 /// Whether the saved text generation selection can run on these provider snapshots, following
@@ -233,7 +226,9 @@ impl GitTextGenerator for EngineGitTextGenerator {
         output_schema: Value,
     ) -> Result<Value, GitActionError> {
         let failure = || GitActionError::Unavailable("Text generation failed.".into());
-        let selection = self.settings.get().text_generation_model_selection;
+        let selection =
+            crate::text_generation_route::text_generation_route(&self.providers, &self.settings)
+                .ok_or_else(failure)?;
         let (factory, target, _) = self
             .providers
             .factory_for_start(selection.instance_id.as_str())
@@ -462,8 +457,10 @@ mod tests {
                 settings.text_generation_model_selection.instance_id = "missing-provider".into()
             })
             .unwrap();
+        // A saved provider this host does not have falls back to the ready Codex instance (v1
+        // resolveTextGenerationRoute, #4245), so PR text stays available.
         assert!(
-            !crate::api::WsHost::host_status(&host)
+            crate::api::WsHost::host_status(&host)
                 .unwrap()
                 .git_text_generation
         );

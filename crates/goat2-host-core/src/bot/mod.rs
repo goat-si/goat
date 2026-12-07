@@ -22,6 +22,7 @@ pub mod notes;
 pub mod pool;
 pub mod pool_brain;
 pub mod proposals;
+pub mod receipt_lang;
 pub mod registry;
 pub mod routing;
 pub mod tools;
@@ -195,10 +196,22 @@ pub(crate) fn input_mode(
     }
 }
 
-/// Hook (accept, after the input is on disk): a person's message to a bot starts its guard.
-pub(crate) fn input_accepted(host: &Host, card: &ThreadCard, input: &InputId, from: &InputSource) {
+/// Hook (accept, after the input is on disk): a person's message to a bot starts its guard, whose
+/// wait lines follow the language of the message ([receipt_lang]).
+pub(crate) fn input_accepted(
+    host: &Host,
+    card: &ThreadCard,
+    input: &InputId,
+    from: &InputSource,
+    text: &str,
+) {
     if card.kind == ThreadKind::Bot && from.is_human() {
-        guards::watch(host, &card.id, input);
+        guards::watch(
+            host,
+            &card.id,
+            input,
+            receipt_lang::ReceiptLang::of_message(text),
+        );
     }
 }
 

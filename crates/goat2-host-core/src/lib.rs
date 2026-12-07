@@ -68,6 +68,7 @@ pub mod tailnet;
 pub mod terminal;
 #[cfg(test)]
 pub(crate) mod test_store;
+mod text_generation_route;
 pub mod thread_actions;
 pub mod update;
 pub mod util;

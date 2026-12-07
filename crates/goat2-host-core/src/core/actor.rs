@@ -5009,7 +5009,7 @@ impl Actor {
             self.set_held(false);
         }
         self.starts_admitted |= starts_run;
-        crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
+        crate::bot::input_accepted(&self.host, &card, &input_id, &input.from, &input.text);
         if card.kind == ThreadKind::Bot
             && input.from.is_human()
             && accepted.created_by != Some(goat2_contracts::Actor::Agent)

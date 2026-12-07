@@ -4665,3 +4665,10 @@ T3 Code (github.com/pingdotgg/t3code, MIT, Copyright (c) 2026 T3 Tools Inc.) @ `
 | `crates/goat2-host-forge/src/forge/github_app_tasks.rs` | `GitHubAppSignIn.ts:308-376` @ `1516df5c74d` | Ported: the device-code poll (pending, slow_down, expired, denied); GOAT 2 shows only GitHub's error code, never `error_description`. The refresher loop is new. |
 | `crates/goat2-contracts/src/forge_github_app.rs`, `apps/web/src/settings/GithubAppSignInCard.tsx` | `GitHubAppSignIn.ts:92-110` (service shape) @ `1516df5c74d` | Adapted: one Settings frame with status/start/cancel/signOut and a status answer in place of T3's start/wait/cancel service; the card is new GOAT 2 UI. |
 | `apps/forge-helper/src/drivers/azure-devops-writes.ts` | T3 `packages/source-control-azure-devops/src/server/AzureDevOpsPullRequestCli.ts:780-929` (`az repos pr update` actions and fields) @ `1516df5c74da` | Ported (lane L3 slice 2): each action as one repository-scoped REST write on the snapshot-bound transport, never retried or redirected; completion carries the exact source commit; comment and approve/request-changes votes added (T3 had none). |
+
+## Issue #4245 background model and wait lines (`goat2_fix_4245_host`, 2026-12-07)
+
+| GOAT 2 path | v1 source | Treatment |
+|---|---|---|
+| `crates/goat2-host-core/src/text_generation_route.rs` | GOAT 1's shared package as lifted into GOAT 2: `packages/v1/shared/src/serverSettingsTextGeneration.ts:52-143,327-375`, `packages/v1/contracts/src/model.ts:142-168` @ `6a58c05b5a` | Ported to Rust: resolveTextGenerationRoute (saved selection when it can run, else the first ready provider in v1's driver order with its text generation default). Not carried: per-project overrides, quota windows, legacy textGenerators, memory purposes and Codex family matching (GOAT 2 has no fields for them yet). |
+| `crates/goat2-host-core/src/bot/receipt_lang.rs` | `apps/server/src/channels/channelCopy.ts:10`, `channelSessionProgress.ts` @ `916b5ccc1b2` | Adapted: the English lines stay v1's; Korean, Japanese, Chinese and Russian lines are new, picked by the script of the person's message (v1's reception model answered in the person's language). |

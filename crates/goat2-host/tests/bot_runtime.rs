@@ -1731,6 +1731,33 @@ async fn a_silent_session_gets_the_55s_fixed_line() {
     assert!(sent[0].run_id.is_some());
 }
 
+/// #4245: a person who writes in Korean reads the host's wait lines in Korean (the 20 s progress
+/// line, then the 55 s fixed line for another message), the language of their own message.
+#[tokio::test]
+async fn wait_lines_follow_the_language_the_person_wrote_in() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "ko-1", "빌드 확인해 줘").await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.emit(&id, command_item(&t, &id, "cargo build"));
+    eventually("fallback", || !notified(&t, &id).is_empty()).await;
+    let sent = notified(&t, &id);
+    assert_eq!(
+        sent[0].text,
+        "아직 작업 중이에요. 지금까지 한 일: 몇 가지 확인 실행. 끝나면 여기로 답할게요."
+    );
+
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "ko-2", "천천히 생각해 봐").await;
+    eventually("running", || running(&t, &id)).await;
+    eventually("fixed line", || !notified(&t, &id).is_empty()).await;
+    assert_eq!(
+        notified(&t, &id)[0].text,
+        "작업 중이에요. 끝나면 여기로 답할게요."
+    );
+}
+
 #[tokio::test]
 async fn the_sessions_own_ack_stops_both_guards() {
     // Guard timers far beyond the test, so no host line can beat the ack on a loaded machine;

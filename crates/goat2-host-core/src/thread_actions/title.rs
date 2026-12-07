@@ -434,7 +434,14 @@ async fn generate(
         return Outcome::Failed(GENERATION_FAILED);
     };
     let settings = host.inner.settings.get();
-    let selection = settings.text_generation_model_selection.clone();
+    // The saved background model, or a ready fallback when its provider is off (#4245).
+    let Some(selection) = crate::text_generation_route::text_generation_route(
+        &host.inner.providers,
+        &host.inner.settings,
+    ) else {
+        tracing::warn!(thread = %id, "title generation: no provider can run the background model");
+        return Outcome::Failed(GENERATION_FAILED);
+    };
     let (factory, target, _engine_kind) = match host
         .inner
         .providers
