@@ -1,0 +1,13 @@
+# Fork parent repository metadata
+
+## Goal
+Read the authoritative GitHub parent repository for fork workflows using the existing
+credential-scoped forge transport, preserving the distinction between non-fork and unavailable.
+
+## Progress
+The bounded helper reader validates requested and returned repository identities and rejects
+incomplete fork evidence. `node --test apps/forge-helper/test/github-repository-parent.test.ts`
+failed first because the reader did not exist, then passed two fake-transport tests.
+The reader is not yet wired to the helper RPC, host, contracts, or a consumer.
+
+NOT RUN: host, contract, browser and workspace gates; wiring remains in progress.
