@@ -17,6 +17,7 @@ async fn project(t: &T, key: &str, root: &std::path::Path) -> ProjectId {
             create_workspace_root_if_missing: Some(false),
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .unwrap()

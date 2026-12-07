@@ -203,6 +203,8 @@ export const createGuestInput = (deps: {
   readonly store: TabStore;
   /** Optional recording input forwarder bound by Manager.ts. */
   readonly onRecordingInput?: (tabId: string, wc: Electron.WebContents, input: unknown) => void;
+  /** Optional managed popup resolver bound by Manager.ts. */
+  readonly resolvePopup?: (tabId: string) => { readonly webContents: Electron.WebContents } | undefined;
 }) => {
   const { port, store } = deps;
   const hostPlatform = port.platform;
@@ -311,7 +313,9 @@ export const createGuestInput = (deps: {
     const depth = agentInjectionDepthByTab.get(tabId) ?? 0;
     agentInjectionDepthByTab.set(tabId, depth + 1);
     const webContentsId = store.get().get(tabId)?.webContentsId;
-    const wc = options?.wc ?? (webContentsId != null ? port.fromId(webContentsId) : undefined);
+    const wc =
+      options?.wc ??
+      (webContentsId != null ? port.fromId(webContentsId) : deps.resolvePopup?.(tabId)?.webContents);
     if (depth === 0 && wc && !wc.isDestroyed()) {
       applyIgnoreMenuShortcuts(wc, true);
     }

@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@goat/contracts";
+import { utf8ByteLength as sharedUtf8ByteLength } from "@goat2/client";
 
 export const HOT_SHELL_SCHEMA_VERSION = 1 as const;
 export const HOT_SHELL_MAX_BYTES = 256 * 1024;
@@ -105,10 +106,9 @@ const CARD_PRIORITY: Readonly<Record<HotShellCardSummary["status"], number>> = {
   idle: 3,
 };
 
-const textEncoder = new TextEncoder();
-
+/** The whole UTF-8 length (one argument: a second one never caps it). */
 export function utf8ByteLength(value: string): number {
-  return textEncoder.encode(value).length;
+  return sharedUtf8ByteLength(value);
 }
 
 export function createMemoryKvBackend(): HotShellKvStore {

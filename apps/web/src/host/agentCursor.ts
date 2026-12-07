@@ -1,16 +1,20 @@
 import type { AgentCursorPhase, AgentCursorSnapshot } from "@goat2/contracts-rs";
 
+const POPUP_SUFFIX_RE = /:popup:([0-9]+)$/;
+
 /**
  * Extracts the underlying browser tab id from a serialized 4-tuple runtime tab id
- * (`[environmentId, threadId, serverEpoch | null, tabId]`, see previewRuntimeTabId.ts).
- * Returns null when `targetId` is not a valid 4-tuple runtime tab id.
+ * (`[environmentId, threadId, serverEpoch | null, tabId]` with optional `:popup:<n>` suffix,
+ * see previewRuntimeTabId.ts). Returns null when `targetId` is not a valid 4-tuple runtime tab id.
  */
 export function extractRuntimeTabId(targetId: string | null | undefined): string | null {
   if (typeof targetId !== "string") return null;
   const trimmed = targetId.trim();
-  if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return null;
+  const popupMatch = POPUP_SUFFIX_RE.exec(trimmed);
+  const tuplePart = popupMatch ? trimmed.slice(0, popupMatch.index) : trimmed;
+  if (!tuplePart.startsWith("[") || !tuplePart.endsWith("]")) return null;
   try {
-    const parsed: unknown = JSON.parse(trimmed);
+    const parsed: unknown = JSON.parse(tuplePart);
     if (!Array.isArray(parsed) || parsed.length !== 4) return null;
     const [envId, threadId, serverEpoch, tabId] = parsed;
     if (
@@ -24,7 +28,9 @@ export function extractRuntimeTabId(targetId: string | null | undefined): string
     ) {
       return null;
     }
-    return tabId.trim();
+    const trimmedTab = tabId.trim();
+    if (trimmedTab.includes(":popup:")) return null;
+    return popupMatch ? `${trimmedTab}:popup:${popupMatch[1]}` : trimmedTab;
   } catch {
     return null;
   }
@@ -41,7 +47,7 @@ export function extractBrowserTabIdFromCursorTargetId(targetId: string | null | 
   const trimmed = targetId.trim();
   const normalized = trimmed.toLowerCase();
   if (normalized.length === 0) return null;
-  if (/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(normalized)) {
+  if (/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?::popup:[0-9]+)?$/.test(normalized)) {
     return trimmed;
   }
   if (/^(?:tab|browser|page|webview)[:_-]/i.test(trimmed)) {
@@ -61,7 +67,7 @@ export function isBrowserTabCursorTargetId(targetId: string | null | undefined):
   const normalized = targetId.trim().toLowerCase();
   if (normalized.length === 0) return false;
   return (
-    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(normalized) ||
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?::popup:[0-9]+)?$/.test(normalized) ||
     normalized === "tab" ||
     normalized.startsWith("tab:") ||
     normalized.startsWith("tab_") ||

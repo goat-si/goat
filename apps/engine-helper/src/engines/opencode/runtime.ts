@@ -4,6 +4,12 @@ import { createServer } from "node:net";
 import { fakeSdkPath, loadSdk } from "../../sdkLoader.ts";
 import { HelperError, type InitializeSkills, type LaunchSpec } from "../../protocol.ts";
 import { resolveOpenCodeConfigContent } from "./openCodeConfigContent.ts";
+import {
+  ADDR_IN_USE_PATTERN,
+  mergePlatformEnv,
+  resolveOpenCodeLaunch,
+  terminateChildProcessTree,
+} from "./windowsBinary.ts";
 
 export type Sdk = typeof import("@opencode-ai/sdk/v2") & {
   // Only the injected test SDK implements this process substitute.
@@ -85,60 +91,113 @@ export async function startServer(
     const server = await module.startFakeServer();
     return { url: server.url, password: server.password ?? "", close: async () => server.close(), onExit: (callback) => server.onExit?.(callback) };
   }
-  const environment = { ...process.env, ...launch?.env };
+  const environment = mergePlatformEnv(process.env, launch?.env);
   const password = environment.OPENCODE_SERVER_PASSWORD || randomBytes(32).toString("base64url");
-  const port = await freePort().catch(() => { throw new HelperError("start_failed", "OpenCode could not select a loopback port"); });
-  const child: ChildProcess = spawn(launch?.binary || "opencode", [
-    ...(launch?.args ?? []), "serve", "--hostname=127.0.0.1", `--port=${port}`,
-  ], {
-    cwd, env: { ...environment, OPENCODE_SERVER_PASSWORD: password, OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(launch?.env, process.env, target?.skills?.skillDirs) },
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"],
+  const childEnv = mergePlatformEnv(environment, {
+    OPENCODE_SERVER_PASSWORD: password,
+    OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(launch?.env, process.env, target?.skills?.skillDirs),
   });
-  let closing = false;
-  let exited = false;
-  let onExit: (() => void) | undefined;
-  child.on("exit", () => { exited = true; if (!closing) onExit?.(); });
-  child.on("error", () => { if (!closing) onExit?.(); });
-  child.stderr?.resume();
-  try {
-    const url = await new Promise<string>((resolve, reject) => {
-      let buffer = "";
-      const timer = setTimeout(() => reject(new Error("timeout")), 15_000);
-      const done = (error?: Error, value?: string) => {
-        clearTimeout(timer);
-        child.stdout?.off("data", read);
-        child.off("error", failed);
-        child.off("exit", ended);
-        if (error || !value) reject(error); else resolve(value);
-      };
-      const read = (chunk: Buffer) => {
-        buffer = (buffer + chunk.toString()).slice(-16_384);
-        const match = /opencode server listening[^\n]*\bon\s+(https?:\/\/[^\s]+)/.exec(buffer);
-        if (match?.[1]) done(undefined, match[1]);
-      };
-      const failed = () => done(new Error("spawn"));
-      const ended = () => done(new Error("exit"));
-      child.stdout?.on("data", read); child.once("error", failed); child.once("exit", ended);
+  const maxAttempts = 3;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const port = await freePort().catch(() => { throw new HelperError("start_failed", "OpenCode could not select a loopback port"); });
+    let resolved: ReturnType<typeof resolveOpenCodeLaunch>;
+    try {
+      resolved = resolveOpenCodeLaunch(
+        launch?.binary || "opencode",
+        [...(launch?.args ?? []), "serve", "--hostname=127.0.0.1", `--port=${port}`],
+        childEnv,
+      );
+    } catch {
+      throw new HelperError("start_failed", "OpenCode server could not start");
+    }
+    const child: ChildProcess = spawn(resolved.command, [...resolved.args], {
+      cwd,
+      env: childEnv,
+      windowsHide: true,
+      windowsVerbatimArguments: Boolean(resolved.windowsVerbatimArguments),
+      stdio: ["ignore", "pipe", "pipe"],
     });
-    child.stdout?.resume();
-    return {
-      url, password, external: false,
-      onExit(callback) { onExit = callback; if (exited && !closing) callback(); },
-      async close() {
-        closing = true;
-        if (exited) return;
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => { child.kill("SIGKILL"); }, 2000);
-          child.once("exit", () => { clearTimeout(timer); resolve(); });
-          child.kill("SIGTERM");
-        });
-      },
+    let closing = false;
+    let exited = false;
+    let stderrBuf = "";
+    let onExit: (() => void) | undefined;
+    child.on("exit", () => { exited = true; if (!closing) onExit?.(); });
+    child.on("error", () => { if (!closing) onExit?.(); });
+    const stderrStream = child.stderr;
+    const stderrEnded = stderrStream
+      ? new Promise<void>((resolve) => {
+          stderrStream.once("end", resolve);
+          stderrStream.once("close", resolve);
+        })
+      : Promise.resolve();
+    const collectStderr = (chunk: Buffer) => {
+      stderrBuf = (stderrBuf + chunk.toString("utf8")).slice(-4096);
     };
-  } catch {
-    closing = true; child.kill("SIGKILL");
-    throw new HelperError("start_failed", "OpenCode server could not start");
+    stderrStream?.on("data", collectStderr);
+    try {
+      const url = await new Promise<string>((resolve, reject) => {
+        let buffer = "";
+        const timer = setTimeout(() => reject(new Error("timeout")), 15_000);
+        const done = (error?: Error, value?: string) => {
+          clearTimeout(timer);
+          child.stdout?.off("data", read);
+          child.off("error", failed);
+          child.off("exit", ended);
+          if (error || !value) reject(error); else resolve(value);
+        };
+        const read = (chunk: Buffer) => {
+          buffer = (buffer + chunk.toString()).slice(-16_384);
+          const match = /opencode server listening[^\r\n]*\bon\s+(https?:\/\/[^\s]+)(?=\r?\n)/.exec(buffer);
+          if (match?.[1]) done(undefined, match[1]);
+        };
+        const failed = () => done(new Error("spawn"));
+        const ended = () => done(new Error("exit"));
+        child.stdout?.on("data", read); child.once("error", failed); child.once("exit", ended);
+      });
+      stderrStream?.off("data", collectStderr);
+      stderrStream?.resume();
+      child.stdout?.resume();
+      return {
+        url, password, external: false,
+        onExit(callback) { onExit = callback; if (exited && !closing) callback(); },
+        async close() {
+          closing = true;
+          if (exited) return;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => { child.kill("SIGKILL"); }, 2000);
+            child.once("exit", () => { clearTimeout(timer); resolve(); });
+            const { escalatedImmediately } = terminateChildProcessTree(child);
+            if (escalatedImmediately && exited) {
+              clearTimeout(timer);
+              resolve();
+            }
+          });
+        },
+      };
+    } catch (error) {
+      closing = true;
+      if (!exited) terminateChildProcessTree(child, true);
+      if (attempt + 1 < maxAttempts && error instanceof Error && error.message === "exit") {
+        let drainTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          stderrEnded,
+          new Promise<void>((resolve) => {
+            drainTimer = setTimeout(resolve, 200);
+            drainTimer.unref?.();
+          }),
+        ]);
+        if (drainTimer) clearTimeout(drainTimer);
+        stderrStream?.off("data", collectStderr);
+        if (ADDR_IN_USE_PATTERN.test(stderrBuf)) {
+          continue;
+        }
+      } else {
+        stderrStream?.off("data", collectStderr);
+      }
+      throw new HelperError("start_failed", "OpenCode server could not start");
+    }
   }
+  throw new HelperError("start_failed", "OpenCode server could not start");
 }
 
 export function client(module: Sdk, server: Server, cwd: string) {

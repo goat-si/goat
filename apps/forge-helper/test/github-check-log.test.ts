@@ -24,12 +24,63 @@ test("returns only the last 200 log lines", () => {
 
 import { readCheckLog } from "../src/drivers/github-check-log.ts";
 
+test("missing log returns bounded check output and annotations", async () => {
+  const paths: string[] = [];
+  const rest = async (path: string) => {
+    paths.push(path);
+    const body = path.endsWith("actions/jobs/2") ? { head_sha: "head", run_id: 1 } : path.includes("annotations?") ? [{ annotation_level: "failure", message: "broken", path: "src/a.ts", start_line: 4 }] : { conclusion: "failure", output: { title: "Build failed", summary: "x".repeat(100000) } };
+    return { status: 200, body: JSON.stringify(body), headers: {} };
+  };
+  const result = await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest, location: async () => ({ status: 404 }), storage: async () => new Response() });
+  assert.deepEqual(Object.keys(result).sort(), ["detail", "log"]);
+  assert.equal(result.detail, null);
+  assert.match(result.log ?? "", /concluded failure/);
+  assert.match(result.log ?? "", /Build failed/);
+  assert.match(result.log ?? "", /src\/a.ts:4 failure: broken/);
+  assert.ok(result.log && result.log.length < 100000);
+  assert.equal(paths.length, 3);
+});
+
+test("missing annotations leave fallback detail available", async () => {
+  const rest = async (path: string) => path.endsWith("actions/jobs/2") ? { status: 200, body: '{"head_sha":"head","run_id":1}', headers: {} } : path.includes("annotations?") ? { status: 404, body: "", headers: {} } : { status: 200, body: '{"output":{"title":"Failed"}}', headers: {} };
+  const result = await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest, location: async () => ({ status: 404 }), storage: async () => new Response() });
+  assert.equal(result.detail, null);
+  assert.match(result.log ?? "", /Failed/);
+});
+
+test("oversized or failed annotations do not hide run output", async () => {
+  const rest = async (path: string) => {
+    if (path.includes("annotations?")) throw Error("oversize");
+    return { status: 200, body: path.endsWith("actions/jobs/2") ? '{"head_sha":"head","run_id":1}' : '{"output":{"title":"Failed","summary":"Reason"}}', headers: {} };
+  };
+  const result = await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest, location: async () => ({ status: 404 }), storage: async () => new Response() });
+  assert.match(result.log ?? "", /Failed\nReason/);
+});
+
+test("fallback caps annotation count, message and path", async () => {
+  const rest = async (path: string) => ({ status: 200, body: JSON.stringify(path.endsWith("actions/jobs/2") ? { head_sha: "head", run_id: 1 } : path.includes("annotations?") ? Array.from({ length: 60 }, () => ({ annotation_level: "failure", message: "x".repeat(5000), path: "p".repeat(5000) })) : { output: {} }), headers: {} });
+  const result = await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest, location: async () => ({ status: 404 }), storage: async () => new Response() });
+  assert.equal(result.log?.split("\n").length, 51);
+  assert.ok((result.log?.length ?? 0) < 110000);
+});
+
+test("fallback redacts signed storage URLs in all output fields", async () => {
+  const signed = "https://logs.actions.githubusercontent.com/file?sig=private";
+  const other = "https://other.blob.core.windows.net/file?secret=private2";
+  const rest = async (path: string) => ({ status: 200, body: JSON.stringify(path.endsWith("actions/jobs/2") ? { head_sha: "head", run_id: 1 } : path.includes("annotations?") ? [{ annotation_level: "failure", message: other }] : { output: { title: signed, summary: other } }), headers: {} });
+  const result = await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest, location: async () => ({ status: 302, location: signed }), storage: async () => new Response(null, { status: 404 }) });
+  assert.ok(result.log);
+  assert.doesNotMatch(JSON.stringify(result), /private/);
+});
+
 test("verifies job head and never sends credentials to storage", async () => {
   let calls = 0;
-  const rest = async () => ({ status: 200, body: JSON.stringify({ head_sha: "other" }), headers: {} });
+  let reads = 0;
+  const rest = async () => { reads++; return { status: 200, body: JSON.stringify({ head_sha: "other" }), headers: {} }; };
   const storage = async () => { calls++; return new Response("secret"); };
   assert.match((await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "expected", rest, storage })).detail ?? "", /head/i);
   assert.equal(calls, 0);
+  assert.equal(reads, 1);
 });
 
 test("refuses untrusted redirects and handles unavailable logs", async () => {

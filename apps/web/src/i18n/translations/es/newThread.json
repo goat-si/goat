@@ -1,5 +1,7 @@
 {
-  "newThread.addProject.remoteUnavailable": "Todavía no se puede añadir un proyecto en {name} desde aquí. Abre GOAT en {name} para añadirlo allí, o cambia «Ejecutar en» a «Esta máquina» para añadirlo aquí.",
+  "newThread.addProject.remoteOutdated": "{name} usa una versión anterior de GOAT 2 que no puede añadir proyectos desde otra máquina. Actualízala desde Flota o abre GOAT en {name} para añadir el proyecto allí.",
+  "newThread.addProject.remoteUnknown": "{name} aún no ha respondido, así que no se puede añadir un proyecto allí desde aquí. Espera a que se conecte y vuelve a intentarlo.",
+  "newThread.addProject.sourcesOn": "Añadir proyecto en {name}",
   "newThread.currentWorkspace": "Espacio de trabajo actual",
   "newThread.machine.empty": "No hay máquinas que coincidan.",
   "newThread.machine.heldCount": "{count} esperando para empezar",

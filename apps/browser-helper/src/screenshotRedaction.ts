@@ -94,6 +94,7 @@ interface FrameTreeNode {
 interface DomNode {
   readonly backendNodeId: number;
   readonly frameId?: string;
+  readonly shadowRootType?: string;
   readonly children?: ReadonlyArray<DomNode>;
   readonly shadowRoots?: ReadonlyArray<DomNode>;
   readonly contentDocument?: DomNode;
@@ -146,7 +147,70 @@ export async function prepareScreenshotRedaction(input: {
   const mainSlot: SessionSlot = { id: "main", session: mainSession, owned: false, scriptFrozen: false };
   const sessions: SessionSlot[] = [mainSlot];
   const frames = new Map<string, FrameRecord>();
+  const detachedFrames = new Set<string>();
+  const navigatedFrames = new Set<string>();
+  const frameListeners: Array<{
+    readonly session: CDPSession;
+    readonly event: string;
+    readonly listener: (params: unknown) => void;
+  }> = [];
   let cleaned = false;
+
+  const isFrameNavigated = (frame: FrameRecord): boolean => {
+    let cur: FrameRecord | undefined = frame;
+    const visited = new Set<string>();
+    while (cur && !cur.isTop && !visited.has(cur.frameId)) {
+      if (navigatedFrames.has(cur.frameId)) return true;
+      visited.add(cur.frameId);
+      cur = cur.parentId !== undefined ? frames.get(cur.parentId) : undefined;
+    }
+    return false;
+  };
+
+  const isFrameDetached = (frame: FrameRecord): boolean => {
+    let cur: FrameRecord | undefined = frame;
+    const visited = new Set<string>();
+    while (cur && !cur.isTop && !visited.has(cur.frameId)) {
+      if (detachedFrames.has(cur.frameId)) return true;
+      visited.add(cur.frameId);
+      cur = cur.parentId !== undefined ? frames.get(cur.parentId) : undefined;
+    }
+    return false;
+  };
+
+  const trackFrameLifecycle = async (session: CDPSession): Promise<void> => {
+    const emitter = session as unknown as {
+      on?: (event: string, listener: (params: unknown) => void) => void;
+    };
+    if (typeof emitter.on !== "function") return;
+    const onDetached = (raw: unknown): void => {
+      const value = raw as { frameId?: string; reason?: string } | undefined;
+      if (typeof value?.frameId === "string" && value.reason === "remove") {
+        detachedFrames.add(value.frameId);
+      }
+    };
+    const onAttached = (raw: unknown): void => {
+      const value = raw as { frameId?: string } | undefined;
+      if (typeof value?.frameId === "string") {
+        detachedFrames.delete(value.frameId);
+      }
+    };
+    const onNavigated = (raw: unknown): void => {
+      const value = raw as { frame?: { id?: string } } | undefined;
+      if (typeof value?.frame?.id === "string") {
+        navigatedFrames.add(value.frame.id);
+      }
+    };
+    emitter.on("Page.frameDetached", onDetached);
+    emitter.on("Page.frameAttached", onAttached);
+    emitter.on("Page.frameNavigated", onNavigated);
+    frameListeners.push(
+      { session, event: "Page.frameDetached", listener: onDetached },
+      { session, event: "Page.frameAttached", listener: onAttached },
+      { session, event: "Page.frameNavigated", listener: onNavigated },
+    );
+    await sendCdp(session, "Page.enable", {}).catch(() => undefined);
+  };
 
   const callHelper = async <A>(frame: FrameRecord, method: string, ...args: ReadonlyArray<unknown>): Promise<A> => {
     if (frame.contextId === undefined) {
@@ -199,6 +263,9 @@ export async function prepareScreenshotRedaction(input: {
 
   const failFrame = (frame: FrameRecord, step: string, cause: unknown): void => {
     frame.state = "failed";
+    if (!frame.isTop && isFrameDetached(frame) && !(frame.revealed && isFrameNavigated(frame))) {
+      return;
+    }
     if (frame.isTop || frame.revealed) {
       throw new ScreenshotRedactionError(
         frame.revealed && !frame.isTop ? "verification-mismatch" : "mask-failed",
@@ -206,6 +273,28 @@ export async function prepareScreenshotRedaction(input: {
         { cause },
       );
     }
+  };
+
+  const collectShadowRoots = (
+    rootNode: DomNode,
+    topFrameId: string,
+  ): Array<{ readonly frameId: string; readonly backendNodeId: number }> => {
+    const found: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
+    const walk = (node: DomNode, frameId: string): void => {
+      for (const sr of node.shadowRoots ?? []) {
+        if (sr.shadowRootType === "user-agent") continue;
+        found.push({ frameId, backendNodeId: sr.backendNodeId });
+        walk(sr, frameId);
+      }
+      for (const child of node.children ?? []) {
+        walk(child, frameId);
+      }
+      if (node.contentDocument && typeof node.frameId === "string" && frames.has(node.frameId)) {
+        walk(node.contentDocument, node.frameId);
+      }
+    };
+    walk(rootNode, topFrameId);
+    return found;
   };
 
   const adoptShadowRoots = async (): Promise<number> => {
@@ -216,28 +305,33 @@ export async function prepareScreenshotRedaction(input: {
         (f) => f.parentId === undefined || !frames.has(f.parentId) || frames.get(f.parentId)?.sessionSlot.id !== slot.id,
       );
       if (!top) continue;
-      const roots: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
+      let roots: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
       try {
         const doc = await sendCdp<{ root?: DomNode }>(slot.session, "DOM.getDocument", { depth: -1, pierce: true });
-        const walk = (node: DomNode, frameId: string): void => {
-          for (const sr of node.shadowRoots ?? []) {
-            roots.push({ frameId, backendNodeId: sr.backendNodeId });
-            walk(sr, frameId);
-          }
-          for (const child of node.children ?? []) {
-            walk(child, frameId);
-          }
-          if (node.contentDocument) {
-            walk(node.contentDocument, node.frameId ?? frameId);
-          }
-        };
-        if (doc?.root) walk(doc.root, top.frameId);
+        if (doc?.root) roots = collectShadowRoots(doc.root, top.frameId);
       } catch (cause) {
         for (const frame of sessionFrames) {
           if (frame.state !== "failed") failFrame(frame, "DOM.getDocument", cause);
         }
         continue;
       }
+      const seenKeys = new Set(roots.map((r) => `${r.frameId}:${r.backendNodeId}`));
+      let refreshedRootIds: Set<number> | undefined;
+      const isRootStillPresent = async (backendNodeId: number): Promise<boolean> => {
+        if (refreshedRootIds === undefined) {
+          const doc = await sendCdp<{ root?: DomNode }>(slot.session, "DOM.getDocument", { depth: -1, pierce: true });
+          const refreshed = doc?.root ? collectShadowRoots(doc.root, top.frameId) : [];
+          refreshedRootIds = new Set(refreshed.map((r) => r.backendNodeId));
+          for (const candidate of refreshed) {
+            const candidateKey = `${candidate.frameId}:${candidate.backendNodeId}`;
+            if (!seenKeys.has(candidateKey)) {
+              seenKeys.add(candidateKey);
+              roots.push(candidate);
+            }
+          }
+        }
+        return refreshedRootIds.has(backendNodeId);
+      };
       for (const root of roots) {
         const frame = frames.get(root.frameId);
         if (!frame || frame.state === "failed" || frame.state === "pending") continue;
@@ -249,6 +343,13 @@ export async function prepareScreenshotRedaction(input: {
             throw new Error("shadow root not adopted");
           }
         } catch (cause) {
+          try {
+            if (!(await isRootStillPresent(root.backendNodeId))) {
+              continue;
+            }
+          } catch {
+            // Re-check failed: fall through and fail closed.
+          }
           failFrame(frame, "shadow-root", cause);
         }
       }
@@ -265,6 +366,16 @@ export async function prepareScreenshotRedaction(input: {
       );
     }
     for (const frame of frames.values()) {
+      if (!frame.isTop && frame.revealed && isFrameNavigated(frame)) {
+        throw new ScreenshotRedactionError(
+          "verification-mismatch",
+          `revealed frame ${frame.frameId} navigated during screenshot capture`,
+        );
+      }
+      if (!frame.isTop && isFrameDetached(frame)) {
+        frame.state = "failed";
+        continue;
+      }
       if (frame.state !== "installed" && frame.state !== "verified") {
         if (frame.isTop || frame.revealed) {
           throw new ScreenshotRedactionError(
@@ -278,7 +389,18 @@ export async function prepareScreenshotRedaction(input: {
       try {
         result = await callHelper<FrameVerification>(frame, "verify");
       } catch (cause) {
-        if (frame.isTop || frame.revealed || frame.state === "verified") {
+        if (!frame.isTop && frame.revealed && isFrameNavigated(frame)) {
+          throw new ScreenshotRedactionError(
+            "verification-mismatch",
+            `revealed frame ${frame.frameId} navigated during screenshot capture`,
+            { cause },
+          );
+        }
+        if (!frame.isTop && isFrameDetached(frame)) {
+          frame.state = "failed";
+          continue;
+        }
+        if (frame.isTop || frame.revealed) {
           throw new ScreenshotRedactionError("verification-mismatch", `frame ${frame.frameId} lost redaction world`, {
             cause,
           });
@@ -287,16 +409,26 @@ export async function prepareScreenshotRedaction(input: {
         continue;
       }
       if (!result?.ok) {
-        throw new ScreenshotRedactionError(
+        const err = new ScreenshotRedactionError(
           "verification-mismatch",
           `${result?.failures ?? "?"} mask(s) did not hold in frame ${frame.frameId}`,
         );
+        if (!frame.isTop && !frame.revealed) {
+          failFrame(frame, "verify", err);
+          continue;
+        }
+        throw err;
       }
       if (postCapture && (result.forced > 0 || result.unshown > 0 || result.mutations > 0)) {
-        throw new ScreenshotRedactionError(
+        const err = new ScreenshotRedactionError(
           "verification-mismatch",
           `DOM mutated during screenshot capture in frame ${frame.frameId} (forced=${result.forced}, unshown=${result.unshown}, mutations=${result.mutations})`,
         );
+        if (!frame.isTop && !frame.revealed) {
+          failFrame(frame, "verify", err);
+          continue;
+        }
+        throw err;
       }
       frame.state = "verified";
     }
@@ -305,6 +437,18 @@ export async function prepareScreenshotRedaction(input: {
   const cleanup = async (): Promise<void> => {
     if (cleaned) return;
     cleaned = true;
+    for (const entry of frameListeners) {
+      const emitter = entry.session as unknown as {
+        off?: (event: string, listener: (params: unknown) => void) => void;
+        removeListener?: (event: string, listener: (params: unknown) => void) => void;
+      };
+      if (typeof emitter.off === "function") {
+        emitter.off(entry.event, entry.listener);
+      } else if (typeof emitter.removeListener === "function") {
+        emitter.removeListener(entry.event, entry.listener);
+      }
+    }
+    frameListeners.length = 0;
     for (const frame of frames.values()) {
       if (frame.contextId === undefined) continue;
       await callHelper(frame, "cleanup").catch(() => undefined);
@@ -324,6 +468,7 @@ export async function prepareScreenshotRedaction(input: {
 
   try {
     // Step 1: Collect main frame tree and attach sessions for any out-of-process iframes.
+    await trackFrameLifecycle(mainSession);
     const mainTree = await sendCdp<{ frameTree?: FrameTreeNode }>(mainSession, "Page.getFrameTree", {});
     if (!mainTree?.frameTree) {
       throw new ScreenshotRedactionError("mask-failed", "no frame tree returned for main page");
@@ -369,6 +514,7 @@ export async function prepareScreenshotRedaction(input: {
       const existing = frames.get(rootId);
       sessionRootIds.add(rootId);
       sessions.push(slot);
+      await trackFrameLifecycle(childSession);
       walkTree(tree.frameTree, existing?.parentId, slot, false);
     }
 

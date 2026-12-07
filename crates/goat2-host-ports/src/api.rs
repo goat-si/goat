@@ -423,6 +423,18 @@ pub trait WsHost: Send + Sync + 'static {
             "remote settings are not available on this host",
         ))
     }
+    /// Forward a person's Add project frame (`browse_directory`, `open_project_folder`,
+    /// `create_project`) to `machine` (lane RP); its `command_result.value` on success.
+    async fn remote_projects_rpc(
+        &self,
+        _machine: &goat2_contracts::MachineRef,
+        _frame: goat2_contracts::ClientFrame,
+    ) -> Result<serde_json::Value, CommandError> {
+        Err(command_error(
+            Reason::NotAvailable,
+            "adding a project on another machine is not available on this host",
+        ))
+    }
     /// A URL of this host for a file of a thread on `machine` (`workspace_asset_url` /
     /// `create_asset_url` with `machine`): that machine mints it, this host serves its bytes (H3).
     async fn remote_asset_url(
@@ -790,6 +802,11 @@ pub struct HostDiagnosticsArgs {
 pub trait McpHost: Send + Sync + 'static {
     /// Whether bot proposal tools are enabled on this host.
     fn bot_proposals_enabled(&self) -> bool {
+        false
+    }
+    /// Whether the durable artifact store is open, which turns the `artifact.*` tools on (GOAT
+    /// Artifacts P1-B; switch `GOAT2_ARTIFACTS_STORE`).
+    fn artifacts_enabled(&self) -> bool {
         false
     }
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).

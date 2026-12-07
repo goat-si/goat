@@ -412,7 +412,7 @@ impl GoatCallPort for ServiceGoatCallPort {
                         &fresh_caller,
                         false,
                         false,
-                        self.service.host.bot_proposals_enabled(),
+                        crate::mcp::describe::Switches::of(self.service.host.as_ref()),
                     );
                     Self::surface_to_outcome(res, true)
                 }

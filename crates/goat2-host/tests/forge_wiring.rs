@@ -2687,6 +2687,7 @@ async fn linked_pr_threads_include_store_metadata_over_websocket() {
             create_workspace_root_if_missing: None,
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .unwrap()
