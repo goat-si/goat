@@ -75,15 +75,16 @@ export function CodeJoinGate() {
   const [dismissed, setDismissed] = useState(readDismissed);
   const [joined, setJoined] = useState(false);
   const [peers, setPeers] = useState<ReadonlyArray<TailnetPeer> | null>(null);
+  const [round, setRound] = useState(0);
   const [connecting, setConnecting] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "list" });
   const [notice, setNotice] = useState<string | null>(null);
   const alone =
     state.status === "ready" && !state.identity.needsConfirmation && state.identity.machines <= 1 && state.identity.machineName != null;
   const eligible = client !== null && codeJoin && tailnet && alone && !dismissed && !joined;
-  // ratchet-allow react-effect-hooks -- Reads the tailnet once when this machine becomes eligible to join another (a host command, not render state).
+  // ratchet-allow react-effect-hooks -- Reads the tailnet when this machine becomes eligible to join another and on every rescan (a host command, not render state); the last list stays on screen meanwhile (slice 2b review r1).
   useEffect(() => {
-    if (!eligible || peers !== null || client === null) return;
+    if (!eligible || client === null) return;
     let live = true;
     void client.tailnetPeersList().then((answer) => {
       if (!live) return;
@@ -92,11 +93,11 @@ export function CodeJoinGate() {
     return () => {
       live = false;
     };
-  }, [eligible, peers, client]);
+  }, [eligible, client, round]);
   // ratchet-allow react-effect-hooks -- Reads the tailnet again every 30 s while no GOAT machine answered, so a Home that starts later (or opens Add a machine) is still offered.
   useEffect(() => {
     if (!eligible || peers === null || peers.some((peer) => peer.goat)) return;
-    const timer = setTimeout(() => setPeers(null), 30_000);
+    const timer = setTimeout(() => setRound((n) => n + 1), 30_000);
     return () => clearTimeout(timer);
   }, [eligible, peers]);
   if (!eligible || client === null || peers === null) return null;
@@ -182,7 +183,7 @@ export function CodeJoinGate() {
           peers={discovered}
           unreachable={unreachable}
           connectingPeerId={connecting}
-          onRescan={() => setPeers(null)}
+          onRescan={() => setRound((n) => n + 1)}
           subtitle={webT("onboarding.j2.tailnetSubtitle")}
           backLabel={webT("onboarding.j2.standalone")}
           notice={notice}

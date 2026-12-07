@@ -148,9 +148,11 @@ impl LanSwitch {
     }
 
     /// The value the host passes in GOAT2_PEN_DIRECT when it starts Pen, given the value the host itself inherited
-    /// (inherited): "off" when the switch wants it off; while undecided, the inherited value when one is set (Pen
-    /// starts as it did before the update until its advice decides) and "lan" otherwise; when on, an inherited custom
-    /// address (an operator's choice) and "lan" otherwise.
+    /// (inherited): "off" when the switch wants it off; while undecided (a fresh install, or the first start after the
+    /// update), an inherited value (an operator's choice) and "off" otherwise, so nothing listens before the person or
+    /// Pen's advice asks: a relayless fleet that the advice keeps on loses direct connections for at most the advice
+    /// window, and its peers come back once the host applies it (slice 2b review r1); when on, an inherited custom
+    /// address and "lan" otherwise.
     pub fn spawn_value(
         &self,
         setting: Option<bool>,
@@ -160,7 +162,7 @@ impl LanSwitch {
         let inherited = inherited.map(str::trim).filter(|v| !v.is_empty());
         match self.desired(setting, now) {
             Some(false) => "off".to_owned(),
-            None => inherited.unwrap_or("lan").to_owned(),
+            None => inherited.unwrap_or("off").to_owned(),
             Some(true) => match inherited {
                 Some(v) if !is_direct_keyword(v) => v.to_owned(),
                 _ => "lan".to_owned(),
@@ -183,9 +185,16 @@ impl LanSwitch {
 
     /// host_status.lanConnections.
     pub fn status(&self, setting: Option<bool>, now: Instant) -> LanConnectionsStatus {
-        let enabled = self.desired(setting, now).unwrap_or(true);
         let leased = !self.relay_only && self.lease_active(now);
+        let desired = self.desired(setting, now);
         let inner = self.inner.lock().unwrap();
+        // Undecided: what Pen reports (an operator's inherited value may have it listening).
+        let enabled = desired.unwrap_or_else(|| {
+            inner
+                .direct
+                .as_deref()
+                .is_some_and(|d| d != "off" && d != "failed")
+        });
         LanConnectionsStatus {
             enabled,
             setting: if self.relay_only {
@@ -226,7 +235,11 @@ mod tests {
             None,
             "undecided leaves Pen as it started"
         );
-        assert_eq!(s.spawn_value(None, now, None), "lan");
+        assert_eq!(
+            s.spawn_value(None, now, None),
+            "off",
+            "a fresh install listens on nothing before a click or advice (slice 2b review r1)"
+        );
         assert_eq!(
             s.spawn_value(None, now, Some("off")),
             "off",

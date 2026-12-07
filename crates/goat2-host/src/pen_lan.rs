@@ -153,7 +153,7 @@ mod tests {
         );
         assert_eq!(
             lan.spawn_env(PenChannel::Release),
-            ("GOAT2_PEN_DIRECT".into(), "lan".into())
+            ("GOAT2_PEN_DIRECT".into(), "off".into())
         );
         lan.observe(&snapshot(Some(":47021"), Some("lan")));
         assert_eq!(lan.settings.get().lan_connections, Some(true));

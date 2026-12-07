@@ -98,17 +98,25 @@ export function AddMachineDialog({
     if (!lease) return;
     const id = newLeaseId();
     let live = true;
+    // One call at a time, in order: the end of the lease never overtakes a take still in flight, which would leave
+    // the host holding it for ten minutes after the dialog closed (slice 2b review r1).
+    let chain: Promise<unknown> = Promise.resolve();
+    const send = (release: boolean) => {
+      const next = chain.then(() => lease(id, release));
+      chain = next.catch(() => undefined);
+      return next;
+    };
     const take = () => {
-      void lease(id, false).then((answer) => {
+      void send(false).then((answer) => {
         if (live) setLeased(answer.ok);
-      });
+      }, () => undefined);
     };
     take();
     const timer = setInterval(take, LAN_LEASE_RENEW_MS);
     return () => {
       live = false;
       clearInterval(timer);
-      void lease(id, true);
+      void send(true).catch(() => undefined);
     };
   }, [lease]);
 

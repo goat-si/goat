@@ -172,6 +172,7 @@ describe("Add a machine › connections on this network (pen-lan-off rule 4 B)",
       expect(lease).toHaveBeenCalledTimes(2);
       expect(lease.mock.calls[1]).toEqual([id, false]);
       unmount();
+      await flush();
       expect(lease.mock.calls.at(-1)).toEqual([id, true]);
       await act(async () => {
         vi.advanceTimersByTime(3 * LAN_LEASE_RENEW_MS);
@@ -181,6 +182,35 @@ describe("Add a machine › connections on this network (pen-lan-off rule 4 B)",
       vi.useRealTimers();
     }
   });
+
+  it("ends the lease only after a take still in flight when the dialog closes (slice 2b review r1)", async () => {
+    let answerTake: (() => void) | null = null;
+    const order: string[] = [];
+    const lease = vi.fn((_id: string, release: boolean) => {
+      order.push(release ? "release sent" : "take sent");
+      if (release) return Promise.resolve({ ok: true as const, value: { enabled: false } });
+      return new Promise<{ ok: true; value: { enabled: boolean; leased: boolean } }>((resolve) => {
+        answerTake = () => {
+          order.push("take answered");
+          resolve({ ok: true, value: { enabled: true, leased: true } });
+        };
+      });
+    });
+    const { unmount } = mount({
+      listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+      connect: async () => ({ ok: false, message: "unused" }),
+      lease,
+    });
+    await flush();
+    unmount();
+    await flush();
+    expect(order).toEqual(["take sent"]);
+    answerTake!();
+    await flush();
+    await flush();
+    expect(order).toEqual(["take sent", "take answered", "release sent"]);
+  });
+
 
   it("says nothing about it where the host takes no lease (Windows, an older host)", async () => {
     const { container } = mount({

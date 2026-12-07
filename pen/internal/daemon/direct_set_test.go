@@ -428,6 +428,36 @@ func TestStartingAnAccountDeletionClearsTheRelayLatch(t *testing.T) {
 	}
 }
 
+// The advice window after a relay counts from when it stopped being usable, so a long-lived uplink that drops still
+// counts for the whole window after the drop (slice 2b review r1).
+func TestARelayThatDropsCountsForTheWindowAfterTheDrop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	st := shortDir(t)
+	if _, err := mesh.Found(st, identity(t, st, rs.URL, "a"), "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	rs.Close()
+	a := startDaemonNoWait(t, ctx, Options{Store: st, MDNSDisabled: true, LANAdviceWindow: time.Hour})
+	a.d.upMu.Lock()
+	if len(a.d.slots) == 0 {
+		a.d.upMu.Unlock()
+		t.Fatal("no configured uplink slot")
+	}
+	sl := a.d.slots[0]
+	a.d.upMu.Unlock()
+	a.d.setUplinkState(sl, "up")
+	a.d.relayLastUp.Store(time.Now().Add(-2 * time.Minute).UnixNano()) // up for two minutes
+	a.d.setUplinkState(sl, "connecting")
+	a.d.relaysMu.Lock()
+	usable := a.d.relayUsableLocked(time.Minute)
+	a.d.relaysMu.Unlock()
+	if !usable {
+		t.Fatal("a relay that dropped just now does not count within the window after the drop")
+	}
+}
+
 // A late "up" from a slot that is no longer configured never counts as a usable relay (slice 1 review r2 P1).
 func TestLANAdviceIgnoresARemovedSlotsLateUp(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

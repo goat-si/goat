@@ -157,6 +157,13 @@ off), so a Pen started outside the host never changes before the person can turn
   phone router) answers `lanConnections`; `host_status.lanConnections` adds `setting` and `leased`, and host_status
   wakes on every switch change (lease, Pen's report, advice, an expired lease).
 - `tailnet_peers_list` peers carry `os` (`macos` / `linux` / `windows` / `other`, from Tailscale's "OS").
+- Review r1 of 2b: while the setting is undecided (a fresh install, or the first start after the update) the host starts
+  Pen `off` unless it inherited an explicit value, so nothing listens before the person or the advice asks; a relayless
+  fleet that the advice keeps on is without direct connections for at most the advice window (3 minutes), then the
+  host opens the listener with `direct.set`. mDNS runs only with the listener from startup on (a node started off is
+  never sent `direct.set`, since nothing differs). host_status compares the LAN status with the rest, so a lease or
+  listener change alone sends. The dialog sends lease calls one at a time, so an end never overtakes a pending take.
+  Pen's relay window counts from when a relay stopped being usable. The code-join gate keeps its list while it rescans.
 - Web: Settings › Machines › On this computer › "Connections on this network" (`LanConnectionsRow`): the switch shows the
   setting and saves it with `update_settings`; notes for the relayless reason, an open Add a machine lease, a failed
   listener and Windows relay only. The Add a machine dialog takes a lease when it opens, renews it every minute and ends
