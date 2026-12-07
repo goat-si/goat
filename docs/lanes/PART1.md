@@ -92,6 +92,10 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   review. Heavy builds/tests may go to other GOAT hosts with `goat_task_create`
   (`target.host`: `linux` 32 cores, `mac-studio`, `lidge`, `desktop-c795oh4` for Windows), which
   clone/fetch `goat-si/goat` branch `goat2_<lane>` themselves.
+- **Windows-touching changes run `fp preflight` first** (owner 2026-12-07): before changing how GOAT spawns a process, reads PATH/PATHEXT or
+  passes text or exit codes across a Windows tool, run `bun $FP_HOME/scripts/fp.mjs preflight --runtime <node|bun|python> --operation
+  <spawn|env-path|encoding|redirect|exit-code|quoting|install|ci> [--target <cmd>]` from a clone of github.com/lidge-jun/fuck-powershell and cite
+  the cases it ranks in the PR; the case-by-case audit is `docs/design/windows-landmine-audit.md`.
 - Research with Aside before design decisions: `zsh -l -c 'aside exec --json "<question>"'`
   (web + browser). Cite the URLs you used in the PR body.
 - Ask the design owner (Aside session `abQKPhrntOQV9jG1`) when a decision is unclear or you want to
