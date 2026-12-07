@@ -85,7 +85,7 @@ function SortableProviderRow({ row, hintId, onKey }: { row: ProviderOrderRow; hi
       style={{ flexShrink: 0, position: "relative", transform: CSS.Transform.toString(sortable.transform), transition: sortable.transition, zIndex: sortable.isDragging ? 1 : undefined }}>
       {row.row}
       <button type="button" ref={sortable.setActivatorNodeRef} {...sortable.listeners} data-provider-grip={row.id}
-        aria-label={tr("providers.order.reorder", { name: row.name })} aria-describedby={hintId} aria-keyshortcuts="ArrowUp ArrowDown" title={tr("providers.order.hint")}
+        aria-label={tr("providers.order.reorder", { name: row.name })} aria-describedby={hintId} aria-keyshortcuts="ArrowUp ArrowDown"
         onKeyDown={(event) => {
           if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
           if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
