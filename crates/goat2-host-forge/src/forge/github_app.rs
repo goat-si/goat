@@ -42,8 +42,8 @@ use crate::secrets::{FileSecretStore, SecretStore, SecretValue};
 #[path = "github_app_config.rs"]
 mod config;
 use config::{
-    ConfigState, DeviceCodeResponse, Grant, HttpError, NOT_CONFIGURED, TokenResponse, load_config,
-    valid_login, validate_device_code, validate_grant,
+    ConfigState, DeviceCodeResponse, Grant, HttpError, NOT_CONFIGURED, TokenResponse, aad, hex,
+    load_config, read_capped, unhex, valid_login, validate_device_code, validate_grant,
 };
 #[path = "github_app_tasks.rs"]
 mod tasks;
@@ -53,7 +53,6 @@ use tasks::{poll_flow, refresher_loop};
 /// Refresh this long before the access token expires (T3 REFRESH_MARGIN_MS, :29).
 const REFRESH_MARGIN_MS: i64 = 5 * 60 * 1000;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-const BODY_CAP: usize = 64 * 1024;
 const KEY_NAME: &str = "forge-app-session-key";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const REFRESHER_MIN: Duration = Duration::from_secs(30);
@@ -944,44 +943,6 @@ impl Inner {
         }
         ok
     }
-}
-
-fn aad(id: &CredentialId, generation: u64) -> String {
-    format!("goat2-forge-app-refresh/v1/{}/{generation}", id.as_str())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) || text.len() > 16 * 1024 {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
-        .collect()
-}
-
-async fn read_capped(mut response: reqwest::Response) -> Result<Vec<u8>, HttpError> {
-    if !response.status().is_success() {
-        return Err(HttpError::Transport);
-    }
-    if response
-        .content_length()
-        .is_some_and(|len| len > BODY_CAP as u64)
-    {
-        return Err(HttpError::Transport);
-    }
-    let mut buf = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| HttpError::Transport)? {
-        if buf.len() + chunk.len() > BODY_CAP {
-            return Err(HttpError::Transport);
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf)
 }
 
 /// Refresh-on-read source (entry point for lane F's lookup order).

@@ -11,10 +11,12 @@ use goat2_contracts::ForgeGithubAppPrompt;
 use serde::Deserialize;
 
 use super::super::cli_credentials::normalize_host;
+use super::super::credentials::CredentialId;
 use crate::secrets::SecretValue;
 
 pub(super) const CONFIG_FILE: &str = "github-app.json";
 const CONFIG_CAP: u64 = 16 * 1024;
+const BODY_CAP: usize = 64 * 1024;
 const MAX_TOKEN_LIFETIME_S: i64 = 366 * 24 * 60 * 60;
 const MAX_REFRESH_LIFETIME_S: i64 = 2 * 366 * 24 * 60 * 60;
 
@@ -380,4 +382,42 @@ pub(super) fn validate_device_code(
         },
         interval,
     ))
+}
+
+pub(super) fn aad(id: &CredentialId, generation: u64) -> String {
+    format!("goat2-forge-app-refresh/v1/{}/{generation}", id.as_str())
+}
+
+pub(super) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(super) fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || text.len() > 16 * 1024 {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+pub(super) async fn read_capped(mut response: reqwest::Response) -> Result<Vec<u8>, HttpError> {
+    if !response.status().is_success() {
+        return Err(HttpError::Transport);
+    }
+    if response
+        .content_length()
+        .is_some_and(|len| len > BODY_CAP as u64)
+    {
+        return Err(HttpError::Transport);
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| HttpError::Transport)? {
+        if buf.len() + chunk.len() > BODY_CAP {
+            return Err(HttpError::Transport);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
