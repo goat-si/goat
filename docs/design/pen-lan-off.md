@@ -37,9 +37,10 @@ discovery raise firewall prompts".
    account held for deletion keeps relays configured but down (`pen/internal/daemon/account.go:909-916`). The decision
    window is bounded: Pen decides `off` as soon as any uplink is `up`; it decides `lan` only after 3 minutes with no uplink
    `up` while something reaches the node directly, and keeps waiting (listener as today, nothing persisted) while the
-   answer is unknown, so a transient `connecting` never becomes a permanent LAN-on. The decision is persisted in Pen's
-   state (`lan-mode`) and reported in the snapshot and `status`; the host reads it from there and stores it as the
-   setting.
+   answer is unknown, so a transient `connecting` never becomes a permanent LAN-on. Phone and invite state reaches Pen
+   when the host registers its `goat2` service (after its first snapshot), well inside the window. Pen reports the
+   result as `lanAdvice: "off" | "lan"` in the snapshot and `status` once decided (absent while undecided) and keeps no
+   state of its own; the host stores it once as the setting, so the decision is made exactly once per machine.
 
 ## Why
 
