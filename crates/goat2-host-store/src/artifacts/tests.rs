@@ -686,10 +686,10 @@ fn a_blocked_checkpoint_keeps_writes_working() {
 fn a_newer_schema_is_refused_untouched_and_a_second_opener_is_locked() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
-    assert_eq!(
-        ArtifactStore::open(config(dir.path())).unwrap_err().code,
-        Code::Locked
-    );
+    // A live owner keeps the lock for the whole wait.
+    let mut second = config(dir.path());
+    second.lock_wait = std::time::Duration::from_millis(100);
+    assert_eq!(ArtifactStore::open(second).unwrap_err().code, Code::Locked);
     store.create(create_req("t", "x")).unwrap();
     exec(&store, "PRAGMA user_version = 99");
     store.maintain();

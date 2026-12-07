@@ -52,6 +52,10 @@ type Code = ArtifactErrorCode;
 /// The store's directory under a data dir.
 pub const ARTIFACTS_DIR: &str = "artifacts";
 const LOCK_FILE: &str = "store.lock";
+/// Default [ArtifactStoreConfig::lock_wait].
+pub const DEFAULT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Poll interval while waiting for `store.lock`.
+const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 /// Writes between automatic WAL maintenance passes.
 const MAINTENANCE_INTERVAL: u64 = 64;
 /// Longest host id, caller scope, project id or thread id.
@@ -136,6 +140,11 @@ pub struct ArtifactStoreConfig {
     pub host_id: String,
     pub limits: ArtifactLimits,
     pub clock: Clock,
+    /// How long [ArtifactStore::open] waits for `store.lock` before it answers `locked`. A child
+    /// process this one just spawned holds a copy of the lock's descriptor until it execs (it is
+    /// close-on-exec), and a host restart can overlap the old process's exit; both release it
+    /// within moments, while another live owner keeps it for the whole wait.
+    pub lock_wait: std::time::Duration,
     #[cfg(test)]
     pub(crate) fail: Option<FailHook>,
 }
@@ -147,6 +156,7 @@ impl ArtifactStoreConfig {
             host_id: host_id.into(),
             limits: ArtifactLimits::default(),
             clock: system_clock(),
+            lock_wait: DEFAULT_LOCK_WAIT,
             #[cfg(test)]
             fail: None,
         }
@@ -554,15 +564,7 @@ impl ArtifactStore {
                 .map_err(io_err("could not create the artifact store directories"))?;
         }
         let lock_file = open_lock_file(&root.join(LOCK_FILE))?;
-        match lock_file.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(err(Code::Locked, "another process owns the artifact store"));
-            }
-            Err(std::fs::TryLockError::Error(_)) => {
-                return Err(err(Code::IoError, "could not lock the artifact store"));
-            }
-        }
+        lock_store(&lock_file, config.lock_wait)?;
         let db_path = root.join(sqlite::DB_FILE);
         let mut writer = sqlite::open_raw(&db_path, true)?;
         if sqlite::user_version(&writer)? > ARTIFACT_SCHEMA_VERSION {
@@ -1355,6 +1357,25 @@ impl ArtifactStore {
         )
         .map_err(sql)?;
         tx.commit().map_err(sql)
+    }
+}
+
+/// Takes the exclusive store lock, polling for up to `wait` while another holder lets go.
+fn lock_store(file: &File, wait: std::time::Duration) -> Result<(), ArtifactStoreError> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(LOCK_POLL);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(err(Code::Locked, "another process owns the artifact store"));
+            }
+            Err(std::fs::TryLockError::Error(_)) => {
+                return Err(err(Code::IoError, "could not lock the artifact store"));
+            }
+        }
     }
 }
 

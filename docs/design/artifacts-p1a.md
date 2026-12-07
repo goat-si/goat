@@ -64,7 +64,10 @@ All additive: no existing type changes. Title: 1..=200 characters after trimming
 ```
 
 `<sha>` is the SHA-256 of the raw UTF-8 text, so identical text dedups across artifacts and
-versions. The opener follows the gateway store: symlink refusal on the database and sidecars,
+versions. `store.lock` is taken at open with a bounded wait (5 s) before the open answers `locked`:
+a child process the host just spawned holds a copy of the lock's descriptor until it execs (the
+descriptor is close-on-exec), and a restart can overlap the old process's exit. The opener follows
+the gateway store: symlink refusal on the database and sidecars,
 `0o600` files, `0o700` directories, value-free errors.
 
 Tables (schema 1):
