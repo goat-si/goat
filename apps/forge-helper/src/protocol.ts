@@ -223,6 +223,8 @@ export interface PullRequestCheck {
 
 export interface PullRequestDetail {
   readonly summary: PullRequestSummary;
+  readonly closingIssues?: { readonly totalCount: number; readonly issues: ReadonlyArray<{ readonly number: number; readonly title: string; readonly state: "open" | "closed"; readonly url: string; readonly repository: string }> };
+  readonly mergeQueueRemoval?: { readonly id: string; readonly removedAt: string; readonly reason: string | null };
   readonly body?: string;
   readonly headSha?: string;
   readonly reviewers?: ReadonlyArray<PullRequestActor>;
@@ -267,6 +269,7 @@ export interface Pause { readonly mechanism: PauseMechanism; readonly until: num
 export const MAX_PAUSES = 64;
 
 export interface ForgeDriver {
+  getPullRequestViewedFiles?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./pr-reads.ts").ViewedFiles>;
   getCheckoutInfo?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./checkout-info.ts").CheckoutInfo>;
   writePullRequest?(method: import("./pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, signal: AbortSignal, context: ForgeRequestContext): Promise<unknown>;
   getPullRequestCheckLog?(key: CheckLogKey, signal: AbortSignal, context: ForgeRequestContext): Promise<{ log: string | null; detail: string | null }>;

@@ -1,0 +1,11 @@
+{
+  "residency.firstCloseDismiss": "Ausblenden",
+  "residency.firstCloseNotice": "GOAT läuft weiter in der Menüleiste · In den Einstellungen ändern",
+  "residency.firstCloseSettingsAction": "Einstellungen",
+  "residency.quitBody": "Lass GOAT im Hintergrund laufen, damit aktive Läufe abgeschlossen werden können, oder beende es jetzt.",
+  "residency.quitConfirm": "Beenden",
+  "residency.quitKeepBackground": "Im Hintergrund weiterlaufen",
+  "residency.quitTitleMany": "{count} Läufe werden gestoppt",
+  "residency.quitTitleOne": "1 Lauf wird gestoppt",
+  "residency.quitTitleUnknown": "Aktive Läufe werden möglicherweise gestoppt"
+}

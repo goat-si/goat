@@ -1,0 +1,11 @@
+{
+  "residency.firstCloseDismiss": "忽略",
+  "residency.firstCloseNotice": "GOAT 仍在菜单栏中运行 · 可在设置中更改",
+  "residency.firstCloseSettingsAction": "设置",
+  "residency.quitBody": "让 GOAT 在后台继续运行，可使进行中的运行完成；也可以立即退出。",
+  "residency.quitConfirm": "退出",
+  "residency.quitKeepBackground": "在后台继续运行",
+  "residency.quitTitleMany": "{count} 个运行将停止",
+  "residency.quitTitleOne": "1 个运行将停止",
+  "residency.quitTitleUnknown": "活跃的运行可能会停止"
+}

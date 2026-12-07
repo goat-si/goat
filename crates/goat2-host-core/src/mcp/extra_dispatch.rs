@@ -497,6 +497,7 @@ async fn enforce_extra_write_approval(
 }
 
 /// The approval gate for one write under `policy` (a path's fixed policy, or one built per call).
+// discipline-allow: suppression-reason SurfaceResult is the MCP handlers' refusal type, as for the other handlers in this file.
 #[allow(clippy::result_large_err)]
 async fn enforce_extra_write_policy(
     host: &Host,
@@ -1644,7 +1645,7 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
         }
     };
     SurfaceResult::ok(
-        json!({ "threadId": card.id, "host": summary.host, "repository": summary.repository, "number": summary.number, "url": summary.url, "watching": true, "wasWatching": was_watching, "wakesOn": ["checks", "reviews", "comments", "merged", "closed", "conflicts"] }),
+        json!({ "threadId": card.id, "host": summary.host, "repository": summary.repository, "number": summary.number, "url": summary.url, "watching": true, "wasWatching": was_watching, "wakesOn": ["checks", "reviews", "comments", "merged", "closed", "conflicts", "merge_queue"] }),
     )
 }
 
@@ -1870,6 +1871,8 @@ async fn resolve_pr_target(
 /// Approval policy for one `pull_request.action` call. Merge and close are asked per call and
 /// bound to the named target, head, method and key; every other action shares the `pr.write`
 /// grant, which is not `pull_request.link`'s `pr.open` (docs/design/forge-pr-action.md, rule 4).
+// discipline-allow: suppression-reason SurfaceResult is the MCP handlers' refusal type, as for the other handlers in this file.
+#[allow(clippy::result_large_err)]
 fn pr_action_policy(
     input: &goat2_contracts::PullRequestActionMcpInput,
 ) -> Result<ExtraWritePolicy, SurfaceResult> {
@@ -1945,6 +1948,7 @@ fn pr_action_policy(
 }
 
 /// The pull request a merge or close names in its own arguments (never the thread's link).
+// discipline-allow: suppression-reason SurfaceResult is the MCP handlers' refusal type, as for the other handlers in this file.
 #[allow(clippy::result_large_err)]
 fn explicit_pr_target(
     input: &goat2_contracts::PullRequestActionMcpInput,
@@ -1970,6 +1974,7 @@ fn explicit_pr_target(
 
 /// Shape, per-action rules, target thread and (for merge and close) the named target, checked
 /// before any key is reserved or any approval card opens.
+// discipline-allow: suppression-reason SurfaceResult is the MCP handlers' refusal type, as for the other handlers in this file.
 #[allow(clippy::result_large_err)]
 fn validate_pr_action(
     host: &Host,
@@ -6022,6 +6027,8 @@ mod tests {
         ControlledWatchBackend {
             inner: WatchBackend {
                 detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
+                    merge_queue_removal: None,
+                    closing_issues: None,
                     summary: fallback_pr_summary(&parsed),
                     body: None,
                     head_sha: Some("abc".into()),
@@ -6414,6 +6421,8 @@ mod tests {
         let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
         let backend = WatchBackend {
             detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
+                merge_queue_removal: None,
+                closing_issues: None,
                 summary: fallback_pr_summary(&parsed),
                 body: None,
                 head_sha: Some("abc".into()),
@@ -6552,6 +6561,8 @@ mod tests {
         let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
         let backend = WatchBackend {
             detail: Arc::new(Mutex::new(PullRequestDetail {
+                merge_queue_removal: None,
+                closing_issues: None,
                 summary: fallback_pr_summary(&parsed),
                 body: None,
                 head_sha: Some("abc".into()),

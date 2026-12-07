@@ -38,6 +38,10 @@ const FILE: &str = "pr-watches.json";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Cursor {
+    #[serde(default)]
+    merge_queue_removal: Option<String>,
+    #[serde(default)]
+    merge_queue_baselined: bool,
     head: Option<String>,
     checks: Option<Vec<String>>,
     remarks_through: String,
@@ -331,6 +335,12 @@ fn cursor(
         Some(checks) => gate(Some(checks)),
     };
     Ok(Cursor {
+        merge_queue_removal: detail
+            .merge_queue_removal
+            .as_ref()
+            .map(|event| event.id.clone())
+            .or_else(|| old.and_then(|cursor| cursor.merge_queue_removal.clone())),
+        merge_queue_baselined: true,
         head: if checks_incomplete {
             old.and_then(|c| c.head.clone())
         } else {
@@ -745,6 +755,26 @@ fn changes(
     next: &Cursor,
 ) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
+    if let Some(removal) = detail.merge_queue_removal.as_ref()
+        && w.pr.host.eq_ignore_ascii_case("github.com")
+        && Some(&removal.id) != w.cursor.merge_queue_removal.as_ref()
+        && removal.reason.as_deref() != Some("merged")
+        && (w.cursor.merge_queue_baselined
+            || w.started_at
+                .as_deref()
+                .and_then(|started| time(started).ok())
+                .zip(time(&removal.removed_at).ok())
+                .is_some_and(|(started, removed)| removed.timestamp() >= started.timestamp()))
+    {
+        lines.push(format!(
+            "- It was removed from the merge queue without merging{}.",
+            removal
+                .reason
+                .as_ref()
+                .map(|reason| format!(": {reason}"))
+                .unwrap_or_default()
+        ));
+    }
     if next.checks.is_some() && (next.head != w.cursor.head || next.checks != w.cursor.checks) {
         let commit = next
             .head
@@ -1249,6 +1279,8 @@ mod tests {
             },
             url: "https://github.com/acme/repo/pull/7".into(),
             cursor: Cursor {
+                merge_queue_removal: None,
+                merge_queue_baselined: false,
                 head: Some("abc".into()),
                 checks: None,
                 remarks_through: "2026-01-01T00:00:00Z".into(),
@@ -1267,6 +1299,50 @@ mod tests {
             started_at: None,
             checks_pending: None,
         }
+    }
+
+    #[test]
+    fn merge_queue_removal_wakes_once_and_survives_restart() {
+        let mut w = watch();
+        let initial = detail("success");
+        w.cursor = cursor(&initial, Some(&activity()), None).unwrap();
+        let mut raw = serde_json::to_value(&initial).unwrap();
+        raw["mergeQueueRemoval"] =
+            json!({"id":"one", "removedAt":"2026-01-01T00:00:01Z", "reason":"checks failed"});
+        let removed: PullRequestDetail = serde_json::from_value(raw.clone()).unwrap();
+        let next = cursor(&removed, Some(&activity()), Some(&w.cursor)).unwrap();
+        assert!(
+            changes(&w, &removed, Some(&activity()), &next)
+                .unwrap()
+                .iter()
+                .any(|s| s.contains("checks failed"))
+        );
+        w.cursor = serde_json::from_str(&serde_json::to_string(&next).unwrap()).unwrap();
+        let next = cursor(&removed, Some(&activity()), Some(&w.cursor)).unwrap();
+        assert!(
+            changes(&w, &removed, Some(&activity()), &next)
+                .unwrap()
+                .is_empty()
+        );
+        let queued = cursor(&initial, Some(&activity()), Some(&w.cursor)).unwrap();
+        w.cursor = queued;
+        raw["mergeQueueRemoval"]["id"] = json!("two");
+        let removed_again: PullRequestDetail = serde_json::from_value(raw.clone()).unwrap();
+        let next = cursor(&removed_again, Some(&activity()), Some(&w.cursor)).unwrap();
+        assert_eq!(
+            changes(&w, &removed_again, Some(&activity()), &next)
+                .unwrap()
+                .len(),
+            1
+        );
+        raw["mergeQueueRemoval"]["reason"] = json!("merged");
+        let merged: PullRequestDetail = serde_json::from_value(raw).unwrap();
+        let next = cursor(&merged, Some(&activity()), Some(&w.cursor)).unwrap();
+        assert!(
+            changes(&w, &merged, Some(&activity()), &next)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -1482,6 +1558,8 @@ mod tests {
 
         fn proto_detail() -> ProtoDetail {
             ProtoDetail {
+                merge_queue_removal: None,
+                closing_issues: None,
                 summary: detail("pending").summary,
                 body: Some(String::new()),
                 head_sha: Some("abc".into()),
@@ -1564,6 +1642,9 @@ mod tests {
             text_generator: None,
             credential_source: None,
             cli_credentials: None,
+            azure_credentials: None,
+            gitea_credentials: None,
+            github_app: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
                 checks_pending_interval: Duration::from_secs(600),

@@ -1,0 +1,16 @@
+{
+  "routines.sidebar.allRoutines": "모든 루틴",
+  "routines.sidebar.aria": "루틴 탐색",
+  "routines.sidebar.clearSearch": "검색 지우기",
+  "routines.sidebar.emptyTitle": "아직 루틴이 없습니다",
+  "routines.sidebar.filteredEmptyTitle": "일치하는 루틴 없음",
+  "routines.sidebar.listAria": "루틴 목록",
+  "routines.sidebar.listHeading": "루틴",
+  "routines.sidebar.loadingLabel": "루틴 불러오는 중…",
+  "routines.sidebar.newRoutineAria": "새 루틴",
+  "routines.sidebar.searchAria": "루틴 검색",
+  "routines.sidebar.searchPlaceholder": "검색",
+  "routines.sidebar.stateOff": "OFF",
+  "routines.sidebar.stateOn": "ON",
+  "routines.sidebar.statusHeading": "상태"
+}

@@ -6886,9 +6886,6 @@ impl McpHost for Host {
                 Err(e) => return e,
             };
         if let Some(peer_host) = remote_host {
-            if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
-                return crate::mcp::agent_attachments::remote_refusal(&peer_host);
-            }
             if outside_client_for_caller(caller).is_none() {
                 if self.is_thread_in_plan_mode(&caller.thread_id)
                     && caller.kind == ThreadKind::Worker
@@ -6909,8 +6906,35 @@ impl McpHost for Host {
                     );
                 }
             }
-            return crate::mcp::remote_dispatch::thread_send_remote(self, caller, &peer_host, args)
-                .await;
+            // Attachments (lane AT): the files are this machine's, admitted against this thread's
+            // boundary; the peer gets their bytes on the stream that carries the message.
+            let requested = args.attachments.as_ref().is_some_and(|a| !a.is_empty());
+            let admitted = if requested {
+                Some(
+                    crate::mcp::agent_attachments::admit_for_caller(
+                        self,
+                        caller,
+                        args.attachments.as_deref(),
+                    )
+                    .await,
+                )
+            } else {
+                None
+            };
+            let _attachment_guard = match (requested, &args.client_request_id) {
+                (true, Some(key)) => match crate::mcp::agent_attachments::guard(
+                    self,
+                    &format!("send:{}:{peer_host}:{key}", caller.thread_id),
+                ) {
+                    Ok(guard) => Some(guard),
+                    Err(refusal) => return refusal,
+                },
+                _ => None,
+            };
+            return crate::mcp::remote_dispatch::thread_send_remote(
+                self, caller, &peer_host, args, admitted,
+            )
+            .await;
         }
         let child = match self.readable_local_thread(&args.thread_id) {
             Ok(c) => c,

@@ -1,0 +1,8 @@
+{
+  "relay.deviceWarning": "Aviso de dispositivo: {threshold} por el relé en 24 horas. No se detiene nada.",
+  "relay.fleetWarning": "Aviso de flota: {threshold} por el relé en 24 horas. No se detiene nada.",
+  "relay.scope": "Dispositivos vinculados a este host, en 24 horas",
+  "relay.summary": "Relé: {used}",
+  "relay.warningLabel": "Umbral de aviso de flota",
+  "relay.warningShort": "Aviso"
+}

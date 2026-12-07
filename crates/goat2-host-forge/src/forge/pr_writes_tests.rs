@@ -702,6 +702,8 @@ impl ScopedForgeBackend for HeldMerge {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
+                    merge_queue_removal: None,
+                    closing_issues: None,
                     summary: future.await?,
                     body: Some("HOLD: wait".into()),
                     head_sha: Some("abcdef123".into()),
@@ -812,6 +814,8 @@ impl ScopedForgeBackend for AllWrites {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
+                    merge_queue_removal: None,
+                    closing_issues: None,
                     summary: future.await?,
                     body: Some("ready".into()),
                     head_sha: Some("abcdef123".into()),

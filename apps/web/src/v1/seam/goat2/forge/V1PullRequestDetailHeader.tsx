@@ -93,7 +93,7 @@ export function PullRequestLabelChip({
     <span
       data-pr-label-chip={label.name}
       className={cn(
-        "inline-flex max-w-36 shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-2xs font-medium leading-none text-foreground/90",
+        "inline-flex max-w-36 shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 text-2xs font-medium text-foreground/90",
         className,
       )}
     >
@@ -102,7 +102,8 @@ export function PullRequestLabelChip({
         className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
         style={dotHex ? { backgroundColor: dotHex } : undefined}
       />
-      <span className="truncate">{label.name}</span>
+      {/* truncate clips at the line box: a snug line keeps descenders (g, p, y) inside it. */}
+      <span className="truncate leading-snug">{label.name}</span>
     </span>
   );
 }

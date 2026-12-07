@@ -9,7 +9,7 @@ import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
-import koCatalog from "../i18n/translations/ko.json";
+import koCatalog from "../i18n/translations/ko.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { WorkerPanel } from "./WorkerPanel.tsx";
 

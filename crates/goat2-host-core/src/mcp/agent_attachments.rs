@@ -449,15 +449,3 @@ pub(crate) async fn deliver(
             ),
         })
 }
-
-/// A remote target that cannot take this machine's attachments (no peer capability yet).
-pub(crate) fn remote_refusal(peer_host: &str) -> SurfaceResult {
-    refusal(
-        ErrorCode::FailedPrecondition,
-        "remote_outdated",
-        format!(
-            "{peer_host} cannot take attachments from this machine yet; nothing was sent. Send without attachments, or update GOAT 2 on both machines"
-        ),
-        false,
-    )
-}

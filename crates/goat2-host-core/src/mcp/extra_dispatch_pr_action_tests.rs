@@ -36,6 +36,7 @@ fn detail() -> crate::forge::protocol::PullRequestDetail {
     let parsed = parse_pr_url(URL).unwrap();
     crate::forge::protocol::PullRequestDetail {
         summary: fallback_pr_summary(&parsed),
+        merge_queue_removal: None,
         body: None,
         head_sha: Some(HEAD.into()),
         reviewers: None,

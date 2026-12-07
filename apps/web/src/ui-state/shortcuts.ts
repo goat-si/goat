@@ -362,6 +362,7 @@ const MODAL_OR_POPOVER_SELECTOR = [
   '[role="alertdialog"]',
   '[role="menu"]',
   '[role="listbox"][aria-modal="true"]',
+  '[data-composer-trigger-menu="true"]',
   '[data-slot="popover-popup"]',
   '[data-slot="menu-popup"]',
   '[data-slot="dialog-popup"]',

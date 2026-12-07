@@ -1,0 +1,22 @@
+{
+  "settings.archived.archivedAt": "{time} にアーカイブ",
+  "settings.archived.cancel": "キャンセル",
+  "settings.archived.cancelDeleteAria": "{title} の削除をキャンセル",
+  "settings.archived.confirmDeleteAria": "{title} の削除を確認",
+  "settings.archived.delete": "削除",
+  "settings.archived.deleteAria": "{title} を削除",
+  "settings.archived.deletePermanently": "完全に削除",
+  "settings.archived.deleting": "削除中…",
+  "settings.archived.emptyDescription": "アーカイブしたスレッドはここに表示されます。",
+  "settings.archived.emptyTitle": "アーカイブ済みのスレッドはありません",
+  "settings.archived.errorDelete": "スレッドを削除できませんでした：{reason}",
+  "settings.archived.errorGeneric": "エラーが発生しました。",
+  "settings.archived.errorLoadDeleted": "最近削除したスレッドを読み込めませんでした：{reason}",
+  "settings.archived.errorPurgeDeleted": "スレッドを完全に削除できませんでした：{reason}",
+  "settings.archived.errorRestoreDeleted": "スレッドを復元できませんでした：{reason}",
+  "settings.archived.errorUnarchive": "スレッドのアーカイブを解除できませんでした：{reason}",
+  "settings.archived.noProject": "プロジェクトなし",
+  "settings.archived.title": "アーカイブ済みのスレッド",
+  "settings.archived.unarchive": "アーカイブを解除",
+  "settings.archived.unarchiveAria": "{title} のアーカイブを解除"
+}

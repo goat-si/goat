@@ -1,0 +1,23 @@
+{
+  "newThread.addProject.remoteUnavailable": "暂时无法从这里在 {name} 上添加项目。请在 {name} 上打开 GOAT 添加，或将“运行于”设为“本机”后在这里添加。",
+  "newThread.currentWorkspace": "当前工作区",
+  "newThread.machine.empty": "没有匹配的机器。",
+  "newThread.machine.heldCount": "{count} 个等待启动",
+  "newThread.machine.moreProjects": "另外 {count} 个",
+  "newThread.machine.needsYouCount": "需要你处理：{count}",
+  "newThread.machine.noProjects": "没有项目",
+  "newThread.machine.overloaded": "过载",
+  "newThread.machine.projectsLoading": "正在加载项目…",
+  "newThread.machine.recent": "最近",
+  "newThread.machine.search": "搜索机器或项目…",
+  "newThread.machine.startsWithoutProject": "不含 {project} 开始",
+  "newThread.machine.underLoad": "负载较高",
+  "newThread.machineOptionsError": "无法加载机器选项。",
+  "newThread.machineOptionsLoading": "正在加载机器选项…",
+  "newThread.newWorktree": "新工作树",
+  "newThread.projectDetailsUnavailable": "项目详情不可用",
+  "newThread.projectLabel": "项目",
+  "newThread.runOn": "运行于",
+  "newThread.thisMachine": "本机",
+  "newThread.workspaceLabel": "工作区"
+}

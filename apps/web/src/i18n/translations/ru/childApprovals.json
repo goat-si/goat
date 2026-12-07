@@ -1,0 +1,13 @@
+{
+  "childApprovals.defaultTitle": "Тред субагента",
+  "childApprovals.open": "Открыть",
+  "childApprovals.openAria": "Открыть «{title}», чтобы ответить",
+  "childApprovals.regionAria": "Запросы субагентов, ожидающие ответа",
+  "childApprovals.summary.approval": "Ждёт одобрения",
+  "childApprovals.summary.decision": "Ждёт решения",
+  "childApprovals.summary.default": "Ждёт ответа",
+  "childApprovals.summary.question": "Ждёт ответа",
+  "childApprovals.summary.signin": "Требуется вход",
+  "childApprovals.waitingOne": "1 субагент ждёт ответа",
+  "childApprovals.waitingOther": "Субагентов ждут ответа: {count}"
+}
