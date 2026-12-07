@@ -4,7 +4,8 @@
 //! host needs a stored credential. Order, as 'az devops' resolves it: AZURE_DEVOPS_EXT_PAT from the
 //! host environment, then the 'az login' Entra ID token for the Azure DevOps resource. The token's
 //! account is established by asking the organization itself (_apis/connectionData on the snapshot's
-//! own origin, redirects refused, as Orca src/main/azure-devops/client.ts:136-170 @ 1ff2ea4ccf43
+//! own origin, redirects refused, as Orca (MIT, Copyright (c) 2026 Lovecast Inc.)
+//! src/main/azure-devops/client.ts:130-160 @ 1ff2ea4ccf43
 //! reads it); without a verified account there is no snapshot. Every snapshot reads the token again
 //! (CredentialSource contract, credentials.rs). No token reaches an error, a log, argv or Debug.
 //! Plan: docs/design/forge-azure-devops.md section 2.

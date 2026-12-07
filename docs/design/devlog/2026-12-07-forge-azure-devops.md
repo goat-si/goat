@@ -1,0 +1,53 @@
+# Forge: Azure DevOps pull request reads (lane L3)
+
+## Goal
+
+A repository on Azure DevOps Services shows its pull requests in GOAT 2 like a GitHub one does: list,
+summary, detail with policy checks, timeline comments and the Code tab diff, read with the user's `az login`,
+`AZURE_DEVOPS_EXT_PAT` or a stored token, each read bound to the credential the host admitted.
+
+## Baseline & Audit Evidence
+
+- Base origin/goat2 ddb7dce3885 (rebased on 961aeda384e, lane F's GitLab slice #4200).
+- OBSERVED at base: apps/forge-helper/src/drivers/azure-devops.ts:10,19 answered every read `unavailable`;
+  host.rs `parse_origin` refused Azure remotes (owner/name only); the credential resolver had no Azure step.
+- Sources: T3 Code 1516df5c74da (AzureDevOpsPullRequestCli.ts, az-based), Orca 1ff2ea4ccf43
+  (src/main/azure-devops/*, REST-based). Plan: docs/design/forge-azure-devops.md.
+
+## Decisions
+
+- REST over `az` in the helper (plan): a REST implementation of T3's `AzureDevOpsPullRequestCli` service
+  keeps the pinned decoders and provider, and binds every call to the request snapshot. Orca's request code
+  supplies the transport.
+- Plan review terra xhigh R1 CHANGES (route families, zip media type, org wiring, .git, Windows az.cmd), all
+  fixed in the plan; R2 left one P1 (wiring conditional), closed by lane F agreeing to a wiring commit on this
+  branch (owner of the resolver, 2026-12-07) with conditions recorded in the plan.
+- Provider caches are per credential (one provider instance per snapshot identity, 8 at most).
+- Identity: `_apis/connectionData` on the organization's own origin; the anonymous/public identity and
+  sign-in answers are rejections; no account means no snapshot.
+- Writes (comment, approve, complete with exact source commit) are not in this slice.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| goat2_forge_azure_devops | L3 | plan, helper reads, Rust credential source, resolver wiring | see PR |
+
+## Verification Proofs
+
+- `pnpm --filter @goat2/forge-helper typecheck` -> pass; `pnpm --filter @goat2/forge-helper test` ->
+  117 + 123 pass (includes 12 Azure tests with a fake Azure transport). The credential-cache test fails when
+  the adapter is forced to share one provider instance (checked red, then restored).
+- `pnpm --filter @goat2/forge-helper check:v1` -> the same 4 drift errors with and without this change
+  (keybindings.ts, project.ts, tsconfig paths; already present on the base).
+- `cargo test -p goat2-host-forge --lib azure` -> 14 pass (fake az with its own PATH and a scratch
+  AZURE_CONFIG_DIR, fake connectionData probe, fake scoped backend through ForgeHost).
+- NOT RUN: any read against a real Azure DevOps organization (rule: no real forge in tests); Windows run of
+  the az launcher resolution (unit-tested on Linux with a fake install layout); the packaged app.
+
+## Open Gaps
+
+1. Writes: comment, approve/request changes, complete with the exact source commit (next slice).
+2. Branch PR discovery for Azure (the host's discovery runs gh, host.rs GhCliPrDriver) and PR checkout refs.
+3. Azure DevOps Server hosts get no CLI/env login (stored credential only); a Settings action to save a token
+   is lane F's item.
