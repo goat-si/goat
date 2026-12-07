@@ -2044,6 +2044,18 @@ export const client_frame__pull_request_comment = {
   "type": "pull_request_comment"
 } satisfies ClientFrame;
 
+export const client_frame__pull_request_deployments = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_deployments"
+} satisfies ClientFrame;
+
 export const client_frame__pull_request_diff = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
@@ -5621,6 +5633,38 @@ export const host_frame__command_result_provider_notes = {
     },
     "registrySearch": {
       "agents": []
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_pull_request_deployments = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "pullRequestDeployments": {
+      "deployments": [
+        {
+          "environment": "production",
+          "environmentUrl": "https://example.test/",
+          "id": 1,
+          "state": "success"
+        }
+      ],
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "pendingReviews": [
+        {
+          "canApprove": true,
+          "environments": [
+            {
+              "id": 4,
+              "name": "production"
+            }
+          ],
+          "runId": 7
+        }
+      ],
+      "truncated": false
     }
   }
 } satisfies HostFrame;
@@ -13191,6 +13235,19 @@ export const provider_usage_snapshot__codex = {
     }
   ]
 } satisfies ProviderUsageSnapshot;
+
+export const pull_request_action_input__deployment = {
+  "action": "approve-deployment",
+  "environmentIds": [
+    4
+  ],
+  "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "message": "ship it",
+  "number": 42,
+  "projectId": "project",
+  "repository": "owner/repo",
+  "runId": 7
+} satisfies PullRequestActionInput;
 
 export const pull_request_action_input__full = {
   "action": "merge",

@@ -37,8 +37,34 @@ it("advertises comment deletion alongside viewed-file support in the demo", asyn
   host.send({ type: "pull_request_capabilities", reqId: "caps", clientRequestId: "caps", cwd: "/demo/web-dashboard", pullRequest } as ClientFrame);
   host.send({ type: "pull_request_viewed_files", reqId: "viewed", clientRequestId: "viewed", cwd: "/demo/web-dashboard", pullRequest } as ClientFrame);
   await tick();
-  const actions = ["cancel-workflow-run", "dismiss-review", "rerun-failed-checks", "rerun-all-checks", "dispatch-workflow", "enqueue-merge-queue", "dequeue-merge-queue", "approve-workflows"];
+  const actions = ["cancel-workflow-run", "approve-deployment", "reject-deployment", "dismiss-review", "rerun-failed-checks", "rerun-all-checks", "dispatch-workflow", "enqueue-merge-queue", "dequeue-merge-queue", "approve-workflows"];
   expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "caps")).toMatchObject({ ok: true, value: { pullRequestCapabilities: { capabilities: { diff: true, deleteComment: true, viewedFiles: "host", actions }, viewerPermissions: { comment: true, requestReviewers: false, actions } } } });
   expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "viewed")).toMatchObject({ ok: true, value: { pullRequestViewedFiles: { files: expect.any(Array) } } });
+  host.close();
+});
+
+it("binds demo deployment reviews to the current head and clears the pending review", async () => {
+  const world = demoWorld();
+  const scene = demoForgePullRequests("2026-12-07T00:00:00Z");
+  world.forgePullRequests = scene;
+  const host = new FakeHost(world);
+  const frames: HostFrame[] = [];
+  host.onFrame((frame) => frames.push(frame));
+  const pullRequest = { host: "github.com", repository: "goat-si/goat", number: 7712 };
+  const headSha = scene.details[7712]?.headSha;
+  expect(headSha).toBeTruthy();
+  await tick();
+  host.send({ type: "pull_request_deployments", reqId: "read", clientRequestId: "read", cwd: "/demo/web-dashboard", pullRequest } as ClientFrame);
+  await tick();
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "read")).toMatchObject({ ok: true, value: { pullRequestDeployments: { headSha, pendingReviews: [{ runId: 1, canApprove: true }] } } });
+  host.send({ type: "pull_request_run_action", reqId: "wrong", clientRequestId: "wrong", cwd: "/demo/web-dashboard", pullRequest, input: { action: "approve-deployment", headSha: "wrong", runId: 1, environmentIds: [42] } } as ClientFrame);
+  await tick();
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "wrong")).toMatchObject({ ok: false });
+  host.send({ type: "pull_request_run_action", reqId: "approve", clientRequestId: "approve", cwd: "/demo/web-dashboard", pullRequest, input: { action: "approve-deployment", headSha, runId: 1, environmentIds: [42] } } as ClientFrame);
+  await tick();
+  host.send({ type: "pull_request_deployments", reqId: "after", clientRequestId: "after", cwd: "/demo/web-dashboard", pullRequest } as ClientFrame);
+  await tick();
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "approve")).toMatchObject({ ok: true });
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "after")).toMatchObject({ ok: true, value: { pullRequestDeployments: { pendingReviews: [] } } });
   host.close();
 });

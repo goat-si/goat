@@ -90,6 +90,21 @@ impl ForgeHost {
             )),
         }
     }
+    pub async fn pull_request_deployments(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+    ) -> Result<goat2_contracts::PullRequestDeployments, ForgeHostError> {
+        match self
+            .pr_read(cwd, reference, PrReadParams::Deployments)
+            .await?
+        {
+            ForgeRead::Deployments(value) => Ok(*value),
+            _ => Err(ForgeHostError::Failed(
+                "unexpected deployments response".into(),
+            )),
+        }
+    }
     pub async fn pull_request_workflow_runs(
         &self,
         cwd: PathBuf,

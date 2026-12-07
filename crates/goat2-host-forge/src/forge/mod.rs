@@ -103,6 +103,7 @@ pub enum PrReadParams {
         run_id: Option<u64>,
         include_workflows: bool,
     },
+    Deployments,
     Diff {
         cursor: Option<String>,
         commit: Option<String>,
@@ -124,6 +125,7 @@ impl PrReadParams {
             Self::ViewedFiles => ForgeOperation::PullRequestViewedFiles,
             Self::CheckLog { .. } => ForgeOperation::PullRequestCheckLog,
             Self::WorkflowRuns { .. } => ForgeOperation::PullRequestWorkflowRuns,
+            Self::Deployments => ForgeOperation::PullRequestDeployments,
             Self::Diff { .. } => ForgeOperation::PullRequestDiff,
             Self::Contents { .. } => ForgeOperation::PullRequestDiffFileContents,
         }
@@ -303,6 +305,7 @@ pub enum ForgeRead {
     ViewedFiles(goat2_contracts::PullRequestViewedFiles),
     CheckLog(goat2_contracts::PullRequestCheckLog),
     WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns),
+    Deployments(Box<goat2_contracts::PullRequestDeployments>),
     Search(Box<goat2_contracts::PullRequestSearchResult>),
     Diff(goat2_contracts::PullRequestDiffResult),
     DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult),
@@ -336,6 +339,7 @@ pub enum ForgeOperation {
     PullRequestViewedFiles,
     PullRequestCheckLog,
     PullRequestWorkflowRuns,
+    PullRequestDeployments,
     PullRequestDiff,
     PullRequestDiffFileContents,
     ProviderStatus,
@@ -1019,6 +1023,7 @@ impl ForgeService {
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
                                 | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
+                                | (PrReadParams::Deployments, ForgeRead::Deployments(_))
                                 | (
                                     PrReadParams::WorkflowRuns { .. },
                                     ForgeRead::WorkflowRuns(_)
@@ -1059,6 +1064,7 @@ impl ForgeService {
                         | ForgeOperation::PullRequestViewedFiles
                         | ForgeOperation::PullRequestCheckLog
                         | ForgeOperation::PullRequestWorkflowRuns
+                        | ForgeOperation::PullRequestDeployments
                         | ForgeOperation::PullRequestDiff
                         | ForgeOperation::PullRequestDiffFileContents => {
                             Err(Box::new(ForgeError::Unavailable) as ForgeBackendError)
@@ -1141,6 +1147,7 @@ impl ForgeService {
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
                                 | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
+                                | (PrReadParams::Deployments, ForgeRead::Deployments(_))
                                 | (
                                     PrReadParams::WorkflowRuns { .. },
                                     ForgeRead::WorkflowRuns(_)
@@ -1235,6 +1242,7 @@ impl ForgeService {
                     ForgeRead::Diff(_)
                     | ForgeRead::DiffFileContents(_)
                     | ForgeRead::CheckLog(_)
+                    | ForgeRead::Deployments(_)
                     | ForgeRead::WorkflowRuns(_) => Duration::ZERO,
                     ForgeRead::Search(_) => SEARCH_TTL,
                     _ => DETAIL_TTL,

@@ -2932,6 +2932,16 @@
             }
           ]
         },
+        "pullRequestDeployments": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestDeployments"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "pullRequestDetail": {
           "$ref": "#/$defs/PullRequestDetail",
           "description": "Result of `pull_request_get` when `includeDetail` is true (P3-G). Absent-only; null is invalid."
@@ -4275,6 +4285,25 @@
           "type": "string"
         }
       ]
+    },
+    "DeploymentEnvironment": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
     },
     "DesktopAppEntry": {
       "additionalProperties": false,
@@ -12448,6 +12477,32 @@
       ],
       "type": "object"
     },
+    "PendingDeploymentReview": {
+      "additionalProperties": false,
+      "properties": {
+        "canApprove": {
+          "type": "boolean"
+        },
+        "environments": {
+          "items": {
+            "$ref": "#/$defs/DeploymentEnvironment"
+          },
+          "type": "array"
+        },
+        "runId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "runId",
+        "environments",
+        "canApprove"
+      ],
+      "type": "object"
+    },
     "PendingHandoff": {
       "description": "A provider move whose handoff has not settled (G16). Set by `provider.switched`; cleared by\nan `item.completed` whose body is a `handoff` with the same `contextHandoffId` and\n`handoffStatus` `ready` or `failed` (a handoff item with another id only updates its own\nitem). A failed\nhandoff does not undo the move. It survives a restart as durable intent: the store never\nsettles it; the host finds it through [crate::ThreadCard::handoff_pending] and delivers it with\nthe next run on the new instance (or writes the item `failed` in that run).",
       "properties": {
@@ -15688,6 +15743,67 @@
         "oid",
         "messageHeadline",
         "committedDate"
+      ],
+      "type": "object"
+    },
+    "PullRequestDeployment": {
+      "additionalProperties": false,
+      "properties": {
+        "environment": {
+          "type": "string"
+        },
+        "environmentUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "environment"
+      ],
+      "type": "object"
+    },
+    "PullRequestDeployments": {
+      "additionalProperties": false,
+      "properties": {
+        "deployments": {
+          "items": {
+            "$ref": "#/$defs/PullRequestDeployment"
+          },
+          "type": "array"
+        },
+        "headSha": {
+          "type": "string"
+        },
+        "pendingReviews": {
+          "items": {
+            "$ref": "#/$defs/PendingDeploymentReview"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "headSha",
+        "deployments",
+        "pendingReviews",
+        "truncated"
       ],
       "type": "object"
     },

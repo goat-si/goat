@@ -1070,6 +1070,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestAssigneeCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
+        | ClientFrame::PullRequestDeployments { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }

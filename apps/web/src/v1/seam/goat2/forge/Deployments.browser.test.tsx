@@ -1,0 +1,48 @@
+import "../../../../app.css";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { Deployments } from "./Deployments.tsx";
+
+let root: ReturnType<typeof createRoot> | undefined;
+let container: HTMLDivElement | undefined;
+afterEach(() => { root?.unmount(); container?.remove(); });
+
+it("shows the head deployments and confirms a review with an optional comment", async () => {
+  const review = vi.fn(async () => true);
+  const load = async () => ({ deployments: [{ id: 1, environment: "production", state: "success", environmentUrl: "https://example.test/" }], pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }], canApprove: true }], truncated: false });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<Deployments load={load} review={review} />);
+  await page.getByText("Deployments", { exact: true }).click();
+  await expect.element(page.getByText("production · success")).toBeVisible();
+  await page.getByRole("button", { name: "Approve" }).click();
+  expect(review).not.toHaveBeenCalled();
+  await page.getByRole("textbox", { name: "Comment (optional)" }).fill("ship it");
+  (page.getByRole("button", { name: "Confirm approval" }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(review).toHaveBeenCalledWith(7, [4], "approved", "ship it");
+});
+
+it("does not offer a review to a non-reviewer or link an insecure URL", async () => {
+  const load = async () => ({ deployments: [{ id: 1, environment: "preview", state: null, environmentUrl: "http://example.test/" }], pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }], canApprove: false }], truncated: true });
+  const review = vi.fn(async () => true);
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<Deployments load={load} review={review} />);
+  await page.getByText("Deployments", { exact: true }).click();
+  await expect.element(page.getByText("preview · Waiting for status")).toBeVisible();
+  expect(document.body.textContent).not.toContain("Approve");
+  expect(document.querySelector('a[href^="http:"]')).toBeNull();
+});
+
+it("confirms a rejection before submitting it", async () => {
+  const review = vi.fn(async () => true);
+  const load = async () => ({ deployments: [], pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }], canApprove: true }], truncated: false });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<Deployments load={load} review={review} />);
+  await page.getByText("Deployments", { exact: true }).click();
+  await page.getByRole("button", { name: "Reject" }).click();
+  expect(review).not.toHaveBeenCalled();
+  (page.getByRole("button", { name: "Confirm rejection" }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(review).toHaveBeenCalledWith(7, [4], "rejected", "");
+});

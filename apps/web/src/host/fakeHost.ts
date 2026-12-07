@@ -284,6 +284,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
 let nextFakeForgeScope = 0;
 
 export class FakeHost implements Transport {
+  private reviewedDeployments = new Set<number>();
   // Cursor tokens are opaque in the fake; a stable token is assigned to each complete lineage.
   private lineageTokens = new Map<string, string>();
   private deleteReceipts = new Map<string, { receipt: ThreadDeleteReceipt; snapshot: FakeThread }>();
@@ -627,7 +628,7 @@ export class FakeHost implements Transport {
             ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.assignees || this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs || this.world.forgePullRequests.milestones
               ? {
                   pullRequestMethods: [
-                    "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_run_action",
+                    "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_deployments", "pull_request_run_action",
                     ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_update_comment"] : []),
                     ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_viewed_files", "pull_request_set_file_viewed"] : []),
                     ...(this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs ? ["pull_request_diff"] : []),
@@ -2237,7 +2238,7 @@ export class FakeHost implements Transport {
         const queueActions: ("enqueue-merge-queue" | "dequeue-merge-queue")[] = scene.details?.[frame.pullRequest.number]?.mergeQueue ? ["enqueue-merge-queue", "dequeue-merge-queue"] : [];
         const assignees = !!scene.assignees;
         const milestone = !!scene.milestones;
-        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: ["cancel-workflow-run", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", "dispatch-workflow", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], edit: { changeRequest: editable, comment: false, maintainerEdits: editable }, mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, ...(assignees ? { labels: false, assignees: true } : {}), ...(milestone ? { milestone: true } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", "dispatch-workflow", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], editChangeRequest: editable, maintainerEdits: editable, comment: timeline, resolve: false, verdicts: [], requestReviewers: false, ...(assignees ? { assignees: true } : {}), ...(milestone ? { milestone: true } : {}) } } } as unknown as CommandValue);
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: ["cancel-workflow-run", "approve-deployment", "reject-deployment", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", "dispatch-workflow", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], edit: { changeRequest: editable, comment: false, maintainerEdits: editable }, mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, ...(assignees ? { labels: false, assignees: true } : {}), ...(milestone ? { milestone: true } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run", "approve-deployment", "reject-deployment", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", "dispatch-workflow", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], editChangeRequest: editable, maintainerEdits: editable, comment: timeline, resolve: false, verdicts: [], requestReviewers: false, ...(assignees ? { assignees: true } : {}), ...(milestone ? { milestone: true } : {}) } } } as unknown as CommandValue);
       }
       case "pull_request_update_comment": {
         const timelines = this.world.forgePullRequests?.timelines;
@@ -2261,8 +2262,14 @@ export class FakeHost implements Transport {
         if (frame.includeWorkflows) return this.ok({ pullRequestWorkflowRuns: { runs: [], jobs: [], truncated: false, workflows: [{ id: 11, name: "Deploy", inputs: [{ name: "target", description: "Target", type: "choice", required: true, options: ["staging", "production"] }, { name: "dry_run", description: "Dry run", type: "boolean", required: false, defaultValue: "false" }] }] } });
         return this.ok({ pullRequestWorkflowRuns: frame.runId === undefined ? { runs: [{ id: 1, name: "CI", runNumber: 42, attempt: 1, status: "in_progress", conclusion: null, event: "pull_request", startedAt: "2026-12-07T10:00:00Z", updatedAt: "2026-12-07T10:03:00Z", url: `https://${frame.pullRequest.host}/${frame.pullRequest.repository}/actions/runs/1` }], jobs: [], truncated: false } : { runs: [], truncated: false, jobs: [{ id: 2, name: "Build and test", status: "in_progress", conclusion: null, startedAt: "2026-12-07T10:00:00Z", completedAt: null }] } });
       }
+      case "pull_request_deployments": {
+        const headSha = this.world.forgePullRequests?.details?.[frame.pullRequest.number]?.headSha;
+        if (!headSha) return this.fail("not_available", "Forge is not available in this demo.");
+        return this.ok({ pullRequestDeployments: { headSha, deployments: [{ id: 101, environment: "preview", state: "success", environmentUrl: "https://example.com/preview" }], pendingReviews: this.reviewedDeployments.has(frame.pullRequest.number) ? [] : [{ runId: 1, environments: [{ id: 42, name: "production" }], canApprove: true }], truncated: false } });
+      }
       case "pull_request_run_action": {
         if (this.world.forgePullRequests && frame.input.action === "dispatch-workflow" && frame.input.workflowId === 11 && frame.input.headSha === this.world.forgePullRequests.details?.[frame.pullRequest.number]?.headSha) return this.ok({});
+        if ((frame.input.action === "approve-deployment" || frame.input.action === "reject-deployment") && frame.input.headSha && this.world.forgePullRequests?.details?.[frame.pullRequest.number]?.headSha === frame.input.headSha && frame.input.runId === 1 && frame.input.environmentIds?.length === 1 && frame.input.environmentIds[0] === 42) { this.reviewedDeployments.add(frame.pullRequest.number); return this.ok({}); }
         if (this.world.forgePullRequests && frame.input.action === "cancel-workflow-run" && frame.input.runId === 1) return this.ok({});
         if (frame.input.action === "dismiss-review") {
           const timelines = this.world.forgePullRequests?.timelines;

@@ -7,7 +7,7 @@ import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseFa
 import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult, PullRequestSearchResult } from "@goat2/contracts-rs";
 import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError, PartialRerunUnknown } from "./pr-writes.ts";
-import { isContents, isDiff, isTimeline, isCheckLog, isWorkflowRuns, isViewedFiles, parseRead, type DiffKey, type ContentsKey, type CheckLogKey, type WorkflowRunsKey } from "./pr-reads.ts";
+import { isContents, isDiff, isTimeline, isCheckLog, isWorkflowRuns, isViewedFiles, isDeployments, parseRead, type DiffKey, type ContentsKey, type CheckLogKey, type WorkflowRunsKey } from "./pr-reads.ts";
 import { isCheckoutInfo } from "./checkout-info.ts";
 import { isSearchResultFor, parsePullRequestSearchRequest, searchCursorAt } from "./search-request.ts";
 import { frameDiff, resumeCursor } from "./diff-frame.ts";
@@ -256,7 +256,7 @@ export function createServer(options: ServerOptions) {
           boundReviewHunks(result, 0);
           if (Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) complete({ id, error: errorFrame("payload_too_large"), ...extra });
           else complete({ id, result, ...extra });
-        } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info", "pr.check_log", "pr.workflow_runs"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
+        } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info", "pr.check_log", "pr.workflow_runs", "pr.deployments"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
           complete({ id, error: errorFrame("payload_too_large"), ...extra });
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry, acceptedRuns), ...extra }
           : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "transport"), ...extra }
@@ -406,6 +406,7 @@ export function createServer(options: ServerOptions) {
           return result;
         });
       }
+      case "pr.deployments":
       case "pr.workflow_runs":
       case "pr.check_log":
       case "pr.viewed_files":
@@ -417,7 +418,7 @@ export function createServer(options: ServerOptions) {
         const { key, context } = parseRead(params, method);
         hold(context.credential);
         const run = (): Promise<unknown> => {
-          const op = method === "pr.viewed_files" ? readDriver.getPullRequestViewedFiles?.(key, signal, context) : method === "pr.workflow_runs" ? readDriver.getPullRequestWorkflowRuns?.(key as WorkflowRunsKey, signal, context) : method === "pr.check_log" ? readDriver.getPullRequestCheckLog?.(key as CheckLogKey, signal, context) : method === "pr.timeline" ? readDriver.getPullRequestTimeline?.(key, signal, context)
+          const op = method === "pr.deployments" ? readDriver.getPullRequestDeployments?.(key, signal, context) : method === "pr.viewed_files" ? readDriver.getPullRequestViewedFiles?.(key, signal, context) : method === "pr.workflow_runs" ? readDriver.getPullRequestWorkflowRuns?.(key as WorkflowRunsKey, signal, context) : method === "pr.check_log" ? readDriver.getPullRequestCheckLog?.(key as CheckLogKey, signal, context) : method === "pr.timeline" ? readDriver.getPullRequestTimeline?.(key, signal, context)
             : method === "pr.diff" ? readDriver.getPullRequestDiff?.(key as DiffKey, signal, context)
               : readDriver.getPullRequestDiffFileContents?.(key as ContentsKey, signal, context);
           if (!op) throw new ForgeError("unavailable");
@@ -427,7 +428,7 @@ export function createServer(options: ServerOptions) {
           const result: unknown = structuredClone(value);
           if (containsCredential(result, context.credential)) throw new ForgeError("transport");
           if (method === "pr.timeline") boundReviewHunks(result);
-          if (!(method === "pr.viewed_files" ? isViewedFiles(result) : method === "pr.workflow_runs" ? isWorkflowRuns(result) : method === "pr.check_log" ? isCheckLog(result) : method === "pr.timeline" ? isTimeline(result) : method === "pr.diff" ? isDiff(result) : isContents(result))) throw new ForgeError("transport");
+          if (!(method === "pr.deployments" ? isDeployments(result) : method === "pr.viewed_files" ? isViewedFiles(result) : method === "pr.workflow_runs" ? isWorkflowRuns(result) : method === "pr.check_log" ? isCheckLog(result) : method === "pr.timeline" ? isTimeline(result) : method === "pr.diff" ? isDiff(result) : isContents(result))) throw new ForgeError("transport");
           return result;
         });
       }
@@ -535,7 +536,7 @@ export function createServer(options: ServerOptions) {
         return;
       }
       const target = pending.get(frame.params.targetId);
-if (target !== undefined && (["pr.get", "pr.detail", "pr.activity", "pr.list", "pr.search", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
+if (target !== undefined && (["pr.get", "pr.detail", "pr.activity", "pr.list", "pr.search", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.deployments", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
         // One waiting acknowledgement per target keeps reservations bounded by the
         // admission limit; a repeated cancel is refused instead of queued.
         if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }

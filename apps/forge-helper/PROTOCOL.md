@@ -39,7 +39,7 @@ At most 64 helper calls (including canceled work still settling) are admitted. A
 `busy` before driver dispatch. The response writer retains at most 64 frames and 64 MiB including
 LFs; overflow or a write failure ends the helper with a fixed diagnostic. The bounded writer owns
 complete frames and serializes output. A `cancel` uses its own id and targets an outstanding
-`pr.get`, `pr.detail`, `pr.activity`, `pr.list`, `pr.search`, `pr.timeline`, `pr.check_log`, `pr.workflow_runs`, `pr.viewed_files`, `pr.diff`, `pr.diff_file_contents`,
+`pr.get`, `pr.detail`, `pr.activity`, `pr.list`, `pr.search`, `pr.timeline`, `pr.check_log`, `pr.workflow_runs`, `pr.deployments`, `pr.viewed_files`, `pr.diff`, `pr.diff_file_contents`,
 `forge.providers` or `credential.gitlab_cli`; the helper aborts its driver and, after cleanup settles, sends the original `cancelled` once, followed by `{}` for
 the cancel. An already settled or unknown target is acknowledged without changing its outcome.
 Each target holds at most one waiting acknowledgement; a further `cancel` for that target while it
@@ -94,6 +94,7 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.watch_fingerprints` | GitHub PR identity and credential, `{items: [{repository, number}]}` (1–10, same host) | `{fingerprints: ({status, remarks} | null)[]}`; one aliased GraphQL request; per PR, `status` is a SHA-256 of state, mergeability, head and check counts and `remarks` a SHA-256 of comment, review and review-thread counts and newest edits; `null` means full-read fallback; a quota refusal answers `rate_limited` |
 | `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null}`; GitHub Actions job on the PR head only, log bounded to 4 MiB and 200 lines. Missing logs may contain bounded plain-text check output and up to 50 annotations. |
 | `pr.workflow_runs` | `{cwd, host, repository, number, credential?, pauses?, runId?}` | `{runs, jobs, truncated}`; GitHub Actions runs for the current PR head (at most 30), or jobs for an admitted run (at most 50); `truncated` says more results exist |
+| `pr.deployments` | PR identity and credential | `{headSha, deployments, pendingReviews, truncated}`; at most 30 deployments and reviews for the named PR head, with latest status and HTTPS environment URLs. Pending reviews include the current viewer's eligibility. |
 | `pr.timeline` | `{cwd, host, repository, number, credential?, pauses?}` | v1 `PullRequestActivity` |
 | `pr.viewed_files` | `{cwd, host, repository, number, credential?, pauses?}` | `{files: [{path, state: "viewed" \| "unviewed" \| "dismissed"}], truncated: boolean}`; GitHub viewer state, bounded to five pages |
 | `pr.diff` | `{cwd, host, repository, number, cursor?, commit?, path?, revision?, credential?, pauses?}` | v1 `PullRequestDiffResult` |
@@ -101,6 +102,11 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.checkout_info` | `{cwd, host, repository, number, credential?, pauses?}` | Checkout identity, head branch and SHA, fork repository and provider head ref; optional values are null when unknown |
 | `cancel` | `{targetId}` | `{}` |
 | `shutdown` | `{}` or omitted | `{}`, then exit |
+
+`approve-deployment` and `reject-deployment` actions require the viewed `headSha`, a positive
+`runId`, 1–30 unique positive `environmentIds`, and an optional `message` of at most 1024 UTF-16
+units. The helper rechecks the PR head, run association, event and viewer eligibility before a
+single POST. A lost or malformed POST response returns `result_unknown` and is never replayed.
 
 GitHub assignee candidate IDs are opaque GraphQL user node IDs; submit those IDs unchanged when assigning or removing users.
 

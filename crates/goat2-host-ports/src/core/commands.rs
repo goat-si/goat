@@ -51,6 +51,7 @@ pub fn require_local_thread_for_command(
         | Command::PullRequestCapabilities { thread_id, .. }
         | Command::PullRequestCheckLog { thread_id, .. }
         | Command::PullRequestWorkflowRuns { thread_id, .. }
+        | Command::PullRequestDeployments { thread_id, .. }
         | Command::PullRequestTimeline { thread_id, .. }
         | Command::PullRequestViewedFiles { thread_id, .. }
         | Command::PullRequestDiff { thread_id, .. }

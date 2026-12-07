@@ -423,6 +423,9 @@ impl ClientFrame {
             | Self::PullRequestWorkflowRuns {
                 client_request_id, ..
             }
+            | Self::PullRequestDeployments {
+                client_request_id, ..
+            }
             | Self::PullRequestCheckLog {
                 client_request_id, ..
             }

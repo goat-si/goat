@@ -860,6 +860,7 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             "message",
             "workflowId",
             "workflowInputs",
+            "environmentIds",
         ],
         "pr.update" => &["title", "body", "maintainerCanModify", "baseRefName"],
         "pr.comment" => &["body"],
@@ -943,7 +944,30 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
                 && v.expected_stack_heads
                     .as_ref()
                     .is_none_or(|items| items.iter().all(|x| nonempty(&x.head_sha)))
-                && if v.action == goat2_contracts::PullRequestAction::DismissReview {
+                && if matches!(
+                    v.action,
+                    goat2_contracts::PullRequestAction::ApproveDeployment
+                        | goat2_contracts::PullRequestAction::RejectDeployment
+                ) {
+                    v.review_id.is_none()
+                        && v.head_sha.as_deref().is_some_and(nonempty)
+                        && v.run_id
+                            .is_some_and(|id| id > 0 && id <= 9_007_199_254_740_991)
+                        && v.message
+                            .as_deref()
+                            .is_none_or(|s| s.encode_utf16().count() <= 1024)
+                        && v.environment_ids.as_ref().is_some_and(|ids| {
+                            !ids.is_empty()
+                                && ids.len() <= 30
+                                && ids.iter().all(|id| *id > 0 && *id <= 9_007_199_254_740_991)
+                                && ids.iter().collect::<std::collections::HashSet<_>>().len()
+                                    == ids.len()
+                        })
+                        && object.keys().all(|key| {
+                            ["action", "headSha", "runId", "environmentIds", "message"]
+                                .contains(&key.as_str())
+                        })
+                } else if v.action == goat2_contracts::PullRequestAction::DismissReview {
                     v.review_id.as_deref().is_some_and(nonempty)
                         && v.message.as_deref().is_some_and(|s| {
                             !s.trim().is_empty() && s.encode_utf16().count() <= 1024
@@ -952,7 +976,7 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
                             .keys()
                             .all(|key| ["action", "reviewId", "message"].contains(&key.as_str()))
                 } else {
-                    v.review_id.is_none() && v.message.is_none()
+                    v.review_id.is_none() && v.message.is_none() && v.environment_ids.is_none()
                 }
         }
         "pr.update" => {
@@ -1077,6 +1101,8 @@ fn authorize(
                         | "enqueue-merge-queue"
                         | "dequeue-merge-queue"
                         | "dispatch-workflow"
+                        | "approve-deployment"
+                        | "reject-deployment"
                 ) || input.contains_key("stackNumber"))
             {
                 return Err(deny());
@@ -1094,7 +1120,24 @@ fn authorize(
             {
                 return Err(invalid());
             }
-            if action == "cancel-workflow-run" {
+            if matches!(action, "approve-deployment" | "reject-deployment") {
+                if !input.contains_key("headSha")
+                    || input
+                        .get("runId")
+                        .and_then(Value::as_u64)
+                        .is_none_or(|id| id == 0 || id > 9_007_199_254_740_991)
+                    || input
+                        .get("environmentIds")
+                        .and_then(Value::as_array)
+                        .is_none_or(|ids| ids.is_empty() || ids.len() > 30)
+                    || input.keys().any(|key| {
+                        !["action", "headSha", "runId", "environmentIds", "message"]
+                            .contains(&key.as_str())
+                    })
+                {
+                    return Err(invalid());
+                }
+            } else if action == "cancel-workflow-run" {
                 if !input.contains_key("headSha")
                     || input
                         .get("runId")

@@ -163,9 +163,11 @@ export interface ForgePort extends PrActionsPort {
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
   supportsPullRequestTimeline?(): boolean;
   supportsPullRequestWorkflowRuns?(): boolean;
+  supportsPullRequestDeployments?(): boolean;
   getPullRequestViewedFiles?(input: ForgePullRequestGetInput): Promise<{ files: ReadonlyArray<{ path: string; state: "viewed" | "unviewed" | "dismissed" }>; truncated: boolean }>;
   getPullRequestCheckLog?(input: ForgePullRequestGetInput & { checkUrl: string }): Promise<{ log: string | null; detail: string | null }>;
   getPullRequestWorkflowRuns?(input: ForgePullRequestGetInput & { runId?: number; includeWorkflows?: boolean }): Promise<import("@goat2/contracts-rs").PullRequestWorkflowRuns>;
+  getPullRequestDeployments?(input: ForgePullRequestGetInput): Promise<import("@goat2/contracts-rs").PullRequestDeployments>;
   getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
   supportsPullRequestLabels?(): boolean;
   supportsPullRequestListFilters?(): boolean;
@@ -721,6 +723,15 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       });
     },
     supportsPullRequestWorkflowRuns: () => enabled && prWriteMethods.has("pull_request_workflow_runs"),
+    supportsPullRequestDeployments: () => enabled && prWriteMethods.has("pull_request_deployments"),
+    async getPullRequestDeployments(input) {
+      if (!enabled || !prWriteMethods.has("pull_request_deployments")) throw unavailableError();
+      const { refresh: _refresh, includeDetail: _includeDetail, ...request } = input;
+      const result = await client.pullRequestDeployments(request);
+      if (!result.ok) throw toForgeReadError(result.error, "Could not load deployments.");
+      if (!result.value?.pullRequestDeployments) throw new Error("Invalid deployments response from host.");
+      return result.value.pullRequestDeployments;
+    },
     async getPullRequestWorkflowRuns(input) {
       if (!enabled || !prWriteMethods.has("pull_request_workflow_runs")) throw unavailableError();
       const { refresh: _refresh, includeDetail: _includeDetail, ...request } = input;
