@@ -166,6 +166,7 @@
   "settings.section.channels": "채널",
   "settings.section.secrets": "시크릿",
   "settings.section.machines": "기기",
+  "settings.listDetail.backTo": "{list} 목록으로 돌아가기",
   "settings.section.projects": "프로젝트",
   "settings.section.sourceControl": "소스 제어",
   "settings.section.storage": "저장 공간",

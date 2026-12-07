@@ -166,6 +166,7 @@
   "settings.section.channels": "频道",
   "settings.section.secrets": "密钥",
   "settings.section.machines": "设备",
+  "settings.listDetail.backTo": "返回{list}",
   "settings.section.projects": "项目",
   "settings.section.sourceControl": "源代码管理",
   "settings.section.storage": "存储",
