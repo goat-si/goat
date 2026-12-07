@@ -17,11 +17,26 @@ const scrub = { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "", GLAB
 
 /** The host runner overlays its input on the parent environment. Explicitly blank inherited
  * values first so an unrelated credential is not passed to glab, git or the probe binary. */
-export function credentialFreeEnvironment(includeUserConfig = false): NodeJS.ProcessEnv {
-  const clean: NodeJS.ProcessEnv = Object.fromEntries(Object.keys(process.env).map((name) => [name, ""]));
+export function credentialFreeEnvironment(
+  includeUserConfig = false,
+  inherited: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
   const names = ["PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL"];
   if (includeUserConfig) names.push("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "GLAB_CONFIG_DIR", "GITLAB_CONFIG_DIR", "USER", "LOGNAME", "DBUS_SESSION_BUS_ADDRESS");
-  for (const name of names) if (process.env[name] !== undefined) clean[name] = process.env[name];
+  const clean: NodeJS.ProcessEnv = {};
+  if (platform === "win32") {
+    const allowedUpper = new Set(names);
+    for (const [key, value] of Object.entries(inherited)) {
+      clean[key] = value !== undefined && allowedUpper.has(key.toUpperCase()) ? value : "";
+    }
+    for (const [key, value] of Object.entries(scrub)) clean[key] = value;
+    return clean;
+  }
+  const allowed = new Set(names);
+  for (const [key, value] of Object.entries(inherited)) {
+    clean[key] = value !== undefined && allowed.has(key) ? value : "";
+  }
   return { ...clean, ...scrub };
 }
 
@@ -45,8 +60,9 @@ export async function binaryFingerprint(path: string): Promise<string> {
 /** Resolve once and execute the same absolute path for proof and all subsequent operations. */
 export async function resolveGitLabBinary(command = "glab", signal?: AbortSignal): Promise<GitLabBinary | null> {
   try {
+    const pathValue = process.env.PATH ?? process.env.Path ?? "";
     const candidates = isAbsolute(command) || command.includes("/") || command.includes("\\")
-      ? [resolve(command)] : (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((p) => join(p, command));
+      ? [resolve(command)] : pathValue.split(delimiter).filter(Boolean).map((p) => join(p, command));
     let path: string | undefined;
     for (const candidate of candidates) {
       try { await access(candidate, constants.X_OK); path = await realpath(candidate); break; } catch { /* next PATH entry */ }

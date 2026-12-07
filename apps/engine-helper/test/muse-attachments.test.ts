@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  ImageReadError,
   MAX_IMAGE_BYTES,
   MAX_TOTAL_IMAGE_BYTES,
   buildMuseInputParts,
+  readRegularImageFile,
 } from "../src/engines/muse/attachments.ts";
 import { museEngine } from "../src/engines/muse/index.ts";
 import type { EngineEvent, EngineInput, InitializeParams } from "../src/protocol.ts";
@@ -338,6 +340,29 @@ test("Muse startTurn and steer send image attachments to the fake SDK and declin
   } finally {
     await session.shutdown();
     delete process.env.GOAT2_ENGINE_HELPER_SDK_MUSE;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("readRegularImageFile refuses symlinks even when O_NOFOLLOW is unavailable (node-windows-no-nofollow-flag)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "muse-nofollow-"));
+  try {
+    const target = join(dir, "real.png");
+    const link = join(dir, "link.png");
+    const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await writeFile(target, payload);
+    await symlink(target, link);
+
+    // Regular file succeeds when noFollowFlag is undefined (Windows simulation).
+    const read = await readRegularImageFile(target, MAX_IMAGE_BYTES, { noFollowFlag: undefined });
+    assert.deepEqual(Buffer.from(read), payload);
+
+    // Symlink MUST still be refused when O_NOFOLLOW is undefined.
+    await assert.rejects(
+      readRegularImageFile(link, MAX_IMAGE_BYTES, { noFollowFlag: undefined }),
+      (err: unknown) => err instanceof ImageReadError && err.code === "unreadable",
+    );
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });

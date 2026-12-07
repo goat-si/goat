@@ -184,3 +184,29 @@ test("an admitted CLI request fences the current token while waiting to reread i
     assert.equal((await wait(6)).result.title, tokenA);
   } finally { release(); await server.close(); }
 });
+
+test("credentialFreeEnvironment preserves Windows mixed-case Path/SystemRoot without empty duplicates (child-env-missing-systemroot / env-path-vs-PATH-casing)", async () => {
+  const { credentialFreeEnvironment } = await import("../src/drivers/gitlabRedirectProbe.ts");
+  const inherited: NodeJS.ProcessEnv = {
+    Path: "C:\\Windows\\System32;C:\\Tools",
+    SystemRoot: "C:\\Windows",
+    ComSpec: "C:\\Windows\\System32\\cmd.exe",
+    Temp: "C:\\Users\\alice\\AppData\\Local\\Temp",
+    UserProfile: "C:\\Users\\alice",
+    GitLab_Token: "secret-mixed-case",
+    SECRET_TOKEN: "must-blank",
+  };
+  const clean = credentialFreeEnvironment(true, inherited, "win32");
+  // Must preserve values without leaving empty case-variant duplicates that clobber on Windows.
+  assert.equal(clean["Path"], "C:\\Windows\\System32;C:\\Tools");
+  assert.equal(clean["PATH"], undefined);
+  assert.equal(clean["SystemRoot"], "C:\\Windows");
+  assert.equal(clean["SYSTEMROOT"], undefined);
+  assert.equal(clean["ComSpec"], "C:\\Windows\\System32\\cmd.exe");
+  assert.equal(clean["Temp"], "C:\\Users\\alice\\AppData\\Local\\Temp");
+  assert.equal(clean["UserProfile"], "C:\\Users\\alice");
+  // Non-allowlisted and token variants must be blanked.
+  assert.equal(clean["GitLab_Token"], "");
+  assert.equal(clean["GITLAB_TOKEN"], "");
+  assert.equal(clean["SECRET_TOKEN"], "");
+});
