@@ -101,3 +101,9 @@ On the rebased code, the full forge suite initially had 412 passes and one timeo
 `vcs_broadcaster::tests::subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions`.
 That unrelated watcher test passed alone; `RUST_TEST_THREADS=4 cargo test -p goat2-host-forge`
 then passed all 413 tests. The host wiring suite is running on the same code.
+
+On the rebased code, `RUST_TEST_THREADS=4 cargo test -p goat2-host --test forge_wiring` passed
+all 71 tests, including selected template creation. The target-peer options handshake test
+`cargo test -p goat2-host --test remote_ui_thread_start remote_options_return_peer_projects_and_enabled_providers`
+passed. The focused host-ports peer-frame guard test and a repeated exact host `--tests` check
+remain queued while the one-minute load is above 16.
