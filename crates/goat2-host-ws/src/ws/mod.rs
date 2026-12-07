@@ -9,6 +9,7 @@ mod push_fold;
 pub mod remote_panel;
 mod remote_projects;
 pub mod remote_settings;
+mod remote_storage;
 mod remote_thread;
 mod storage_measure;
 #[cfg(any(test, feature = "test-support"))]
@@ -2716,7 +2717,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     None => error(&tx,Some(sub_id),None,"not_available","artifacts are not turned on on this host"),
                                 }
                             }
-                            ClientFrame::SubscribeStorageCleanup { sub_id } => {
+                            ClientFrame::SubscribeStorageCleanup { sub_id, .. } => {
                                 subs.remove(&sub_id);
                                 match app.host.watch_storage_cleanup() {
                                     Some(rx) => {
@@ -3933,6 +3934,8 @@ async fn host_status(
                         // R2 remote parity S1: provider install, cancel and sign-out for another machine.
                         remote_provider_setup: true,
                         remote_provider_flows: true,
+                        // R2 remote parity S4: Settings > Storage cleanup feed and Delete now for another machine.
+                        remote_storage: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
                         keybindings: host.watch_keybindings().is_some(),
                         storage_measure: local

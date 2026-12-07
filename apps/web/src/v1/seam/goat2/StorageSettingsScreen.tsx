@@ -8,11 +8,12 @@ import type { ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useLocale } from "gt-react";
 import { useWebT } from "../../../i18n/index.ts";
-import type { StorageCleanupReport } from "@goat2/contracts-rs";
+import type { HostDiskPressure, StorageCleanupReport } from "@goat2/contracts-rs";
 import { FoldedSettingsSection } from "../../components/settings/FoldedSettingsSection";
 import { SettingsGroup } from "../../components/settings/SettingsGroup";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { storageRelativeTime } from "../../components/settings/DiskUsageSettings.logic";
+import { Badge } from "../../components/ui/badge";
 import { useTranslatedSearchableSetting } from "../../components/settings/useTranslatedSearchableSetting";
 import { Button } from "../../components/ui/button";
 import { toastManager } from "../../components/ui/toast";
@@ -123,6 +124,42 @@ function CleanupResults({
   );
 }
 
+/** Another machine's free space, from the fleet feed's sample of that machine (Settings > Storage on it). */
+function RemoteFreeSpace({ disk }: { readonly disk: HostDiskPressure | null }) {
+  const gt = useGT();
+  const summary =
+    disk !== null && disk.totalBytes > 0
+      ? {
+          free: formatBytes(disk.availableBytes),
+          total: formatBytes(disk.totalBytes),
+          percent: Math.round((disk.availableBytes / disk.totalBytes) * 100),
+        }
+      : null;
+  const level = disk?.level === "critical" ? "error" : disk?.level === "elevated" ? "warning" : null;
+  return (
+    <SettingsRow
+      title={gt("Free space")}
+      data-disk-usage-remote=""
+      description={
+        <span className="flex flex-wrap items-center gap-1.5">
+          {summary
+            ? gt("{free} free of {total} ({percent}%)", {
+                free: summary.free,
+                total: summary.total,
+                percent: summary.percent,
+              })
+            : gt("Free space not reported")}
+          {level !== null && (
+            <Badge variant={level} size="sm">
+              {level === "error" ? gt("Almost full") : gt("Running low")}
+            </Badge>
+          )}
+        </span>
+      }
+    />
+  );
+}
+
 export interface StorageSettingsScreenProps {
   /** Mounted for Disk usage when host_status.disk is reported (P5-U2's exported DiskUsageSection). */
   readonly diskUsageSection?: ReactNode;
@@ -156,7 +193,11 @@ export function StorageSettingsScreen({
     runUnavailable,
     runPending,
     runCleanup,
+    remoteRefusal,
+    remoteDisk,
   } = useHostStorageSettings();
+  // Toasts and results name the machine the page shows (this one, or the remote machine selected in the scope).
+  const environmentLabel = isRemoteScope ? targetLabel : GOAT2_ENVIRONMENT_LABEL;
 
   if (status === "loading") {
     return (
@@ -201,7 +242,9 @@ export function StorageSettingsScreen({
     : "";
 
   const deleteNowDescription = !cleanupFeed.ready
-    ? t("settings.storage.cleanupRunnerUnavailable")
+    ? isRemoteScope
+      ? (remoteRefusal ?? t("settings.storage.loading"))
+      : t("settings.storage.cleanupRunnerUnavailable")
     : !hasRules
       ? gt("Turn on a cleanup rule to use this.")
       : report !== null
@@ -225,7 +268,7 @@ export function StorageSettingsScreen({
       if (firstFailure) {
         toastManager.add({
           type: "error",
-          title: gt("Cleanup failed on {environment}", { environment: GOAT2_ENVIRONMENT_LABEL }),
+          title: gt("Cleanup failed on {environment}", { environment: environmentLabel }),
           description: firstFailure.reason,
         });
       }
@@ -235,7 +278,7 @@ export function StorageSettingsScreen({
       toastManager.add({
         type: "error",
         title: gt("Could not run cleanup on {environment}", {
-          environment: GOAT2_ENVIRONMENT_LABEL,
+          environment: environmentLabel,
         }),
         description: outcome.error,
       });
@@ -259,13 +302,7 @@ export function StorageSettingsScreen({
         {/* GOAT 1 DiskUsageSettings.tsx:55 — Disk usage (live P5-U2 DiskUsageSection when host_status.disk is reported; calm unavailable state otherwise) */}
         {isRemoteScope ? (
           <SettingsSection id="storage-disk-usage" title={gt("Disk usage")}>
-            <SettingsRow
-              title={gt("Free space")}
-              description={t("settings.storage.diskUsageRemote", {
-                environment: targetLabel,
-              })}
-              data-disk-usage-remote-only=""
-            />
+            <RemoteFreeSpace disk={remoteDisk} />
           </SettingsSection>
         ) : hasLiveDiskUsage ? (
           diskUsageSection !== undefined ? diskUsageSection : <V1DiskUsageSection />
@@ -315,17 +352,10 @@ export function StorageSettingsScreen({
         </SettingsSection>
 
         {/* GOAT 1 StorageSettings.tsx:424,799 — Cleanup */}
-        {isRemoteScope ? (
-          <SettingsSection id="storage-cleanup" title={gt("Cleanup")}>
-            <SettingsRow
-              title={t("settings.storage.manualCleanupTitle")}
-              description={t("settings.storage.manualCleanupRemote", { environment: targetLabel })}
-              data-cleanup-remote-only=""
-            />
-          </SettingsSection>
-        ) : (
+        {
           <SettingsSection id="storage-cleanup" title={gt("Cleanup")} variant="plain">
-            {previewPanel !== undefined ? previewPanel : <Goat2WorktreeCleanupPreviewPanel />}
+            {/* The cleanup preview (confirm before removal) is answered on the machine that holds the worktrees. */}
+            {isRemoteScope ? null : previewPanel !== undefined ? previewPanel : <Goat2WorktreeCleanupPreviewPanel />}
             <SettingsGroup>
               <SettingsRow
                 {...setting("storage-delete-now")}
@@ -335,8 +365,16 @@ export function StorageSettingsScreen({
                     : undefined
                 }
                 description={
-                  <span data-cleanup-unavailable={!cleanupFeed.ready ? "" : undefined}>
+                  <span
+                    data-cleanup-unavailable={!cleanupFeed.ready ? "" : undefined}
+                    data-cleanup-remote={isRemoteScope ? "" : undefined}
+                  >
                     {deleteNowDescription}
+                    {isRemoteScope && report?.entries.some((entry) => entry.planned) ? (
+                      <span className="block" data-cleanup-remote-preview="">
+                        {t("settings.storage.remotePreviewPending", { environment: environmentLabel })}
+                      </span>
+                    ) : null}
                   </span>
                 }
                 control={
@@ -358,11 +396,11 @@ export function StorageSettingsScreen({
                 headerPlacement="inside"
                 summary={countsSummary}
               >
-                <CleanupResults report={report} environmentLabel={GOAT2_ENVIRONMENT_LABEL} />
+                <CleanupResults report={report} environmentLabel={environmentLabel} />
               </FoldedSettingsSection>
             )}
           </SettingsSection>
-        )}
+        }
 
         {/* GOAT 1 DatabaseStorageNotice.tsx:37-44 & StorageSettings.tsx:800-807 — Database */}
         <SettingsSection id="storage-database" title={gt("Database")}>

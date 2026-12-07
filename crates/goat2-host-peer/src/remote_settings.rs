@@ -16,6 +16,10 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "provider_install_start",
     "provider_install_cancel",
     "provider_auth_logout",
+    // Settings > Storage on the target (MESH_CAP_UI_REMOTE_STORAGE): a cleanup run and the
+    // filtered snapshot of its cleanup feed (latest report and the run states it keeps).
+    "subscribe_storage_cleanup",
+    "run_storage_cleanup",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -56,7 +60,9 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::RefreshProviders { machine, .. }
         | ClientFrame::ProviderInstallStart { machine, .. }
         | ClientFrame::ProviderInstallCancel { machine, .. }
-        | ClientFrame::ProviderAuthLogout { machine, .. } => machine.as_ref(),
+        | ClientFrame::ProviderAuthLogout { machine, .. }
+        | ClientFrame::SubscribeStorageCleanup { machine, .. }
+        | ClientFrame::RunStorageCleanup { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }
@@ -73,7 +79,9 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::RefreshProviders { machine, .. }
         | ClientFrame::ProviderInstallStart { machine, .. }
         | ClientFrame::ProviderInstallCancel { machine, .. }
-        | ClientFrame::ProviderAuthLogout { machine, .. } => {
+        | ClientFrame::ProviderAuthLogout { machine, .. }
+        | ClientFrame::SubscribeStorageCleanup { machine, .. }
+        | ClientFrame::RunStorageCleanup { machine, .. } => {
             *machine = None;
             true
         }
@@ -93,6 +101,16 @@ pub fn is_provider_setup_frame(frame: &ClientFrame) -> bool {
     )
 }
 
+/// True for the Settings > Storage frames that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_STORAGE] accepts (older peers refuse them in the closed
+/// allowlist, so they are answered `remote_outdated` before anything is sent).
+pub fn is_storage_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::SubscribeStorageCleanup { .. } | ClientFrame::RunStorageCleanup { .. }
+    )
+}
+
 /// True for settings or provider frames that mutate persisted state on the owning host
 /// (transport drop mid-flight must report `unknown_outcome`, and the receiving peer must finish
 /// its dedupe record even if the stream closes).
@@ -105,6 +123,7 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ProviderInstallStart { .. }
             | ClientFrame::ProviderInstallCancel { .. }
             | ClientFrame::ProviderAuthLogout { .. }
+            | ClientFrame::RunStorageCleanup { .. }
     )
 }
 

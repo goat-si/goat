@@ -27562,6 +27562,10 @@
           "description": "This host reads the skills of a thread on another machine from that machine\n(`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.\nClients send `machine` on it only when this is true. Omitted when false.",
           "type": "boolean"
         },
+        "remoteStorage": {
+          "description": "This host also routes machine-targeted `subscribe_storage_cleanup` and\n`run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).\nClients send those frames with `machine` only when this is true: an older host drops\nthe unknown `machine` and would clean itself. Omitted when false.",
+          "type": "boolean"
+        },
         "remoteThreadCommands": {
           "description": "This host forwards the thread commands that name another machine (change_thread, queue edits,\nretry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)\nto that machine. A host before this field ignores `machine` on the open frames and would act\non a same-id local thread, so clients send `machine` only when this is true. Omitted when false.",
           "type": "boolean"

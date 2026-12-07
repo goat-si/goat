@@ -73,6 +73,8 @@ pub(crate) struct RemoteSettingsConn {
     next_generation: u64,
     active_subs: ActiveSubs,
     providers_subs: RemoteProvidersSubs,
+    /// This connection's remote cleanup runs and feeds (wake-ups, runs waiting for their end).
+    storage: Arc<super::remote_storage::RemoteStorageShared>,
 }
 
 impl RemoteSettingsConn {
@@ -169,7 +171,8 @@ fn invalid_settings_reply_error(machine: &MachineRef) -> CommandError {
 
 fn clear_reused_local_sub(conn: &mut RemoteSettingsConn, frame: &ClientFrame) {
     if let ClientFrame::SubscribeProviders { sub_id, .. }
-    | ClientFrame::SubscribeSettings { sub_id, .. } = frame
+    | ClientFrame::SubscribeSettings { sub_id, .. }
+    | ClientFrame::SubscribeStorageCleanup { sub_id, .. } = frame
     {
         conn.unsubscribe(sub_id);
     }
@@ -189,6 +192,8 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ProviderInstallStart { .. }
             | ClientFrame::ProviderInstallCancel { .. }
             | ClientFrame::ProviderAuthLogout { .. }
+            | ClientFrame::SubscribeStorageCleanup { .. }
+            | ClientFrame::RunStorageCleanup { .. }
     ) || is_provider_flow_frame(frame)
 }
 
@@ -317,6 +322,52 @@ pub(in crate::ws) fn handle_ui_frame(
                 .await;
             });
             subs.insert(sub_id, Sub::new(handle, None, live));
+            None
+        }
+        // Settings > Storage for another machine: its cleanup feed, read as filtered snapshots.
+        ClientFrame::SubscribeStorageCleanup { sub_id, .. } => {
+            let Some(generation) = conn.reserve_slot(&sub_id) else {
+                error(
+                    &tx.unbounded(),
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "too many remote settings subscriptions on this connection",
+                );
+                return None;
+            };
+            conn.providers_subs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&sub_id);
+            subs.remove(&sub_id);
+            let guard = SubCleanupGuard {
+                sub_id: sub_id.clone(),
+                generation,
+                active_subs: conn.active_subs.clone(),
+                providers_subs: conn.providers_subs.clone(),
+            };
+            let sub_tx = tx.for_subscription();
+            let live = sub_tx.live.clone();
+            let host = host.clone();
+            let id = sub_id.clone();
+            let shared = conn.storage.clone();
+            let handle = goat2_host_mesh::caller_authority::spawn(async move {
+                let _guard = guard;
+                super::remote_storage::forward_cleanup_feed(host, sub_tx, machine, id, shared)
+                    .await;
+            });
+            subs.insert(sub_id, Sub::new(handle, None, live));
+            None
+        }
+        // Delete now on another machine: the run it starts is followed on that machine's feed.
+        ClientFrame::RunStorageCleanup { ref req_id, .. } => {
+            let req_id = req_id.clone();
+            let (host, tx, shared) = (host.clone(), tx.clone(), conn.storage.clone());
+            let boxed = Box::new(frame);
+            goat2_host_mesh::caller_authority::spawn(async move {
+                super::remote_storage::forward_run(host, tx, machine, req_id, boxed, shared).await;
+            });
             None
         }
         other => {

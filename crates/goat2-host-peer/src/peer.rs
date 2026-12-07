@@ -143,6 +143,11 @@ pub const MESH_CAP_UI_REMOTE_PROVIDER_SETUP: &str = "ui_remote_settings.provider
 /// ([PeerCapability::ControlThreads]). Older peers refuse the body (`deny_unknown_fields`), so a
 /// host sends it only to a peer that advertises this and answers `remote_outdated` otherwise.
 pub const MESH_CAP_UI_REMOTE_PROVIDER_FLOWS: &str = "ui_remote_panels.provider_flows/1";
+/// Peer serves Settings > Storage for another machine in `PeerRpcBody::UiSettings`: a filtered
+/// snapshot of its cleanup feed (`subscribe_storage_cleanup`) and `run_storage_cleanup` (same
+/// `ManageSettings` gate as [MESH_CAP_UI_REMOTE_SETTINGS]). Older peers decode the settings
+/// allowlist closed and refuse the whole request, so a host sends these only to a peer advertising this.
+pub const MESH_CAP_UI_REMOTE_STORAGE: &str = "ui_remote_settings.storage/1";
 /// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
@@ -183,7 +188,7 @@ pub const MESH_CAP_REMOTE_REPORT_ATTACHMENTS: &str = "remote_dispatch.report_att
 /// caller may read, from a pinned handle) and `ArtifactPutBegin` / `ArtifactPutChunk` (a file into
 /// a thread's `artifacts/` folder).
 pub const MESH_CAP_REMOTE_ARTIFACTS: &str = "remote_dispatch.artifacts/1";
-pub const MESH_CAPABILITIES: [&str; 55 + cfg!(unix) as usize] = [
+pub const MESH_CAPABILITIES: [&str; 56 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -236,6 +241,7 @@ pub const MESH_CAPABILITIES: [&str; 55 + cfg!(unix) as usize] = [
     MESH_CAP_UI_REMOTE_SETTINGS,
     MESH_CAP_UI_REMOTE_PROVIDER_SETUP,
     MESH_CAP_UI_REMOTE_PROVIDER_FLOWS,
+    MESH_CAP_UI_REMOTE_STORAGE,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_FLEET_UPDATE_REPORT,

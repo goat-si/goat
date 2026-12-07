@@ -689,6 +689,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             req_id: "clean-1".into(),
             client_request_id: "clean-1".into(),
             background: false,
+            machine: None,
         })
         .await
         .unwrap()
@@ -964,6 +965,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             req_id: "clean-2".into(),
             client_request_id: "clean-2".into(),
             background: false,
+            machine: None,
         })
         .await
         .unwrap();

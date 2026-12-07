@@ -195,6 +195,13 @@ remoteProviderSetup?: boolean,
  */
 remoteProviderFlows?: boolean,
 /**
+ * This host also routes machine-targeted `subscribe_storage_cleanup` and
+ * `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
+ * Clients send those frames with `machine` only when this is true: an older host drops
+ * the unknown `machine` and would clean itself. Omitted when false.
+ */
+remoteStorage?: boolean,
+/**
  * This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
  * `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
  * `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted
