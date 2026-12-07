@@ -17,10 +17,20 @@ type Conn interface {
 	Close(code uint16) error
 }
 
-// CloseError is a session closed with a code (by the peer or the relay).
-type CloseError struct{ Code uint16 }
+// CloseError is a session closed with a code (by the peer or the relay). Reason is set only when
+// the relay refused the socket itself (relayRefusal); a close the relay forwards from the node
+// carries none.
+type CloseError struct {
+	Code   uint16
+	Reason string
+}
 
-func (e *CloseError) Error() string { return fmt.Sprintf("closed %d", e.Code) }
+func (e *CloseError) Error() string {
+	if e.Reason != "" {
+		return fmt.Sprintf("closed %d by the relay: %s", e.Code, e.Reason)
+	}
+	return fmt.Sprintf("closed %d", e.Code)
+}
 
 // CodeOf returns err's close code, or 0.
 func CodeOf(err error) uint16 {
