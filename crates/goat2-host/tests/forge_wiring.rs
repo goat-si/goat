@@ -157,6 +157,7 @@ impl ForgeBackend for MockForgeBackend {
         Ok(match params {
             PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
             PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: Some("fixture log".into()), detail: None }),
+            PrReadParams::WorkflowRuns { .. } => ForgeRead::WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns { runs: vec![], jobs: vec![], truncated: false }),
             PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]})).unwrap()),
             PrReadParams::ViewedFiles => ForgeRead::ViewedFiles(serde_json::from_value(json!({"files":[{"path":"a","state":"dismissed"}],"truncated":true})).unwrap()),
             PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None }),
@@ -2626,6 +2627,7 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
     let thread_id = start_thread(&host, workspace.path()).await;
     for (kind, field) in [
         ("pull_request_check_log", "pullRequestCheckLog"),
+        ("pull_request_workflow_runs", "pullRequestWorkflowRuns"),
         ("pull_request_timeline", "pullRequestTimeline"),
         ("pull_request_viewed_files", "pullRequestViewedFiles"),
         ("pull_request_diff", "pullRequestDiff"),
@@ -3633,6 +3635,7 @@ impl ScopedForgeBackend for MockScopedBackend {
                 | ForgeOperation::PullRequestTimeline
                 | ForgeOperation::PullRequestViewedFiles
                 | ForgeOperation::PullRequestCheckLog
+                | ForgeOperation::PullRequestWorkflowRuns
                 | ForgeOperation::PullRequestDiff
                 | ForgeOperation::PullRequestDiffFileContents => {
                     Err(Box::new(goat2_host::forge::ForgeError::Unavailable) as ForgeBackendError)

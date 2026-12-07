@@ -397,6 +397,11 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "branch_conflict" => fixable(Conflict),
         "target_dir_outside_projects_root" => fixable(InvalidRequest),
         "not_a_git_repo" => fixable(FailedPrecondition),
+        // #4106: a folder that cannot be read (missing or unmounted, refused, failing or
+        // stalled); nothing was made, and the same key runs once the folder is back.
+        "folder_missing" => fixable(FailedPrecondition),
+        "folder_permission_denied" => fixable(PermissionDenied),
+        "folder_io_error" => fixable(Unavailable),
         "bots_only" => fixable(PermissionDenied),
         _ => return None,
     })
@@ -413,6 +418,20 @@ mod tests {
             class_of("run_not_found"),
             Some(before(ErrorCode::FailedPrecondition))
         );
+    }
+
+    /// #4106: a remote launch refused because the host's folder cannot be read made nothing, so
+    /// the same clientRequestId runs once the volume is back.
+    #[test]
+    fn folder_refusals_release_the_key() {
+        for reason in [
+            "folder_missing",
+            "folder_permission_denied",
+            "folder_io_error",
+        ] {
+            let class = class_of(reason).unwrap_or_else(|| panic!("{reason} has no class"));
+            assert!(class.nothing_ran && class.releases_key, "{reason}");
+        }
     }
 
     #[test]

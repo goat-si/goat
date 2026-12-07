@@ -431,6 +431,33 @@ user_manager_unavailable() {
  case $out in *'"user-manager-unavailable"'*) return 0;; esac
  return 1
 }
+# SSH, cron and other shells without a login session have no XDG_RUNTIME_DIR, so 'systemctl --user' cannot find a
+# manager that runs: point at this user's /run/user/<uid> (only a folder this user owns). A user without lingering has
+# no manager at all outside a login; on a systemd machine ask logind for lingering (it starts the manager, and the
+# service needs it anyway) and look again for up to 10 s before deciding there is none.
+user_bus_env() {
+ run_dir=/run/user/$(id -u)
+ if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "$run_dir" ] && [ -O "$run_dir" ]; then XDG_RUNTIME_DIR=$run_dir; export XDG_RUNTIME_DIR; fi
+ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+  DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus; export DBUS_SESSION_BUS_ADDRESS
+ fi
+}
+start_user_manager() {
+ [ -d /run/systemd/system ] && command -v loginctl >/dev/null 2>&1 || return 1
+ loginctl enable-linger --no-ask-password "$(id -un)" >/dev/null 2>&1 || return 1
+ deadline=$(($(date +%s) + 10))
+ while :; do
+  user_bus_env
+  user_manager_unavailable || return 0
+  [ "$(date +%s)" -lt "$deadline" ] || return 1
+  sleep 1
+ done
+}
+no_user_manager() {
+ user_bus_env
+ user_manager_unavailable || return 1
+ ! start_user_manager
+}
 squote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 start_keepalive() {
  for tool in setsid flock; do command -v "$tool" >/dev/null 2>&1 || fail "no systemd user manager and no $tool for the keepalive; start the host manually: $host serve --data-dir '$data'"; done
@@ -496,7 +523,7 @@ KEEP
  say "No systemd user manager here; $keep keeps the host running (stop it: $stop_hint)."
  say "Nothing starts the keepalive again after a reboot or VM rebuild: run setsid $(squote "$keep") </dev/null >/dev/null 2>&1 & (or this installer again); see docs/RELEASE.md."
 }
-if [ "$service" = 1 ] && [ "$os" = linux ] && user_manager_unavailable; then
+if [ "$service" = 1 ] && [ "$os" = linux ] && no_user_manager; then
  start_keepalive
 elif [ "$service" = 1 ]; then
  # Registration alone cannot interrupt a running app or service.

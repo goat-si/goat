@@ -23,7 +23,7 @@ case $1 in
  serve) printf '%s\n' "$*" >> "$HOME/serve.log"; [ "${FAKE_SERVE_FAIL:-0}" = 1 ] || { mkdir -p "$3"; : > "$3/served"; };;
  service)
   printf '%s preview=%s\n' "$*" "${GOAT2_SERVICE_MUTATE:-unset}" >> "$HOME/service.log"
-  if [ "$2" = status ] && [ "${FAKE_NO_USER_MANAGER:-0}" = 1 ]; then printf '%s\n' '{"installed":false,"running":false,"problems":["user-manager-unavailable","linger-unavailable"]}'; exit 0; fi
+  if [ "$2" = status ] && [ "${FAKE_NO_USER_MANAGER:-0}" = 1 ] && [ ! -f "$HOME/linger" ]; then printf '%s\n' '{"installed":false,"running":false,"problems":["user-manager-unavailable","linger-unavailable"]}'; exit 0; fi
   if [ "${FAKE_UNSUPPORTED:-0}" = 1 ]; then echo 'not supported on this OS yet' >&2; exit 2; fi
   if [ "${FAKE_GATE:-0}" = 1 ] && [ "${GOAT2_SERVICE_MUTATE:-}" != 1 ]; then echo 'not enabled in this build yet (status works)' >&2; exit 2; fi
   case $2 in
@@ -218,9 +218,32 @@ printf '%s pen_home=%s\n' "$*" "${GOAT2_PEN_HOME:-unset}" >> "$HOME/pen.log"
 PEN
 chmod +x "$scratch/bin/goat2-pen"
 rm -f "$HOME/service.log" "$HOME/started" "$HOME/pen.log"
+# logind is faked: it logs, and turns lingering on (which starts the user manager) only with FAKE_LINGER_STARTS=1.
+cat > "$scratch/bin/loginctl" <<'LOGINCTL'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/loginctl.log"
+[ "${FAKE_LINGER_STARTS:-0}" = 1 ] || exit 1
+: > "$HOME/linger"
+LOGINCTL
+chmod +x "$scratch/bin/loginctl"
+if [ -d /run/systemd/system ]; then
+ # An SSH or cron shell of a user without lingering sees no user manager: lingering starts one, and the service is
+ # registered instead of a keepalive.
+ FAKE_NO_USER_MANAGER=1 FAKE_LINGER_STARTS=1; export FAKE_NO_USER_MANAGER FAKE_LINGER_STARTS
+ install --archive "$scratch/host.tar.gz" --version v1
+ grep -q "^enable-linger --no-ask-password $(id -un)\$" "$HOME/loginctl.log"
+ grep -q '^service install' "$HOME/service.log"
+ if grep -q 'No systemd user manager here' "$scratch/out"; then echo 'keepalive started although lingering started a user manager' >&2; exit 1; fi
+ unset FAKE_NO_USER_MANAGER FAKE_LINGER_STARTS
+ rm -f "$HOME/linger" "$HOME/loginctl.log" "$HOME/service.log" "$HOME/started"
+else
+ echo 'NOT RUN: lingering start of the user manager (no /run/systemd/system here)' >&2
+fi
 FAKE_NO_USER_MANAGER=1; export FAKE_NO_USER_MANAGER
 install --archive "$scratch/host.tar.gz" --version v1
 grep -q 'No systemd user manager here' "$scratch/out"
+# Lingering was asked for first (systemd machines only) and could not start a manager.
+if [ -d /run/systemd/system ]; then grep -q '^enable-linger' "$HOME/loginctl.log"; fi
 grep -q 'Nothing starts the keepalive again after a reboot or VM rebuild' "$scratch/out"
 grep -q "^serve --data-dir $HOME/.goat2\$" "$HOME/serve.log"
 if grep -q '^service install' "$HOME/service.log"; then echo 'service registered without a user manager' >&2; exit 1; fi

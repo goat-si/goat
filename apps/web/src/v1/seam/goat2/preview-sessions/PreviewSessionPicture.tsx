@@ -195,7 +195,14 @@ export function PreviewSessionPicture({
   const runKey = JSON.stringify([card.id, card.runId]);
   const [hostStopKey, setHostStopKey] = useState<string | null>(null);
   const hostStopped = hostStopKey === runKey || wasPreviewRunStopped(card.id, card.runId);
-  const canWatch = visible && connected && !stopped && !hostStopped && (card.status !== "stopped" || card.keepLive === true);
+  const unscopedStoppedBrowser = surface === "browser" && card.status === "stopped" && !card.tabId;
+  const canWatch =
+    visible &&
+    connected &&
+    !stopped &&
+    !hostStopped &&
+    !unscopedStoppedBrowser &&
+    (card.status !== "stopped" || card.keepLive === true);
   const watching = surface !== null && Boolean(card.threadId) && canWatch;
   const liveTarget = surface !== null && card.threadId
     ? {
@@ -581,7 +588,7 @@ export function PreviewSessionPicture({
   }
 
   // Once private or disconnected, never fall back to a screen-cell image until a fresh live frame arrives.
-  if (visible && !stopped && (!isStopped || card.keepLive === true) && !hostStopped && !reportedStopped && !nextHadPrivate && !nextDisconnected && fallbackSrc) {
+  if (visible && !stopped && !unscopedStoppedBrowser && (!isStopped || card.keepLive === true) && !hostStopped && !reportedStopped && !nextHadPrivate && !nextDisconnected && fallbackSrc) {
     return (
       <img
         src={fallbackSrc}

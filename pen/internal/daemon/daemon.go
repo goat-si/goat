@@ -194,7 +194,9 @@ type Daemon struct {
 	acctGen uint64
 	// logoutMu runs account sign-outs one at a time (accountLogout); taken before acctSave.
 	logoutMu sync.Mutex
-	cfg      state.Config
+	// loginFlights runs one completion per device code (login_flight.go).
+	loginFlights deviceLoginFlights
+	cfg          state.Config
 
 	direct    directState
 	codeJoins codeJoinBook

@@ -191,6 +191,15 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
             description={updatesDescription}
             {...(updatesControl !== undefined ? { control: updatesControl } : {})}
           />
+          {updateStatus?.failureNotice ? (
+            <p
+              role="alert"
+              data-update-failure=""
+              className="border-t border-border px-4 py-2 text-xs text-error-foreground [overflow-wrap:anywhere] sm:px-5"
+            >
+              {updateStatus.failureNotice}
+            </p>
+          ) : null}
           {updateStatus?.manualDownload ? (
             <div className="border-t border-border px-4 py-2 text-xs sm:px-5">
               <a

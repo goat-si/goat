@@ -1,0 +1,16 @@
+{
+  "action": "request_reviewers",
+  "clientRequestId": "reviewers-42",
+  "number": 42,
+  "repository": "acme/repo",
+  "reviewers": [
+    {
+      "id": "octocat"
+    },
+    {
+      "id": "core",
+      "kind": "team"
+    }
+  ],
+  "threadId": "thr_1"
+}

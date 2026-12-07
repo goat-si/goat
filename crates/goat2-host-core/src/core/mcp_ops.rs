@@ -4314,6 +4314,9 @@ impl McpHost for Host {
     fn bot_proposals_enabled(&self) -> bool {
         self.options().bot_proposals_enabled
     }
+    fn artifacts_enabled(&self) -> bool {
+        self.artifact_store().is_some()
+    }
     async fn provider_list(
         &self,
         caller: &Caller,
@@ -12561,6 +12564,9 @@ impl McpHost for Host {
         path: &str,
         args: serde_json::Value,
     ) -> Option<SurfaceResult> {
+        if crate::mcp::artifacts::handles(path) {
+            return crate::mcp::artifacts::handle_host(self, caller, path, args).await;
+        }
         if crate::mcp::device_dispatch::handles(path) {
             return crate::mcp::device_dispatch::handle_host(self, caller, path, args).await;
         }

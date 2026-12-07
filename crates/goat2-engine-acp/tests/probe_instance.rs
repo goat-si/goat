@@ -183,27 +183,6 @@ async fn an_antigravity_session_uses_the_instance_home() {
     let argv_log = dir.path().join("argv.json");
     let factory = AcpEngineFactory::new(Arc::new(antigravity("agy", &base)));
     let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: "t".into(),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: "second".into(),
-            model_selection: ModelSelection {
-                instance_id: "second".into(),
-                model: "default".into(),
-                options: None,
-            },
-            runtime_mode: RuntimeMode::ApprovalRequired,
-            cwd: cwd.to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: String::new(),
-            bearer_token: String::new(),
-        },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
         instance: Some(target(
             Some(launch(
                 Some(MOCK),
@@ -216,9 +195,24 @@ async fn an_antigravity_session_uses_the_instance_home() {
             )),
             Some(&home),
         )),
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            "t".into(),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "second".into(),
+                model_selection: ModelSelection {
+                    instance_id: "second".into(),
+                    model: "default".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: cwd.to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+        )
     };
     let handle = factory.start(spec).await.expect("the session starts");
     handle.session.shutdown().await;
@@ -304,31 +298,25 @@ fn antigravity_session(cwd: &Path, home: Option<&Path>, env: &[(&str, &str)]) ->
     let mut vars = vec![("GOAT_ACP_ANTIGRAVITY", "1")];
     vars.extend_from_slice(env);
     SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: "t".into(),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: "antigravity".into(),
-            model_selection: ModelSelection {
-                instance_id: "antigravity".into(),
-                model: "default".into(),
-                options: None,
-            },
-            runtime_mode: RuntimeMode::ApprovalRequired,
-            cwd: cwd.to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: String::new(),
-            bearer_token: String::new(),
-        },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
         instance: Some(target(Some(launch(Some(MOCK), &vars)), home)),
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            "t".into(),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "antigravity".into(),
+                model_selection: ModelSelection {
+                    instance_id: "antigravity".into(),
+                    model: "default".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: cwd.to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+        )
     }
 }
 
