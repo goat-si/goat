@@ -57,6 +57,23 @@ Plan [pen-lan-off.md](../pen-lan-off.md), decision in DECISIONS.md 2026-12-07; t
   off before its first Pen and migrating existing nodes as before; not re-reviewed (two-round cap, as slice 1).
 - Fast Rust, Windows check and PR Fast Gate were waived for #4155 and #4172 by the coordinator rule: `goat2` was red
   on the private `agent-iphone` git dependency since `271364186cf`; each squash body names the run and the local checks.
+- The owner's Windows rule (rule 3: relay only, no inbound listener, no mDNS, outbound direct dials allowed) landed in
+  slice 2a (#4155) on Pen's side and is enforced by the host since 2b (#4172). Lines at `31a37032e6`:
+  - no listener beyond loopback: `relayOnly` (`pen/internal/daemon/direct.go:51`) refuses every non-loopback
+    address on Windows. It applies at startup (`direct.go:103`) and to `direct.set` `lan`, which answers `failed`
+    (`direct.go:218`). A configured loopback address still listens (contract v1.12).
+  - no mDNS: `startMDNSOnce` returns on Windows (`pen/internal/daemon/mdns.go:471`), and `startupMDNS` starts it only
+    with a listener (`mdns.go:488`).
+  - host side: `relay_only()` is `cfg!(windows)` (`crates/goat2-host-kit/src/lan_switch.rs:24`). The switch then wants
+    the listener off (`lan_switch.rs:141`), takes no Add a machine lease (`lan_switch.rs:73`), and migration stores off
+    at once (`crates/goat2-host/src/pen_lan.rs:79`). Settings shows "Windows uses your relay only" with the switch
+    disabled.
+  - outbound direct dials stay allowed: the dialer races direct candidates and relays through `pathrace`
+    (`pen/internal/daemon/race.go:24`), which has no Windows check.
+  - tests: `TestWindowsNeverListensBeyondLoopbackNorRunsMDNS` and
+    `TestWindowsStillListensOnAConfiguredLoopbackAddress` (`pen/internal/daemon/mdns_test.go`, with `goos` set to
+    windows), `windows_is_relay_only` (`lan_switch.rs`), and the Windows branch of `lan_lease_ws`.
+  - NOT RUN: the probe on the Windows PC after a Nightly carries it.
 - NOT RUN: live probes after a Nightly carries 2b (macOS `lsof` with the switch off and on, Linux `ss`, the Windows
   PC: no listener on `:47021`/`:47022`, no UDP 5353, no new firewall rule) and a real code join between two Macs with
   the lease taken.
