@@ -144,6 +144,21 @@ pub fn create_new_at(dir: &OwnedFd, segment: &OsStr, mode: u32) -> io::Result<Fi
     Ok(File::from(fd))
 }
 
+/// The existing file `segment` inside `dir` opened for reading and writing, never through a link
+/// (non-blocking open, as [open_file_at]; the caller checks the kind).
+pub fn open_rw_at(dir: &OwnedFd, segment: &OsStr) -> io::Result<File> {
+    let segment = name(segment)?;
+    // SAFETY: valid descriptor and NUL-terminated name.
+    let fd = owned(unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            segment.as_ptr(),
+            libc::O_RDWR | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    })?;
+    Ok(File::from(fd))
+}
+
 /// `(dev, inode, is a regular file)` of `segment` inside `dir`, not following a link.
 pub fn identity_at(dir: &OwnedFd, segment: &OsStr) -> io::Result<(u64, u64, bool)> {
     let segment = name(segment)?;

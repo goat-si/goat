@@ -100,7 +100,38 @@ Baseline `origin/goat2` 356f01d5f9 (2026-12-07). Inferred from reading code at t
     mcp::remote_dispatch 39, remote_dispatch_pen2 88, remote_attachments_pen2 9.
 
 ## Open
-- PR 4 artifact transfer (wp4).
+- PR 4 artifact transfer (wp4): local review, then the PR.
+
+## PR 3 landed
+- #4278 squash 1fcdc7f21a. Fast CI on head a8d45b2f12: Fast Rust, Fast TypeScript, Windows check,
+  PR Fast Gate, Repo Hygiene pass. Missed: goat2-host-mcp `registry_schema_fields_match_structs` keeps
+  its own `origin.report` field list and failed on the new `attachments` (fast CI checks, it does not
+  run that crate's tests); fixed forward in PR 4.
+
+## PR 4 (wp4): artifact.pull / artifact.push
+- `remote_dispatch.artifacts/1` (`MESH_CAP_REMOTE_ARTIFACTS`): `ArtifactOpen` / `ArtifactRead` (reads),
+  `ArtifactPutBegin` / `ArtifactPutChunk` (agent writes, brain-fenced), 1 MiB chunks, 1 GiB cap.
+- Owner (crates/goat2-host-core/src/mcp/artifact_transfer.rs, a child module of remote_dispatch): Open
+  authorizes like a remote thread.read (launcher binding, else a full peer), admits the path inside
+  that thread's boundary (`admit_in_thread`, same walk as attachments), hashes it from the opened
+  handle and pins the handle in a read session (2 min idle, 4 per peer, 16 per host; ends after its
+  last bytes). Put authorizes like SendThread, validates a one-component name, size and digest, keeps
+  10 GiB free, writes an owner-named `.agent-put-*` part in the thread's `artifacts/` (anchored on
+  Unix), publishes no-replace (`name-N`; same bytes answer the existing file) after the digest check;
+  a session's end removes its part (60 s idle, 2 per peer, 4 per host).
+- Caller: keyed receipts (`pull:` / `push:` namespaces of the sender launch receipt); pull writes
+  `.<sha>.part` in its own `artifacts/`, resumes it, checks the digest before publishing
+  (`artifact_changed` removes the part); push streams the admitted handle.
+- MCP: catalog/artifact_transfer.json (name agreed with lane ART-A), host-api args, ports trait, router
+  arms, Antigravity allowlist, bundled docs.
+- Tests: remote_dispatch_pen2 `artifacts` (A4 50 MB pull, keyed replay and mismatch, resume from a
+  correct 7 MiB part, wrong part -> artifact_changed then whole copy, outside / .env / folder refused,
+  full peer reads another thread, 50 MB push, same bytes -> same file, other bytes -> upload-2.bin,
+  hidden name refused, no part left; older peer -> remote_outdated with 0 frames); artifact_transfer
+  unit tests (names, no-replace publish, linked artifacts/ refused, pinned read handle, session bounds,
+  put part removed on end).
+- NOT RUN: full `cargo test -p goat2-engine-acp` (a test there ran over 9 minutes and was stopped; the
+  allowlist tests pass); Windows locally (CI Windows check).
 
 ## PR 2 landed
 - #4231 squash 7b874842ed. Fast CI on head 10000b5257: Fast Rust, Fast TypeScript, Windows check,

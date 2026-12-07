@@ -844,7 +844,7 @@ async fn local_child(host: &Host, dir: &std::path::Path, name: &str) -> (ThreadI
 }
 
 /// Lane AT PR 3 review r2: a keyed report's wake and an unkeyed one never share a key, so a
-/// clientRequestId spelled like a sequence (\`seq:2\`) is not mistaken for sequence 2, whichever
+/// clientRequestId spelled like a sequence (`seq:2`) is not mistaken for sequence 2, whichever
 /// comes first.
 #[tokio::test]
 async fn keyed_and_unkeyed_report_wakes_never_share_a_key() {
@@ -870,7 +870,7 @@ async fn keyed_and_unkeyed_report_wakes_never_share_a_key() {
         client_request_id: key.map(str::to_owned),
         attachments: files,
     };
-    // A keyed report \`seq:2\` reserved sequence 1 and failed before its wake.
+    // A keyed report `seq:2` reserved sequence 1 and failed before its wake.
     {
         let mut state = host.inner.remote_dispatch.state.lock().unwrap();
         let binding = state
@@ -906,7 +906,7 @@ async fn keyed_and_unkeyed_report_wakes_never_share_a_key() {
             report(Some("seq:2"), "keyed with a file", paths.clone()),
         )
         .await);
-    // The other order: a keyed \`seq:4\` delivered first, then unkeyed sequence 4.
+    // The other order: a keyed `seq:4` delivered first, then unkeyed sequence 4.
     ok(host
         .origin_report(&caller, report(Some("seq:4"), "keyed first", None))
         .await);

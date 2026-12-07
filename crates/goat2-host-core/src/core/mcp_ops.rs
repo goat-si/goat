@@ -8763,6 +8763,22 @@ impl McpHost for Host {
         crate::mcp::remote_dispatch::origin_report(self, caller, args).await
     }
 
+    async fn artifact_pull(
+        &self,
+        caller: &Caller,
+        args: crate::api::ArtifactPullArgs,
+    ) -> SurfaceResult {
+        crate::mcp::remote_dispatch::artifact_transfer::pull(self, caller, args).await
+    }
+
+    async fn artifact_push(
+        &self,
+        caller: &Caller,
+        args: crate::api::ArtifactPushArgs,
+    ) -> SurfaceResult {
+        crate::mcp::remote_dispatch::artifact_transfer::push(self, caller, args).await
+    }
+
     async fn memory_search(
         &self,
         caller: &Caller,

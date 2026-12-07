@@ -11,6 +11,8 @@ use goat2_host_testkit as _;
 
 #[path = "remote_dispatch_pen2/agent_attachments.rs"]
 mod agent_attachments;
+#[path = "remote_dispatch_pen2/artifacts.rs"]
+mod artifacts;
 #[path = "remote_dispatch_pen2/bot_remote_lanes.rs"]
 mod bot_remote_lanes;
 #[path = "remote_dispatch_pen2/delegation_delivery.rs"]

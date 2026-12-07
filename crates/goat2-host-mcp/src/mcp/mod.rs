@@ -742,6 +742,8 @@ pub(crate) fn circuit_key_for_call(
             | "task.create"
             | "task.read"
             | "task.cancel"
+            | "artifact.pull"
+            | "artifact.push"
             | "host.status"
             | "host.diagnostics"
             | "environment.usage"
@@ -1209,6 +1211,14 @@ async fn run_handler(
         }
         "origin.report" => {
             host.origin_report(caller, decode!(args, e, api::OriginReportArgs))
+                .await
+        }
+        "artifact.pull" => {
+            host.artifact_pull(caller, decode!(args, e, api::ArtifactPullArgs))
+                .await
+        }
+        "artifact.push" => {
+            host.artifact_push(caller, decode!(args, e, api::ArtifactPushArgs))
                 .await
         }
         "memory.search" => {
@@ -1921,6 +1931,12 @@ impl Service {
             }
             "origin.report" => {
                 serde_json::from_value::<api::OriginReportArgs>(args.clone()).map(|_| ())
+            }
+            "artifact.pull" => {
+                serde_json::from_value::<api::ArtifactPullArgs>(args.clone()).map(|_| ())
+            }
+            "artifact.push" => {
+                serde_json::from_value::<api::ArtifactPushArgs>(args.clone()).map(|_| ())
             }
             "thread.fork" => {
                 serde_json::from_value::<api::ThreadForkArgs>(args.clone()).map(|_| ())

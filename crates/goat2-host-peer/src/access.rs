@@ -407,6 +407,10 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         | PeerRpcBody::AgentAttachmentPrepare { .. }
         | PeerRpcBody::AgentAttachmentOffer { .. }
         | PeerRpcBody::AgentAttachmentChunk { .. }
+        | PeerRpcBody::ArtifactOpen { .. }
+        | PeerRpcBody::ArtifactRead { .. }
+        | PeerRpcBody::ArtifactPutBegin { .. }
+        | PeerRpcBody::ArtifactPutChunk { .. }
         | PeerRpcBody::ReadThread { .. }
         | PeerRpcBody::ReadThreadOptions { .. }
         | PeerRpcBody::ListThreads { .. }

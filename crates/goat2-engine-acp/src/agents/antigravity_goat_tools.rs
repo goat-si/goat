@@ -31,6 +31,8 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_acp_session_list",
     "goat_appearance_theme_read",
     "goat_appearance_theme_set",
+    "goat_artifact_pull",
+    "goat_artifact_push",
     "goat_ask",
     "goat_attachment_discard",
     "goat_attachment_pending_list",

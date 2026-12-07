@@ -794,6 +794,14 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("origin.report");
         SurfaceResult::ok(json!({}))
     }
+    async fn artifact_pull(&self, _: &api::Caller, _: api::ArtifactPullArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("artifact.pull");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn artifact_push(&self, _: &api::Caller, _: api::ArtifactPushArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("artifact.push");
+        SurfaceResult::ok(json!({}))
+    }
     async fn memory_search(&self, _: &api::Caller, _: api::MemorySearchArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("memory.search");
         SurfaceResult::ok(json!({}))
@@ -1967,6 +1975,8 @@ fn registry_examples_decode() {
                 "task.create" => serde_json::from_value::<api::TaskCreateArgs>(a).map(|_| ()),
                 "thread.status" => serde_json::from_value::<api::ThreadStatusArgs>(a).map(|_| ()),
                 "origin.report" => serde_json::from_value::<api::OriginReportArgs>(a).map(|_| ()),
+                "artifact.pull" => serde_json::from_value::<api::ArtifactPullArgs>(a).map(|_| ()),
+                "artifact.push" => serde_json::from_value::<api::ArtifactPushArgs>(a).map(|_| ()),
                 "memory.search" => serde_json::from_value::<api::MemorySearchArgs>(a).map(|_| ()),
                 "memory.read" => serde_json::from_value::<api::MemoryReadArgs>(a).map(|_| ()),
                 "memory.edit" => serde_json::from_value::<api::MemoryEditArgs>(a).map(|_| ()),
@@ -2611,7 +2621,18 @@ fn registry_schema_fields_match_structs() {
                 fields::<api::TaskCreateArgs>(&full);
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
-            "origin.report" => fields::<api::OriginReportArgs>(e),
+            // The example has no attachments, which are omitted when absent.
+            "origin.report" => fields_of::<api::OriginReportArgs>(
+                e,
+                json!({
+                    "status": "completed",
+                    "summary": "done",
+                    "clientRequestId": "k",
+                    "attachments": ["/tmp/shot.png"],
+                }),
+            ),
+            "artifact.pull" => fields::<api::ArtifactPullArgs>(e),
+            "artifact.push" => fields::<api::ArtifactPushArgs>(e),
             // The second example sets the reply wait fields, which are omitted when absent.
             "thread.send" => fields_of::<api::ThreadSendArgs>(
                 e,
@@ -3108,6 +3129,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "task.create"
                 | "thread.status"
                 | "origin.report"
+                | "artifact.pull"
+                | "artifact.push"
                 | "thread.list"
                 | "thread.wait"
                 | "thread.replies_inbox"
