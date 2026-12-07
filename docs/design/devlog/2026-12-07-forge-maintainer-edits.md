@@ -30,3 +30,6 @@ Carry both optional values through the existing detail read. Gate the checkbox o
 
 ## Open gaps
 NOT RUN: none of the requested GH-15 gates.
+
+## Host-core test fixtures
+`cargo check -p goat2-host-core --tests` initially failed E0063 in four test-only detail constructors. With lead authorization, initialized the two optional fields to `None` in those fixtures, including `core/pr_watch.rs`. `cargo check -p goat2-host-core -p goat2-host --tests` then passed.
