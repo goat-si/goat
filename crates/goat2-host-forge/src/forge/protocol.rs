@@ -18,6 +18,8 @@ pub struct PullRequestDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub behind_by: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_queue_removal: Option<goat2_contracts::PullRequestMergeQueueRemoval>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head_sha: Option<String>,
@@ -270,6 +272,7 @@ pub(super) fn validate_detail(
             "mergeCapabilities",
             "mergeStateStatus",
             "behindBy",
+            "mergeQueueRemoval",
         ],
     ) || !optional(&value, "body", Value::is_string)
         || !optional(&value, "headSha", trimmed)
@@ -279,6 +282,13 @@ pub(super) fn validate_detail(
         || !optional(&value, "mergeStateStatus", Value::is_string)
         || !optional(&value, "behindBy", |v| {
             v.as_u64().is_some_and(|n| u32::try_from(n).is_ok())
+        })
+        || !optional(&value, "mergeQueueRemoval", |v| {
+            object(v, &["id", "removedAt", "reason"])
+                && v.get("id").is_some_and(trimmed)
+                && v.get("removedAt").is_some_and(trimmed)
+                && v.get("reason")
+                    .is_some_and(|v| v.is_null() || v.is_string())
         })
     {
         return Err(ForgeError::Transport);
@@ -405,6 +415,7 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
             summary: value.summary,
             merge_state_status: value.merge_state_status,
             behind_by: value.behind_by,
+            merge_queue_removal: value.merge_queue_removal,
             body: value.body,
             head_sha: value.head_sha,
             reviewers: value.reviewers,

@@ -62,8 +62,11 @@ export function isDetail(value: unknown): value is PullRequestDetail {
   const isMerge = (merge: unknown): boolean => isObject(merge) &&
     hasOnlyKeys(merge, ["merge", "squash", "rebase", "fast-forward"]) &&
     boolean(merge.merge) && boolean(merge.squash) && boolean(merge.rebase) && optional(merge, "fast-forward", boolean);
-  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "checks", "mergeCapabilities", "mergeStateStatus", "behindBy"]) &&
+  const removal = (item: unknown): boolean => isObject(item) && hasOnlyKeys(item, ["id", "removedAt", "reason"]) &&
+    trimmed(item.id) && rfc3339(item.removedAt) && nullableString(item.reason);
+  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "checks", "mergeCapabilities", "mergeQueueRemoval", "mergeStateStatus", "behindBy"]) &&
     isSummary(value.summary) && optional(value, "body", string) && optional(value, "headSha", trimmed) &&
+    optional(value, "mergeQueueRemoval", removal) &&
     optional(value, "mergeStateStatus", string) && optional(value, "behindBy", u32) &&
     optional(value, "reviewers", (items) => Array.isArray(items) && items.every(isActor)) &&
     optional(value, "checks", (items) => Array.isArray(items) && items.every(isCheck)) &&

@@ -2,6 +2,7 @@
 import type { MergeCapabilities } from "./MergeCapabilities.ts";
 import type { PullRequestActor } from "./PullRequestActor.ts";
 import type { PullRequestCheck } from "./PullRequestCheck.ts";
+import type { PullRequestMergeQueueRemoval } from "./PullRequestMergeQueueRemoval.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 
 export type PullRequestDetail = { summary: PullRequestSummary,
@@ -12,4 +13,4 @@ mergeStateStatus?: string,
 /**
  * Number of commits the branch is behind its base, when known.
  */
-behindBy?: number, body?: string, headSha?: string, reviewers?: Array<PullRequestActor>, checks?: Array<PullRequestCheck>, mergeCapabilities?: MergeCapabilities, };
+behindBy?: number, body?: string, headSha?: string, reviewers?: Array<PullRequestActor>, checks?: Array<PullRequestCheck>, mergeCapabilities?: MergeCapabilities, mergeQueueRemoval?: PullRequestMergeQueueRemoval, };

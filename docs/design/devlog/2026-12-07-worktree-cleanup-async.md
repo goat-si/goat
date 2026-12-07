@@ -204,3 +204,52 @@ timing tests (`removal_tests::five_confirms`, `background_confirms`, `a_confirm_
 `a_run_aborted`) 50 times (2 parallel copies x 25, `RUST_TEST_THREADS=4`) with a `yes` busy loop on every core:
 50/50 passed (load average 26 at the end); every busy loop reaped (`pgrep -l -x yes` 0). terra narrow recheck of R2:
 APPROVE at `43ca38fea8`.
+
+## S1 landed
+
+`7a1e9798c6` (#4189), squash with fast checks green on `8815dc453d` (Fast Rust, Fast TypeScript, PR Fast Gate, Windows,
+Repo Hygiene, UI screenshot, v1 packages).
+
+## S2 (batched repository facts, pre-filter, bounded heavy work): built
+
+- Counting (A2): `goat2-host-worktree` `git::spawn_log` (feature `test-support`) records every git `Git::run` starts,
+  by folder, operation and subcommand.
+- Plan in two steps (`cleanup_run.rs` `plan_facts`): step 1 decides every rule that needs no git (R5: pinned, live,
+  shared, project checkout, fresh, age/settled/archive/keep-recent); step 2 reads each repository once (`RepoFacts`:
+  branch tips, remote-tracking tips, and with remotes one `rev-list --stdin` naming the HEADs with commits on no
+  remote) and checks each reached worktree at most two at once, one under host pressure (R6). `commits_saved` answers
+  from those facts only when they decide (every commit on a remote; HEAD is another branch's tip) and otherwise makes the
+  same per-worktree call as before; `worktree_unchanged` reads its compare ref once per repository and keeps one exact
+  `merge-base --is-ancestor` per worktree. `status` is read only when a snapshot does not cover local changes (it was
+  read and ignored before).
+- `inventory::scan_with` lists each main checkout once (it listed once per managed record).
+- Pre-move check: `inventory::still_listed` (fresh context and worktree list; the registered root that is the
+  worktree's repository re-read; any other case or a mismatch takes the full registration check; no unread probe).
+- Removal core: the three identity `rev-parse` calls are one call printing the same three lines.
+- `Git::run` hands git the plain form of its working folder (verbatim `\\?\` paths on Windows, R6).
+
+Measured (`cleanup_measure_150_worktrees_in_3_repositories`, ignored test run by hand; 3 repositories x 50 worktrees under
+`~/.cache/goat2/scratch/wc/a1`: per 10, one with a commit only it has, one with uncommitted changes, one fresh, seven
+clean and old; preview on, rule "no thread uses it", snapshots on; Mac mini):
+
+| | before S2 (S1 code) | after S2 |
+|---|---|---|
+| confirm answer (A1) | 20 ms | 21 ms |
+| preview run, git processes | 410 | 41 |
+| confirmed run, git processes | 9042 | 7944 |
+| confirmed run, time | 59.7 s | 54.5 s |
+| removed / kept | 120 / 30 | 120 / 30 (same reasons; the set is fixed by the fixture's names) |
+
+Preview-run breakdown after: per repository 1 `worktree list` + 2 `for-each-ref` (tips, remote tips), plus one
+`for-each-ref --contains` for each of the 15 worktrees whose commit no other branch has as tip, plus per-pass constants
+(snapshot/trash expiry, settings). That meets A2's shape (<= 3 per repository + <= 4 per candidate) for everything up to
+the removal. The confirmed run still spends about 66 git processes per removed worktree, almost all in the removal core
+(snapshot capture, `verify`, the move and the re-hash: ls-files 16, rev-parse 19, write-tree 7, commit-tree 6, add 4
+per removal). R7 keeps that work; trimming it is not a one-for-one rewrite, so A2's per-removal target is missed there
+and goes to the owner with these numbers.
+
+Proof: RED on the S1 plan code, `the_plan_reads_each_repository_once` spent 24 cleanup git calls for 8 worktrees (a
+`rev-list`, a `for-each-ref` and a `status` each), GREEN now with 4. `repository_facts_answer_as_the_per_worktree_checks_do`
+(with and without a remote: on a remote, another branch's tip, contained, alone, detached; the default-branch check with
+a remote default, the project branch, a detached project HEAD) and `still_listed_matches_scan_one_with_fewer_git_calls`
+(2 git calls against at least 5; hint not a project and project gone from the context take the full check).
