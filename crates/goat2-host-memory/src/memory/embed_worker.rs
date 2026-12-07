@@ -130,6 +130,7 @@ pub fn run_from_args(_args: impl Iterator<Item = OsString>) -> i32 {
         std::io::BufReader::new(std::io::stdin()),
         std::io::stdout(),
         idle,
+        true,
     )
 }
 
@@ -143,12 +144,15 @@ pub fn idle_exit_from_env() -> Duration {
 }
 
 /// Serves requests from `input` until it closes, a write fails, or `idle` passes without a request.
-/// Returns 0 on those clean exits and 2 when the input is unreadable or a line is too long.
+/// Returns 0 on those clean exits and 2 when the input is unreadable or a line is too long. With
+/// `exit_process_on_eof` (a real worker process) the reader ends the process the moment input closes,
+/// even while an inference is stuck, so a worker never outlives its host.
 pub fn serve<R, W>(
     backend: Arc<dyn BekkoInferenceBackend>,
     input: R,
     mut output: W,
     idle: Duration,
+    exit_process_on_eof: bool,
 ) -> i32
 where
     R: BufRead + Send + 'static,
@@ -162,6 +166,9 @@ where
         let mut input = input;
         loop {
             let line = read_bounded_line(&mut input);
+            if exit_process_on_eof && matches!(line, Ok(None)) {
+                std::process::exit(0);
+            }
             let stop = !matches!(line, Ok(Some(_)));
             if tx.send(line).is_err() || stop {
                 return;

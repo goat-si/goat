@@ -12,6 +12,7 @@
 //! already turn into the Exact + FTS5 lanes. Repeated failures back off exponentially
 //! ([`HelperBekkoInferenceBackend::can_retry_load`]) so a broken model or runtime never respawns in a loop.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -160,6 +161,11 @@ enum Failure {
     /// The worker exited, closed its pipes or broke the protocol.
     Died(String),
     TimedOut(Duration),
+    /// The caller's deadline (a search budget) passed first; the worker may still answer, and its
+    /// hard deadline still applies.
+    Abandoned,
+    /// The worker is still working on requests a search gave up on; a search does not queue.
+    Busy,
 }
 
 impl Failure {
@@ -167,7 +173,16 @@ impl Failure {
         match self {
             Self::Died(why) => why.clone(),
             Self::TimedOut(after) => format!("embedding helper did not answer within {after:?}"),
+            Self::Abandoned => {
+                "embedding helper did not answer within the search budget".to_owned()
+            }
+            Self::Busy => "embedding helper is still busy with an earlier request".to_owned(),
         }
+    }
+
+    /// Whether the worker must be killed (it is gone, hung or out of protocol).
+    fn is_fatal(&self) -> bool {
+        matches!(self, Self::Died(_) | Self::TimedOut(_))
     }
 }
 
@@ -176,6 +191,15 @@ struct Worker {
     to_stdin: Option<mpsc::Sender<Vec<u8>>>,
     events: mpsc::Receiver<Event>,
     next_id: u64,
+    /// Requests a caller stopped waiting for, oldest first, with their hard deadlines.
+    abandoned: VecDeque<(u64, Instant)>,
+}
+
+/// A worker is always killed and reaped when dropped, however it is dropped.
+impl Drop for Worker {
+    fn drop(&mut self) {
+        reap(&mut self.child);
+    }
 }
 
 impl Worker {
@@ -234,6 +258,7 @@ impl Worker {
             to_stdin: Some(to_stdin),
             events,
             next_id: 1,
+            abandoned: VecDeque::new(),
         })
     }
 
@@ -265,14 +290,47 @@ impl Worker {
         }
     }
 
-    /// Sends one request and waits for its response; the deadline covers the pipe write as well,
-    /// because the write happens on the writer thread.
+    /// Takes the responses already in, then fails if an abandoned request outlived its hard deadline.
+    fn settle_ready(&mut self) -> Result<(), Failure> {
+        loop {
+            match self.events.try_recv() {
+                Ok(Event::Response(response)) => self.settle(response.id),
+                Ok(Event::Hello(_)) => {}
+                Ok(Event::Closed) | Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(Failure::Died("embedding helper exited".to_owned()));
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+            }
+        }
+        match self.abandoned.front() {
+            Some((_, hard)) if Instant::now() >= *hard => Err(Failure::Died(
+                "embedding helper never answered a request a search gave up on".to_owned(),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Responses come in request order: one for `id` settles every abandoned request up to it.
+    fn settle(&mut self, id: u64) {
+        while self.abandoned.front().is_some_and(|(a, _)| *a <= id) {
+            self.abandoned.pop_front();
+        }
+    }
+
+    /// Sends one request and waits for its response until `timeout` (then the worker counts as hung)
+    /// or the caller's `soft` deadline (then the request is abandoned and the worker kept). The
+    /// deadlines cover the pipe write as well, because the write happens on the writer thread.
     fn request(
         &mut self,
         make: impl FnOnce(u64) -> Request,
         timeout: Duration,
+        soft: Option<Instant>,
     ) -> Result<Response, Failure> {
-        let deadline = Instant::now() + timeout;
+        self.settle_ready()?;
+        if soft.is_some() && !self.abandoned.is_empty() {
+            return Err(Failure::Busy);
+        }
+        let hard = Instant::now() + timeout;
         let id = self.next_id;
         self.next_id += 1;
         let mut line = serde_json::to_vec(&make(id))
@@ -286,13 +344,31 @@ impl Worker {
             return Err(Failure::Died("embedding helper stdin is closed".to_owned()));
         }
         loop {
-            match self.recv_until(deadline, timeout)? {
-                Event::Response(response) if response.id == id => return Ok(response),
-                Event::Response(_) | Event::Hello(_) => {}
-                Event::Closed => {
+            let kill_at = self
+                .abandoned
+                .front()
+                .map_or(hard, |(_, earlier)| (*earlier).min(hard));
+            let give_up = soft.map_or(kill_at, |soft| soft.min(kill_at));
+            let remaining = give_up.saturating_duration_since(Instant::now());
+            match self.events.recv_timeout(remaining) {
+                Ok(Event::Response(response)) => {
+                    self.settle(response.id);
+                    if response.id == id {
+                        return Ok(response);
+                    }
+                }
+                Ok(Event::Hello(_)) => {}
+                Ok(Event::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(Failure::Died(
                         "embedding helper exited during a request".to_owned(),
                     ));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= kill_at => {
+                    return Err(Failure::TimedOut(timeout));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.abandoned.push_back((id, hard));
+                    return Err(Failure::Abandoned);
                 }
             }
         }
@@ -311,7 +387,8 @@ impl Worker {
         !matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// Closes stdin (the worker exits on end of input), waits up to `grace`, then kills; always reaps.
+    /// Closes stdin (the worker exits on end of input), waits up to `grace`, then kills (on drop);
+    /// always reaps.
     fn stop(mut self, grace: Duration) {
         drop(self.to_stdin.take());
         let deadline = Instant::now() + grace;
@@ -321,11 +398,19 @@ impl Worker {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        self.kill();
     }
 
-    fn kill(mut self) {
-        reap(&mut self.child);
+    /// Kills and reaps now.
+    fn kill(self) {
+        drop(self);
+    }
+
+    /// [`Self::stop`] on its own thread, so an async caller (the idle reaper) never sleeps; when the
+    /// thread cannot start, the dropped closure still kills and reaps the worker.
+    fn stop_in_background(self, grace: Duration) {
+        let _ = std::thread::Builder::new()
+            .name("bekko-helper-stop".to_owned())
+            .spawn(move || self.stop(grace));
     }
 }
 
@@ -468,6 +553,7 @@ impl BekkoInferenceBackend for HelperBekkoInferenceBackend {
                 tokenizer,
             },
             self.config.load_timeout,
+            None,
         );
         match response {
             Ok(response) if response.ok => {
@@ -493,10 +579,13 @@ impl BekkoInferenceBackend for HelperBekkoInferenceBackend {
     }
 
     fn unload(&self) {
-        let mut st = self.lock();
-        st.loaded = false;
-        if let Some(worker) = st.worker.take() {
-            worker.stop(self.config.unload_grace);
+        let worker = {
+            let mut st = self.lock();
+            st.loaded = false;
+            st.worker.take()
+        };
+        if let Some(worker) = worker {
+            worker.stop_in_background(self.config.unload_grace);
         }
     }
 
@@ -505,12 +594,21 @@ impl BekkoInferenceBackend for HelperBekkoInferenceBackend {
         if !st.loaded {
             return false;
         }
-        let exited = st.worker.as_mut().is_none_or(Worker::has_exited);
-        if exited {
+        let lost = match st.worker.as_mut() {
+            None => Some("embedding helper is not running".to_owned()),
+            Some(worker) => {
+                if worker.has_exited() {
+                    Some("embedding helper exited unexpectedly".to_owned())
+                } else {
+                    worker.settle_ready().err().map(|f| f.message())
+                }
+            }
+        };
+        if let Some(why) = lost {
             if let Some(worker) = st.worker.take() {
                 worker.kill();
             }
-            self.record_failure(&mut st, "exit", "embedding helper exited unexpectedly");
+            self.record_failure(&mut st, "exit", &why);
             return false;
         }
         true
@@ -520,10 +618,12 @@ impl BekkoInferenceBackend for HelperBekkoInferenceBackend {
         let mut st = self.lock();
         let timeout = self.config.embed_timeout(texts.len());
         let loaded = st.loaded;
+        // A search passes its budget (goat2_memory::semantic::with_embed_deadline).
+        let soft = goat2_memory::semantic::embed_deadline();
         let result = match st.worker.as_mut() {
             Some(worker) if loaded => {
                 let texts = texts.to_vec();
-                worker.request(|id| Request::Embed { id, texts }, timeout)
+                worker.request(|id| Request::Embed { id, texts }, timeout, soft)
             }
             _ => return Err(unavailable("embedding helper is not running")),
         };
@@ -539,6 +639,7 @@ impl BekkoInferenceBackend for HelperBekkoInferenceBackend {
                     "embedding helper refused the batch".to_owned()
                 })))
             }
+            Err(failure) if !failure.is_fatal() => Err(unavailable(failure.message())),
             Err(failure) => {
                 if let Some(worker) = st.worker.take() {
                     worker.kill();

@@ -122,6 +122,33 @@ pub trait BekkoInferenceBackend: Send + Sync {
 #[cfg(feature = "semantic-onnx")]
 pub use crate::onnx_backend::OrtBekkoInferenceBackend;
 
+thread_local! {
+    static EMBED_DEADLINE: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with `deadline` as the embedding deadline of this thread: a backend that can wait for
+/// another process ([`embed_deadline`]) stops waiting at that instant and returns an error, so a
+/// search falls back to its Exact + FTS5 lanes within its time budget. Nests (the earlier wins).
+pub fn with_embed_deadline<R>(deadline: std::time::Instant, f: impl FnOnce() -> R) -> R {
+    let previous = EMBED_DEADLINE.with(|cell| cell.get());
+    let effective = previous.map_or(deadline, |p| p.min(deadline));
+    EMBED_DEADLINE.with(|cell| cell.set(Some(effective)));
+    struct Restore(Option<std::time::Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EMBED_DEADLINE.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(previous);
+    f()
+}
+
+/// The embedding deadline [`with_embed_deadline`] set on this thread, if any.
+pub fn embed_deadline() -> Option<std::time::Instant> {
+    EMBED_DEADLINE.with(|cell| cell.get())
+}
+
 /// Returns the default compiled-in ONNX inference backend ([`OrtBekkoInferenceBackend`]) when the
 /// `semantic-onnx` feature is enabled, or `None` when built without ONNX Runtime support.
 pub fn default_onnx_backend() -> Option<Arc<dyn BekkoInferenceBackend>> {

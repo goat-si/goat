@@ -132,6 +132,24 @@ pub enum FamilyWriteOutcome {
     AlreadyWritten,
 }
 
+/// A search request's time budget: its own, else the store default.
+fn search_budget(s: &MemoryStore, requested_ms: Option<u64>) -> Duration {
+    Duration::from_millis(requested_ms.unwrap_or(s.config().search_time_budget_ms))
+}
+
+/// Takes the time spent waiting for the embedder out of a request's budget (at least 1 ms).
+fn shrink_budget(
+    mut req: HybridSearchV2Request,
+    budget: Duration,
+    waited: Duration,
+) -> HybridSearchV2Request {
+    if !waited.is_zero() {
+        let left = budget.saturating_sub(waited).as_millis().max(1);
+        req.time_budget_ms = Some(u64::try_from(left).unwrap_or(u64::MAX));
+    }
+    req
+}
+
 fn current_sha(s: &MemoryStore, path: &str) -> Result<String, MemoryError> {
     let current = match s.read_file(path, false) {
         Ok(doc) => doc.content,
@@ -1370,7 +1388,13 @@ impl MemoryService {
         self.maybe_schedule_background_prewarm();
         let mm = Arc::clone(&self.model_manager);
         let out = self
-            .run_blocking(move |s| mm.with_ready_embedder(|embedder| s.search_v2(req, embedder)))
+            .run_blocking(move |s| {
+                // The embedder wait (a rebuild batch, a slow worker) comes out of the search budget.
+                let budget = search_budget(s, req.time_budget_ms);
+                mm.with_ready_embedder_within(budget, |embedder, waited| {
+                    s.search_v2(shrink_budget(req, budget, waited), embedder)
+                })
+            })
             .await;
         // A search that found the embedding worker gone left the model ReadyUnloaded: rewarm now.
         self.maybe_schedule_background_prewarm();
@@ -1386,7 +1410,21 @@ impl MemoryService {
         let mm = Arc::clone(&self.model_manager);
         let out = self
             .run_blocking(move |s| {
-                mm.with_ready_embedder(|embedder| s.search_v2_batch(reqs, embedder))
+                let budget = reqs
+                    .iter()
+                    .map(|r| search_budget(s, r.time_budget_ms))
+                    .max()
+                    .unwrap_or_default();
+                mm.with_ready_embedder_within(budget, |embedder, waited| {
+                    let reqs = reqs
+                        .into_iter()
+                        .map(|r| {
+                            let own = search_budget(s, r.time_budget_ms);
+                            shrink_budget(r, own, waited)
+                        })
+                        .collect();
+                    s.search_v2_batch(reqs, embedder)
+                })
             })
             .await;
         self.maybe_schedule_background_prewarm();

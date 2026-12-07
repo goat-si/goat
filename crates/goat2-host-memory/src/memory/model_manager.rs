@@ -398,6 +398,8 @@ pub struct BekkoModelManager {
     /// M1 ONNX embedder over `model_dir`; it only reaches `ReadyWarm` once an inference backend
     /// is attached with [`Self::set_inference_backend`] and loads the verified artifacts.
     embedder: Mutex<BekkoOnnxEmbedder>,
+    /// Searches waiting in [`Self::with_ready_embedder_within`]; other users yield to them briefly.
+    search_waiters: AtomicUsize,
 }
 
 impl BekkoModelManager {
@@ -491,6 +493,7 @@ impl BekkoModelManager {
             vector_build_lock: Mutex::new(()),
             backend: Mutex::new(None),
             embedder: Mutex::new(BekkoOnnxEmbedder::new(embedder_config)),
+            search_waiters: AtomicUsize::new(0),
         })
     }
 
@@ -526,8 +529,65 @@ impl BekkoModelManager {
         if !self.is_vector_ready() {
             return f(None);
         }
+        // A vector rebuild calls this once per batch: let a waiting search take the lock between
+        // batches instead of queueing behind the whole rebuild.
+        let yield_until = std::time::Instant::now() + Duration::from_millis(5);
+        while self.search_waiters.load(Ordering::SeqCst) > 0
+            && std::time::Instant::now() < yield_until
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
+        self.run_with_embedder(guard, f)
+    }
+
+    /// Search's form of [`Self::with_ready_embedder`]: waits at most `wait` for the embedder (a
+    /// vector rebuild may hold it for a batch) and runs `f` with `None` (Exact + FTS5 lanes) when
+    /// it is still busy. `f` also gets the time spent waiting, so the search can shrink its budget.
+    pub fn with_ready_embedder_within<R>(
+        &self,
+        wait: Duration,
+        f: impl FnOnce(Option<&dyn Embedder>, Duration) -> R,
+    ) -> R {
+        if !self.is_vector_ready() {
+            return f(None, Duration::ZERO);
+        }
+        let started = std::time::Instant::now();
+        self.search_waiters.fetch_add(1, Ordering::SeqCst);
+        struct Waiting<'a>(&'a AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let waiting = Waiting(&self.search_waiters);
+        let guard = loop {
+            match self.embedder.try_lock() {
+                Ok(guard) => break Some(guard),
+                Err(std::sync::TryLockError::Poisoned(p)) => break Some(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) if started.elapsed() >= wait => {
+                    break None;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        };
+        drop(waiting);
+        let waited = started.elapsed();
+        match guard {
+            Some(guard) => self.run_with_embedder(guard, |emb| f(emb, waited)),
+            None => f(None, waited),
+        }
+    }
+
+    fn run_with_embedder<R>(
+        &self,
+        guard: std::sync::MutexGuard<'_, BekkoOnnxEmbedder>,
+        f: impl FnOnce(Option<&dyn Embedder>) -> R,
+    ) -> R {
+        let mut guard = guard;
         self.touch_used();
-        let mut guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
         let out = if guard.is_ready() {
             f(Some(&*guard as &dyn Embedder))
         } else {

@@ -65,6 +65,7 @@ fn run_fake_worker(mode: &str) -> i32 {
             BufReader::new(std::io::stdin()),
             std::io::stdout(),
             embed_worker::idle_exit_from_env(),
+            true,
         ),
     }
 }
@@ -80,6 +81,13 @@ impl FakeBackend {
             mode: mode.to_owned(),
             loaded: AtomicBool::new(false),
         }
+    }
+
+    /// The mode file is read again for each embedding, so a test can stall a warm worker.
+    fn embed_mode(&self) -> String {
+        std::env::var_os(FAKE_MODE_FILE_ENV)
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map_or_else(|| self.mode.clone(), |m| m.trim().to_owned())
     }
 }
 
@@ -101,9 +109,15 @@ impl BekkoInferenceBackend for FakeBackend {
         self.loaded.load(Ordering::SeqCst)
     }
     fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError> {
-        match self.mode.as_str() {
+        match self.embed_mode().as_str() {
             "crash_on_embed" => std::process::exit(101),
-            "hang_on_embed" => sleep_forever(),
+            "hang_on_embed" => {
+                // Proves to the test that this worker took the request before it stalls.
+                if let Some(path) = std::env::var_os(FAKE_MODE_FILE_ENV) {
+                    let _ = std::fs::write(PathBuf::from(path).with_extension("hanging"), b"1");
+                }
+                sleep_forever()
+            }
             _ => DeterministicHashEmbedder::default().embed(texts),
         }
     }
@@ -127,6 +141,10 @@ impl Fake {
 
     fn set_mode(&self, mode: &str) {
         std::fs::write(&self.mode_file, mode).expect("mode file");
+    }
+
+    fn hanging(&self) -> bool {
+        self.mode_file.with_extension("hanging").exists()
     }
 
     fn config(&self) -> HelperConfig {
@@ -204,6 +222,7 @@ fn worker_serve_answers_hello_load_embed_and_errors_then_exits_at_end_of_input()
         std::io::Cursor::new(input.into_bytes()),
         &mut output,
         Duration::from_secs(30),
+        false,
     );
     assert_eq!(code, 0);
     let lines: Vec<&str> = std::str::from_utf8(&output)
@@ -256,6 +275,7 @@ fn worker_serve_exits_by_itself_after_its_idle_limit() {
             BufReader::new(IdleInput(rx)),
             std::io::sink(),
             Duration::from_millis(50),
+            false,
         );
         let _ = done_tx.send(code);
     });
@@ -296,7 +316,9 @@ fn helper_starts_only_on_load_reuses_one_worker_and_reaps_it_on_unload_and_drop(
     backend.unload();
     assert!(!backend.is_loaded());
     assert_eq!(backend.worker_pid(), None);
-    assert!(process_gone(pid), "unload stops and reaps the worker");
+    wait_for("unload to reap the worker", Duration::from_secs(20), || {
+        process_gone(pid)
+    });
 
     load(&backend).expect("reload");
     let second = backend.worker_pid().expect("new worker");
@@ -358,6 +380,59 @@ fn a_worker_that_stops_reading_cannot_block_a_request_larger_than_the_pipe() {
     let started = Instant::now();
     assert!(backend.embed_batch(&big).is_err());
     assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(process_gone(pid));
+}
+
+#[test]
+fn a_search_deadline_gives_up_on_a_slow_worker_and_its_hard_deadline_kills_it() {
+    let fake = Fake::new("ok");
+    let mut config = fake.config();
+    config.request_base_timeout = Duration::from_millis(1500);
+    config.per_text_timeout = Duration::ZERO;
+    let backend = HelperBekkoInferenceBackend::new(config);
+    load(&backend).expect("load");
+    let pid = backend.worker_pid().expect("worker");
+    fake.set_mode("hang_on_embed");
+
+    let started = Instant::now();
+    let first = goat2_memory::semantic::with_embed_deadline(
+        Instant::now() + Duration::from_millis(100),
+        || backend.embed_batch(&texts(&["query"])),
+    );
+    assert!(first.is_err());
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_millis(1000),
+        "search budget, not the hard timeout: {took:?}"
+    );
+    wait_for(
+        "the worker to take the request",
+        Duration::from_secs(20),
+        || fake.hanging(),
+    );
+    assert!(
+        !process_gone(pid),
+        "a slow worker is kept for the next search"
+    );
+    assert!(backend.is_loaded());
+
+    let started = Instant::now();
+    let second = goat2_memory::semantic::with_embed_deadline(
+        Instant::now() + Duration::from_millis(100),
+        || backend.embed_batch(&texts(&["query"])),
+    );
+    assert!(second.is_err());
+    assert!(
+        started.elapsed() < Duration::from_millis(1000),
+        "a busy worker answers at once"
+    );
+
+    wait_for(
+        "the hard deadline to end the worker",
+        Duration::from_secs(20),
+        || !backend.is_loaded(),
+    );
+    assert_eq!(backend.worker_pid(), None);
     assert!(process_gone(pid));
 }
 
@@ -512,10 +587,16 @@ async fn the_idle_reaper_stops_the_worker_and_rearms_a_failed_helper() {
     })
     .await
     .expect("wait");
-    assert!(
-        process_gone(pid),
-        "idle unload returns the worker's memory to the OS"
-    );
+    // Idle unload returns the worker's memory to the OS.
+    tokio::task::spawn_blocking(move || {
+        wait_for(
+            "idle unload to reap the worker",
+            Duration::from_secs(20),
+            || process_gone(pid),
+        )
+    })
+    .await
+    .expect("wait");
     assert_eq!(mm.status().state, MemorySemanticState::ReadyUnloaded);
 
     fake.set_mode("fail_load");
@@ -615,4 +696,83 @@ async fn search_keeps_exact_and_fts_when_the_worker_dies_and_rewarms_in_the_back
         again.used_semantic,
         "semantic recall is back without a restart"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_beside_a_stalled_rebuild_answers_from_fts_within_its_budget() {
+    use goat2_memory::search::HybridSearchV2Request;
+
+    let data = tempfile::tempdir().expect("tempdir");
+    let fake = Fake::new("ok");
+    let mut config = fake.config();
+    config.request_base_timeout = Duration::from_secs(4);
+    config.per_text_timeout = Duration::ZERO;
+    let backend = Arc::new(HelperBekkoInferenceBackend::new(config));
+    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
+    let svc = super::super::service::MemoryService::open_with_model_manager(
+        data.path().to_path_buf(),
+        "home-mac",
+        true,
+        false,
+        Arc::clone(&mm),
+    )
+    .expect("open service");
+    svc.write_file(goat2_memory::EditRequest {
+        path: "projects/bekko.md".to_owned(),
+        content:
+            "# Bekko\n\n## Current\n- Folder-first Markdown memory with local semantic vectors.\n"
+                .to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .expect("write");
+    assert_eq!(
+        svc.handle_semantic_action("prewarm")
+            .await
+            .expect("prewarm")
+            .state,
+        MemorySemanticState::ReadyWarm
+    );
+
+    // The rebuild's worker stalls inside a batch while it holds the embedder.
+    fake.set_mode("hang_on_embed");
+    let rebuild_svc = Arc::clone(&svc);
+    let rebuild = tokio::spawn(async move { rebuild_svc.handle_semantic_action("rebuild").await });
+    let mode_file = fake.mode_file.clone();
+    tokio::task::spawn_blocking(move || {
+        wait_for(
+            "the rebuild batch to stall",
+            Duration::from_secs(20),
+            || mode_file.with_extension("hanging").exists(),
+        )
+    })
+    .await
+    .expect("wait");
+
+    let started = Instant::now();
+    let result = svc
+        .search_hybrid(HybridSearchV2Request {
+            query: "semantic vectors".to_owned(),
+            time_budget_ms: Some(200),
+            ..Default::default()
+        })
+        .await
+        .expect("search never errors");
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_millis(2000),
+        "bounded by the search budget: {took:?}"
+    );
+    assert!(!result.used_semantic);
+    assert!(!result.hits.is_empty(), "Exact + FTS5 answer meanwhile");
+
+    // The stalled batch hits its hard deadline: the worker is killed and the rebuild ends.
+    let _ = tokio::time::timeout(Duration::from_secs(30), rebuild)
+        .await
+        .expect("rebuild ends after the hard deadline");
+    assert_eq!(backend.worker_pid(), None);
 }
