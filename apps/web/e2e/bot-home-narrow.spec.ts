@@ -29,10 +29,20 @@ for (const scheme of ["light", "dark"] as const) {
     }
     // The chat under the sheet keeps its width.
     expect(await chatWidth(page)).toBeGreaterThanOrEqual(480);
+    // Modal: the rest of the app is inert (screen readers and focus cannot reach it).
+    expect(await page.locator("[data-split-main]").evaluate((el) => el.closest("[inert]") !== null)).toBe(true);
+    expect(await toggle.evaluate((el) => el.closest("[inert]") !== null)).toBe(true);
     await page.screenshot({ path: test.info().outputPath(`bot-home-768-sheet-${scheme}.png`) });
     await page.keyboard.press("Escape");
     await expect(sheet).toBeHidden();
     await expect(toggle).toBeFocused();
+    expect(await page.locator("[data-split-main]").evaluate((el) => el.closest("[inert]") === null)).toBe(true);
+    // Clicking the panel toggle again (under the inert top bar) closes the sheet, as before.
+    await toggle.click();
+    await expect(sheet).toBeVisible();
+    const box = (await toggle.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(sheet).toBeHidden();
   });
 }
 
@@ -52,4 +62,28 @@ test("at 1280 px the inspector stays docked beside a chat at least 480 px wide",
   await expect(page.getByRole("dialog", { name: "Reviewer" })).toHaveCount(0);
   expect(await chatWidth(page)).toBeGreaterThanOrEqual(480);
   await page.screenshot({ path: test.info().outputPath("bot-home-1280.png") });
+});
+
+test("a menu portalled out of the sheet keeps its own Tab and Escape", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.goto("/?fake=2R-1");
+  await page.getByRole("button", { name: "Toggle right panel" }).click();
+  const sheet = page.getByRole("dialog", { name: "Reviewer" });
+  await expect(sheet).toBeVisible();
+  await expect.poll(() => focusInSheet(page)).toBe(true);
+  // What a menu library does: a popup appended to body after the sheet opened (base-ui MenuPopup portals).
+  await page.evaluate(() => {
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.id = "portalled-menu";
+    menu.innerHTML = '<button role="menuitem">One</button><button role="menuitem">Two</button>';
+    menu.addEventListener("keydown", (event) => { if (event.key === "Escape") menu.remove(); });
+    document.body.append(menu);
+  });
+  await page.getByRole("menuitem", { name: "One" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("menuitem", { name: "Two" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#portalled-menu")).toHaveCount(0);
+  await expect(sheet).toBeVisible();
 });
