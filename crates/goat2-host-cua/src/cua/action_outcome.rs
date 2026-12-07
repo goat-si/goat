@@ -419,6 +419,15 @@ pub const PRE_DISPATCH_CODES: &[&str] = &[
     "display_unavailable",
     "no_display",
     "xdg_runtime_dir_invalid",
+    // Windows refusals the pinned driver raises before any event leaves (its integrity preflight,
+    // the swallowed-input probe, capture affinity, a point off every monitor). window_occluded,
+    // background_occluded and background_uipi_blocked are not here: activation assist input or an
+    // interrupted background stroke can come before them.
+    "target_elevated",
+    "input_preflight_failed",
+    "sendinput_swallowed",
+    "capture_excluded",
+    "point_outside_desktop",
 ];
 
 const REFUSAL_CODES: &[(&str, &str)] = &[
@@ -530,6 +539,16 @@ const REFUSAL_CODES: &[(&str, &str)] = &[
     ("uipi_blocked", "appNotAllowed"),
     ("uipi_elevation_mismatch", "appNotAllowed"),
     ("elevated_window", "appNotAllowed"),
+    // The pinned Windows driver's codes.
+    ("target_elevated", "appNotAllowed"),
+    ("input_preflight_failed", "appNotAllowed"),
+    ("background_uipi_blocked", "appNotAllowed"),
+    ("sendinput_swallowed", "appNotAllowed"),
+    ("capture_excluded", "targetRefused"),
+    ("window_occluded", "backgroundUnavailable"),
+    ("background_occluded", "backgroundUnavailable"),
+    ("point_outside_desktop", "invalidRequest"),
+    ("input_delivery_unavailable", "targetRefused"),
     ("session_0", "helperUnavailable"),
     ("non_interactive_session", "helperUnavailable"),
     ("uia_helper_missing", "helperUnavailable"),
@@ -561,11 +580,14 @@ pub fn action_result_from_driver(result: &DriverToolResult<'_>) -> ActionResult 
     // Two envelopes: { effect, code } from input tools, and { status: "refused", refusal: { code } }
     // from the snapshot store (stale tokens).
     let nested = result.structured.get("refusal").unwrap_or(&Value::Null);
-    let refused_by_status =
-        result.structured.get("status").and_then(Value::as_str) == Some("refused");
     // v1 compares the raw value: an absent effect is undefined, while a JSON null or a number is
     // present and matches none of the named cases.
     let effect_value = result.structured.get("effect");
+    // The lease proxy's rule (driver_outcome.rs): an explicit effect outranks a refused status. A
+    // Windows stroke the person aborted part way answers { status: "refused", effect: "partial" }:
+    // some keys landed, so it must never read as nothing sent.
+    let refused_by_status = effect_value.is_none()
+        && result.structured.get("status").and_then(Value::as_str) == Some("refused");
     let effect = if refused_by_status {
         Some("refused")
     } else {
@@ -818,5 +840,66 @@ mod tests {
                 "Tier 1 reason {tier1} must remain Terminal"
             );
         }
+    }
+
+    #[test]
+    fn an_explicit_effect_outranks_a_refused_status() {
+        let read = |structured: Value| {
+            action_result_from_driver(&DriverToolResult {
+                is_error: true,
+                text: "Stopped (Esc).",
+                structured: &structured,
+            })
+        };
+        // A Windows stroke the person aborted after two keys went in.
+        assert!(matches!(
+            read(json!({
+                "status": "refused",
+                "code": "aborted_by_user",
+                "effect": "partial",
+                "effect_started": true,
+                "inserted": 2,
+                "refusal": {"code": "aborted_by_user"}
+            })),
+            ActionResult::Sent {
+                outcome: SentOutcome::Partial,
+                ..
+            }
+        ));
+        // Aborted before any key: refused.
+        assert!(matches!(
+            read(json!({
+                "status": "refused",
+                "code": "aborted_by_user",
+                "effect": "refused",
+                "inserted": 0
+            })),
+            ActionResult::Refused {
+                reason: "userStoppedSession",
+                ..
+            }
+        ));
+        // The pinned Windows driver's refusals read with their reasons.
+        for (code, reason) in [
+            ("target_elevated", "appNotAllowed"),
+            ("input_preflight_failed", "appNotAllowed"),
+            ("background_uipi_blocked", "appNotAllowed"),
+            ("sendinput_swallowed", "appNotAllowed"),
+            ("capture_excluded", "targetRefused"),
+            ("window_occluded", "backgroundUnavailable"),
+            ("point_outside_desktop", "invalidRequest"),
+            ("input_delivery_unavailable", "targetRefused"),
+        ] {
+            let result = read(json!({"code": code, "effect": "refused"}));
+            assert!(
+                matches!(result, ActionResult::Refused { reason: r, .. } if r == reason),
+                "{code}: {result:?}"
+            );
+        }
+        // A pre-input code without an effect still reads as refused.
+        assert!(matches!(
+            read(json!({"code": "sendinput_swallowed"})),
+            ActionResult::Refused { .. }
+        ));
     }
 }

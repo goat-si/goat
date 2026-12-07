@@ -41,6 +41,12 @@ const TIER1_HARD_BLOCK_CODES: &[&str] = &[
     "uipi_elevation_mismatch",
     "elevated_window",
     "elevated_window_restricted",
+    // The pinned Windows driver's UIPI and swallowed-input refusals.
+    "target_elevated",
+    "input_preflight_failed",
+    "background_uipi_blocked",
+    "sendinput_swallowed",
+    "input_swallowed",
     "session_0",
     "non_interactive_session",
     "uia_helper_missing",
@@ -175,15 +181,16 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: Some("electron-webview"),
             recovery_action: RecoveryAction::UseDifferentTool,
         },
-        "action_unavailable" | "control_unsupported" | "pattern_not_supported" => {
-            PassThroughGuidance {
-                reason: "This accessibility action or control pattern is not supported here; nothing was sent.",
-                next_step: "Observe available controls/actions and use an alternative route (click, setValue, menu, or shortcut).",
-                next_call: Some("await app.observe()"),
-                playbook: None,
-                recovery_action: RecoveryAction::UseDifferentTool,
-            }
-        }
+        "action_unavailable"
+        | "control_unsupported"
+        | "pattern_not_supported"
+        | "input_delivery_unavailable" => PassThroughGuidance {
+            reason: "This accessibility action or control pattern is not supported here; nothing was sent.",
+            next_step: "Observe available controls/actions and use an alternative route (click, setValue, menu, or shortcut).",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
         "menu_path_unavailable" | "option_not_found" => PassThroughGuidance {
             reason: "The requested menu path or option was not available; nothing was sent.",
             next_step: "Verify the menu/control via observe() or use a keyboard shortcut or button instead.",
@@ -213,7 +220,8 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         | "mouse_containment_unverifiable"
         | "keyboard_containment_unverifiable"
         | "off_space_containment_unverifiable"
-        | "window_minimized" => PassThroughGuidance {
+        | "window_minimized"
+        | "window_occluded" => PassThroughGuidance {
             reason: "Background delivery was refused for this control or window state; nothing was sent.",
             next_step: "Re-observe and switch route: use an AX element number, setValue, menu(), Window menu focus, or another unobstructed control.",
             next_call: Some("await app.observe()"),
@@ -232,6 +240,13 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             next_step: "Dismiss with Escape or use app.menu(['File', 'New']); ask the person only if choosing a file path is required.",
             next_call: Some("await app.observe()"),
             playbook: Some("xpc-sheets-dialogs"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "capture_excluded" => PassThroughGuidance {
+            reason: "This window keeps its contents out of screen captures (or is minimized); nothing was sent.",
+            next_step: "Use app.observe() accessibility elements instead of pixels, or bring a minimized window to the front first.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
         "stale_element_token"
@@ -404,6 +419,11 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "smart_app_control"
             | "driver_missing"
             | "computer_use_driver_missing"
+            | "target_elevated"
+            | "input_preflight_failed"
+            | "background_uipi_blocked"
+            | "sendinput_swallowed"
+            | "input_swallowed"
             | "wayland_portal_denied"
             | "wayland_portal_cancelled"
             | "portal_consent_required"
@@ -610,6 +630,10 @@ pub fn static_app_error_text(code: &str) -> Option<(&'static str, &'static str)>
         "elevated_window_restricted" => Some((
             "Elevated window restricted",
             "This window is running with elevated privileges (UIPI) and cannot be automated; nothing was sent. Ask the person to run it unelevated or handle this step directly.",
+        )),
+        "input_swallowed" => Some((
+            "Windows swallowed the input",
+            "Windows is swallowing synthesized input right now (a secure desktop, a lock screen or an elevated window in front); nothing was delivered. Ask the person to clear it, then observe again.",
         )),
         "portal_consent_required" => Some((
             "Desktop portal consent required",

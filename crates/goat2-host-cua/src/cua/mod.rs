@@ -36,6 +36,7 @@ pub mod refusal_routing;
 pub mod screen_error;
 pub mod status;
 pub mod terminal;
+pub mod uipi;
 
 pub use driver::{CuaDriver, CuaError, DriverLaunch, ToolReply};
 pub use permissions::{HostTcc, Permission, PermissionStatus};
