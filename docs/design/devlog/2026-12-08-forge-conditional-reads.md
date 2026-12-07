@@ -16,4 +16,6 @@ NOT RUN: live GitHub requests; Rust gates (no Rust changes).
 
 Three concurrency regressions failed first: a write to another PR broke an in-flight 304, an invalidated 304 failed instead of retrying, and overlapping 200/304 responses collided. They pass with per-PR fencing, one unconditional retry, and versioned in-flight publication; tests cover changed and matching validators and the flight bound. The lifted detail path also has a fake-transport write/304 race regression.
 
-NOT RUN: final post-rebase helper suite, typecheck, ratchets, v1-lift; live GitHub requests; Rust gates (no Rust changes).
+On code head `ba768636a71ba44d93529e3747eb5d23b96f4b85` rebased on `d5c2eec39a4b0828a91abc107efc15af71a4fbec`, helper typecheck, full helper suite (179 + 233 tests), workspace typecheck, ratchets and v1-lift passed.
+
+NOT RUN: live GitHub requests; Rust gates (no Rust changes).
