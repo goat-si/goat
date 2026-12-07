@@ -1,0 +1,87 @@
+//! First-class built-in `phone-use` skill (`PG-01..PG-04`).
+//!
+//! Covers `screen.phone()` inside `goat_screen_run` across physical iPhone (USB/Wi-Fi),
+//! iOS Simulator, and Android / foldable multi-display targets via the `agent-iphone` pure-Rust
+//! engine. Contains zero currency-sigil characters so downstream skill parsers never misread
+//! skill prose as skill mentions.
+
+use std::path::Path;
+
+/// Embedded reference: `references/phone.md` (`PhoneUseGuide` recipes & recovery playbooks).
+pub const PHONE_USE_REFERENCE_MD: &str = include_str!("references/phone.md");
+
+/// Compact resident L0 pointer for `phone-use` (`<= 900 bytes`, well under Codex's 4,000 B cap).
+pub const PHONE_USE_SKILL_CORE: &str = "<phone_use>\n\
+## GOAT phone use\n\
+Use `screen.phone()` in `goat_screen_run` (physical iPhone USB/Wi-Fi, iOS Simulator, Android/foldable via `agent-iphone`). Read-only until device support & operator control are enabled; `phone.claimControl()` takes 0 args (no `preempt`/`owner`). Arg-order trap: `phone.type(target, text)` is target-first (opposite of `tab/app.type`). Observe first (`@eN` / `@eN-sK` snapshot-pinned refs); fail-closed on lock/privacy curtain/call/`AXSecureTextField`/`FLAG_SECURE`; uncatchable `taint_abort` on `unverifiable`/`unknown` -> re-observe; secrets only via `phone.fillSecret(handle, mode?)`.\n\
+</phone_use>";
+
+/// Full `phone-use/SKILL.md` written to `<dataDir>/builtin-skills/phone-use/SKILL.md` and
+/// loadable on demand via built-in skill resolution.
+pub const PHONE_USE_SKILL_MD: &str = r#"---
+name: phone-use
+description: Operate physical iPhone (USB/Wi-Fi), iOS Simulator, and Android / foldable devices via screen.phone() in goat_screen_run.
+---
+
+<phone_use>
+## GOAT phone use
+Use `screen.phone()` in `goat_screen_run` (physical iPhone USB/Wi-Fi, iOS Simulator, Android/foldable via `agent-iphone`). Read-only until device support & operator control are enabled; `phone.claimControl()` takes 0 args (no `preempt`/`owner`). Arg-order trap: `phone.type(target, text)` is target-first (opposite of `tab/app.type`). Observe first (`@eN` / `@eN-sK` snapshot-pinned refs); fail-closed on lock/privacy curtain/call/`AXSecureTextField`/`FLAG_SECURE`; uncatchable `taint_abort` on `unverifiable`/`unknown` -> re-observe; secrets only via `phone.fillSecret(handle, mode?)`.
+</phone_use>
+
+## Canonical Turn-1 Cheat Sheet (copy-paste shapes & arg-order traps)
+```js
+const phone = await screen.phone();                  // or screen.phone({ deviceId })
+const info = await phone.describe();                 // geometry, orientation, lock/control state
+await phone.claimControl();                          // 0 args! required before mutations
+const obs = await phone.observe({ screenshot: true }); // snapshotId + elements + obs.ref(n)
+await phone.tap(obs.ref(4));                         // "@e4" | { ref: "@e4" } | obs.ref(4) | { x, y }
+await phone.type(obs.ref(5), "서울 날씨");           // TRAP: phone.type(target, text) is TARGET-FIRST!
+await phone.swipe({ x: 200, y: 780 }, { x: 200, y: 360 }, { durationMs: 250, motion: "flick", edge: "bottom" });
+await phone.press("home");                           // "home" | "lock" | "volume_up" | "volume_down" | "back"
+await phone.openApp("com.apple.Preferences");        // launch/activate by bundle/package ID
+await phone.fillSecret(secretHandle, "keypad");      // "keypad" | "ax_press" | "text" (never echoes)
+await phone.releaseControl();                        // 0 args; emergency halt: await phone.emergencyStop()
+// Arg-order traps: tab.type(text, target) & app.type(text, target) vs phone.type(target, text) vs setValue/select/upload(target, val)
+```
+
+See references/phone.md for PhoneUseGuide recipes, all 13 phone refusal codes, Korean/CJK IME readback, and failure recovery playbooks.
+See references/errors.md for screen error codes, receipts, and recovery.
+See references/workflows.md for shared screen-code workflows.
+
+## Surface & control boundaries
+- **Surface**: `await screen.phone()` (or `await screen.phone(deviceId)` / `await screen.phone({ deviceId })`) inside `goat_screen_run` drives physical iPhone over USB/Wi-Fi, iOS Simulator, and Android / foldable multi-display targets through GOAT's pure-Rust `agent-iphone` engine.
+- **Read-only default**: devices stay read-only until the person enables device support and operator control. Call `await phone.claimControl()` with **ZERO arguments** before mutating input — never pass guest `preempt` or `owner` options (refused unsent; operator-only leases are host-managed).
+- **Arg-order trap**: `await phone.type(target, text)` takes the target FIRST and text SECOND — the exact opposite of `tab.type(text, target)` and `app.type(text, target)`. `target` must be an `@eN` ref, `{ ref, snapshotId? }`, or `obs.ref(n)` handle (never `{ x, y }`).
+- **Fail-closed guards**: privacy curtain (`privacy_curtain_active`), lock screen (`locked: true` / `wait_auth_pending`), incoming call (`incoming_call_active`), top notification banner (`banner_guard`), and secure fields (`AXSecureTextField` on iOS, `FLAG_SECURE` on Android) fail closed. Never attempt to bypass Face ID, Touch ID, passcodes, or CAPTCHAs.
+- **Uncatchable `taint_abort` & readback honesty**: after any `unverifiable` or `unknown` / `unknown_outcome` phone mutation, the host aborts the cell with `abortReason: "taint_abort"` (piercing `try / catch`), and subsequent mutations fail with `tainted_session` until a fresh `await phone.observe()` clears taint. Never blindly resend taps or text.
+- **Secrets**: fill agreed credentials only with `await phone.fillSecret(handle, mode?)` (`"keypad"` | `"ax_press"` | `"text"`); plaintext is never echoed in return values, observations, logs, or chat.
+
+## Practical recipes
+- **Observe before acting**: always call `await phone.observe()` before tapping `@eN` / `@eN-sK` snapshot-pinned refs (`obs.ref(n)` / `expected_observation_id`). Re-observe after transitions or fold/unfold geometry changes.
+- **Edge swipes**: use `phone.swipe({ x, y }, { x, y }, { durationMs, motion, edge })` for `Home`, `App Switcher`, `Control Center`, and `Notification Center`, then settle and `await phone.observe()`.
+- **Korean / CJK IME**: type via `await phone.type(target, text)` and verify composed text visually with `await phone.observe({ screenshot: true })` before submitting.
+- **Recovery playbooks** (details in `references/phone.md`):
+  - **Locked device**: stop mutating input, ask the human to unlock/authenticate, or wait via `waitAuth`.
+  - **USB / Wi-Fi disconnect**: stop input, inspect `device.list` / `screen.discover()`, report the drop, and wait for reconnect before rebinding.
+  - **Android OEM limits**: handle OEM `INJECT_EVENTS` blocks (report required Developer Options toggle and stop) and Samsung `semclipboard` restrictions (fall back to IME-safe typing and verify readback).
+"#;
+
+/// Returns the rendered body for the built-in `phone-use` skill.
+pub fn phone_use_skill_md() -> String {
+    PHONE_USE_SKILL_MD.to_owned()
+}
+
+/// Formats `PHONE_USE_SKILL_CORE` and, when `skill_path` is a non-empty single-line path,
+/// appends a compact home-compressed pointer to `phone-use/SKILL.md`.
+pub fn phone_use_skill_pointer(skill_path: Option<&Path>) -> String {
+    let mut out = PHONE_USE_SKILL_CORE.to_owned();
+    if let Some(path) = skill_path {
+        let clean_path = crate::skills::compress_path_for_prompt(path);
+        if !clean_path.is_empty() {
+            out.push_str(&format!(
+                " Guide: {clean_path} (read when needed or on error)."
+            ));
+        }
+    }
+    out
+}

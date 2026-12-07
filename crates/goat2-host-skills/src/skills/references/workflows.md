@@ -1,23 +1,25 @@
 # Screen workflows
 
-Common patterns for `goat_screen_run` cells against `screen.app()` and `screen.tab()` targets.
+Common patterns for `goat_screen_run` cells against `screen.tab()`, `screen.app()`, and `screen.phone()` targets.
 
 ## Discovery and binding
 
 - Inspect live surfaces first: `const found = await screen.discover();` returns `{ apps, windows, tabs, unavailable }`.
-- Reuse a matching browser tab with `await screen.tab({ tabId })`, `{ url }`, `{ mentionId }`, or `{ identity }` before opening a new one with `await screen.openTab({ url })`. Use `await screen.listTabs()` when you only need live tabs, and pass `{ tabId: entry.tabId }` — never a raw `listTabs()` entry object (refused unsent as `invalid_argument`), and never a bare string for `:popup:<n>` managed popup IDs (parsed as `{ url }` due to `:`).
-- Bind an admitted app window with `await screen.app({ bundle_id, window_id })`. Without `window_id`, `screen.app({ bundle_id })` binds a running app's only on-screen window, or launches a closed app in the background and binds its first window (`screen.launch({ bundle_id })` only starts the app). Use `await screen.menuBarExtras()` to inspect menu bar extras.
+- Reuse a matching browser tab with `await screen.tab({ tabId })`, `{ url }`, `{ mentionId }`, `{ identity }`, or a summary entry directly from `await screen.listTabs()` (`await screen.tab(entry)` — `__LIST_TAB_SUMMARY_KEYS` extracts `tabId` or `url`) before opening a new one with `await screen.openTab({ url })`. Managed popups (`<a target="_blank">` / `window.open` children) appear in `listTabs()` with `tabId` ending in `:popup:<n>`; bind them via `await screen.tab(entry)` or `await screen.tab({ tabId: entry.tabId })` (never as a bare string, because `:` parses as `{ url }`).
+- Bind an admitted desktop app window with `await screen.app({ bundleId, windowId })` (snake_case `bundle_id` / `window_id` aliases are also accepted). Without `windowId`, `screen.app({ bundleId })` binds a running app's only on-screen window, or launches a closed app in the background and binds its first window (`screen.launch({ bundleId })` only starts the app). Call `await app.observe()` before using numeric element indices in the same cell. Use `await screen.menuBarExtras()` to inspect menu bar extras.
+- For mobile devices (physical iPhone USB/Wi-Fi, iOS Simulator, Android / foldable multi-display), bind with `const phone = await screen.phone()` (or `screen.phone({ deviceId })`), call `await phone.claimControl()` (0 args) before mutations, and note the **arg-order trap**: `phone.type(target, text)` is target-first (opposite of `tab.type(text, target)` and `app.type(text, target)`). See `references/phone.md`.
+- Screenshots: `screen.screenshot()` via `goat_call` returns an `imageRef`, whereas inside `goat_screen_run` returning `await tab.observe({ screenshot: true })` (preferred over standalone `tab.screenshot()`) or `await app.screenshot()` delivers visible image blocks directly in the tool result.
 
 ## Large windows
 
 - Map a large window to a shallow depth first: `await app.observe({ depth: 2 })` or `await app.observe({ depth: 3 })` shows `(+K)` counts of omitted children.
-- Drill into one subtree from that read with `await app.observe({ within: n })`, continue paging with `await app.observe({ after: n })`, keep only controls and fields with `await app.observe({ interactiveOnly: true })`, or search up to 4,096 elements with `await app.observe({ query: { role, name, text, id } })`.
+- Drill into one subtree from that read with `await app.observe({ within: n })`, continue paging with `await app.observe({ after: n })`, keep only controls and fields with `await app.observe({ interactiveOnly: true })`, or search up to 4,096 elements with `await app.observe({ query: { role, name, text, id } })` (always nest search fields inside `query`, never top-level `observe({ text })` or `observe({ name })`).
 - Request a full read with `await app.observe({ diff: false })` whenever you need a fresh complete numbering. Always check `complete`, `truncated`, and read evidence; a missed item in an incomplete search proves nothing.
 
 ## Dialogs, sheets, and opened windows
 
 - Inspect the observation's `scope` for an active sheet and act on its current rows.
-- Check `otherWindows`, an input result's `note` / `windows.opened`, and the cell outcome's `windowsOpened` for newly opened windows; bind the new window with `await screen.app({ bundle_id, window_id })` and observe it.
+- Check `res.note` (`"windows opened [...]"`), the cell outcome's `windowsOpened`, and the next observation's `otherWindows` for newly opened windows (`Done` has NO `windows` property); bind the new window with `await screen.app({ bundleId, windowId })` and observe it.
 - If `window_gone` returns alternatives, inspect them or call `await screen.discover()` and rebind.
 
 ## Menus
@@ -40,12 +42,13 @@ Common patterns for `goat_screen_run` cells against `screen.app()` and `screen.t
 - `await target.verify(condition)` runs a short settle check (`60 ms` for apps, `250 ms` for tabs).
 - Pass `{ verify: true }` on an app input only when that single input's effect must be proven (it adds window/element reads and includes `result.debug` for that call). Set `screen.debug = true` to inspect input diagnostics across the cell.
 
-## Tab method signatures
+## Tab & phone method signatures (watch the 3 arg-order traps!)
 
-- `await tab.type(text, target?)`: text first, then the field.
-- `await tab.select(target, value | { value } | { label })`: control first. A bare string is the option `value`; pick by visible text with `{ label }`. Multi-select is not supported: pass one `value` or `label` (a `values` array is refused).
-- `await tab.upload(target, ["/abs/path"])` and `await tab.setValue(target, value)`: target first.
-- `await tab.drag(from, to)`: two elements, or two `[x, y]` points from the latest `tab.screenshot()` (positional `{ x, y }` is refused with `A target does not take x`). For `{ x, y }` viewport points use `await tab.drag({ from: { x, y }, to: { x, y } })` or `{ path: [{ x, y }, ...] }`.
+- `await tab.type(text, target?)` and `await app.type(text, target?)`: **text first**, then the field.
+- `await phone.type(target, text)`: **target FIRST, text SECOND** (opposite of `tab.type` and `app.type`!).
+- `await tab.select(target, value | string[] | { value?, label?, values? })`: **control first**. A bare string selects one option `value`, `{ label }` picks by visible text, and `string[]` / `{ values }` performs multi-select.
+- `await tab.upload(target, ["/abs/path"])` and `await tab.setValue(target, value)`: **target first**.
+- `await tab.drag(from, to)`: accepts two elements, two `[x, y]` points from the latest screenshot, or two positional `{ x, y }` viewport coordinate objects (`await tab.drag({ x: 100, y: 200 }, { x: 300, y: 200 })`), as well as `await tab.drag({ from: { x, y }, to: { x, y }, steps? })` or `{ path: [{ x, y }, ...], steps? }`.
 - `await tab.evaluate(expression)` resolves to the expression's raw value, with no `{ value }` wrapper.
 
 ## Handles (`obs.ref(n)`)
@@ -65,7 +68,7 @@ Common patterns for `goat_screen_run` cells against `screen.app()` and `screen.t
 
 - App and tab clicks accept `{ modifiers: ["cmd", "shift", "alt", "ctrl"] }` (`cmd`/`alt` on macOS; `ctrl`/`alt` on Windows & Linux) and `{ count: 1 | 2 | 3 }`; app clicks also accept `{ action }` advertised by the latest observation.
 - App `press(key, target, { holdMs })` accepts `0..30000` ms when supported by the driver; tabs refuse `holdMs` unsent.
-- When background input does not land or returns a Tier 2 refusal (`background_unavailable`, `window_not_key`), use `await app.bringToFront()` / `delivery_mode: "foreground"` (releasing with `await app.endForeground()`), requesting `foreground: true` via `computer_use.request` when strict guards require approval.
+- When background input does not land, returns a Tier 2 refusal (`background_unavailable`, `window_not_key`), or a covered/background Chromium/Electron window updates its title/URL while its webview stops painting, call `await app.bringToFront()`, act, then release with `await app.endForeground()` (never pass `foreground: true` or `delivery_mode` to `click`/`type`/`setValue`/`drag`/`menu` — they reject it unsent). ONLY `app.press(key, target?, { delivery_mode: "foreground" })` (or `deliveryMode: "foreground"`, never with `send: true`) accepts a foreground delivery option directly; request `foreground: true` via `computer_use.request` only when strict guards require approval.
 - Use `selectText(target, text, { occurrence, prefix, suffix, selection: "text" | "cursor_before" | "cursor_after" })` (macOS) or `app.type(text, target, { replace: true })` / `setValue(target, value)` for targeted edits.
 
 ## Agent cursor controls (`screen.cursor`)
