@@ -398,24 +398,34 @@ pub struct BekkoModelManager {
     /// M1 ONNX embedder over `model_dir`; it only reaches `ReadyWarm` once an inference backend
     /// is attached with [`Self::set_inference_backend`] and loads the verified artifacts.
     embedder: Mutex<BekkoOnnxEmbedder>,
+    /// Searches waiting in [`Self::with_ready_embedder_within`]; other users yield to them briefly.
+    search_waiters: AtomicUsize,
 }
 
 impl BekkoModelManager {
     /// Creates a new model manager using the default Bekko `a8m` manifest, `reqwest` byte source,
     /// and the idle auto-unload timeout (`MEMORY_SEMANTIC_IDLE_UNLOAD_SECS` after the last embedding).
     pub fn new(data_dir: PathBuf, enabled: bool) -> Arc<Self> {
+        Self::with_idle_unload(
+            data_dir,
+            enabled,
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
+        )
+    }
+
+    /// Like [`Self::new`] with another idle auto-unload timeout (the out-of-process embedding helper
+    /// stops its worker after `super::embed_helper::HELPER_IDLE_UNLOAD`).
+    pub fn with_idle_unload(
+        data_dir: PathBuf,
+        enabled: bool,
+        idle_unload_after: Duration,
+    ) -> Arc<Self> {
         let manifest = BekkoModelManifest::default_manifest();
         let source: Arc<dyn BekkoByteSource> = match ReqwestBekkoByteSource::new() {
             Ok(src) => Arc::new(src),
             Err(_) => Arc::new(ReqwestBekkoByteSource::with_client(reqwest::Client::new())),
         };
-        Self::with_manifest_and_source(
-            data_dir,
-            enabled,
-            manifest,
-            source,
-            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
-        )
+        Self::with_manifest_and_source(data_dir, enabled, manifest, source, idle_unload_after)
     }
 
     /// Creates a model manager with an explicit manifest, pluggable byte source, and idle timeout.
@@ -483,6 +493,7 @@ impl BekkoModelManager {
             vector_build_lock: Mutex::new(()),
             backend: Mutex::new(None),
             embedder: Mutex::new(BekkoOnnxEmbedder::new(embedder_config)),
+            search_waiters: AtomicUsize::new(0),
         })
     }
 
@@ -518,8 +529,65 @@ impl BekkoModelManager {
         if !self.is_vector_ready() {
             return f(None);
         }
-        self.touch_used();
+        // A vector rebuild calls this once per batch: let a waiting search take the lock between
+        // batches instead of queueing behind the whole rebuild.
+        let yield_until = std::time::Instant::now() + Duration::from_millis(5);
+        while self.search_waiters.load(Ordering::SeqCst) > 0
+            && std::time::Instant::now() < yield_until
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
+        self.run_with_embedder(guard, f)
+    }
+
+    /// Search's form of [`Self::with_ready_embedder`]: waits at most `wait` for the embedder (a
+    /// vector rebuild may hold it for a batch) and runs `f` with `None` (Exact + FTS5 lanes) when
+    /// it is still busy. `f` also gets the time spent waiting, so the search can shrink its budget.
+    pub fn with_ready_embedder_within<R>(
+        &self,
+        wait: Duration,
+        f: impl FnOnce(Option<&dyn Embedder>, Duration) -> R,
+    ) -> R {
+        if !self.is_vector_ready() {
+            return f(None, Duration::ZERO);
+        }
+        let started = std::time::Instant::now();
+        self.search_waiters.fetch_add(1, Ordering::SeqCst);
+        struct Waiting<'a>(&'a AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let waiting = Waiting(&self.search_waiters);
+        let guard = loop {
+            match self.embedder.try_lock() {
+                Ok(guard) => break Some(guard),
+                Err(std::sync::TryLockError::Poisoned(p)) => break Some(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) if started.elapsed() >= wait => {
+                    break None;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        };
+        drop(waiting);
+        let waited = started.elapsed();
+        match guard {
+            Some(guard) => self.run_with_embedder(guard, |emb| f(emb, waited)),
+            None => f(None, waited),
+        }
+    }
+
+    fn run_with_embedder<R>(
+        &self,
+        guard: std::sync::MutexGuard<'_, BekkoOnnxEmbedder>,
+        f: impl FnOnce(Option<&dyn Embedder>) -> R,
+    ) -> R {
+        let mut guard = guard;
+        self.touch_used();
         let out = if guard.is_ready() {
             f(Some(&*guard as &dyn Embedder))
         } else {
@@ -528,7 +596,59 @@ impl BekkoModelManager {
         // Stamp the end of the use too, before the lock is released: an embedding longer than
         // the idle timeout is not idle the moment it finishes.
         self.touch_used();
+        // The session went away under a loaded model (an embedding worker crashed or timed out):
+        // drop to ReadyUnloaded so the next search rewarms it in the background, and search keeps
+        // the Exact + FTS5 lanes meanwhile.
+        if self.loaded.load(Ordering::SeqCst) && !guard.is_ready() {
+            self.loaded.store(false, Ordering::SeqCst);
+            guard.unload();
+            drop(guard);
+            self.mark_unloaded_status();
+        }
         out
+    }
+
+    fn mark_unloaded_status(&self) {
+        let enabled = self.is_enabled();
+        let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
+        self.update_status(|st| {
+            st.ram_bytes = 0;
+            st.state = if !enabled {
+                MemorySemanticState::Disabled
+            } else if installed {
+                MemorySemanticState::ReadyUnloaded
+            } else {
+                MemorySemanticState::NotDownloaded
+            };
+        });
+    }
+
+    /// Moves a failed state (`Error` / `FallbackFtsOnly`) back to `ReadyUnloaded` when the attached
+    /// backend says its failure may be retried now ([`BekkoInferenceBackend::can_retry_load`]), so the
+    /// next search rewarms the model. Returns `true` when it re-armed. The idle reaper calls it.
+    pub fn maybe_rearm_after_backend_failure(&self) -> bool {
+        if !self.is_enabled() || self.loaded.load(Ordering::SeqCst) {
+            return false;
+        }
+        if !matches!(
+            self.status().state,
+            MemorySemanticState::Error | MemorySemanticState::FallbackFtsOnly
+        ) {
+            return false;
+        }
+        let backend = self
+            .backend
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if !backend.is_some_and(|b| b.can_retry_load()) || !self.is_installed_on_disk() {
+            return false;
+        }
+        self.update_status(|st| {
+            st.state = MemorySemanticState::ReadyUnloaded;
+            st.error = None;
+        });
+        true
     }
 
     /// Returns `<data_dir>/models/bekko-embedding-v1-a8m/<rev>/`.
@@ -1087,6 +1207,7 @@ impl BekkoModelManager {
                     break;
                 };
                 mgr.maybe_unload_if_idle_nonblocking();
+                mgr.maybe_rearm_after_backend_failure();
             }
         })
     }

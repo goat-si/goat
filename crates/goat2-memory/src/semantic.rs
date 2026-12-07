@@ -111,10 +111,43 @@ pub trait BekkoInferenceBackend: Send + Sync {
     fn is_loaded(&self) -> bool;
     /// Produces `BEKKO_EMBEDDING_DIM` (384-dim) float32 embeddings for `texts`.
     fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError>;
+    /// Whether a failed load or a lost session may be retried now. A backend whose failures can be
+    /// transient (an out-of-process worker that crashed or timed out) returns `true` once its own
+    /// backoff allows it; the default `false` keeps a failed in-process load failed.
+    fn can_retry_load(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(feature = "semantic-onnx")]
 pub use crate::onnx_backend::OrtBekkoInferenceBackend;
+
+thread_local! {
+    static EMBED_DEADLINE: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with `deadline` as the embedding deadline of this thread: a backend that can wait for
+/// another process ([`embed_deadline`]) stops waiting at that instant and returns an error, so a
+/// search falls back to its Exact + FTS5 lanes within its time budget. Nests (the earlier wins).
+pub fn with_embed_deadline<R>(deadline: std::time::Instant, f: impl FnOnce() -> R) -> R {
+    let previous = EMBED_DEADLINE.with(|cell| cell.get());
+    let effective = previous.map_or(deadline, |p| p.min(deadline));
+    EMBED_DEADLINE.with(|cell| cell.set(Some(effective)));
+    struct Restore(Option<std::time::Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EMBED_DEADLINE.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(previous);
+    f()
+}
+
+/// The embedding deadline [`with_embed_deadline`] set on this thread, if any.
+pub fn embed_deadline() -> Option<std::time::Instant> {
+    EMBED_DEADLINE.with(|cell| cell.get())
+}
 
 /// Returns the default compiled-in ONNX inference backend ([`OrtBekkoInferenceBackend`]) when the
 /// `semantic-onnx` feature is enabled, or `None` when built without ONNX Runtime support.
