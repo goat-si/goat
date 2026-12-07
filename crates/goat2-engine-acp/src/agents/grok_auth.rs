@@ -286,3 +286,24 @@ pub fn auth_method_id(has_key: bool) -> &'static str {
         GROK_AUTH_METHOD_CACHED_TOKEN
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R-FP-5: the API key file and its folder are this user's alone on every platform (the DACL
+    /// on Windows, where a mode secures nothing), also when a key is saved again.
+    #[test]
+    fn saved_keys_are_private() {
+        use goat2_engine_api::private_fs::is_private;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("grok-keys");
+        let auth = GrokAuth::new(dir.clone());
+        auth.save_key("inst-1", " xai-key-1 ").unwrap();
+        auth.save_key("inst-1", "xai-key-2").unwrap();
+        assert_eq!(auth.read_key("inst-1").as_deref(), Some("xai-key-2"));
+        assert!(is_private(&dir).unwrap());
+        assert!(is_private(&auth.credential_path("inst-1")).unwrap());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
+    }
+}

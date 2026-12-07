@@ -667,4 +667,28 @@ mod tests {
             0o600
         );
     }
+
+    /// R-FP-5: the same on every platform, through the DACL on Windows.
+    #[test]
+    fn vault_files_are_private_on_every_platform() {
+        use goat2_engine_api::private_fs::is_private;
+        let dir = tempfile::tempdir().unwrap();
+        let (clock, _) = fixed_clock(1_764_637_200_000);
+        let secrets_dir = dir.path().join("secrets");
+        let vault = ManagedSecretsVault::open(&secrets_dir, clock).unwrap();
+        let created = vault
+            .create(CreateManagedSecretInput {
+                name: "OWNER_ONLY_KEY".into(),
+                scope: SecretScope::Global,
+                domain: None,
+                description: None,
+                value: SecretPlaintext::new(CANARY_INITIAL),
+            })
+            .unwrap();
+        assert!(is_private(&secrets_dir).unwrap());
+        assert!(is_private(&secrets_dir.join(INDEX_FILENAME)).unwrap());
+        assert!(
+            is_private(&secrets_dir.join(format!("{}.bin", value_key(&created.id)))).unwrap()
+        );
+    }
 }

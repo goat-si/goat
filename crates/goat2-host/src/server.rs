@@ -1905,6 +1905,26 @@ mod tests {
         assert_eq!(on_disk.engine_groups, vec![group(10), group(11)]);
     }
 
+    /// R-FP-5: a new data dir and the owner log are this user's alone on every platform (the
+    /// DACL on Windows, where a mode secures nothing).
+    #[test]
+    fn a_new_data_dir_and_the_owner_log_are_private() {
+        use goat2_engine_api::private_fs::is_private;
+        let dir = super::test_support::private_tempdir();
+        let data = dir.path().join("new").join("data");
+        prepare_data_dir(&data).unwrap();
+        assert!(is_private(&data).unwrap());
+        let entry = OwnerGeneration {
+            generation: 1,
+            owner: "app:install-a".into(),
+            instance: "i".repeat(32),
+            pid: 1,
+            started_at_ms: 0,
+        };
+        append_owner_generation(&data, &entry).unwrap();
+        assert!(is_private(&data.join(OWNER_LOG)).unwrap());
+    }
+
     #[test]
     fn a_failed_write_does_not_count_as_written() {
         let dir = super::test_support::private_tempdir();

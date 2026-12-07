@@ -669,6 +669,23 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// R-FP-5: slot homes and their sign-in record are this user's alone on every platform
+    /// (the DACL on Windows, where a mode secures nothing).
+    #[test]
+    fn slot_homes_and_records_are_private() {
+        use goat2_engine_api::private_fs::is_private;
+        let root = tempfile::tempdir().unwrap();
+        let store = GrokSlotStore::under_data_dir(&root.path().join("goat2-data"));
+        for slot in [GrokAuthSlot::Unified, GrokAuthSlot::LegacySub] {
+            store
+                .save_slot_record(slot, "inst-1", Some("label".into()), None)
+                .unwrap();
+            assert!(is_private(store.auth_root()).unwrap());
+            assert!(is_private(&store.slot_home(slot, "inst-1")).unwrap());
+            assert!(is_private(&store.slot_record_path(slot, "inst-1")).unwrap());
+        }
+    }
+
     #[test]
     fn dual_slots_persist_independently_with_zero_touch_on_user_grok_and_opencodex() {
         let root = tempfile::tempdir().unwrap();
