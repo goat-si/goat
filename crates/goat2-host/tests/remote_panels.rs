@@ -3990,6 +3990,7 @@ async fn remote_pr_worktree_checkout_runs_on_owner_and_starts_thread_there() {
             {
                 return ws;
             }
+            // discipline-allow: test-fixed-sleep poll interval of a loop bounded by the 10 s timeout above; no read-back after a fixed sleep
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
