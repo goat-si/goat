@@ -5448,6 +5448,7 @@
   "newThread.machine.noProjects": "프로젝트 없음",
   "newThread.machine.moreProjects": "외 {count}개",
   "newThread.machine.startsWithoutProject": "{project} 없이 시작",
+  "newThread.addProject.remoteUnavailable": "여기서 {name}에 프로젝트를 추가하는 기능은 아직 없어요. {name}에서 GOAT를 열어 추가하거나, 실행 위치를 이 머신으로 바꿔 여기에 추가하세요.",
   "sidebar.topBar.toggleSidebar": "사이드바 전환",
   "sidebar.topBar.toggleMainSidebar": "메인 사이드바 전환",
   "sidebar.topBar.toggleMainSidebarTooltip": "메인 사이드바 전환 ({shortcut})",

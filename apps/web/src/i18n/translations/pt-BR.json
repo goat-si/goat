@@ -5448,6 +5448,7 @@
   "newThread.machine.noProjects": "Nenhum projeto",
   "newThread.machine.moreProjects": "+{count} mais",
   "newThread.machine.startsWithoutProject": "Inicia sem {project}",
+  "newThread.addProject.remoteUnavailable": "Ainda não é possível adicionar um projeto em {name} a partir daqui. Abra o GOAT em {name} para adicioná-lo lá ou mude “Executar em” para “Esta máquina” para adicioná-lo aqui.",
   "sidebar.topBar.toggleSidebar": "Alternar barra lateral",
   "sidebar.topBar.toggleMainSidebar": "Alternar barra lateral principal",
   "sidebar.topBar.toggleMainSidebarTooltip": "Alternar barra lateral principal ({shortcut})",

@@ -34,6 +34,8 @@ export interface PaletteHostPort {
   readonly cwd?: string | null;
   readonly activeThreadId?: string | null;
   readonly onToggleRightPanel?: () => void;
+  /** New chat is the screen behind the palette: Add project then works on the machine its Run on names. */
+  readonly isNewChatOpen?: () => boolean;
 }
 
 export interface CreatedProjectAlias {
