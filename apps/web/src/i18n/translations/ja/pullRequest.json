@@ -42,6 +42,8 @@
   "pullRequest.loadingProgress": "プルリクエストを読み込み中…",
   "pullRequest.merge": "マージ",
   "pullRequest.mergeState.behind": "ブランチは {base} より遅れています",
+  "pullRequest.mergeState.behindFew": "{base} より {count} コミット遅れています",
+  "pullRequest.mergeState.behindMany": "{base} より {count} コミット遅れています",
   "pullRequest.mergeState.behindOne": "{base} より {count} コミット遅れています",
   "pullRequest.mergeState.behindOther": "{base} より {count} コミット遅れています",
   "pullRequest.mergeState.blocked": "必須のレビューまたはチェックが満たされていません",

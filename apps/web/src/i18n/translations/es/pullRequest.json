@@ -42,6 +42,8 @@
   "pullRequest.loadingProgress": "Cargando pull request…",
   "pullRequest.merge": "Fusionar",
   "pullRequest.mergeState.behind": "La rama está por detrás de {base}",
+  "pullRequest.mergeState.behindFew": "{count} commits por detrás de {base}",
+  "pullRequest.mergeState.behindMany": "{count} commits por detrás de {base}",
   "pullRequest.mergeState.behindOne": "{count} commit por detrás de {base}",
   "pullRequest.mergeState.behindOther": "{count} commits por detrás de {base}",
   "pullRequest.mergeState.blocked": "No se han cumplido las revisiones o comprobaciones obligatorias",

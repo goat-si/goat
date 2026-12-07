@@ -42,6 +42,8 @@
   "pullRequest.loadingProgress": "正在加载拉取请求…",
   "pullRequest.merge": "合并",
   "pullRequest.mergeState.behind": "分支落后于 {base}",
+  "pullRequest.mergeState.behindFew": "落后 {base} {count} 个提交",
+  "pullRequest.mergeState.behindMany": "落后 {base} {count} 个提交",
   "pullRequest.mergeState.behindOne": "落后 {base} {count} 个提交",
   "pullRequest.mergeState.behindOther": "落后 {base} {count} 个提交",
   "pullRequest.mergeState.blocked": "必需的审查或检查尚未满足",

@@ -42,6 +42,8 @@
   "pullRequest.loadingProgress": "풀 리퀘스트를 불러오는 중…",
   "pullRequest.merge": "병합",
   "pullRequest.mergeState.behind": "브랜치가 {base}보다 뒤처져 있어요",
+  "pullRequest.mergeState.behindFew": "{base}보다 {count}개 커밋 뒤처짐",
+  "pullRequest.mergeState.behindMany": "{base}보다 {count}개 커밋 뒤처짐",
   "pullRequest.mergeState.behindOne": "{base}보다 {count}개 커밋 뒤처짐",
   "pullRequest.mergeState.behindOther": "{base}보다 {count}개 커밋 뒤처짐",
   "pullRequest.mergeState.blocked": "필수 리뷰 또는 검사 조건이 충족되지 않았어요",
