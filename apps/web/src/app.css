@@ -956,6 +956,10 @@ select:not([aria-hidden="true"]):not([hidden]):disabled,
   container: settings-list-detail / inline-size;
 }
 
+[data-settings-list-detail="compact"] {
+  container: settings-list-detail-compact / inline-size;
+}
+
 [data-settings-ld-detail] {
   container: settings-detail / inline-size;
 }
@@ -1006,6 +1010,21 @@ select:not([aria-hidden="true"]):not([hidden]):disabled,
   }
 }
 
+@container settings-list-detail-compact (max-width: 599.98px) {
+  [data-settings-ld-list] {
+    border-right: none !important;
+    flex: 1 1 0% !important;
+    width: auto !important;
+  }
+  [data-settings-detail-open="true"] > [data-settings-ld-list],
+  [data-settings-detail-open="false"] > [data-settings-ld-detail] {
+    display: none !important;
+  }
+  [data-settings-ld-back-bar] {
+    display: flex;
+  }
+}
+
 @container settings-list-detail (max-width: 519.98px) {
   [data-settings-ld-pad] {
     padding-inline: 16px !important;
@@ -1023,5 +1042,16 @@ select:not([aria-hidden="true"]):not([hidden]):disabled,
   }
   [data-settings-field-value] {
     flex: 1 1 12rem !important;
+  }
+}
+
+/* Machines > Details: label and value pairs stack in a narrow detail (UX audit R10). */
+@container settings-detail (max-width: 519.98px) {
+  [data-machine-details-panel] {
+    grid-template-columns: minmax(0, 1fr) !important;
+    row-gap: 2px !important;
+  }
+  [data-machine-details-panel] > :nth-child(odd):not(:first-child) {
+    margin-top: 8px;
   }
 }
