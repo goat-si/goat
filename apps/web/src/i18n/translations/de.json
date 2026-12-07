@@ -6388,6 +6388,8 @@
   "pullRequestPanel.workflowOther": "{count} Workflows warten auf Genehmigung",
   "pullRequestPanel.confirmApprove": "Genehmigung bestätigen?",
   "pullRequestPanel.approveWorkflows": "Ausführung der Workflows genehmigen",
+  "pullRequestPanel.rerunFailedChecks": "Fehlgeschlagene Checks erneut ausführen",
+  "pullRequestPanel.confirmRerun": "Erneute Ausführung bestätigen?",
   "pullRequestPanel.confirmAction": "{action} bestätigen?",
   "pullRequestPanel.deleteQuestion": "Branch {branch} löschen?",
   "pullRequestPanel.deleteExplanation": "Dies löscht den Remote-Branch. Lokale Branches und Worktrees bleiben unverändert.",

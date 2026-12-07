@@ -6388,6 +6388,8 @@
   "pullRequestPanel.workflowOther": "承認待ちのワークフロー {count} 件",
   "pullRequestPanel.confirmApprove": "承認を確認しますか？",
   "pullRequestPanel.approveWorkflows": "ワークフローの実行を承認",
+  "pullRequestPanel.rerunFailedChecks": "失敗したチェックを再実行",
+  "pullRequestPanel.confirmRerun": "再実行しますか？",
   "pullRequestPanel.confirmAction": "{action}を確認しますか？",
   "pullRequestPanel.deleteQuestion": "ブランチ {branch} を削除しますか？",
   "pullRequestPanel.deleteExplanation": "リモートブランチを削除します。ローカルブランチと作業ツリーは変更されません。",

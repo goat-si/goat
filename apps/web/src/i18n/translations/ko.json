@@ -6388,6 +6388,8 @@
   "pullRequestPanel.workflowOther": "승인 대기 중인 워크플로 {count}개",
   "pullRequestPanel.confirmApprove": "승인을 확인할까요?",
   "pullRequestPanel.approveWorkflows": "워크플로 실행 승인",
+  "pullRequestPanel.rerunFailedChecks": "실패한 검사 다시 실행",
+  "pullRequestPanel.confirmRerun": "다시 실행할까요?",
   "pullRequestPanel.confirmAction": "{action} 작업을 확인할까요?",
   "pullRequestPanel.deleteQuestion": "{branch} 브랜치를 삭제할까요?",
   "pullRequestPanel.deleteExplanation": "원격 브랜치를 삭제합니다. 로컬 브랜치와 작업 트리는 변경되지 않습니다.",
