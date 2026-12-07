@@ -62,8 +62,9 @@ export function isDetail(value: unknown): value is PullRequestDetail {
   const isMerge = (merge: unknown): boolean => isObject(merge) &&
     hasOnlyKeys(merge, ["merge", "squash", "rebase", "fast-forward"]) &&
     boolean(merge.merge) && boolean(merge.squash) && boolean(merge.rebase) && optional(merge, "fast-forward", boolean);
-  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "checks", "mergeCapabilities"]) &&
+  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "checks", "mergeCapabilities", "mergeStateStatus", "behindBy"]) &&
     isSummary(value.summary) && optional(value, "body", string) && optional(value, "headSha", trimmed) &&
+    optional(value, "mergeStateStatus", string) && optional(value, "behindBy", u32) &&
     optional(value, "reviewers", (items) => Array.isArray(items) && items.every(isActor)) &&
     optional(value, "checks", (items) => Array.isArray(items) && items.every(isCheck)) &&
     optional(value, "mergeCapabilities", isMerge);

@@ -12,7 +12,7 @@ import { FakeForgeDriver } from "../src/fake.ts";
 import { createFramer } from "../src/framer.ts";
 import { MAX_FRAME_LENGTH, MAX_PENDING, MAX_WRITER_FRAMES, type ForgeDriver } from "../src/protocol.ts";
 import { createServer, type ServerOptions } from "../src/server.ts";
-import { isSummary, parseFakeOptions, parsePullRequestKey } from "../src/validation.ts";
+import { isDetail, isSummary, parseFakeOptions, parsePullRequestKey } from "../src/validation.ts";
 
 const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number: 7 };
 const summary: PullRequestSummary = {
@@ -38,6 +38,24 @@ function harness(driver: ForgeDriver, extra: Partial<ServerOptions> = {}) {
   return { server, responses, diagnostics, exits, send };
 }
 const error = (code: string, message: string) => ({ code, message });
+
+test("detail merge fields validate as optional string and u32", () => {
+  assert.equal(isDetail({ summary }), true);
+  for (const behindBy of [0, 1, 4_294_967_295]) assert.equal(isDetail({ summary, mergeStateStatus: "FUTURE_STATE", behindBy }), true);
+  for (const behindBy of [-1, 0.5, 4_294_967_296, null, "1"]) assert.equal(isDetail({ summary, behindBy }), false);
+  for (const mergeStateStatus of [null, 1, false]) assert.equal(isDetail({ summary, mergeStateStatus }), false);
+});
+
+test("pr.detail sends merge state fields through the closed response boundary", async () => {
+  const detail = { summary, mergeStateStatus: "BLOCKED", behindBy: 2 };
+  const h = harness({ getPullRequest: async () => summary, getPullRequestDetail: async () => detail });
+  h.send(1, "initialize", init);
+  await tick();
+  h.send(2, "pr.detail", key);
+  await tick();
+  assert.deepEqual(h.responses.find((r) => r.id === 2)?.result, detail);
+  await h.server.close();
+});
 
 test("byte framing accepts exact cap, split UTF-8 and CRLF, rejects over-cap and incomplete UTF-8", () => {
   const lines: string[] = [];

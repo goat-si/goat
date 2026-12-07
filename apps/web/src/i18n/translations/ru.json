@@ -1,4 +1,13 @@
 {
+  "pullRequest.mergeState.clean": "Состояние слияния: чисто",
+  "pullRequest.mergeState.behind": "Ветка отстаёт от {base}",
+  "pullRequest.mergeState.dirty": "В ветке есть конфликты",
+  "pullRequest.mergeState.blocked": "Обязательные ревью или проверки не выполнены",
+  "pullRequest.mergeState.unstable": "Некоторые необязательные проверки завершились ошибкой",
+  "pullRequest.mergeState.draft": "Запрос на слияние является черновиком",
+  "pullRequest.mergeState.hasHooks": "Для слияния нужны хуки",
+  "pullRequest.mergeState.behindOne": "Отставание от {base}: {count} коммит",
+  "pullRequest.mergeState.behindOther": "Отставание от {base}: {count} коммитов",
   "welcome.providers.selectionUnavailable": "Этот вариант больше недоступен. Проверьте провайдеров ещё раз.",
   "welcome.providers.manualCodex": "В терминале на этом устройстве выполните: codex login. Затем проверьте снова.",
   "welcome.providers.manualClaude": "В терминале на этом устройстве выполните: claude auth login. Затем проверьте снова.",

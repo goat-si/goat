@@ -21,7 +21,8 @@ export function actionPolicy(detail: PullRequestDetail, state: State, port: Forg
   const methods = MERGE_METHODS.filter((method) => capabilities?.mergeMethods.includes(method) && detail.mergeCapabilities?.[method] === true);
   const updates: PullRequestUpdateMethod[] = (["merge", "rebase"] as const).filter((method) => capabilities?.updateMethods?.includes(method) && viewer?.updateMethods?.includes(method));
   const checksKnown = detail.summary.checksState === "passing" && detail.checks !== undefined && detail.checks.every((check) => ["success", "skipped", "neutral"].includes(check.status));
-  return { action, edit, methods, updates, mergeReady: detail.summary.state === "open" && !detail.summary.isDraft && detail.summary.mergeability === "mergeable" && checksKnown && !!detail.headSha && methods.length > 0 };
+  const mergeStateReady = detail.mergeStateStatus === undefined || ["CLEAN", "HAS_HOOKS"].includes(detail.mergeStateStatus.toUpperCase());
+  return { action, edit, methods, updates, mergeReady: detail.summary.state === "open" && !detail.summary.isDraft && detail.summary.mergeability === "mergeable" && mergeStateReady && checksKnown && !!detail.headSha && methods.length > 0 };
 }
 function primaryAutoMerge(detail: PullRequestDetail, state: State, port: ForgePort): boolean {
   const policy = actionPolicy(detail, state, port);

@@ -75,7 +75,7 @@ already blocked in the operating system cannot be guaranteed delivered.
 | `credential.gitlab_cli` | `{cwd, origin, account}` | `{provider: "gitlab", origin, account, sourceFingerprint}` |
 | `forge.providers` | `{cwd?, credential?, pauses?}` | `ForgeProviderStatus[]` |
 | `pr.get` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestSummary` |
-| `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail` |
+| `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail`; optional `mergeStateStatus` string and `behindBy` u32 when reported |
 | `pr.capabilities` | PR identity and credential | `{capabilities, viewerPermissions, accountId?, autoMergeEnabled?, autoMergeMethod?, workflowApprovalsRequired?}` |
 | `pr.routing_identity` | PR identity and credential | `{accountId, viewer}` when the provider can verify a routing identity |
 | `pr.merge_hold` | PR identity and credential | `{reason: null \| "draft" \| "label" \| "description"}` |

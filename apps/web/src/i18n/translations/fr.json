@@ -1,4 +1,13 @@
 {
+  "pullRequest.mergeState.clean": "État de fusion : propre",
+  "pullRequest.mergeState.behind": "La branche est en retard sur {base}",
+  "pullRequest.mergeState.dirty": "La branche comporte des conflits",
+  "pullRequest.mergeState.blocked": "Les revues ou vérifications obligatoires ne sont pas satisfaites",
+  "pullRequest.mergeState.unstable": "Certaines vérifications facultatives ont échoué",
+  "pullRequest.mergeState.draft": "La demande de fusion est un brouillon",
+  "pullRequest.mergeState.hasHooks": "La fusion nécessite des hooks",
+  "pullRequest.mergeState.behindOne": "{count} commit de retard sur {base}",
+  "pullRequest.mergeState.behindOther": "{count} commits de retard sur {base}",
   "welcome.providers.selectionUnavailable": "Cette sélection n’est plus disponible. Vérifiez à nouveau les fournisseurs.",
   "welcome.providers.manualCodex": "Dans un terminal sur cette machine, exécutez : codex login. Vérifiez ensuite à nouveau.",
   "welcome.providers.manualClaude": "Dans un terminal sur cette machine, exécutez : claude auth login. Vérifiez ensuite à nouveau.",

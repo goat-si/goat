@@ -14,6 +14,10 @@ use super::{ForgeError, PullRequestRef, helper::validate_summary};
 pub struct PullRequestDetail {
     pub summary: PullRequestSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_state_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind_by: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head_sha: Option<String>,
@@ -264,12 +268,18 @@ pub(super) fn validate_detail(
             "reviewers",
             "checks",
             "mergeCapabilities",
+            "mergeStateStatus",
+            "behindBy",
         ],
     ) || !optional(&value, "body", Value::is_string)
         || !optional(&value, "headSha", trimmed)
         || !optional(&value, "reviewers", |v| array(v, actor))
         || !optional(&value, "checks", |v| array(v, check))
         || !optional(&value, "mergeCapabilities", merge)
+        || !optional(&value, "mergeStateStatus", Value::is_string)
+        || !optional(&value, "behindBy", |v| {
+            v.as_u64().is_some_and(|n| u32::try_from(n).is_ok())
+        })
     {
         return Err(ForgeError::Transport);
     }
@@ -393,6 +403,8 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
     fn from(value: PullRequestDetail) -> Self {
         Self {
             summary: value.summary,
+            merge_state_status: value.merge_state_status,
+            behind_by: value.behind_by,
             body: value.body,
             head_sha: value.head_sha,
             reviewers: value.reviewers,
@@ -467,6 +479,35 @@ impl From<PullRequestRef> for goat2_contracts::PullRequestRef {
 #[cfg(test)]
 mod public_conversion_tests {
     use super::*;
+    #[test]
+    fn merge_state_survives_detail_wire() {
+        let mut detail: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
+        ))
+        .unwrap();
+        detail["mergeStateStatus"] = serde_json::json!("FUTURE_STATE");
+        detail["behindBy"] = serde_json::json!(3);
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "goat-si/goat".into(),
+            number: 7712u32.try_into().unwrap(),
+        };
+        let private = validate_detail(detail.clone(), &request).unwrap();
+        let public: goat2_contracts::PullRequestDetail = private.into();
+        assert_eq!(serde_json::to_value(public).unwrap(), detail);
+        for invalid in [
+            serde_json::json!(null),
+            serde_json::json!(-1),
+            serde_json::json!(4294967296u64),
+        ] {
+            detail["behindBy"] = invalid;
+            assert!(validate_detail(detail.clone(), &request).is_err());
+        }
+        detail.as_object_mut().unwrap().remove("behindBy");
+        detail["mergeStateStatus"] = Value::Null;
+        assert!(validate_detail(detail, &request).is_err());
+    }
     #[test]
     fn activity_author_bot_type_survives_wire_validation() {
         let activity = validate_activity(serde_json::json!({

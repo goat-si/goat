@@ -1,4 +1,13 @@
 {
+  "pullRequest.mergeState.clean": "Estado de mesclagem: limpo",
+  "pullRequest.mergeState.behind": "A branch está atrás de {base}",
+  "pullRequest.mergeState.dirty": "A branch tem conflitos",
+  "pullRequest.mergeState.blocked": "As revisões ou verificações obrigatórias não foram satisfeitas",
+  "pullRequest.mergeState.unstable": "Algumas verificações opcionais falharam",
+  "pullRequest.mergeState.draft": "A solicitação de pull é um rascunho",
+  "pullRequest.mergeState.hasHooks": "A mesclagem exige hooks",
+  "pullRequest.mergeState.behindOne": "{count} commit atrás de {base}",
+  "pullRequest.mergeState.behindOther": "{count} commits atrás de {base}",
   "welcome.providers.selectionUnavailable": "Esta seleção não está mais disponível. Verifique os provedores novamente.",
   "welcome.providers.manualCodex": "Em um terminal nesta máquina, execute: codex login. Depois, verifique novamente.",
   "welcome.providers.manualClaude": "Em um terminal nesta máquina, execute: claude auth login. Depois, verifique novamente.",

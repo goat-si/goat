@@ -1,4 +1,13 @@
 {
+  "pullRequest.mergeState.clean": "Merge-Status: sauber",
+  "pullRequest.mergeState.behind": "Branch liegt hinter {base}",
+  "pullRequest.mergeState.dirty": "Branch enthält Konflikte",
+  "pullRequest.mergeState.blocked": "Erforderliche Reviews oder Prüfungen sind nicht erfüllt",
+  "pullRequest.mergeState.unstable": "Einige optionale Prüfungen sind fehlgeschlagen",
+  "pullRequest.mergeState.draft": "Pull Request ist ein Entwurf",
+  "pullRequest.mergeState.hasHooks": "Merge erfordert Hooks",
+  "pullRequest.mergeState.behindOne": "{count} Commit hinter {base}",
+  "pullRequest.mergeState.behindOther": "{count} Commits hinter {base}",
   "welcome.providers.selectionUnavailable": "Diese Auswahl ist nicht mehr verfügbar. Prüfe die Agenten erneut.",
   "welcome.providers.manualCodex": "Führe auf diesem Gerät in einem Terminal „codex login“ aus. Prüfe danach erneut.",
   "welcome.providers.manualClaude": "Führe auf diesem Gerät in einem Terminal „claude auth login“ aus. Prüfe danach erneut.",

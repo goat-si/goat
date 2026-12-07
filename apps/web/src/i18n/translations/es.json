@@ -1,4 +1,13 @@
 {
+  "pullRequest.mergeState.clean": "Estado de fusión: limpio",
+  "pullRequest.mergeState.behind": "La rama está por detrás de {base}",
+  "pullRequest.mergeState.dirty": "La rama tiene conflictos",
+  "pullRequest.mergeState.blocked": "No se han cumplido las revisiones o comprobaciones obligatorias",
+  "pullRequest.mergeState.unstable": "Algunas comprobaciones opcionales fallaron",
+  "pullRequest.mergeState.draft": "La solicitud de cambios es un borrador",
+  "pullRequest.mergeState.hasHooks": "La fusión requiere hooks",
+  "pullRequest.mergeState.behindOne": "{count} commit por detrás de {base}",
+  "pullRequest.mergeState.behindOther": "{count} commits por detrás de {base}",
   "welcome.providers.selectionUnavailable": "Esta selección ya no está disponible. Comprueba los proveedores de nuevo.",
   "welcome.providers.manualCodex": "En una terminal de este dispositivo, ejecuta: codex login. Después, comprueba de nuevo.",
   "welcome.providers.manualClaude": "En una terminal de este dispositivo, ejecuta: claude auth login. Después, comprueba de nuevo.",

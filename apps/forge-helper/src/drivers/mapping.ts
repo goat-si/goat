@@ -76,6 +76,8 @@ export function toSummary(
 export function toDetail(key: PullRequestKey, value: ProviderChangeRequestDetail, syncedAt: string): PullRequestDetail {
   return {
     summary: toSummary(key, value, syncedAt),
+    ...(value.mergeStateStatus === undefined ? {} : { mergeStateStatus: value.mergeStateStatus }),
+    ...(value.behindBy === undefined ? {} : { behindBy: value.behindBy }),
     body: value.body,
     ...(value.headSha == null ? {} : { headSha: value.headSha }),
     reviewers: value.reviewers.map(actor),

@@ -607,6 +607,8 @@ fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> Pr
             required: Some(true),
             placeholder: None,
         }]),
+        merge_state_status: None,
+        behind_by: None,
         merge_capabilities: None,
     }
 }
@@ -2489,8 +2491,10 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
 async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let workspace = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let mut detail = sample_detail(PullRequestChecksState::Passing, "success");
+    detail.merge_state_status = Some("BLOCKED".into());
+    detail.behind_by = Some(3);
+    let backend = MockForgeBackend::with_detail(detail);
     let pr_driver = MockPrDriver::new();
     let (host, mut ws, server) =
         start_ws_host(data.path(), backend.clone(), pr_driver.clone()).await;
@@ -2594,6 +2598,11 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let pg4 = recv_until(&mut ws, |v| v["reqId"] == "pg4").await;
     assert_eq!(pg4["ok"], true, "{pg4}");
     assert_eq!(pg4["value"]["pullRequestDetail"]["headSha"], "deadbeef");
+    assert_eq!(
+        pg4["value"]["pullRequestDetail"]["mergeStateStatus"],
+        "BLOCKED"
+    );
+    assert_eq!(pg4["value"]["pullRequestDetail"]["behindBy"], 3);
     assert_eq!(backend.detail_calls.load(Ordering::SeqCst), 1);
 
     host.shutdown().await;

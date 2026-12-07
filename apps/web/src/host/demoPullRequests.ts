@@ -144,6 +144,8 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
   const details: Record<number, PullRequestDetail> = {
     7712: {
       summary: pr7712,
+      mergeStateStatus: "BEHIND",
+      behindBy: 2,
       headSha: "c9f84b2a19d4e7a203b8c1f40f91a82a10d3e4f2",
       body: [
         "## Summary",

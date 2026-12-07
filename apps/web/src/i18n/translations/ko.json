@@ -1,4 +1,13 @@
 {
+  "pullRequest.mergeState.clean": "병합 상태: 깨끗함",
+  "pullRequest.mergeState.behind": "브랜치가 {base}보다 뒤처져 있어요",
+  "pullRequest.mergeState.dirty": "브랜치에 충돌이 있어요",
+  "pullRequest.mergeState.blocked": "필수 리뷰 또는 검사 조건이 충족되지 않았어요",
+  "pullRequest.mergeState.unstable": "필수가 아닌 검사 중 일부가 실패했어요",
+  "pullRequest.mergeState.draft": "초안 풀 리퀘스트예요",
+  "pullRequest.mergeState.hasHooks": "병합에 훅이 필요해요",
+  "pullRequest.mergeState.behindOne": "{base}보다 {count}개 커밋 뒤처짐",
+  "pullRequest.mergeState.behindOther": "{base}보다 {count}개 커밋 뒤처짐",
   "welcome.providers.selectionUnavailable": "이 선택 항목을 더 이상 사용할 수 없어요. 제공자 상태를 다시 확인해 주세요.",
   "welcome.providers.manualCodex": "이 기기의 터미널에서 codex login을 실행한 뒤 다시 확인해 주세요.",
   "welcome.providers.manualClaude": "이 기기의 터미널에서 claude auth login을 실행한 뒤 다시 확인해 주세요.",

@@ -1,4 +1,13 @@
 {
+  "pullRequest.mergeState.clean": "Merge state: clean",
+  "pullRequest.mergeState.behind": "Branch is behind {base}",
+  "pullRequest.mergeState.dirty": "Branch has conflicts",
+  "pullRequest.mergeState.blocked": "Required reviews or checks have not been satisfied",
+  "pullRequest.mergeState.unstable": "Some non-required checks failed",
+  "pullRequest.mergeState.draft": "Pull request is a draft",
+  "pullRequest.mergeState.hasHooks": "Merge requires hooks",
+  "pullRequest.mergeState.behindOne": "{count} commit behind {base}",
+  "pullRequest.mergeState.behindOther": "{count} commits behind {base}",
   "welcome.providers.selectionUnavailable": "This selection is no longer available. Check providers again.",
   "welcome.providers.manualCodex": "In a terminal on this machine, run: codex login. Then check again.",
   "welcome.providers.manualClaude": "In a terminal on this machine, run: claude auth login. Then check again.",

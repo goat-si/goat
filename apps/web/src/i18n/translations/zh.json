@@ -1,4 +1,13 @@
 {
+  "pullRequest.mergeState.clean": "合并状态：干净",
+  "pullRequest.mergeState.behind": "分支落后于 {base}",
+  "pullRequest.mergeState.dirty": "分支存在冲突",
+  "pullRequest.mergeState.blocked": "必需的审查或检查尚未满足",
+  "pullRequest.mergeState.unstable": "部分非必需检查失败",
+  "pullRequest.mergeState.draft": "拉取请求是草稿",
+  "pullRequest.mergeState.hasHooks": "合并需要钩子",
+  "pullRequest.mergeState.behindOne": "落后 {base} {count} 个提交",
+  "pullRequest.mergeState.behindOther": "落后 {base} {count} 个提交",
   "welcome.providers.selectionUnavailable": "此选项已不可用，请重新检查提供商。",
   "welcome.providers.manualCodex": "在此设备的终端中运行：codex login。然后重新检查。",
   "welcome.providers.manualClaude": "在此设备的终端中运行：claude auth login。然后重新检查。",

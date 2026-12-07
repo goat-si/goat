@@ -1,4 +1,13 @@
 {
+  "pullRequest.mergeState.clean": "マージ状態: クリーン",
+  "pullRequest.mergeState.behind": "ブランチは {base} より遅れています",
+  "pullRequest.mergeState.dirty": "ブランチに競合があります",
+  "pullRequest.mergeState.blocked": "必須のレビューまたはチェックが満たされていません",
+  "pullRequest.mergeState.unstable": "必須ではないチェックの一部が失敗しました",
+  "pullRequest.mergeState.draft": "プルリクエストは下書きです",
+  "pullRequest.mergeState.hasHooks": "マージにはフックが必要です",
+  "pullRequest.mergeState.behindOne": "{base} より {count} コミット遅れています",
+  "pullRequest.mergeState.behindOther": "{base} より {count} コミット遅れています",
   "welcome.providers.selectionUnavailable": "この選択肢は利用できなくなりました。プロバイダーを再確認してください。",
   "welcome.providers.manualCodex": "このマシンのターミナルで codex login を実行し、再確認してください。",
   "welcome.providers.manualClaude": "このマシンのターミナルで claude auth login を実行し、再確認してください。",
