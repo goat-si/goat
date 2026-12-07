@@ -1,0 +1,5 @@
+{
+  "prLink.linkFailedTitle": "Impossible de lier la pull request",
+  "prLink.notConnected": "Non connecté à l’hôte GOAT.",
+  "prLink.unlinkFailedTitle": "Impossible de dissocier la pull request"
+}

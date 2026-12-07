@@ -9,20 +9,22 @@ let container: HTMLDivElement | undefined;
 afterEach(() => { root?.unmount(); container?.remove(); });
 it("loads runs and then jobs only when opened", async () => {
   const load = vi.fn(async (runId?: number) => runId === undefined
-    ? { runs: [{ id: 1, name: "CI", runNumber: 12, attempt: 2, status: "completed", conclusion: "success", event: "push", startedAt: null, updatedAt: null, url: "https://github.com/owner/repo/actions/runs/1" }], jobs: [] }
-    : { runs: [], jobs: [{ id: 2, name: "build", status: "completed", conclusion: "success", startedAt: "2026-01-01T00:00:00Z", completedAt: "2026-01-01T00:00:10Z" }] });
+    ? { runs: [{ id: 1, name: "CI", runNumber: 12, attempt: 2, status: "completed", conclusion: "success", event: "push", startedAt: null, updatedAt: null, url: "https://github.com/owner/repo/actions/runs/1" }], jobs: [], truncated: true }
+    : { runs: [], truncated: true, jobs: [{ id: 2, name: "build", status: "completed", conclusion: "success", startedAt: "2026-01-01T00:00:00Z", completedAt: "2026-01-01T00:00:10Z" }] });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   root.render(<WorkflowRuns load={load} />);
   await page.getByText("Workflow runs", { exact: true }).click();
   await expect.element(page.getByText(/CI #12/)).toBeVisible();
+  await expect.element(page.getByText("Showing the latest 30 runs")).toBeVisible();
   expect(load).toHaveBeenCalledTimes(1);
   await page.getByText(/CI #12/).click();
   await expect.element(page.getByText(/build · completed \/ success · 10s/)).toBeVisible();
+  await expect.element(page.getByText("Showing the first 50 jobs")).toBeVisible();
   expect(load).toHaveBeenLastCalledWith(1);
 });
 
 it("requires a second click to cancel and hides cancellation without permission", async () => {
-  const load = async () => ({ runs: [{ id: 3, name: "Pending CI", runNumber: 13, attempt: 1, status: "queued", conclusion: null, event: "push", startedAt: null, updatedAt: null, url: null }], jobs: [] });
+  const load = async () => ({ runs: [{ id: 3, name: "Pending CI", runNumber: 13, attempt: 1, status: "queued", conclusion: null, event: "push", startedAt: null, updatedAt: null, url: null }], jobs: [], truncated: false });
   const cancel = vi.fn(async () => true);
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   root.render(<WorkflowRuns load={load} />);
@@ -42,7 +44,7 @@ it("does not offer cancellation for completed runs and disables it while an acti
   const load = async () => ({ runs: [
     { id: 4, name: "Finished CI", runNumber: 14, attempt: 1, status: "completed", conclusion: "success", event: "push", startedAt: null, updatedAt: null, url: null },
     { id: 5, name: "Active CI", runNumber: 15, attempt: 1, status: "in_progress", conclusion: null, event: "push", startedAt: null, updatedAt: null, url: null },
-  ], jobs: [] });
+  ], jobs: [], truncated: false });
   const cancel = vi.fn(async () => true);
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   root.render(<WorkflowRuns load={load} cancel={cancel} disabled />);

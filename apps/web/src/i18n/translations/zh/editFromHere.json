@@ -1,0 +1,8 @@
+{
+  "editFromHere.forkAndEdit": "从此处分叉并编辑",
+  "editFromHere.forkUnavailableFirstMessage": "第一条消息不可用",
+  "editFromHere.forking": "正在分叉…",
+  "editFromHere.menuLabel": "从此处编辑",
+  "editFromHere.restoreFiles": "在此线程中恢复文件",
+  "editFromHere.restoreFilesSubtitle": "仅改写文件，保留对话"
+}

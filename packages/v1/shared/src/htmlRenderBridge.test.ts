@@ -87,7 +87,7 @@ function pageBridge() {
 
   const image = {
     tagName: "IMG",
-    src: "https://example.com/chart.png",
+    src: "data:image/png;base64,AA",
     alt: "Chart",
     closest: () => null,
   };

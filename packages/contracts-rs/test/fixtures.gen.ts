@@ -1122,6 +1122,14 @@ export const client_frame__fleet_update_check = {
   "type": "fleet_update_check"
 } satisfies ClientFrame;
 
+export const client_frame__forge_github_app = {
+  "action": "start",
+  "clientRequestId": "c",
+  "host": "github.com",
+  "reqId": "r",
+  "type": "forge_github_app"
+} satisfies ClientFrame;
+
 export const client_frame__forge_providers = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
@@ -2214,6 +2222,18 @@ export const client_frame__pull_request_update_comment = {
   },
   "reqId": "r",
   "type": "pull_request_update_comment"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_viewed_files = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_viewed_files"
 } satisfies ClientFrame;
 
 export const client_frame__pull_request_workflow_runs = {
@@ -7249,6 +7269,7 @@ export const host_frame__settings = {
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
     "followChangeRequestTemplates": true,
+    "githubAccountChoices": {},
     "goatBotAlerts": "needs_you",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
@@ -7891,6 +7912,7 @@ export const host_settings_file__example = {
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
     "followChangeRequestTemplates": true,
+    "githubAccountChoices": {},
     "goatBotAlerts": "off",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
@@ -7975,6 +7997,7 @@ export const host_settings_file__future_values = {
     ],
     "enableAgentThemeWrites": true,
     "followChangeRequestTemplates": true,
+    "githubAccountChoices": {},
     "goatBotAlerts": "digest_only",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {

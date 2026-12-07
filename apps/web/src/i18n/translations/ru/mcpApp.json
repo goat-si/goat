@@ -1,0 +1,18 @@
+{
+  "mcpApp.action.reopen": "Открыть приложение снова",
+  "mcpApp.action.retry": "Повторить",
+  "mcpApp.action.retrying": "Повторная попытка…",
+  "mcpApp.action.showApp": "Показать приложение",
+  "mcpApp.closed": "Приложение было закрыто.",
+  "mcpApp.confirmCallTool": "Разрешить {server} выполнить {tool}?",
+  "mcpApp.confirmSendMessage": "Отправить это сообщение от {server}?",
+  "mcpApp.defaultTitle": "MCP App",
+  "mcpApp.enterFullscreen": "Развернуть на весь экран",
+  "mcpApp.error.documentUnavailable": "Документ приложения недоступен.",
+  "mcpApp.error.invalidUrl": "URL приложения недействителен или заблокирован.",
+  "mcpApp.error.unavailable": "MCP App недоступно.",
+  "mcpApp.exitFullscreen": "Выйти из полноэкранного режима",
+  "mcpApp.fullscreen": "Во весь экран",
+  "mcpApp.loadingAria": "Загрузка MCP App",
+  "mcpApp.stoppedNavigated": "Приложение покинуло свою страницу и было остановлено."
+}

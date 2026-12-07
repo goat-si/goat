@@ -1,0 +1,13 @@
+{
+  "fork.checkList": "フォークのスレッドリストを確認してください。このフォークは、結果が不明なままブロックされたままになります。",
+  "fork.created": "フォークが作成されました",
+  "fork.failed": "スレッドをフォークできませんでした",
+  "fork.forking": "スレッドをフォーク中…",
+  "fork.newWorktree": "新しいワークツリーでスレッドをフォーク",
+  "fork.noResult": "ホストはフォークを返しませんでした。",
+  "fork.open": "フォークを開く",
+  "fork.outcomeUnknown": "フォークの結果は不明",
+  "fork.sameWorktree": "同じワークツリーでスレッドをフォーク",
+  "fork.stillForking": "フォーク中…",
+  "fork.thread": "スレッドをフォーク"
+}

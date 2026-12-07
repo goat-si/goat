@@ -1,0 +1,23 @@
+{
+  "newThread.addProject.remoteUnavailable": "Ajouter un projet sur {name} depuis ici n’est pas encore possible. Ouvrez GOAT sur {name} pour l’y ajouter, ou réglez « Exécuter sur » sur « Cette machine » pour l’ajouter ici.",
+  "newThread.currentWorkspace": "Espace de travail actuel",
+  "newThread.machine.empty": "Aucune machine correspondante.",
+  "newThread.machine.heldCount": "{count} en attente de démarrage",
+  "newThread.machine.moreProjects": "+{count} de plus",
+  "newThread.machine.needsYouCount": "Vous attend : {count}",
+  "newThread.machine.noProjects": "Aucun projet",
+  "newThread.machine.overloaded": "Surchargée",
+  "newThread.machine.projectsLoading": "Chargement des projets…",
+  "newThread.machine.recent": "Récentes",
+  "newThread.machine.search": "Rechercher des machines ou des projets…",
+  "newThread.machine.startsWithoutProject": "Démarre sans {project}",
+  "newThread.machine.underLoad": "Sous charge",
+  "newThread.machineOptionsError": "Impossible de charger les options de la machine.",
+  "newThread.machineOptionsLoading": "Chargement des options de la machine…",
+  "newThread.newWorktree": "Nouveau worktree",
+  "newThread.projectDetailsUnavailable": "Détails du projet indisponibles",
+  "newThread.projectLabel": "Projet",
+  "newThread.runOn": "Exécuter sur",
+  "newThread.thisMachine": "Cette machine",
+  "newThread.workspaceLabel": "Espace de travail"
+}

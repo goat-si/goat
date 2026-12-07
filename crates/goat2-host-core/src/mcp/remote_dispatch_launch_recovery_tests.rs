@@ -108,6 +108,7 @@ async fn a_retry_after_a_crash_before_the_first_input_sends_it_once() {
             LaunchReceipt {
                 fingerprint,
                 response: json!({ "pending": true }),
+                attachments: None,
             },
         );
     }

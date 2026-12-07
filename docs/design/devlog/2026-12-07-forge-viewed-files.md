@@ -1,0 +1,26 @@
+# GitHub viewed files
+
+## Goal
+Show the signed-in viewer's file review state in the PR Code tab, and allow changing it.
+
+## Baseline & audit
+Baseline `3f75fd7da48bb992bd016738c014a78d9147dfa8`. The vendored GitHub provider supplies `getFilesViewed` and `setFilesViewed` with paginated GraphQL and distinct dismissed state. The existing limit is five pages and also applies to file statistics.
+
+## Decisions
+The lane lead approved retaining the five-page limit and surfacing truncation. Unknown files beyond the limit must not be treated as unviewed.
+
+## Active branch
+`goat2_forge_gh07a_viewed_read`: read, presentation and count. Write follows on `goat2_forge_gh07b_viewed_write`.
+
+## Verification
+Before implementation, `node --test --test-name-pattern='viewed files wire' apps/forge-helper/test/pr-reads.test.ts` failed because the RPC did not exist. After the helper change, `node --test apps/forge-helper/test/pr-reads.test.ts` passed 6 tests. The focused Code browser test failed before the UI change on a missing count and passed after it; its selector was updated to match the containing toolbar text. The Rust helper unit regression failed to compile before its new operation was added. The host WebSocket regression failed on the baseline with `bad_frame` and passed after routing was added. The screen test passes nine tests, including the capability gate and folded viewed file. The synthetic GitHub transport test confirms five credential-bound pages, dismissed state and truncation. `pnpm -r typecheck`, `pnpm check:ratchets` and `cargo fmt --check` passed. The Playwright demo screenshot passed.
+
+`cargo clippy -p goat2-contracts -p goat2-host-forge -p goat2-host-core -p goat2-host-peer -p goat2-host-ports -p goat2-host-ws -p goat2-host --all-targets -- -D warnings` passed. The first `cargo test -p goat2-host-forge -p goat2-contracts` run passed the contracts suite but had 303 passed and two VCS filesystem watcher timeouts in host-forge; each failed test passed once in isolation. A fresh `cargo test -p goat2-host-forge` rerun passed all 305 tests. The first full `cargo test -p goat2-host --test forge_wiring` run had 62 passed and one VCS status stream timeout. The failing `vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval` test reproduced the same 30-second status/branch stream timeout on two isolated retries; the focused viewed-files host handler passed. The full host wiring gate remains red. NOT RUN: another full host wiring run while its isolated failure persists; write branch and its tests.
+
+## Open gaps
+Finish routing, generated contracts, live host and screen verification, screenshot and write branch before delivery.
+
+## Review follow-up
+The lead reported approval with two P2s. The Code tab now gates the read on the host advertising `pull_request_viewed_files`; the old-host browser test failed before the fix and passes after it. GitHub read validation now uses the vendored query and state mapper directly through the credential-bound GraphQL service so null connections and invalid continuation cursors fail closed; a fake-transport regression failed before the fix and passes after it. The five-page limit stays unchanged.
+
+The workspace typecheck found the advertised read missing from the `PrActionMethod` type union; the follow-up adds it.

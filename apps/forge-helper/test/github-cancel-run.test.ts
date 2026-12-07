@@ -5,7 +5,7 @@ import { cancelWorkflowRun } from "../src/drivers/github-cancel-run.ts";
 import { parseWriteRequest } from "../src/pr-writes.ts";
 import { createServer } from "../src/server.ts";
 const target = { number: 42, headBranch: "topic", headRepository: "owner/repo" };
-const facts = { head_branch: "topic", head_repository: { full_name: "owner/repo" }, pull_requests: [{ number: 42 }] };
+const facts = { head_branch: "topic", head_repository: { full_name: "owner/repo" }, pull_requests: [{ number: 42 }], event: "pull_request" };
 
 test("cancels only a queued run on the requested repository and head, without retry", async () => {
   const calls: Array<{ method?: string; path: string }> = [];
@@ -19,7 +19,7 @@ test("cancels only a queued run on the requested repository and head, without re
 });
 
 test("refuses wrong heads, repositories and completed runs without sending a write", async () => {
-  for (const change of [{ head_sha: "b".repeat(40) }, { repository: { full_name: "owner/other" } }, { status: "completed" }, { id: 2 }, { pull_requests: [{ number: 43 }] }, { head_branch: "other" }]) {
+  for (const change of [{ head_sha: "b".repeat(40) }, { repository: { full_name: "owner/other" } }, { head_repository: { full_name: "owner/other" } }, { status: "completed" }, { id: 2 }, { pull_requests: [{ number: 43 }] }, { head_branch: "other" }, ...["schedule", "workflow_dispatch", "release"].map((event) => ({ event, pull_requests: [] }))]) {
     let posts = 0;
     const rest = (input: { method?: string; path: string }) => {
       if (input.method === "POST") posts++;
@@ -27,6 +27,18 @@ test("refuses wrong heads, repositories and completed runs without sending a wri
     };
     assert.equal(await Effect.runPromise(cancelWorkflowRun(rest, { host: "github.com", repository: "owner/repo", headSha: "a".repeat(40), runId: 1, target })), false);
     assert.equal(posts, 0);
+  }
+});
+
+test("admits push and PR events under the same association rules as rerun", async () => {
+  for (const event of ["push", "pull_request", "pull_request_target"]) {
+    let posts = 0;
+    const rest = (input: { method?: string; path: string }) => {
+      if (input.method === "POST") posts++;
+      return Effect.succeed({ status: input.method === "POST" ? 202 : 200, body: JSON.stringify({ ...facts, id: 1, head_sha: "a".repeat(40), repository: { full_name: "owner/repo" }, status: "queued", event, pull_requests: event === "push" ? [{ number: 43 }] : [] }), headers: {}, truncated: false, invalidUtf8: false });
+    };
+    assert.equal(await Effect.runPromise(cancelWorkflowRun(rest, { host: "github.com", repository: "owner/repo", headSha: "a".repeat(40), runId: 1, target })), true);
+    assert.equal(posts, 1);
   }
 });
 

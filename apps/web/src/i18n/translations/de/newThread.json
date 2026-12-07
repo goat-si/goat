@@ -1,0 +1,23 @@
+{
+  "newThread.addProject.remoteUnavailable": "Ein Projekt auf {name} lässt sich von hier aus noch nicht hinzufügen. Öffne GOAT auf {name}, um es dort hinzuzufügen, oder stelle „Ausführen auf“ auf „Dieser Rechner“, um es hier hinzuzufügen.",
+  "newThread.currentWorkspace": "Aktueller Arbeitsbereich",
+  "newThread.machine.empty": "Keine passenden Rechner.",
+  "newThread.machine.heldCount": "{count} warten auf Start",
+  "newThread.machine.moreProjects": "+{count} weitere",
+  "newThread.machine.needsYouCount": "Braucht dich: {count}",
+  "newThread.machine.noProjects": "Keine Projekte",
+  "newThread.machine.overloaded": "Überlastet",
+  "newThread.machine.projectsLoading": "Projekte werden geladen…",
+  "newThread.machine.recent": "Zuletzt verwendet",
+  "newThread.machine.search": "Rechner oder Projekte suchen…",
+  "newThread.machine.startsWithoutProject": "Startet ohne {project}",
+  "newThread.machine.underLoad": "Unter Last",
+  "newThread.machineOptionsError": "Optionen des Rechners konnten nicht geladen werden.",
+  "newThread.machineOptionsLoading": "Optionen des Rechners werden geladen…",
+  "newThread.newWorktree": "Neuer Worktree",
+  "newThread.projectDetailsUnavailable": "Projektdetails nicht verfügbar",
+  "newThread.projectLabel": "Projekt",
+  "newThread.runOn": "Ausführen auf",
+  "newThread.thisMachine": "Dieser Rechner",
+  "newThread.workspaceLabel": "Arbeitsbereich"
+}

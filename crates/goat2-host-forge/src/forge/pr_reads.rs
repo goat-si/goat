@@ -44,7 +44,9 @@ impl ForgeHost {
         };
         let operation = params.operation();
         let result = if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
+            let (source, _) = self
+                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
+                .await?;
             service
                 .read_pr_scoped(
                     request,
@@ -60,6 +62,21 @@ impl ForgeHost {
             service.read_pr_fake(request, params).await
         };
         result.map_err(Into::into)
+    }
+    pub async fn pull_request_viewed_files(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+    ) -> Result<goat2_contracts::PullRequestViewedFiles, ForgeHostError> {
+        match self
+            .pr_read(cwd, reference, PrReadParams::ViewedFiles)
+            .await?
+        {
+            ForgeRead::ViewedFiles(value) => Ok(value),
+            _ => Err(ForgeHostError::Failed(
+                "unexpected forge viewed files response".into(),
+            )),
+        }
     }
     pub async fn pull_request_timeline(
         &self,
@@ -160,7 +177,7 @@ impl ForgeHost {
     pub async fn pull_request_list_refresh(
         &self,
         input: PullRequestListInput,
-    ) -> Result<goat2_contracts::PullRequestListResult, ForgeError> {
+    ) -> Result<goat2_contracts::PullRequestListResult, PullRequestListError> {
         self.pull_request_list(input).await
     }
 }

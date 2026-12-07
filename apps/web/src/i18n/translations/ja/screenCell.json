@@ -1,0 +1,11 @@
+{
+  "screenCell.closePreviewAria": "プレビューを閉じる",
+  "screenCell.dialogAria": "画面 {current}/{total}",
+  "screenCell.loadingAria": "スクリーンショットを読み込み中",
+  "screenCell.nextAria": "次のスクリーンショット",
+  "screenCell.openPreviewAria": "画面 {index} のプレビューを開く",
+  "screenCell.previousAria": "前のスクリーンショット",
+  "screenCell.retry": "再試行",
+  "screenCell.screenLabel": "画面 {index}",
+  "screenCell.unavailable": "スクリーンショットを利用できません"
+}

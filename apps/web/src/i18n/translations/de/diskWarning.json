@@ -1,0 +1,6 @@
+{
+  "diskWarning.body": "{free} von {total} frei. Unter Einstellungen > Speicherplatz siehst du, was GOAT aufräumen kann.",
+  "diskWarning.criticalTitle": "Auf {name} ist der Speicherplatz fast voll",
+  "diskWarning.freeUpSpace": "Speicherplatz freigeben",
+  "diskWarning.lowTitle": "Auf {name} wird der Speicherplatz knapp"
+}

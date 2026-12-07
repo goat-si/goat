@@ -300,6 +300,10 @@ struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     secret_kind: Option<SecretKind>,
     material: Option<StoredMaterial>,
+    /// GitHub App sign-in state (forge/github_app.rs). Present on every record the App sign-in owns,
+    /// tombstones included, so the next sign-in reuses the record; the plain rotate() clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app: Option<AppSession>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
@@ -308,9 +312,80 @@ enum StoredMaterial {
     Reference(SecretReference),
 }
 
+/// The refresh side of a GitHub App user session. Times are Unix milliseconds. The refresh token is
+/// only ever stored sealed (AES-256-GCM, key outside this directory; forge/github_app.rs).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AppSession {
+    pub(super) client_id: String,
+    pub(super) host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) access_expires_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) refresh_expires_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) refresh: Option<SealedValue>,
+}
+impl std::fmt::Debug for AppSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppSession")
+            .field("host", &self.host)
+            .field("access_expires_at", &self.access_expires_at)
+            .field("refresh_expires_at", &self.refresh_expires_at)
+            .field("refresh", &self.refresh.as_ref().map(|_| "<sealed>"))
+            .finish()
+    }
+}
+
+/// Hex nonce and ciphertext (tag appended). Opaque to this module.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SealedValue {
+    pub(super) nonce: String,
+    pub(super) ciphertext: String,
+}
+
+/// Metadata of one record as the App sign-in sees it. Never carries a value.
+#[derive(Clone, Debug)]
+pub(super) struct AppRecordView {
+    pub(super) id: CredentialId,
+    pub(super) generation: u64,
+    pub(super) origin: String,
+    pub(super) account: Option<String>,
+    pub(super) active: bool,
+    pub(super) app: Option<AppSession>,
+}
+
+/// What a sign-in expects to find for its origin when it commits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AppExpect {
+    /// No App record for the origin.
+    Absent,
+    /// This App record, at this generation (active or tombstone).
+    Record(CredentialId, u64),
+}
+
+/// Admission of App records by every source that reads the store, the plain configured source
+/// included (review r2 P1): forge/github_app.rs registers one per store folder and refuses expired
+/// tokens and sessions its configuration no longer covers. With none registered, App records are
+/// never served.
+pub(super) trait AppGate: Send + Sync {
+    fn admit(&self, app: &AppSession) -> bool;
+}
+
+/// A signed-out App record keeps its marker (client id, host) and drops everything else.
+fn clear_app_session(record: &mut Record) {
+    if let Some(app) = record.app.as_mut() {
+        app.access_expires_at = None;
+        app.refresh_expires_at = None;
+        app.refresh = None;
+    }
+}
+
 #[derive(Default)]
 struct Coordinator {
     subscribers: Mutex<Vec<Weak<Mutex<State>>>>,
+    app_gate: Mutex<Option<Weak<dyn AppGate>>>,
 }
 fn coordinator(path: PathBuf) -> Arc<Coordinator> {
     static COORDINATORS: OnceLock<Mutex<HashMap<PathBuf, Weak<Coordinator>>>> = OnceLock::new();
@@ -354,6 +429,23 @@ impl CredentialStore {
         if !subscribers.iter().any(|s| s.ptr_eq(&Arc::downgrade(state))) {
             subscribers.push(Arc::downgrade(state));
         }
+    }
+    pub(super) fn set_app_gate(&self, gate: Weak<dyn AppGate>) {
+        *self
+            .coordinator
+            .app_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(gate);
+    }
+    fn app_admitted(&self, origin: &str, app: &AppSession) -> bool {
+        let gate = self
+            .coordinator
+            .app_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(Weak::upgrade);
+        origin == format!("https://{}", app.host) && gate.is_some_and(|gate| gate.admit(app))
     }
     fn invalidate(&self, id: &CredentialId) {
         let mut subscribers = self
@@ -415,6 +507,7 @@ impl CredentialStore {
             account: metadata.account,
             secret_kind: metadata.secret_kind,
             material: Some(material),
+            app: None,
         };
         self.write(&record, true)?;
         Ok(id)
@@ -440,6 +533,7 @@ impl CredentialStore {
         record.account = metadata.account;
         record.secret_kind = metadata.secret_kind;
         record.material = Some(material);
+        record.app = None;
         self.write(&record, false)?;
         self.invalidate(id);
         Ok(record.generation)
@@ -454,9 +548,171 @@ impl CredentialStore {
             .checked_add(1)
             .ok_or(CredentialError::Storage)?;
         record.material = None;
+        clear_app_session(&mut record);
         self.write(&record, false)?;
         self.invalidate(id);
         Ok(record.generation)
+    }
+    /// Every record's metadata (sorted by file name), for the App sign-in's status, conflict check
+    /// and orphan sweep. Unreadable records are skipped, as in find_for_origin.
+    pub(super) fn app_records(&self) -> Result<Vec<AppRecordView>, CredentialError> {
+        let lock = self.store.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.app_records_locked()
+    }
+    fn app_records_locked(&self) -> Result<Vec<AppRecordView>, CredentialError> {
+        let mut names = self.store.names().map_err(|_| CredentialError::Storage)?;
+        names.sort();
+        let mut out = Vec::new();
+        for name in names {
+            let Some(uuid) = name.strip_prefix("credential-") else {
+                continue;
+            };
+            let Ok(id) = CredentialId::parse(uuid) else {
+                continue;
+            };
+            if let Ok(Some(record)) = self.load(&id) {
+                out.push(AppRecordView {
+                    id,
+                    generation: record.generation,
+                    origin: record.origin,
+                    account: record.account,
+                    active: record.material.is_some(),
+                    app: record.app,
+                });
+            }
+        }
+        Ok(out)
+    }
+    /// Commit a GitHub App sign-in under the store lock. Refuses with Changed unless the origin's
+    /// App record is still what `expected` says and no other active credential exists for the
+    /// origin. `seal` gets the record id and the generation being written (its AAD).
+    pub(super) fn store_app_session(
+        &self,
+        expected: &AppExpect,
+        metadata: CredentialMetadata,
+        access: SecretValue,
+        seal: impl FnOnce(&CredentialId, u64) -> Result<AppSession, CredentialError>,
+    ) -> Result<(CredentialId, u64), CredentialError> {
+        let metadata = checked_metadata(metadata, true)?;
+        let material = checked_material(CredentialMaterial::Value(access))?;
+        let lock = self.store.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let same_origin: Vec<AppRecordView> = self
+            .app_records_locked()?
+            .into_iter()
+            .filter(|r| r.origin == metadata.origin)
+            .collect();
+        if same_origin.iter().any(|r| r.active && r.app.is_none()) {
+            return Err(CredentialError::Changed);
+        }
+        let app_records: Vec<&AppRecordView> =
+            same_origin.iter().filter(|r| r.app.is_some()).collect();
+        match expected {
+            AppExpect::Absent => {
+                if !app_records.is_empty() {
+                    return Err(CredentialError::Changed);
+                }
+                let id = CredentialId(uuid::Uuid::new_v4().to_string());
+                let app = seal(&id, 1)?;
+                let record = Record {
+                    version: 1,
+                    id: id.clone(),
+                    generation: 1,
+                    provider: metadata.provider,
+                    origin: metadata.origin,
+                    account: metadata.account,
+                    secret_kind: metadata.secret_kind,
+                    material: Some(material),
+                    app: Some(app),
+                };
+                self.write(&record, true)?;
+                Ok((id, 1))
+            }
+            AppExpect::Record(id, generation) => {
+                if app_records.len() != 1 || app_records[0].id != *id {
+                    return Err(CredentialError::Changed);
+                }
+                let mut record = self.load(id)?.ok_or(CredentialError::Changed)?;
+                if record.generation != *generation || record.app.is_none() {
+                    return Err(CredentialError::Changed);
+                }
+                let next = record
+                    .generation
+                    .checked_add(1)
+                    .ok_or(CredentialError::Storage)?;
+                let app = seal(id, next)?;
+                record.generation = next;
+                record.provider = metadata.provider;
+                record.origin = metadata.origin;
+                record.account = metadata.account;
+                record.secret_kind = metadata.secret_kind;
+                record.material = Some(material);
+                record.app = Some(app);
+                self.write(&record, false)?;
+                self.invalidate(id);
+                Ok((id.clone(), next))
+            }
+        }
+    }
+    /// Replace a refreshed App session only while the record is still the active App record at
+    /// `expected_generation` (a sign-out or a newer sign-in during the refresh wins).
+    pub(super) fn rotate_app_session(
+        &self,
+        id: &CredentialId,
+        expected_generation: u64,
+        access: SecretValue,
+        seal: impl FnOnce(&CredentialId, u64) -> Result<AppSession, CredentialError>,
+    ) -> Result<u64, CredentialError> {
+        let material = checked_material(CredentialMaterial::Value(access))?;
+        let lock = self.store.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut record = self.load(id)?.ok_or(CredentialError::Changed)?;
+        if record.generation != expected_generation
+            || record.material.is_none()
+            || record.app.is_none()
+        {
+            return Err(CredentialError::Changed);
+        }
+        let next = record
+            .generation
+            .checked_add(1)
+            .ok_or(CredentialError::Storage)?;
+        let app = seal(id, next)?;
+        record.generation = next;
+        record.material = Some(material);
+        record.app = Some(app);
+        self.write(&record, false)?;
+        self.invalidate(id);
+        Ok(next)
+    }
+    /// Sign out an App record only if it is still at `expected_generation`. Returns whether the
+    /// record is signed out afterwards because of this call or already was.
+    pub(super) fn disconnect_if_generation(
+        &self,
+        id: &CredentialId,
+        expected_generation: u64,
+    ) -> Result<bool, CredentialError> {
+        let lock = self.store.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut record) = self.load(id)? else {
+            return Ok(false);
+        };
+        if record.generation != expected_generation || record.app.is_none() {
+            return Ok(false);
+        }
+        if record.material.is_none() {
+            return Ok(true);
+        }
+        record.generation = record
+            .generation
+            .checked_add(1)
+            .ok_or(CredentialError::Storage)?;
+        record.material = None;
+        clear_app_session(&mut record);
+        self.write(&record, false)?;
+        self.invalidate(id);
+        Ok(true)
     }
     pub fn source(
         self: &Arc<Self>,
@@ -535,6 +791,11 @@ impl CredentialSource for ConfiguredCredentialSource {
                 .load(&self.id)?
                 .ok_or(CredentialError::Unavailable)?
         };
+        if let Some(app) = &record.app
+            && !self.store.app_admitted(&record.origin, app)
+        {
+            return Err(CredentialError::Unavailable);
+        }
         let material = record.material.ok_or(CredentialError::Unavailable)?;
         let value = match material {
             StoredMaterial::Value(value) => SecretValue::new(value),

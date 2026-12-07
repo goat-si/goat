@@ -1,0 +1,20 @@
+{
+  "toast.checkpointCancelled": "Solicitação do ponto de verificação cancelada",
+  "toast.checkpointConnectionUnavailable": "A conexão do ponto de verificação não está disponível",
+  "toast.checkpointHistoryFailed": "Não foi possível carregar o histórico de pontos de verificação.",
+  "toast.checkpointSafetyUnavailable": "As informações de segurança do ponto de verificação não estão disponíveis",
+  "toast.copiedThreadId": "ID do tópico copiado",
+  "toast.copyThreadId": "Copiar ID do tópico",
+  "toast.copyThreadIdFailed": "Não foi possível copiar o ID do tópico",
+  "toast.openFileFailed": "Não foi possível abrir o arquivo",
+  "toast.openInFailed": "Não foi possível abrir em {editor}",
+  "toast.revealFileFailed": "Não foi possível revelar o arquivo",
+  "toast.rollbackFailed": "Não foi possível reverter o ponto de verificação.",
+  "toast.rollbackInProgress": "Uma reversão já está em andamento.",
+  "toast.rollbackTurnUnknown": "Não foi possível identificar o turno de destino deste ponto de verificação.",
+  "toast.saveFailed": "O salvamento falhou.",
+  "toast.settingDeviceFailed": "Não foi possível salvar as configurações neste dispositivo. Tente novamente.",
+  "toast.settingMacFailed": "Não foi possível salvar neste {machineNoun}: {error}",
+  "toast.themeAppearanceHint": "Alterne entre Sistema, Claro e Escuro em Configurações › Aparência.",
+  "toast.themeUnavailable": "O editor de temas ainda não está disponível"
+}

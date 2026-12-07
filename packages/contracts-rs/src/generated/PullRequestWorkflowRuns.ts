@@ -2,4 +2,4 @@
 import type { WorkflowJob } from "./WorkflowJob.ts";
 import type { WorkflowRun } from "./WorkflowRun.ts";
 
-export type PullRequestWorkflowRuns = { runs: Array<WorkflowRun>, jobs: Array<WorkflowJob>, };
+export type PullRequestWorkflowRuns = { runs: Array<WorkflowRun>, jobs: Array<WorkflowJob>, truncated: boolean, };

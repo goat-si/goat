@@ -1,0 +1,10 @@
+{
+  "newBot.create": "Criar bot",
+  "newBot.createFailed": "O host não criou o bot.",
+  "newBot.creating": "Criando…",
+  "newBot.moreOptions": "Mais opções",
+  "newBot.namePlaceholder": "Pesquisa, assistente da caixa de entrada…",
+  "newBot.purpose": "O que faz",
+  "newBot.purposePlaceholder": "Opcional: uma linha sobre a função",
+  "newBot.upload": "Enviar"
+}

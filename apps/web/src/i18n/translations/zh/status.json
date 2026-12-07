@@ -1,0 +1,20 @@
+{
+  "status.action.retry": "重试",
+  "status.action.switchModel": "切换模型",
+  "status.fenced.detail": "此线程已停止写入。请重启 GOAT 以继续。",
+  "status.fenced.label": "线程已停止",
+  "status.hostDisconnected.detail": "与 GOAT 主机的连接已断开。正在自动重新连接，未发送的消息会安全地保留在这里。",
+  "status.hostDisconnected.label": "主机已断开",
+  "status.offline.detail": "未连接到 GOAT 主机。你发送的消息会在此等待，连接后发出。",
+  "status.offline.label": "离线",
+  "status.pressureHold.label": "任务正在 {machine} 上等待",
+  "status.pressureHold.thisMachine": "此设备",
+  "status.rateLimit.fallbackDetail": "模型提供方报告了速率或用量限制。",
+  "status.rateLimit.label": "速率限制",
+  "status.reconnecting.detail": "正在恢复与 GOAT 主机的连接…",
+  "status.reconnecting.label": "正在重新连接",
+  "status.usageLimit.defaultProvider": "提供方用量",
+  "status.usageLimit.detail": "{label}已用尽。请切换模型或等待重置。",
+  "status.usageLimit.detailWithReset": "{label}已用尽，将于 {resetTime} 重置。请切换模型或等待重置。",
+  "status.usageLimit.label": "已达用量上限"
+}

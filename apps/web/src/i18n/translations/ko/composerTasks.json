@@ -1,0 +1,10 @@
+{
+  "composerTasks.countOne": "작업 {completed}/{total}",
+  "composerTasks.countOther": "작업 {completed}/{total}",
+  "composerTasks.hideAria": "작업 접기: {count}. 현재: {current}",
+  "composerTasks.panelAria": "작업 체크리스트, {count}",
+  "composerTasks.showAria": "작업 펼치기: {count}. 현재: {current}",
+  "composerTasks.status.completed": "완료됨",
+  "composerTasks.status.in_progress": "진행 중",
+  "composerTasks.status.pending": "대기 중"
+}

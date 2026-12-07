@@ -1,0 +1,10 @@
+{
+  "newBot.create": "Créer le bot",
+  "newBot.createFailed": "L’hôte n’a pas créé le bot.",
+  "newBot.creating": "Création…",
+  "newBot.moreOptions": "Plus d’options",
+  "newBot.namePlaceholder": "Recherche, assistant boîte de réception…",
+  "newBot.purpose": "Rôle",
+  "newBot.purposePlaceholder": "Facultatif : une ligne sur son rôle",
+  "newBot.upload": "Importer"
+}

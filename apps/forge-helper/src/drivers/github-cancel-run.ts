@@ -16,7 +16,8 @@ export function cancelWorkflowRun(rest: RestCall, input: { host: string; reposit
     const headRepo = run.head_repository && typeof run.head_repository === "object" && !Array.isArray(run.head_repository) ? run.head_repository as Record<string, unknown> : null;
     if (run.id !== input.runId || run.head_sha !== input.headSha || typeof repo?.full_name !== "string" || repo.full_name.toLowerCase() !== input.repository.toLowerCase() || (run.status !== "queued" && run.status !== "in_progress")) return false;
     if (run.head_branch !== input.target.headBranch || typeof headRepo?.full_name !== "string" || headRepo.full_name.toLowerCase() !== input.target.headRepository.toLowerCase() || !Array.isArray(run.pull_requests)) return false;
-    if (run.pull_requests.length > 0 && !run.pull_requests.some((pr: unknown) => pr && typeof pr === "object" && "number" in pr && pr.number === input.target.number)) return false;
+    if (run.event !== "push" && run.event !== "pull_request" && run.event !== "pull_request_target") return false;
+    if (run.event !== "push" && run.pull_requests.length > 0 && !run.pull_requests.some((pr: unknown) => pr && typeof pr === "object" && "number" in pr && pr.number === input.target.number)) return false;
     const result = yield* rest({ host: input.host, operation: "cancelWorkflowRun", method: "POST", path: `${path}/cancel` });
     if (result.status !== 202) return yield* Effect.fail("cancel_result_unknown" as const);
     return true;

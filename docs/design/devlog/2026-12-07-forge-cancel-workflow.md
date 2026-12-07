@@ -23,3 +23,6 @@ NOT RUN: the three seam suites and independent review. A previous full cargo tes
 
 ## Open gaps
 Independent review and the three seam suites remain for the landing lane.
+
+## Review follow-up
+Merged the GH-24 review-fix branch. Cancellation now admits only `push`, `pull_request`, and `pull_request_target`, matching `github-rerun.ts` association rules. Scheduled, manual, release, wrong-repository, wrong-branch and other-PR runs are rejected before the write. `node --test test/github-cancel-run.test.ts test/github-workflow-runs.test.ts test/pr-reads.test.ts`: 16 passed. The workflow browser suite: 3 passed. Helper and web typechecks and `pnpm check:ratchets` passed. `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`: 6 passed. NOT RUN: full Rust suites on this merged base; the one-minute load exceeded the 16-core limit before starting the focused host gate.

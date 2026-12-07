@@ -1,0 +1,8 @@
+{
+  "terminal.loading": "Загрузка терминалов…",
+  "terminal.opening": "Открытие терминала…",
+  "terminal.providerLinkFailed": "Не удалось открыть ссылку провайдера.",
+  "terminal.providerLoadFailed": "Не удалось загрузить терминал входа. Отмените и повторите попытку входа.",
+  "terminal.providerSignIn": "Терминал авторизации провайдера",
+  "terminal.waitingHost": "Ждем хозяина…"
+}

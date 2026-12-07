@@ -1,0 +1,22 @@
+{
+  "settings.archived.archivedAt": "Arquivada {time}",
+  "settings.archived.cancel": "Cancelar",
+  "settings.archived.cancelDeleteAria": "Cancelar exclusão de {title}",
+  "settings.archived.confirmDeleteAria": "Confirmar exclusão de {title}",
+  "settings.archived.delete": "Excluir",
+  "settings.archived.deleteAria": "Excluir {title}",
+  "settings.archived.deletePermanently": "Excluir permanentemente",
+  "settings.archived.deleting": "Excluindo…",
+  "settings.archived.emptyDescription": "As conversas arquivadas aparecerão aqui.",
+  "settings.archived.emptyTitle": "Nenhuma conversa arquivada",
+  "settings.archived.errorDelete": "Não foi possível excluir a conversa: {reason}",
+  "settings.archived.errorGeneric": "Ocorreu um erro.",
+  "settings.archived.errorLoadDeleted": "Não foi possível carregar as conversas excluídas recentemente: {reason}",
+  "settings.archived.errorPurgeDeleted": "Não foi possível excluir a conversa permanentemente: {reason}",
+  "settings.archived.errorRestoreDeleted": "Não foi possível restaurar a conversa: {reason}",
+  "settings.archived.errorUnarchive": "Não foi possível desarquivar a conversa: {reason}",
+  "settings.archived.noProject": "Sem projeto",
+  "settings.archived.title": "Conversas arquivadas",
+  "settings.archived.unarchive": "Desarquivar",
+  "settings.archived.unarchiveAria": "Desarquivar {title}"
+}
