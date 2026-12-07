@@ -332,6 +332,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         soft_delete_receipts: None,
         remote_settings: false,
         remote_provider_setup: false,
+        remote_provider_flows: false,
         checkpoint_revert_markers: false,
         remote_preview: false,
         provider_routes: Vec::new(),

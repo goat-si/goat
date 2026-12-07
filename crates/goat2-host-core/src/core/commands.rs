@@ -1733,6 +1733,7 @@ fn box_managed_secret_command<'a>(
 #[inline(never)]
 fn reject_unrouted_remote_settings(host: &Host, frame: &Command) -> Option<CommandError> {
     if let Some(machine) = goat2_host_peer::remote_settings::settings_machine(frame)
+        .or_else(|| goat2_host_peer::remote_settings::provider_flow_machine(frame))
         && crate::api::WsHost::this_machine(host)
             .is_none_or(|local| local.node_id != machine.node_id)
     {
@@ -14883,6 +14884,7 @@ mod dedupe_tests {
 
     fn respond(secret: &str) -> Command {
         Command::ProviderAuthRespond {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "k".into(),
             instance_id: "codex".into(),

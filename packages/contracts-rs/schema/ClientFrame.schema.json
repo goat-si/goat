@@ -7269,6 +7269,10 @@
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this step on another Pen-linked machine (only sent when\n`host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,\ncredential store and install folder; this host only relays the frame."
+        },
         "methodId": {
           "type": [
             "string",
@@ -7316,6 +7320,10 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this step on another Pen-linked machine (only sent when\n`host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,\ncredential store and install folder; this host only relays the frame."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7352,6 +7360,10 @@
         },
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this step on another Pen-linked machine (only sent when\n`host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,\ncredential store and install folder; this host only relays the frame."
         },
         "reqId": {
           "maxLength": 256,
@@ -7417,6 +7429,10 @@
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this step on another Pen-linked machine (only sent when\n`host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,\ncredential store and install folder; this host only relays the frame."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7452,6 +7468,10 @@
             "null"
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this step on another Pen-linked machine (only sent when\n`host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,\ncredential store and install folder; this host only relays the frame."
+        },
         "query": {
           "type": "string"
         },
@@ -7482,6 +7502,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this step on another Pen-linked machine (only sent when\n`host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,\ncredential store and install folder; this host only relays the frame."
         },
         "reqId": {
           "maxLength": 256,

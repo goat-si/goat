@@ -147,6 +147,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
     })
 }
 
+pub mod install_recipes;
 pub mod routes;
 pub mod settings;
 mod usage_account;
@@ -447,6 +448,11 @@ pub struct Providers {
     routes: Mutex<routes::RouteTable>,
     /// The route table's version, for host status subscribers ([Providers::watch_routes]).
     routes_version: watch::Sender<u64>,
+    /// Installs this host runs with a vendor's installer for drivers that do not install
+    /// themselves ([install_recipes]).
+    recipe_installs: Arc<install_recipes::RecipeInstalls>,
+    /// Recipes are used only when the host enabled them (real engines; never with stand-ins).
+    install_recipes_enabled: std::sync::atomic::AtomicBool,
 }
 
 impl Providers {
@@ -566,6 +572,8 @@ impl Providers {
             initial_probe: std::sync::atomic::AtomicBool::new(false),
             routes: Mutex::new(routes::RouteTable::default()),
             routes_version: watch::channel(0).0,
+            recipe_installs: Arc::default(),
+            install_recipes_enabled: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -712,6 +720,30 @@ impl Providers {
         self.factories.get(&instance.driver).cloned()
     }
 
+    /// Let drivers that do not install themselves install with their vendor's installer
+    /// ([install_recipes]). The production host calls this; hosts with stand-in engines do not.
+    pub fn enable_install_recipes(&self) {
+        self.install_recipes_enabled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The install recipe this instance uses, when its driver does not install itself.
+    fn install_recipe(
+        &self,
+        instance: &ProviderInstance,
+        factory: &dyn EngineFactory,
+    ) -> Option<&'static install_recipes::Recipe> {
+        if !self
+            .install_recipes_enabled
+            .load(std::sync::atomic::Ordering::SeqCst)
+            || instance.driver == ACP_REGISTRY
+            || factory.setup().can_install
+        {
+            return None;
+        }
+        install_recipes::recipe_for(&instance.driver)
+    }
+
     /// The instance's setup flags: a registry agent's per instance, else its driver's.
     fn setup_of(
         &self,
@@ -720,7 +752,12 @@ impl Providers {
     ) -> goat2_contracts::ProviderSetup {
         match (instance.driver == ACP_REGISTRY, self.registry.get()) {
             (true, Some(registry)) => registry.setup_for_instance(instance),
-            _ => factory.setup(),
+            _ => {
+                let mut setup = factory.setup();
+                // A driver that does not install itself installs with its vendor's installer.
+                setup.can_install |= self.install_recipe(instance, factory).is_some();
+                setup
+            }
         }
     }
 
@@ -1659,7 +1696,19 @@ impl Providers {
             return Ok(running);
         }
         let (tx, rx) = mpsc::unbounded_channel();
-        let state = bounded(factory.install_start(None, tx)).await?;
+        let state = match self.install_recipe(&instance, factory.as_ref()) {
+            Some(recipe) => self
+                .recipe_installs
+                .start(
+                    recipe,
+                    std::path::PathBuf::from("/bin/sh"),
+                    vec!["-c".into(), install_recipes::script(recipe)],
+                    tx,
+                    install_recipes::INSTALL_TIMEOUT,
+                )
+                .map_err(ProviderRefusal::Internal)?,
+            None => bounded(factory.install_start(None, tx)).await?,
+        };
         self.record_install(host, &instance.driver, state.clone())?;
         let watching = host.clone_host();
         let driver = instance.driver.clone();
@@ -1677,6 +1726,21 @@ impl Providers {
         operation_id: &str,
     ) -> Result<ProviderInstallState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
+        if self.recipe_installs.cancel(operation_id) {
+            // The install's own task reports Cancelled once its process group is gone.
+            let current = self
+                .state
+                .lock()
+                .expect("providers")
+                .installs
+                .get(&instance.driver)
+                .cloned();
+            if let Some(current) =
+                current.filter(|c| c.operation_id.as_deref() == Some(operation_id))
+            {
+                return Ok(current);
+            }
+        }
         let state = bounded(factory.install_cancel(operation_id)).await?;
         // Cancelling an older operation never replaces the running one's state.
         self.record_install_if(host, &instance.driver, state.clone(), |current| {

@@ -132,7 +132,7 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     expect(domNotInstalled.querySelector('[data-provider-action="refresh-models"]')).toBeNull();
   });
 
-  it("shows disabled Update CLI with typed reason and contract-backed Reinstall in Details for installed providers", async () => {
+  it("runs Update CLI and Reinstall through the installer in Details when the machine can install the provider", async () => {
     const call = vi.fn().mockResolvedValue({});
     const codex: ServerProviderEntry = {
       ...baseEntry("codex"),
@@ -140,13 +140,17 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     };
     const container = mountDetail(codex, makePort(call), { openDetails: true });
 
-    const updateBtn = container.querySelector<HTMLButtonElement>('[data-lifecycle-method="server.updateProvider"]');
+    expect(container.querySelector('[data-lifecycle-method="server.updateProvider"]')).toBeNull();
+    expect(container.textContent).not.toContain(PROVIDER_LIFECYCLE_CAPABILITIES["server.updateProvider"].reason);
+    const updateBtn = container.querySelector<HTMLButtonElement>('[data-provider-action="update-cli"]');
     expect(updateBtn).not.toBeNull();
     expect(updateBtn!.textContent).toBe("Update CLI");
-    expect(updateBtn!.disabled).toBe(true);
-    expect(updateBtn!.getAttribute("aria-disabled")).toBe("true");
-    expect(updateBtn!.hasAttribute("title")).toBe(false);
-    expect(container.textContent).toContain(PROVIDER_LIFECYCLE_CAPABILITIES["server.updateProvider"].reason);
+    await act(async () => {
+      updateBtn!.click();
+      await Promise.resolve();
+    });
+    expect(call).toHaveBeenCalledWith("providerInstall.start", { instanceId: "codex" });
+    call.mockClear();
 
     const reinstallBtn = container.querySelector<HTMLButtonElement>('[data-provider-action="reinstall"]');
     expect(reinstallBtn).not.toBeNull();

@@ -195,6 +195,70 @@ impl<'a> PeerSecretFilter<'a> {
         }
     }
 
+    /// A sign-in state as the person on another machine sees it: what the provider shows a person
+    /// (its link, a device code, its terminal output) stays; this host's own secrets are redacted.
+    fn sanitize_auth_state(&self, auth_flow: &mut goat2_contracts::ProviderAuthState) {
+        self.redact_opt(&mut auth_flow.flow_id);
+        self.redact_opt(&mut auth_flow.message);
+        if let Some(url) = auth_flow.authorization_url.as_deref()
+            && !self.is_identifier_safe(url)
+        {
+            auth_flow.authorization_url = None;
+        }
+        if let Some(methods) = auth_flow.methods.as_mut() {
+            methods.retain_mut(|m| {
+                if !self.is_identifier_safe(&m.id) {
+                    return false;
+                }
+                self.redact_opt(&mut m.account_email);
+                m.name = self.redact_str(&m.name);
+                self.redact_opt(&mut m.description);
+                true
+            });
+        }
+        if let Some(Some(interaction)) = auth_flow.interaction.as_mut() {
+            let drop_interaction = match interaction {
+                ProviderAuthInteraction::Browser { id, url, .. } => {
+                    *id = self.redact_str(id);
+                    !self.is_identifier_safe(url)
+                }
+                ProviderAuthInteraction::DeviceCode {
+                    id, url, user_code, ..
+                } => {
+                    *id = self.redact_str(id);
+                    *user_code = self.redact_str(user_code);
+                    !self.is_identifier_safe(url)
+                }
+                ProviderAuthInteraction::Terminal { id, output, .. } => {
+                    *id = self.redact_str(id);
+                    *output = self.redact_str(output);
+                    false
+                }
+                ProviderAuthInteraction::Credentials { id, fields } => {
+                    *id = self.redact_str(id);
+                    for field in fields {
+                        field.name = self.redact_str(&field.name);
+                        field.label = self.redact_str(&field.label);
+                    }
+                    false
+                }
+            };
+            if drop_interaction {
+                auth_flow.interaction = None;
+            }
+        }
+    }
+
+    fn sanitize_install_state(&self, install: &mut goat2_contracts::ProviderInstallState) {
+        self.redact_opt(&mut install.operation_id);
+        self.redact_opt(&mut install.version);
+        self.redact_opt(&mut install.installed_version);
+        if let Some(Some(path)) = install.executable_path.as_mut() {
+            *path = self.redact_str(path);
+        }
+        self.redact_opt(&mut install.message);
+    }
+
     fn sanitize_providers(&self, providers: &mut Vec<ServerProviderEntry>) {
         providers.retain_mut(|entry| {
             if !self.is_identifier_safe(entry.instance_id.as_str())
@@ -222,55 +286,7 @@ impl<'a> PeerSecretFilter<'a> {
             }
             self.redact_opt(&mut entry.capabilities.sessions.follow_up.reason);
             if let Some(auth_flow) = entry.auth_flow.as_mut() {
-                self.redact_opt(&mut auth_flow.flow_id);
-                self.redact_opt(&mut auth_flow.message);
-                if let Some(url) = auth_flow.authorization_url.as_deref()
-                    && !self.is_identifier_safe(url)
-                {
-                    auth_flow.authorization_url = None;
-                }
-                if let Some(methods) = auth_flow.methods.as_mut() {
-                    methods.retain_mut(|m| {
-                        if !self.is_identifier_safe(&m.id) {
-                            return false;
-                        }
-                        self.redact_opt(&mut m.account_email);
-                        m.name = self.redact_str(&m.name);
-                        self.redact_opt(&mut m.description);
-                        true
-                    });
-                }
-                if let Some(Some(interaction)) = auth_flow.interaction.as_mut() {
-                    let drop_interaction = match interaction {
-                        ProviderAuthInteraction::Browser { id, url, .. } => {
-                            *id = self.redact_str(id);
-                            !self.is_identifier_safe(url)
-                        }
-                        ProviderAuthInteraction::DeviceCode {
-                            id, url, user_code, ..
-                        } => {
-                            *id = self.redact_str(id);
-                            *user_code = self.redact_str(user_code);
-                            !self.is_identifier_safe(url)
-                        }
-                        ProviderAuthInteraction::Terminal { id, output, .. } => {
-                            *id = self.redact_str(id);
-                            *output = self.redact_str(output);
-                            false
-                        }
-                        ProviderAuthInteraction::Credentials { id, fields } => {
-                            *id = self.redact_str(id);
-                            for field in fields {
-                                field.name = self.redact_str(&field.name);
-                                field.label = self.redact_str(&field.label);
-                            }
-                            false
-                        }
-                    };
-                    if drop_interaction {
-                        auth_flow.interaction = None;
-                    }
-                }
+                self.sanitize_auth_state(auth_flow);
             }
             if let Some(usage) = entry.usage.as_mut() {
                 self.redact_opt(&mut usage.status_detail);
@@ -283,13 +299,7 @@ impl<'a> PeerSecretFilter<'a> {
                 }
             }
             if let Some(install) = entry.install.as_mut() {
-                self.redact_opt(&mut install.operation_id);
-                self.redact_opt(&mut install.version);
-                self.redact_opt(&mut install.installed_version);
-                if let Some(Some(path)) = install.executable_path.as_mut() {
-                    *path = self.redact_str(path);
-                }
-                self.redact_opt(&mut install.message);
+                self.sanitize_install_state(install);
             }
 
             let probe = &mut entry.probe;
@@ -525,6 +535,167 @@ pub(crate) async fn execute_peer_settings_frame(
                 "unsupported remote settings frame",
             )),
         }
+    }
+    .await;
+    result.map_err(|err| filter.redact_error(err))
+}
+
+/// The method a sign-in started from another machine uses instead of one that needs a callback to
+/// this machine's loopback, or None to keep the asked method. Codex: "Sign in with ChatGPT" (also
+/// Codex's default) runs Codex's local login server; "chatgpt-device-code" signs in the same
+/// account from any browser (crates/goat2-engine-codex/src/auth.rs METHOD_CHATGPT,
+/// METHOD_DEVICE_CODE).
+pub(crate) fn remote_sign_in_method(driver: &str, method: Option<&str>) -> Option<&'static str> {
+    match (driver, method) {
+        ("codex", None | Some("chatgpt")) => Some("chatgpt-device-code"),
+        _ => None,
+    }
+}
+
+/// The owner's key for a peer's provider step: stable for one (sending machine, id) pair across
+/// restarts, distinct across machines, and not derivable by a local client: the digest is keyed
+/// with this host's private salt ([peer_key_salt]), so no id a local window picks can collide with
+/// it (review R1 P2). Hex digest, under the 256-character frame limit.
+fn peer_scoped_provider_request_id(
+    salt: &[u8],
+    peer_node_id: &str,
+    client_request_id: &str,
+) -> String {
+    use sha2::Digest;
+    let mut digest = sha2::Sha256::new();
+    digest.update(b"goat2-peer-provider-flow\0");
+    digest.update(salt);
+    digest.update(b"\0");
+    digest.update(peer_node_id.as_bytes());
+    digest.update(b"\0");
+    digest.update(client_request_id.as_bytes());
+    format!("peer-provider-{:x}", digest.finalize())
+}
+
+/// File in the data dir holding this host's salt for peer request keys (32 random bytes, 0600).
+const PEER_KEY_SALT_FILE: &str = "peer-request-key-salt";
+
+/// This host's private salt for peer request keys, made once and kept in the data dir so a retry
+/// after a restart maps to the same key.
+fn peer_key_salt(data_dir: &std::path::Path) -> Result<Vec<u8>, Box<CommandError>> {
+    let path = data_dir.join(PEER_KEY_SALT_FILE);
+    if let Ok(bytes) = std::fs::read(&path)
+        && bytes.len() == 32
+    {
+        return Ok(bytes);
+    }
+    let mut salt = Vec::with_capacity(32);
+    salt.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    salt.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    let unavailable = |_| {
+        Box::new(command_error(
+            Reason::Internal,
+            "this host could not keep its peer key salt",
+        ))
+    };
+    let tmp = data_dir.join(format!("{PEER_KEY_SALT_FILE}.{}", uuid::Uuid::new_v4()));
+    {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp).map_err(unavailable)?;
+        file.write_all(&salt)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                unavailable(e)
+            })?;
+    }
+    // A salt another step wrote first wins: hard_link fails when the file exists.
+    let linked = std::fs::hard_link(&tmp, &path);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(salt),
+        Err(_) => match std::fs::read(&path) {
+            Ok(bytes) if bytes.len() == 32 => Ok(bytes),
+            _ => Err(Box::new(command_error(
+                Reason::Internal,
+                "this host could not keep its peer key salt",
+            ))),
+        },
+    }
+}
+
+/// Executes one authenticated peer `UiProviderFlow` frame (install, sign-in, sign-out, ACP
+/// registry) on this host, the machine that owns the provider: its own CLI, credential store and
+/// install folder. `peer_node_id` is the Pen-proved sender; it scopes the step's request key. The
+/// reply carries only the step's state (a sign-in link and device code are what the provider shows
+/// a person); this host's own secrets are redacted from it and from any error.
+pub(crate) async fn execute_peer_provider_flow_frame(
+    host: &Host,
+    mut frame: Box<ClientFrame>,
+    peer_node_id: &str,
+) -> Result<Value, CommandError> {
+    use goat2_host_peer::remote_settings::{
+        is_provider_flow_frame, provider_flow_machine, provider_flow_request_id_mut,
+    };
+    if provider_flow_machine(&frame).is_some() {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "peer provider step frame must not carry machine",
+        ));
+    }
+    if !is_provider_flow_frame(&frame) {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "unsupported remote provider step",
+        ));
+    }
+    if let Some(client_request_id) = provider_flow_request_id_mut(&mut frame) {
+        if client_request_id.trim().is_empty() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "clientRequestId is required",
+            ));
+        }
+        let salt = peer_key_salt(&host.inner.opts.data_dir).map_err(|e| *e)?;
+        *client_request_id =
+            peer_scoped_provider_request_id(&salt, peer_node_id, client_request_id);
+    }
+    // A sign-in whose provider finishes it on this machine's own loopback (Codex's ChatGPT browser
+    // login: Codex's local login server) cannot finish in a browser on the person's machine; the
+    // same account signs in with that provider's device code instead (owner 2026-12-07).
+    if let ClientFrame::ProviderAuthStart {
+        instance_id,
+        method_id,
+        ..
+    } = &mut *frame
+    {
+        let driver = host
+            .inner
+            .providers
+            .current()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|e| e.instance_id == *instance_id)
+            .map(|e| e.driver);
+        if let Some(device) = driver.and_then(|d| remote_sign_in_method(&d, method_id.as_deref())) {
+            *method_id = Some(device.to_owned());
+        }
+    }
+    let filter = PeerSecretFilter::new(host);
+    let result: Result<Value, CommandError> = async {
+        let mut value = Box::pin(WsHost::command(host, *frame)).await?;
+        if let Some(state) = value.auth_state.as_mut() {
+            filter.sanitize_auth_state(state);
+        }
+        if let Some(state) = value.install_state.as_mut() {
+            filter.sanitize_install_state(state);
+        }
+        let mut value_json = serde_json::to_value(value)
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+        crate::control::redact_host_value(host, &mut value_json);
+        Ok(value_json)
     }
     .await;
     result.map_err(|err| filter.redact_error(err))
