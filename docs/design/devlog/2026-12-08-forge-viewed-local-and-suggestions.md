@@ -38,4 +38,6 @@ On base `1a31a3aaafe91f29188c1da31a32e0c3db046b17`, outdated timeline and inline
 
 Observed: the helper wire test and host oversized-hunk regression failed before the fixes and passed afterwards; the wire suite passed 9 tests, GitHub fake-transport suites passed 56, and the focused Code/suggestion browser suites passed 18. Contract generation passed 6 tests and roundtrip passed 44; `pnpm -r typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, and clippy for the touched contracts and forge crates passed. The host/core test-target check passed. The fake-host unit gate passed 28 tests and failed only the unchanged hard-coded actions-list assertion after merge-queue actions landed; the lead assigned that assertion to FCI-1208.
 
-NOT RUN: final WebSocket host-handler test (running); independent follow-up review; other-OS post-merge host run.
+The focused WebSocket host-handler test passed on the same base.
+
+NOT RUN: independent follow-up review; other-OS post-merge host run.
