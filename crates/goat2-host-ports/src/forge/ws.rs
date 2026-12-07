@@ -17,7 +17,7 @@ use super::PullRequestRef;
 use super::github_app::GithubAppError;
 use super::host::{
     ForgeHost, ForgeHostError, ForgePollCadence, GitRunActionError, GitStatusReadOptions,
-    PullRequestListInput,
+    PullRequestListError, PullRequestListInput,
 };
 use crate::api::{Reason, WsHost, command_error};
 use crate::worktree::fs_gate::{self, FsGateError};
@@ -95,7 +95,19 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
     }
 }
 
-fn map_list_error(err: super::ForgeError) -> CommandError {
+fn map_list_error(err: PullRequestListError) -> CommandError {
+    let err = match err {
+        PullRequestListError::ChosenAccount(message) => {
+            return CommandError {
+                code: AgentSurfaceErrorCode::Unauthenticated,
+                reason: "authentication_required".into(),
+                message,
+                retryable: false,
+                details: None,
+            };
+        }
+        PullRequestListError::Forge(error) => error,
+    };
     match err {
         super::ForgeError::PayloadTooLarge => CommandError {
             code: AgentSurfaceErrorCode::InvalidRequest,
@@ -527,6 +539,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             | ClientFrame::PullRequestLabelCandidates { .. }
             | ClientFrame::PullRequestCheckLog { .. }
             | ClientFrame::PullRequestTimeline { .. }
+            | ClientFrame::PullRequestViewedFiles { .. }
             | ClientFrame::PullRequestDiff { .. }
             | ClientFrame::PullRequestDiffFileContents { .. }
             | ClientFrame::PullRequestLinkedThreads { .. }

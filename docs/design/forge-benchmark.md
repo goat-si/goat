@@ -13,7 +13,7 @@ ports and web code.
 | Area | Feature | T3 Code / Orca / GOAT 1 (path:line) | GOAT 2 (path:line) | Gap | Effort |
 |---|---|---|---|---|---|
 | Auth | Use the existing gh login / GH_TOKEN | T3 gh auth status per host and account, packages/source-control-github/src/server/gitHubAuthStatus.ts:36,73; GOAT 1 GitHubCredentials.ts:123-241 | Missing at 48779df28aa: only the never-filled store. Landed in #4148 (0bcc5bdc38e, forge/cli_credentials.rs), RUN end to end on macOS | closed | - |
-| Auth | Several accounts on one host | Orca gh-account-token.ts:94,104,117 (user+host bound token); T3 gitHubAuthStatus.ts:82 (active account per host) | One credential per origin (credentials.rs:474); CLI path uses gh's active account | small | M |
+| Auth | Several accounts on one host | Orca gh-account-token.ts:94,104,117 (user+host bound token); T3 gitHubAuthStatus.ts:82 (active account per host) | This branch adds a per-host Settings picker and verifies selected gh identity before use; stored credentials and environment tokens retain priority. | pending integration review | M |
 | Auth | GitHub App device sign-in + refresh | T3 GitHubAppSignIn.ts:104,195,305,375 | Lane L2 (docs/design/forge-github-app.md): host device flow, sealed refresh token, background refresh, Settings card; needs a configured GitHub App client ID | closed by L2 | L |
 | Auth | GitLab CLI login (glab) | Orca hosted-review-creation-provider.ts:19-114 | glab login wired for gitlab.com and GITLAB_HOST through the helper's verified source (this branch); env tokens via the Settings token slice | small | S |
 | Auth | Save a token in Settings | GOAT 1 GitHubSourceControlProvider.ts:269 ("token saved in Settings overrides GH_TOKEN and the gh login") | Store exists (credentials.rs:399 create) with no UI or host method | small | M |
@@ -35,7 +35,7 @@ ports and web code.
 | Git | Push, pull, publish | T3 GitManager.ts:3223 | git_actions.rs:763; publish host.rs:1727-1838 | none | - |
 | Providers | GitLab, Bitbucket, Forgejo, GitCafe | Orca forge-provider.ts:75-266 | helper drivers/registry.ts:7,82 | none | - |
 | Providers | Azure DevOps reads | T3 AzureDevOpsPullRequestCli.ts:150,232,596; Orca forge-provider.ts:227 | Adapter reports unavailable (drivers/azure-devops.ts:10,19) | large | L |
-| Providers | Gitea reads | Orca forge-provider.ts:266 | Not found | small | M |
+| Providers | Gitea reads | Orca forge-provider.ts:266 | Missing at 48779df28aa. Lane L4 (goat2_forge_gitea): branch discovery, pr.list and tea / GITEA_TOKEN login for Gitea and Forgejo (forge-gitea.md); detail, checks and writes were already in the v1 Forgejo driver | closed by L4 | - |
 | Platforms | Stopped WSL distro guard | Orca pr-start-point-wsl-gate.ts:10,20,25 | Not found | candidate | M |
 | Performance | Rate limits, caching | T3 GitHubRequestPolicy.ts:458; Orca gh-account-token.ts:117 | Credential-scoped quota drivers/github.ts:150,168; polls host.rs:61 | none | - |
 

@@ -655,11 +655,13 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       </div>
       <UserMessageProjectedStatus row={row} />
       {!folded || expanded ? (
+        // GOAT 2: data-user-message-meta / data-user-message-time let the Bot chat put its read receipt on this line.
         <div
           className={cn(
             "flex w-full items-center justify-end pe-1 text-xs tabular-nums opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100",
             folded ? "max-w-[80%]" : "max-w-[70%]",
           )}
+          data-user-message-meta=""
         >
           <div className="flex shrink-0 items-center gap-2">
             {sender.kind === "remote" && !sender.connected ? (
@@ -687,7 +689,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               </InlineButton>
             ) : null}
             <Tooltip>
-              <TooltipTrigger render={<p className="text-muted-foreground text-xs tabular-nums" />}>
+              <TooltipTrigger render={<p className="text-muted-foreground text-xs tabular-nums" data-user-message-time="" />}>
                 {formatDayAwareTimestamp(row.message.createdAt, ctx.timestampFormat)}
               </TooltipTrigger>
               <TooltipPopup>

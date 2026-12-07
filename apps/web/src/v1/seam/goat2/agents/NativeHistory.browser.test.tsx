@@ -96,7 +96,12 @@ it('recovers more than 256 native agents through the visible panel without loadi
 it('stops paging when the Agents tab closes and ignores a late page', async () => {
   const f = await fixture()
   try {
-    await userEvent.click(page.getByRole('button', { name: 'Close Agents 256' }))
+    const closeBtn = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>('[aria-label="Close Agents 256"]')
+      expect(button).toBeTruthy()
+      return button!
+    })
+    await userEvent.click(closeBtn)
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')).toBeNull())
     f.answer(0, 101, 300, true)
     await Promise.resolve(); await Promise.resolve()
@@ -111,7 +116,12 @@ it('cancels a retried page when the Agents tab closes', async () => {
     f.fail(0)
     await userEvent.click(await page.getByRole('button', { name: 'Retry history' }))
     await vi.waitFor(() => expect(f.requests).toHaveLength(2))
-    await userEvent.click(page.getByRole('button', { name: 'Close Agents 256' }))
+    const closeBtn = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>('[aria-label="Close Agents 256"]')
+      expect(button).toBeTruthy()
+      return button!
+    })
+    await userEvent.click(closeBtn)
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')).toBeNull())
     f.answer(1, 101, 300, true)
     await vi.waitFor(() => expect(f.requests).toHaveLength(2))

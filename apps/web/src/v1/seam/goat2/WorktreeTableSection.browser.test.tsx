@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { createHostFromLocation, HostProvider } from "../../../host/HostProvider";
-import { loadWebLocale, setWebLocaleForTest } from "../../../i18n/index";
+import { loadWebLocale, setWebLocaleForTest, webT } from "../../../i18n/index";
 import type { FakeHost } from "../../../host/fakeHost";
 import { WorktreeTableSection } from "../../../settings/storage/WorktreeTableSection";
 
@@ -22,7 +22,7 @@ for (const theme of ["light", "dark"] as const) {
     const root = createRoot(host);
     try {
       await act(async () => root.render(<HostProvider value={value}><WorktreeTableSection /></HostProvider>));
-      await expect.poll(() => host.textContent).toContain("Worktrees on this Mac");
+      await expect.poll(() => host.textContent).toContain(webT("settings.storage.worktrees.title"));
       for (const text of ["Main checkout", "Set by hand", "Missing", "Busy", "2 uncommitted", "1 unpushed", "Inactive for 30 days", "Snapshots", "Missing worktree"]) expect(host.textContent).toContain(text);
       const row = (path: string) => host.querySelector<HTMLElement>(`[data-worktree-path="${path}"]`);
       expect(row("/demo/project/missing")?.textContent).toContain("Missing worktree · –");
@@ -99,7 +99,7 @@ it("shows the inventory in Korean", async () => {
   const value = createHostFromLocation(); const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   try {
     await act(async () => root.render(<HostProvider value={value}><WorktreeTableSection /></HostProvider>));
-    await expect.poll(() => host.textContent).toContain("이 Mac의 워크트리");
+    await expect.poll(() => host.textContent).toContain(webT("settings.storage.worktrees.title"));
     for (const text of ["메인 체크아웃", "직접 설정", "커밋 안 됨 2개", "푸시 안 됨 1개", "스냅샷"]) expect(host.textContent).toContain(text);
   } finally { await act(async () => root.unmount()); host.remove(); value.client.close(); history.replaceState(null, "", previous); setWebLocaleForTest(null); }
 });

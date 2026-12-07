@@ -25,6 +25,7 @@ pub mod checkout_info;
 pub mod cli_credentials;
 pub mod credentials;
 pub mod git_actions;
+pub mod gitea_credentials;
 pub mod github_app;
 pub mod helper;
 pub mod host;
@@ -71,6 +72,7 @@ pub struct PullRequestListRef {
 pub enum PrReadParams {
     CheckoutInfo,
     Timeline,
+    ViewedFiles,
     CheckLog {
         check_url: String,
     },
@@ -92,6 +94,7 @@ impl PrReadParams {
         match self {
             Self::CheckoutInfo => ForgeOperation::PullRequestCheckoutInfo,
             Self::Timeline => ForgeOperation::PullRequestTimeline,
+            Self::ViewedFiles => ForgeOperation::PullRequestViewedFiles,
             Self::CheckLog { .. } => ForgeOperation::PullRequestCheckLog,
             Self::Diff { .. } => ForgeOperation::PullRequestDiff,
             Self::Contents { .. } => ForgeOperation::PullRequestDiffFileContents,
@@ -257,6 +260,7 @@ pub enum ForgeRead {
     Providers(Vec<ForgeProviderStatus>),
     List(goat2_contracts::PullRequestListResult),
     Timeline(goat2_contracts::PullRequestActivity),
+    ViewedFiles(goat2_contracts::PullRequestViewedFiles),
     CheckLog(goat2_contracts::PullRequestCheckLog),
     Diff(goat2_contracts::PullRequestDiffResult),
     DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult),
@@ -276,6 +280,7 @@ pub enum ForgeOperation {
     PullRequestDetail,
     PullRequestActivity,
     PullRequestTimeline,
+    PullRequestViewedFiles,
     PullRequestCheckLog,
     PullRequestDiff,
     PullRequestDiffFileContents,
@@ -920,6 +925,7 @@ impl ForgeService {
                             (params, &read),
                             (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
+                                | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
                                 | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
                                 | (
@@ -953,6 +959,7 @@ impl ForgeService {
                         ForgeOperation::PullRequestList
                         | ForgeOperation::PullRequestCheckoutInfo
                         | ForgeOperation::PullRequestTimeline
+                        | ForgeOperation::PullRequestViewedFiles
                         | ForgeOperation::PullRequestCheckLog
                         | ForgeOperation::PullRequestDiff
                         | ForgeOperation::PullRequestDiffFileContents => {
@@ -1023,6 +1030,7 @@ impl ForgeService {
                             (params, &result),
                             (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
+                                | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
                                 | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
                                 | (

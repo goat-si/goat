@@ -2224,6 +2224,18 @@ export const client_frame__pull_request_update_comment = {
   "type": "pull_request_update_comment"
 } satisfies ClientFrame;
 
+export const client_frame__pull_request_viewed_files = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_viewed_files"
+} satisfies ClientFrame;
+
 export const client_frame__purge_delete_receipt = {
   "clientRequestId": "example",
   "receiptId": "example",
@@ -7244,6 +7256,7 @@ export const host_frame__settings = {
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
     "followChangeRequestTemplates": true,
+    "githubAccountChoices": {},
     "goatBotAlerts": "needs_you",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
@@ -7886,6 +7899,7 @@ export const host_settings_file__example = {
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
     "followChangeRequestTemplates": true,
+    "githubAccountChoices": {},
     "goatBotAlerts": "off",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
@@ -7970,6 +7984,7 @@ export const host_settings_file__future_values = {
     ],
     "enableAgentThemeWrites": true,
     "followChangeRequestTemplates": true,
+    "githubAccountChoices": {},
     "goatBotAlerts": "digest_only",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {

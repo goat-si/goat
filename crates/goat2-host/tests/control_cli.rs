@@ -219,8 +219,9 @@ async fn cli_controls_running_host_without_leaking_credentials() {
     assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
     let body = parse_stdout_json(&res);
     assert_eq!(body["status"], "ok", "{body}");
-    // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1) = 38 keys.
-    assert_eq!(body["keys"].as_array().map(Vec::len), Some(38), "{body}");
+    // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1)
+    // + githubAccountChoices (#4224) = 39 keys.
+    assert_eq!(body["keys"].as_array().map(Vec::len), Some(39), "{body}");
 
     let res = run_goat2(&["config", "export", "--json", "--data-dir", data_dir]).await;
     assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);

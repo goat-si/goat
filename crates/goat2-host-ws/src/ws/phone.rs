@@ -1047,6 +1047,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
         | ClientFrame::PullRequestLinkedThreads { .. }
@@ -1663,18 +1664,19 @@ mod tests {
         for kind in [
             "pull_request_check_log",
             "pull_request_timeline",
+            "pull_request_viewed_files",
             "pull_request_diff",
             "pull_request_diff_file_contents",
             "pull_request_linked_threads",
         ] {
             let mut value = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+            if kind == "pull_request_check_log" {
+                value["checkUrl"] = "https://github.com/owner/repo/actions/runs/1".into();
+            }
             if kind == "pull_request_diff_file_contents" {
                 value["changeType"] = "change".into();
                 value["oldPath"] = "a".into();
                 value["newPath"] = "a".into();
-            }
-            if kind == "pull_request_check_log" {
-                value["checkUrl"] = "https://github.com/owner/repo/actions/runs/1/job/2".into();
             }
             let frame: ClientFrame = serde_json::from_value(value).unwrap();
             assert!(phone_frame_allowed_for_scopes(
