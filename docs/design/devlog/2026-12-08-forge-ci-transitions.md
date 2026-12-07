@@ -13,3 +13,7 @@ The initial integration tip declared 56 platform-independent mesh capabilities b
 On tree `be7c31c15af7a9e100c7cf81fab19b1a1b4e42b2`: `cargo clippy -p goat2-host-core --all-targets -- -D warnings`, `cargo check -p goat2-host-core -p goat2-host --tests`, `RUST_TEST_THREADS=4 cargo test -p goat2-host-core --lib pr_watch` (22 passed), `RUST_TEST_THREADS=4 cargo test -p goat2-host --test forge_wiring` (68 passed), `pnpm -r typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, `cargo fmt --check`, and `pnpm exec vitest run --project unit src/host/fakeHost` (29 passed) succeeded.
 
 NOT RUN: Contracts blessing and roundtrip (no contracts changed); screenshot (no UI changed).
+
+## Approval read frequency
+
+The capability read is now keyed to the last successful head and complete check-state signature, including pending updates. Unchanged polls reuse the known value, and an unavailable read leaves the signature unconfirmed for a later retry. A counted fake verifies stable polls, head and check changes, unknown values, and failed-read retry; it failed to compile before the new selector and passed with the implementation. `RUST_TEST_THREADS=4 cargo test -p goat2-host-core --lib pr_watch` passed 23 tests and host-core Clippy passed. The follow-up `cargo check -p goat2-host --tests` also passed.

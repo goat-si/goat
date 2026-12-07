@@ -63,6 +63,10 @@ struct Cursor {
     failed_checks: Option<Vec<String>>,
     #[serde(default)]
     workflow_approvals_required: Option<u32>,
+    #[serde(default)]
+    approval_head: Option<String>,
+    #[serde(default)]
+    approval_checks: Option<Vec<String>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Pending {
@@ -464,6 +468,8 @@ fn cursor(
             names.dedup();
             Some(names)
         },
+        approval_head: old.and_then(|c| c.approval_head.clone()),
+        approval_checks: old.and_then(|c| c.approval_checks.clone()),
         workflow_approvals_required: old.and_then(|c| {
             if !checks_incomplete && c.head.is_some() && detail.head_sha != c.head {
                 None
@@ -504,6 +510,46 @@ async fn workflow_approvals(host: &Host, cwd: &Path, pr: &PullRequestRef) -> Opt
         .await
         .ok()
         .and_then(|result| result.workflow_approvals_required)
+}
+
+// Remember the checks against which the approval read succeeded. An incomplete checks read
+// cannot establish that checks changed; a missing approval value always retries.
+fn approval_check_states(detail: &PullRequestDetail) -> Option<Vec<String>> {
+    let checks = detail.checks.as_ref()?;
+    if checks.iter().any(|check| check.placeholder == Some(true)) {
+        return None;
+    }
+    let mut states: Vec<_> = checks
+        .iter()
+        .map(|check| {
+            serde_json::to_string(&(&check.name, &check.status, &check.required, &check.url))
+                .expect("check fields are serializable")
+        })
+        .collect();
+    states.sort();
+    Some(states)
+}
+
+async fn poll_approvals<F, Fut>(watch: &Watch, detail: &PullRequestDetail, read: F) -> Option<u32>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Option<u32>>,
+{
+    // A pending update may have read approvals after the last delivered cursor.
+    let cursor = watch
+        .pending
+        .as_ref()
+        .map_or(&watch.cursor, |pending| &pending.cursor);
+    let states = approval_check_states(detail);
+    let checks_changed = states
+        .as_ref()
+        .is_some_and(|states| Some(states) != cursor.approval_checks.as_ref());
+    let head_changed = detail.head_sha.is_some() && detail.head_sha != cursor.approval_head;
+    if cursor.workflow_approvals_required.is_none() || head_changed || checks_changed {
+        read().await
+    } else {
+        cursor.workflow_approvals_required
+    }
 }
 
 fn approval_change(before: Option<u32>, after: Option<u32>) -> Option<String> {
@@ -554,6 +600,10 @@ pub(crate) async fn register(
     }
     let mut cursor = cursor(&detail, Some(&activity), None)?;
     cursor.workflow_approvals_required = approvals;
+    if approvals.is_some() {
+        cursor.approval_head = detail.head_sha.clone();
+        cursor.approval_checks = approval_check_states(&detail);
+    }
     // Lock order: the caller's fence first, then pr_watch_lock. The actor awaits pr_watch_lock in
     // end_thread (Stop/Organize/settle) while thread_stop holds a caller's fence across another
     // actor's Stop, so taking pr_watch_lock first and then a fence can deadlock the host.
@@ -665,6 +715,10 @@ pub(crate) async fn register_ui(
     let mut cursor = cursor(&detail, Some(&activity), None)
         .map_err(|e| Refused::passing(Reason::NotAvailable, e))?;
     cursor.workflow_approvals_required = approvals;
+    if approvals.is_some() {
+        cursor.approval_head = detail.head_sha.clone();
+        cursor.approval_checks = approval_check_states(&detail);
+    }
     let watch_url = url
         .filter(|u| goat2_contracts::valid_pr_url(u, &pr))
         .unwrap_or_else(|| detail.summary.url.clone());
@@ -1129,6 +1183,15 @@ async fn apply(
     };
     if let Some(count) = approvals {
         next.workflow_approvals_required = Some(count);
+        if detail.head_sha.is_some() && next.approval_head != detail.head_sha {
+            next.approval_checks = None;
+        }
+        if detail.head_sha.is_some() {
+            next.approval_head = detail.head_sha.clone();
+        }
+        if let Some(states) = approval_check_states(&detail) {
+            next.approval_checks = Some(states);
+        }
     }
     let mut lines = if terminal {
         Vec::new()
@@ -1313,7 +1376,7 @@ async fn poll_one(host: &Host, w: Watch) -> Result<(), PollError> {
             .await
             .map_err(PollError::Delivery);
     }
-    let approvals = workflow_approvals(host, &w.cwd, &w.pr).await;
+    let approvals = poll_approvals(&w, &detail, || workflow_approvals(host, &w.cwd, &w.pr)).await;
     let activity = host
         .forge()
         .pull_request_activity(w.cwd.clone(), w.pr.clone())
@@ -1494,6 +1557,8 @@ mod tests {
                 conflicting: false,
                 failed_checks: None,
                 workflow_approvals_required: None,
+                approval_head: None,
+                approval_checks: None,
             },
             pending: None,
             failures: 0,
@@ -1563,6 +1628,44 @@ mod tests {
                 .join("\n")
                 .contains("test")
         );
+    }
+
+    #[tokio::test]
+    async fn approval_reads_only_when_head_or_checks_change() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let mut w = watch();
+        let mut d = detail("pending");
+        w.cursor = cursor(&d, Some(&activity()), None).unwrap();
+        w.cursor.workflow_approvals_required = Some(0);
+        w.cursor.approval_head = d.head_sha.clone();
+        w.cursor.approval_checks = approval_check_states(&d);
+        let read = || {
+            calls.set(calls.get() + 1);
+            async { Some(2) }
+        };
+        assert_eq!(poll_approvals(&w, &d, read).await, Some(0));
+        assert_eq!(calls.get(), 0);
+        d.checks.as_mut().unwrap()[0].status = PullRequestCheckStatus::Failure;
+        assert_eq!(poll_approvals(&w, &d, read).await, Some(2));
+        assert_eq!(calls.get(), 1);
+        w.cursor.approval_checks = approval_check_states(&d);
+        d.head_sha = Some("newhead".into());
+        assert_eq!(poll_approvals(&w, &d, read).await, Some(2));
+        assert_eq!(calls.get(), 2);
+        w.cursor.workflow_approvals_required = None;
+        d.head_sha = w.cursor.approval_head.clone();
+        assert_eq!(poll_approvals(&w, &d, read).await, Some(2));
+        assert_eq!(calls.get(), 3);
+        w.cursor.workflow_approvals_required = Some(0);
+        d.checks.as_mut().unwrap()[0].status = PullRequestCheckStatus::Success;
+        let failed_read = || {
+            calls.set(calls.get() + 1);
+            async { None }
+        };
+        assert_eq!(poll_approvals(&w, &d, failed_read).await, None);
+        assert_eq!(poll_approvals(&w, &d, read).await, Some(2));
+        assert_eq!(calls.get(), 5);
     }
 
     #[test]
