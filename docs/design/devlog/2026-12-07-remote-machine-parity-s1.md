@@ -99,8 +99,9 @@ how each finding was handled:
 - P2 short secrets in replies: provider setup replies also pass the target's `PeerSecretFilter` over every string.
 - P2 MCP inventory and P2 loopback wording: corrected in the tables above.
 
-Also carried: `origin/goat2` `b27d10f419` does not compile `goat2-host-core` (one call of
-`preparation_failure_summary` in `mcp/remote_dispatch.rs` missed its new `reason` argument); fixed in its own commit.
+`origin/goat2` `b27d10f419` did not compile `goat2-host-core` (one call of `preparation_failure_summary` missed its
+`reason` argument); this lane fixed it locally, and the same fix landed upstream in `9aa117b975` (#4328), so the
+branch, rebased onto that, no longer carries it.
 
 Terra xhigh code review round 1 (REQUEST-CHANGES on `18bf170b46`) and the fixes:
 
@@ -130,20 +131,19 @@ Terra round 2 (REQUEST-CHANGES on `9b7ad1bd09`, last allowed round) and the fixe
 
 Red first: with the three allowlist entries and the capability check removed, the three new two-host tests and the
 allowlist unit test fail; the web port tests fail without the port change; without the client's
-`remoteProviderSetup` gate the real-client test fails (the frame is sent to an older home host). Green on the branch:
+`remoteProviderSetup` gate the real-client test fails (the frame is sent to an older home host); the two round-2
+regressions fail on `9b7ad1bd09`. Green on the branch, rebased onto `origin/goat2` `9aa117b975`:
 
 - `cargo test -p goat2-host --test remote_settings`: 13 passed (3 new: install on target with live progress home and
   cancel answered by the target, sign-out only on target with worker/voter/phone denied and phone policy,
   `remote_outdated` without the capability; host status advertises `remoteProviderSetup`).
-- `cargo test -p goat2-host-peer --lib remote_settings`: 6 passed.
+- `cargo test -p goat2-host-peer --lib`: 34 passed (6 remote settings).
 - `cargo test -p goat2-contracts`: all passed (TS and schema regenerated).
-- `vitest src/providers/ src/host/remoteSettingsFeeds.test.ts`: 174 passed (3 new in
-  `hostProviderPort.remote.test.ts`, 3 new real-client tests); `apps/web` typecheck ok.
-- `cargo clippy --tests -D warnings` on the five touched crates: ok, with `-A clippy::while_let_loop` for a
-  pre-existing lint in `goat2-host-memory` (outside this lane).
+- `vitest src/providers/ src/host/remoteSettingsFeeds.test.ts`: 176 passed (3 new in
+  `hostProviderPort.remote.test.ts`, 5 new real-client tests); `apps/web` typecheck ok.
+- `cargo clippy --tests -D warnings` and `cargo fmt --check` on the five touched crates: ok.
 - `check:i18n` ok (9 locales); `check-layers` ok; `check-discipline` 0 findings.
-- `check:ratchets`: `rust-file-lines-over-1000` 251/250 is pre-existing on the base; this branch adds no file over
-  1000 lines.
+- `check:ratchets`: pass (`rust-file-lines-over-1000` 249/250; this branch adds no file over 1000 lines).
 
 NOT RUN: full `cargo test --workspace`, Windows/Linux hosts, Playwright e2e, a live two-machine Pen 2 run.
 ui-screenshot-waived: the visible change is that the existing Sign out button works on a remote machine; the install

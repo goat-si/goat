@@ -274,14 +274,14 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
       : body;
     // On another machine an unknown outcome is asked once more with the same key (the target's request dedupe answers
     // what it already did). A setup action keeps its key (pendingSetupKeys) until the target itself answers.
-    const setupKeys = targetMachine ? setupKeysOf(client) : null;
+    const setupKeys = setupKeysOf(client);
     const action = targetMachine ? setupActionKey(body) : null;
     const slot = action && targetMachine ? `${targetMachine.nodeId}:${action}` : null;
-    const held = slot ? setupKeys!.get(slot) : undefined;
+    const held = slot ? setupKeys.get(slot) : undefined;
     const clientRequestId = held ?? newId();
-    if (slot) setupKeys!.set(slot, clientRequestId);
+    if (slot) setupKeys.set(slot, clientRequestId);
     const settle = (answered: boolean) => {
-      if (slot && answered && setupKeys!.get(slot) === clientRequestId) setupKeys!.delete(slot);
+      if (slot && answered && setupKeys.get(slot) === clientRequestId) setupKeys.delete(slot);
     };
     const attempt = () => client.providerCommand(scopedBody, clientRequestId);
     const settled = targetMachine
@@ -296,7 +296,7 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
       },
       (e: unknown) => {
         // Never sent (no connection): a key reserved only for this call goes; one held from an earlier try stays.
-        if (slot && !held && setupKeys!.get(slot) === clientRequestId) setupKeys!.delete(slot);
+        if (slot && !held && setupKeys.get(slot) === clientRequestId) setupKeys.delete(slot);
         if (!inFlight.delete(abort)) return;
         reject(e instanceof Error ? e : new Error(String(e)));
       },
