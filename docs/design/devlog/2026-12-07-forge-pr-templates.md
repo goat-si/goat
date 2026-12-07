@@ -48,3 +48,7 @@ the full contracts suite passed after the traversal fix; forge wiring passed 70 
 The ratchet initially found the Git actions control over 1,000 lines; extracting dialog submission
 made it pass. Existing forge UI and port unit tests then exposed an old-host quick-action regression;
 after restoring the old-host behavior, both unit files passed 37 tests.
+
+The picker also refuses to use local-host capability data for a machine-qualified remote thread
+whose card has not loaded. Its browser test failed before the remote-scope guard and passed after;
+the combined base and template picker browser files passed 11 tests.

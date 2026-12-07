@@ -6,6 +6,7 @@ import { V1Boundary } from "../../V1Boundary";
 import { PrTemplatePicker, type PrTemplateChoice } from "./PrTemplatePicker";
 import type { HostClient } from "../../../../host/client";
 import { HostProvider } from "../../../../host/HostProvider";
+import { threadKey } from "../../../../host/threadIdentity";
 import { V1GitActionsControl } from "./V1GitActionsControl";
 import { installForgePort, type ForgeGitActionInput } from "./forgePort";
 import { createTestForgePort } from "./forgeUi.fixtures";
@@ -67,4 +68,21 @@ it.each([
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]?.prTemplatePath).toBe(".github/PULL_REQUEST_TEMPLATE/bug.md");
   expect(sent[0]?.prBody).toBe(edit !== null ? edit : generation ? undefined : "## Bug details");
+});
+
+it("does not use local template capability for an unresolved remote thread", async () => {
+  const getPrTemplates = vi.fn(async () => [{ path: ".github/pull_request_template.md", body: "Body" }]);
+  const base = createTestForgePort({ enabled: true });
+  installForgePort({ ...base, supportsPrTemplates: () => true, getPrTemplates });
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }),
+    watchHostStatus: (callback: (status: { gitTextGeneration: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; },
+  } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId={threadKey("t1", { nodeId: "peer" })} gitCwd="/repo" displayMode="toolbar" /></V1Boundary></HostProvider>);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Create PR" }).click();
+  await expect.element(page.getByRole("heading", { name: "Create PR" })).toBeVisible();
+  expect(document.querySelector('select[aria-label="Pull request template"]')).toBeNull();
+  expect(getPrTemplates).not.toHaveBeenCalled();
 });

@@ -18,7 +18,6 @@ export interface PendingDefaultBranchAction {
   readonly prTitle?: string;
   readonly prBody?: string;
   readonly prBaseBranch?: string;
-  readonly prTemplatePath?: string;
 }
 
 export interface GitActionMenuItem {
