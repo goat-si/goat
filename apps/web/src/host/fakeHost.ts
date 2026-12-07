@@ -2164,7 +2164,7 @@ export class FakeHost implements Transport {
         if (!scene) return this.fail("not_available", "Capabilities are unavailable in this demo.");
         const timeline = !!scene.timelines?.[frame.pullRequest.number];
         const viewed = !!scene.viewedFiles?.[frame.pullRequest.number];
-        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: ["cancel-workflow-run"], mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run"], comment: timeline, resolve: false, verdicts: [], requestReviewers: false } } });
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: timeline ? ["cancel-workflow-run", "dismiss-review"] : ["cancel-workflow-run"], mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: timeline ? ["cancel-workflow-run", "dismiss-review"] : ["cancel-workflow-run"], comment: timeline, resolve: false, verdicts: [], requestReviewers: false } } });
       }
       case "pull_request_update_comment": {
         const timelines = this.world.forgePullRequests?.timelines;
@@ -2189,6 +2189,15 @@ export class FakeHost implements Transport {
       }
       case "pull_request_run_action": {
         if (this.world.forgePullRequests && frame.input.action === "cancel-workflow-run" && frame.input.runId === 1) return this.ok({});
+        if (frame.input.action === "dismiss-review") {
+          const timelines = this.world.forgePullRequests?.timelines;
+          const timeline = timelines?.[frame.pullRequest.number];
+          if (!timelines || !timeline || !frame.input.reviewId || !frame.input.message?.trim() || frame.input.message.length > 1024) return this.fail("not_available", "This operation is not available in this demo.");
+          const review = timeline.comments.find((item) => item.id === frame.input.reviewId && item.kind === "review" && (item.reviewState === "APPROVED" || item.reviewState === "CHANGES_REQUESTED"));
+          if (!review) return this.fail("not_available", "Review is not available in this demo.");
+          timelines[frame.pullRequest.number] = { ...timeline, comments: timeline.comments.map((item) => item.id === review.id ? { ...item, reviewState: "DISMISSED" } : item) };
+          return this.ok({});
+        }
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       }
       case "pull_request_viewed_files": {

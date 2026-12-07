@@ -95,6 +95,12 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `cancel` | `{targetId}` | `{}` |
 | `shutdown` | `{}` or omitted | `{}`, then exit |
 
+GitHub comment deletion uses `pr.update_comment` with kind `delete-issue-comment` or
+`delete-review-comment`, the comment node ID, and an empty body. GitHub review dismissal uses
+`pr.run_action` with action `dismiss-review`, `reviewId`, and a nonblank `message` of at most
+1024 UTF-16 code units. Both are capability-gated, verify the subject belongs to the requested
+pull request, and never replay a mutation.
+
 `pr.checkout_info` returns `checkout_unsupported` for providers whose pinned definition has no
 PR head ref (Bitbucket, GitCafe and Cursor Origin). This is distinct from missing credentials or
 an unavailable driver.

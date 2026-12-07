@@ -2244,7 +2244,8 @@
             "disable-auto-merge",
             "revert",
             "approve-workflows",
-            "cancel-workflow-run"
+            "cancel-workflow-run",
+            "dismiss-review"
           ],
           "type": "string"
         },
@@ -2276,8 +2277,14 @@
         "mergeMethod": {
           "$ref": "#/$defs/PullRequestMergeMethod"
         },
+        "message": {
+          "type": "string"
+        },
         "replyWithSummary": {
           "const": true
+        },
+        "reviewId": {
+          "type": "string"
         },
         "runId": {
           "format": "uint64",

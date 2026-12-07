@@ -37,7 +37,7 @@ it("advertises comment deletion alongside viewed-file support in the demo", asyn
   host.send({ type: "pull_request_capabilities", reqId: "caps", clientRequestId: "caps", cwd: "/demo/web-dashboard", pullRequest } as ClientFrame);
   host.send({ type: "pull_request_viewed_files", reqId: "viewed", clientRequestId: "viewed", cwd: "/demo/web-dashboard", pullRequest } as ClientFrame);
   await tick();
-  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "caps")).toMatchObject({ ok: true, value: { pullRequestCapabilities: { capabilities: { diff: true, deleteComment: true, viewedFiles: "host" }, viewerPermissions: { comment: true } } } });
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "caps")).toMatchObject({ ok: true, value: { pullRequestCapabilities: { capabilities: { diff: true, deleteComment: true, viewedFiles: "host", actions: ["dismiss-review"] }, viewerPermissions: { comment: true, requestReviewers: true, actions: ["dismiss-review"] } } } });
   expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "viewed")).toMatchObject({ ok: true, value: { pullRequestViewedFiles: { files: expect.any(Array) } } });
   host.close();
 });

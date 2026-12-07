@@ -25,7 +25,8 @@ test("comment mutations use the authenticated GitHub GraphQL transport", async (
       assert.equal(request.headers.authorization, "Bearer synthetic");
       if (body.query.includes("PullRequestSubject")) return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(JSON.stringify({ data: { repository: { pullRequest: { id: "PR1" } }, node: { __typename: "IssueComment", id: "I", pullRequest: { id: "PR1" } } } }), { headers: { "content-type": "application/json" } })));
       if (body.query.includes("CommentDeleteScope")) return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(JSON.stringify({ data: { viewer: { login: "alice" }, repository: { pullRequest: { id: "PR1" } }, node: { __typename: "IssueComment", author: { login: "alice" }, issuePullRequest: { id: "PR1" } } } }), { headers: { "content-type": "application/json" } })));
-      const field = body.query.includes("deleteIssueComment") ? "deleteIssueComment" : "deletePullRequestReviewComment";
+      if (body.query.includes("ReviewDismissScope")) return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(JSON.stringify({ data: { repository: { pullRequest: { id: "PR1" } }, node: { __typename: "PullRequestReview", state: "APPROVED", pullRequest: { id: "PR1" } } } }), { headers: { "content-type": "application/json" } })));
+      const field = body.query.includes("dismissPullRequestReview") ? "dismissPullRequestReview" : body.query.includes("deleteIssueComment") ? "deleteIssueComment" : "deletePullRequestReviewComment";
       return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(JSON.stringify({ data: { [field]: { clientMutationId: null } } }), { headers: { "content-type": "application/json" } })));
     })), Quota.layer, Rate.layer,
   );
@@ -37,13 +38,18 @@ test("comment mutations use the authenticated GitHub GraphQL transport", async (
     assert.deepEqual(scope, { viewer: { login: "alice" }, repository: { pullRequest: { id: "PR1" } }, node: { __typename: "IssueComment", author: { login: "alice" }, issuePullRequest: { id: "PR1" } } });
     yield* client.DeleteIssueComment({ id: "I" }).pipe(Graph.call({ host: "github.com", operation: "deleteComment" }));
     yield* client.DeleteReviewComment({ id: "R" }).pipe(Graph.call({ host: "github.example", operation: "deleteComment" }));
+    yield* client.ReviewDismissScope({ owner: "acme", name: "web", number: 7, id: "V" }).pipe(Graph.call({ host: "github.com", operation: "dismissReview" }));
+    yield* client.DismissReview({ id: "V", message: "Outdated" }).pipe(Graph.call({ host: "github.com", operation: "dismissReview" }));
   }).pipe(Effect.provide(layer)));
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 6);
   assert.equal(requests[0]?.url, "https://api.github.com/graphql");
   assert.equal(requests[3]?.url, "https://github.example/api/graphql");
   assert.match(requests[2]!.body.query, /deleteIssueComment/);
   assert.match(requests[3]!.body.query, /deletePullRequestReviewComment/);
-  assert.deepEqual(requests.slice(1).map((request) => request.body.variables.id), ["I", "I", "R"]);
+  assert.match(requests[5]!.body.query, /dismissPullRequestReview/);
+  assert.match(requests[5]!.body.query, /pullRequestReviewId:\$id/);
+  assert.deepEqual(requests.slice(1).map((request) => request.body.variables.id), ["I", "I", "R", "V", "V"]);
+  assert.equal(requests[5]?.body.variables.message, "Outdated");
   const schema = buildSchema(readFileSync(new URL("../../../../packages/v1/source-control-github/schema/github.graphql", import.meta.url), "utf8"));
   for (const request of requests) {
     assert.deepEqual(validate(schema, parse(request.body.query)).map((error) => error.message), []);

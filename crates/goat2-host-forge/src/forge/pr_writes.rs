@@ -604,6 +604,8 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             "expectedStackHeads",
             "replyWithSummary",
             "runId",
+            "reviewId",
+            "message",
         ],
         "pr.update" => &["title", "body", "maintainerCanModify"],
         "pr.comment" => &["body"],
@@ -651,6 +653,17 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
                 && v.expected_stack_heads
                     .as_ref()
                     .is_none_or(|items| items.iter().all(|x| nonempty(&x.head_sha)))
+                && if v.action == goat2_contracts::PullRequestAction::DismissReview {
+                    v.review_id.as_deref().is_some_and(nonempty)
+                        && v.message.as_deref().is_some_and(|s| {
+                            !s.trim().is_empty() && s.encode_utf16().count() <= 1024
+                        })
+                        && object
+                            .keys()
+                            .all(|key| ["action", "reviewId", "message"].contains(&key.as_str()))
+                } else {
+                    v.review_id.is_none() && v.message.is_none()
+                }
         }
         "pr.update" => {
             let v = parse!(goat2_contracts::PullRequestUpdateInput);
@@ -766,6 +779,9 @@ fn authorize(
                 return Err(invalid());
             }
             if !includes(&caps.actions, action) || !includes(&viewer.actions, action) {
+                return Err(deny());
+            }
+            if action == "dismiss-review" && !viewer.request_reviewers {
                 return Err(deny());
             }
             if action == "delete-branch" && caps.delete_branch != Some(true) {
