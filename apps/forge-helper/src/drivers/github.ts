@@ -21,7 +21,7 @@ import { toDetail, toSummary } from "./mapping.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
-import { failClosedPermissions, pullRequestHoldReason } from "../pr-writes.ts";
+import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError } from "../pr-writes.ts";
 import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
@@ -214,12 +214,15 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       const rerunChecks = async (input: { headSha?: unknown }) => {
         const detail = await read(pr.getChangeRequest(key), key, credential, signal);
         verifyUrl(key, detail.url);
-        if (typeof input.headSha !== "string" || detail.headSha !== input.headSha) throw new ForgeError("write_precondition");
+        // Refusals before any re-run request are preconditions, not unknown outcomes (server.ts).
+        if (typeof input.headSha !== "string" || detail.headSha !== input.headSha) throw new WritePreconditionError();
+        const headRepository = detail.headRepositoryNameWithOwner ?? null;
+        if (!detail.headBranch || !headRepository) throw new WritePreconditionError();
         const candidates = failedCheckRunIds(detail.checks, key.host, key.repository);
-        if (candidates.ids.length === 0) throw new ForgeError("write_precondition");
+        if (candidates.ids.length === 0) throw new WritePreconditionError();
         const outcome = await invoke(rerunFailedChecks(instance.rest.rest, { host: key.host, repository: key.repository,
-          headSha: input.headSha, runIds: candidates.ids }));
-        if (outcome.rerun === 0 && outcome.failed === 0) throw new ForgeError("write_precondition");
+          headSha: input.headSha, runIds: candidates.ids, target: { number: key.number, headBranch: detail.headBranch, headRepository } }));
+        if (outcome.rerun === 0 && outcome.failed === 0) throw new WritePreconditionError();
         // Some runs restarted and some did not (or were left out): report it rather than claim either.
         if (outcome.rerun > 0 && (outcome.failed > 0 || candidates.truncated)) throw new ForgeError("result_unknown");
         if (outcome.failed > 0) throw new ForgeError(outcome.refused ? "forbidden" : "transport");

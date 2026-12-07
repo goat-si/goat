@@ -9,7 +9,8 @@ const OTHER = "b".repeat(40);
 const job = (run: number, status = "failure", host = "github.com", repo = "owner/repo") =>
   ({ status, url: "https://" + host + "/" + repo + "/actions/runs/" + run + "/job/" + (run * 10) });
 
-function fakeRest(runs: Record<number, { head_sha: string; status: string; conclusion: string | null }>, posts: Record<number, number | "throw403" | "throw"> = {}) {
+type Run = { head_sha: string; status: string; conclusion: string | null; event?: string; head_branch?: string | null; head_repository?: { full_name: string } | null; pull_requests?: { number: number }[] };
+function fakeRest(runs: Record<number, Run>, posts: Record<number, number | "throw403" | "throw"> = {}) {
   const calls: { method?: string | undefined; path: string }[] = [];
   const rest: RestCall = (input) => {
     calls.push({ method: input.method, path: input.path });
@@ -20,12 +21,13 @@ function fakeRest(runs: Record<number, { head_sha: string; status: string; concl
       if (outcome === "throw") return Effect.fail({ _tag: "GitHubApiRequestError" });
       return Effect.succeed({ status: outcome, headers: {}, body: "", truncated: false, invalidUtf8: false });
     }
-    return Effect.succeed({ status: 200, headers: {}, body: JSON.stringify({ id, ...runs[id] }), truncated: false, invalidUtf8: false });
+    return Effect.succeed({ status: 200, headers: {}, body: JSON.stringify({ id, event: "pull_request", head_branch: "feature", head_repository: { full_name: "owner/repo" }, pull_requests: [{ number: 7 }], ...runs[id] }), truncated: false, invalidUtf8: false });
   };
   return { rest, calls };
 }
 const posts = (calls: { method?: string | undefined; path: string }[]) => calls.filter((call) => call.method === "POST").map((call) => call.path);
-const input = (runIds: number[]) => ({ host: "github.com", repository: "owner/repo", headSha: HEAD, runIds });
+const target = { number: 7, headBranch: "feature", headRepository: "owner/repo" };
+const input = (runIds: number[]) => ({ host: "github.com", repository: "owner/repo", headSha: HEAD, runIds, target });
 
 test("only the pull request's own failed Actions checks of this host and repository are candidates", () => {
   const { ids, truncated } = failedCheckRunIds([
@@ -84,4 +86,24 @@ test("the write request requires the head the viewer saw and nothing else", () =
   for (const extra of [{}, { headSha: "" }, { headSha: HEAD, mergeMethod: "merge" }, { headSha: HEAD, stackNumber: 2 }]) {
     assert.throws(() => parseWriteRequest("pr.run_action", { ...key, action: "rerun-failed-checks", ...extra }), { code: "bad_request" }, JSON.stringify(extra));
   }
+});
+
+test("a run on the same commit that is not this pull request's is never re-run", async () => {
+  const failed = { head_sha: HEAD, status: "completed", conclusion: "failure" };
+  const { rest, calls } = fakeRest({
+    1: { ...failed, pull_requests: [{ number: 8 }] },
+    2: { ...failed, event: "schedule", pull_requests: [] },
+    3: { ...failed, event: "push", head_branch: "main", pull_requests: [] },
+    4: { ...failed, event: "push", pull_requests: [] },
+    5: { ...failed, head_repository: { full_name: "someone/repo" }, pull_requests: [] },
+    6: { ...failed, pull_requests: [] },
+    7: { ...failed, head_repository: { full_name: "someone/repo" } },
+    8: { ...failed, head_branch: null },
+  });
+  const outcome = await Effect.runPromise(rerunFailedChecks(rest, input([1, 2, 3, 4, 5, 6, 7, 8])));
+  assert.deepEqual(outcome, { rerun: 2, failed: 0, skipped: 6, refused: false });
+  assert.deepEqual(posts(calls), ["repos/owner/repo/actions/runs/4/rerun-failed-jobs", "repos/owner/repo/actions/runs/6/rerun-failed-jobs"]);
+  const fork = fakeRest({ 1: { ...failed, head_repository: { full_name: "fork/repo" }, pull_requests: [] } });
+  const forked = await Effect.runPromise(rerunFailedChecks(fork.rest, { ...input([1]), target: { ...target, headRepository: "Fork/Repo" } }));
+  assert.equal(forked.rerun, 1);
 });
