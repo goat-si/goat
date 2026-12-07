@@ -103,11 +103,17 @@ it("merges with the selected supported method and expected head", async () => {
   expect(action).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ action: "merge", mergeMethod: "squash", headSha: "deadbeef1234" }) }), expect.any(String));
 });
 it("does not enable merge when a required context has not reported", async () => {
-  const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "passing" as const, mergeability: "mergeable" as const }, checks: [{ name: "build", status: "success" as const, description: null, url: null }], requiredContexts: ["build", "deploy"] };
+  const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "passing" as const, mergeability: "mergeable" as const }, checks: [{ name: "build", status: "success" as const, description: null, url: null }], requiredPolicy: { state: "complete" as const, contexts: [{ name: "build", appId: null }, { name: "deploy", appId: null }], checkApps: [] } };
   const { action } = show({ detail });
   await expect.element(page.getByText("Expected — waiting for status")).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Merge pull request" })).toBeDisabled();
   expect(action).not.toHaveBeenCalled();
+});
+it.each(["unknown", "incomplete"] as const)("does not enable merge when required-check policy is %s", async (state) => {
+  const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "passing" as const, mergeability: "mergeable" as const }, checks: [{ name: "build", status: "success" as const, description: null, url: null }], requiredPolicy: { state, contexts: [], checkApps: [] } };
+  show({ detail });
+  await expect.element(page.getByText("Required checks unknown")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Merge pull request" })).toBeDisabled();
 });
 it("lets an eligible author update maintainer edits", async () => {
   const caps = { ...permissions, capabilities: { ...permissions.capabilities, edit: { ...permissions.capabilities.edit, maintainerEdits: true } }, viewerPermissions: { ...permissions.viewerPermissions, maintainerEdits: true } };

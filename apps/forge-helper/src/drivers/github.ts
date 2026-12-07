@@ -35,7 +35,8 @@ import { allCheckRunIds, rerunAllChecks } from "./github-rerun-all.ts";
 import { queueMutationFor, parseMergeQueueResponse, queueMutationSucceeded } from "./github-merge-queue.ts";
 import { makeMergeQueueClient } from "./github-merge-queue-graphql.ts";
 import { makeCommentWriteClient } from "./github-comment-graphql.ts";
-import { makeRequiredContextsClient, parseRequiredContexts } from "./github-required-contexts.ts";
+import { makeRequiredContextsClient, parsePolicyPage } from "./github-required-contexts.ts";
+import { readRequiredPolicy, type RequiredPolicy } from "./github-ruleset-policy.ts";
 import { commentDeleteScope, deleteGitHubComment } from "./github-comment-writes.ts";
 import { dismissGitHubReview, reviewDismissScope } from "./github-review-writes.ts";
 import { isSubjectOfPullRequest } from "../../v1/packages/source-control-github/src/server/gitHubReviewThreadScope.ts";
@@ -652,18 +653,22 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
             if (state.headSha === result.headSha) queueDetail = { mergeQueue: { enabled: state.queueEnabled, autoMergeAllowed: state.autoMergeAllowed, entryState: state.entryState } };
           } catch { if (signal.aborted) throw new ForgeError("cancelled"); }
         }
-        let requiredContexts: string[] | undefined;
+        let requiredPolicy: RequiredPolicy = { state: "unknown", contexts: [], checkApps: [] };
         const policyBudget = closingIssuesBudgetMs(Date.now() - started);
         if (policyBudget > 0) {
           const [owner, name, ...rest] = key.repository.split("/");
           if (owner && name && rest.length === 0) {
             try {
-              const policy = await read(instance.requiredContexts.RequiredCheckContexts({ owner, name, number: key.number }).pipe(GitHubGraphQlClient.call({ host: key.host, operation: "requiredCheckContexts" })), key, credential, AbortSignal.any([signal, AbortSignal.timeout(policyBudget)]), fixedFailure, true);
-              requiredContexts = parseRequiredContexts(policy, result.baseBranch);
+              const policySignal = AbortSignal.any([signal, AbortSignal.timeout(policyBudget)]);
+              requiredPolicy = await readRequiredPolicy(async (after) => {
+                const page = await read(instance.requiredContexts.RequiredCheckContexts({ owner, name, number: key.number, after }).pipe(GitHubGraphQlClient.call({ host: key.host, operation: "requiredCheckContexts" })), key, credential, policySignal, fixedFailure, true);
+                return parsePolicyPage(page, result.headSha ?? undefined);
+              }, result.baseBranch);
+              if (signal.aborted) throw new ForgeError("cancelled");
             } catch { if (signal.aborted) throw new ForgeError("cancelled"); }
           }
         }
-        const withPolicy = requiredContexts === undefined ? { ...detail, ...queueDetail } : { ...detail, ...queueDetail, requiredContexts };
+        const withPolicy = { ...detail, ...queueDetail, requiredPolicy };
         // The optional read shares the host's deadline and never delays core detail past it.
         const budget = closingIssuesBudgetMs(Date.now() - started);
         if (budget === 0) return withPolicy;

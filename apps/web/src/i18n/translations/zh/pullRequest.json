@@ -73,6 +73,7 @@
   "pullRequest.referenceLink": "PR 链接",
   "pullRequest.referenceNumber": "PR 编号",
   "pullRequest.refresh": "刷新拉取请求",
+  "pullRequest.requiredChecksUnknown": "必需检查未知",
   "pullRequest.reviewers": "审核者",
   "pullRequest.sections": "拉取请求部分",
   "pullRequest.showAllOne": "显示全部（{count}）",

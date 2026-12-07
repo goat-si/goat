@@ -42,3 +42,10 @@ it("does not count an explicitly non-required namesake as the required context",
   await expect.element(page.getByText("Expected — waiting for status")).toBeVisible();
   expect(document.querySelectorAll("[data-pr-check-required]")).toHaveLength(1);
 });
+
+it("does not accept an unproven or wrong-app same-named status for an app-scoped requirement", async () => {
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  const checks = [{ name: "build", status: "success" as const, description: null, url: null }];
+  root.render(<PullRequestChecksList checks={checks} requiredPolicy={{ state: "complete", contexts: [{ name: "build", appId: 42 }], checkApps: [] }} />);
+  await expect.element(page.getByText("Expected — waiting for status")).toBeVisible();
+});

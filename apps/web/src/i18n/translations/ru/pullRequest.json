@@ -73,6 +73,7 @@
   "pullRequest.referenceLink": "Ссылка PR",
   "pullRequest.referenceNumber": "Номер PR",
   "pullRequest.refresh": "Обновить pull request",
+  "pullRequest.requiredChecksUnknown": "Обязательные проверки неизвестны",
   "pullRequest.reviewers": "Рецензенты",
   "pullRequest.sections": "Разделы pull request",
   "pullRequest.showAllOne": "Показать все ({count})",

@@ -25,6 +25,7 @@ export const PR_OPEN: PullRequestSummary = {
 
 export const PR_DETAIL: PullRequestDetail = {
   summary: PR_OPEN,
+  requiredPolicy: { state: "complete", contexts: [], checkApps: [] },
   body: "Lifts GitActionsControl, PR chip, and Pull Requests tab.",
   headSha: "deadbeef1234",
   reviewers: [{ login: "reviewer", name: "Reviewer", avatarUrl: null }],

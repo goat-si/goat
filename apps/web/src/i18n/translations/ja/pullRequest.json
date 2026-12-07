@@ -73,6 +73,7 @@
   "pullRequest.referenceLink": "PR リンク",
   "pullRequest.referenceNumber": "PR 番号",
   "pullRequest.refresh": "プルリクエストを更新",
+  "pullRequest.requiredChecksUnknown": "必須チェックは不明です",
   "pullRequest.reviewers": "レビュアー",
   "pullRequest.sections": "プルリクエストのセクション",
   "pullRequest.showAllOne": "すべて表示（{count}）",

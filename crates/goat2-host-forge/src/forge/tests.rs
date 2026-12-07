@@ -1499,6 +1499,11 @@ impl ScopedForgeBackend for ExtendedDetailBackend {
                     detail,
                     milestone: None,
                     required_contexts: Some(Box::new(vec!["build".into(), "deploy".into()])),
+                    required_policy: Some(Box::new(goat2_contracts::RequiredCheckPolicy {
+                        state: goat2_contracts::RequiredCheckPolicyState::Incomplete,
+                        contexts: vec![],
+                        check_apps: vec![],
+                    })),
                     assignees: Some(vec![goat2_contracts::PullRequestActor {
                         login: "octo".into(),
                         name: None,
@@ -1610,9 +1615,14 @@ async fn pull_request_get_returns_required_contexts() {
             .pull_request_get(data.path().to_path_buf(), pr.clone(), true, refresh)
             .await
             .unwrap();
+        let detail = detail.unwrap();
         assert_eq!(
-            detail.unwrap().required_contexts.as_deref().unwrap(),
+            detail.required_contexts.as_deref().unwrap(),
             &["build", "deploy"]
+        );
+        assert_eq!(
+            detail.required_policy.unwrap().state,
+            goat2_contracts::RequiredCheckPolicyState::Incomplete
         );
     }
 }

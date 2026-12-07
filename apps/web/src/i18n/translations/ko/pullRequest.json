@@ -73,6 +73,7 @@
   "pullRequest.referenceLink": "PR 링크",
   "pullRequest.referenceNumber": "PR 번호",
   "pullRequest.refresh": "풀 리퀘스트 새로고침",
+  "pullRequest.requiredChecksUnknown": "필수 검사를 확인할 수 없습니다",
   "pullRequest.reviewers": "검토자",
   "pullRequest.sections": "풀 리퀘스트 섹션",
   "pullRequest.showAllOne": "모두 보기 ({count})",

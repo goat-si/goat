@@ -123,7 +123,28 @@ export function pullRequestCheckStatusLabel(
 }
 
 /** Missing required contexts are pending; unavailable policy leaves the provider checks unchanged. */
-export function mergeRequiredContexts(checks: ReadonlyArray<PullRequestCheck>, requiredContexts?: ReadonlyArray<string>): ReadonlyArray<PullRequestCheck> {
+export function mergeRequiredContexts(checks: ReadonlyArray<PullRequestCheck>, requiredContexts?: ReadonlyArray<string>, policy?: { readonly state: "complete" | "incomplete" | "unknown"; readonly contexts: ReadonlyArray<{ readonly name: string; readonly appId: number | null }>; readonly checkApps: ReadonlyArray<{ readonly name: string; readonly url: string | null; readonly appId: number }> }): ReadonlyArray<PullRequestCheck> {
+  if (policy !== undefined) {
+    if (policy.state !== "complete") return checks;
+    const used = new Set<number>();
+    const missing: PullRequestCheck[] = [];
+    const counts = new Map<string, number>();
+    for (const context of policy.contexts) counts.set(context.name, (counts.get(context.name) ?? 0) + 1);
+    for (const context of policy.contexts) {
+      const match = checks.findIndex((check) => {
+        if (check.name !== context.name || check.required === false) return false;
+        if (context.appId === null) return true;
+        if (check.required === true && counts.get(context.name) === 1) return true;
+        if (check.url === null) return false;
+        if (checks.filter((other) => other.name === check.name && other.url === check.url).length !== 1) return false;
+        const ids = new Set(policy.checkApps.filter((app) => app.name === check.name && app.url === check.url).map((app) => app.appId));
+        return ids.size === 1 && ids.has(context.appId);
+      });
+      if (match < 0) missing.push({ name: context.name, status: "pending", description: null, url: null, required: true, placeholder: true });
+      else used.add(match);
+    }
+    return [...checks.map((check, index) => used.has(index) ? { ...check, required: true } : check), ...missing];
+  }
   if (requiredContexts === undefined) return checks;
   const required = new Set(requiredContexts);
   // GitHub can report a same-named check from a different app as explicitly non-required.
@@ -326,12 +347,14 @@ export function PullRequestDiffStat({
 export function PullRequestChecksList({
   checks,
   requiredContexts,
+  requiredPolicy,
   onOpenExternal,
   onLoadLog,
 }: {
   readonly onLoadLog?: ((url: string) => Promise<{ log: string | null; detail: string | null }>) | undefined;
   readonly checks: ReadonlyArray<PullRequestCheck>;
   readonly requiredContexts?: ReadonlyArray<string> | undefined;
+  readonly requiredPolicy?: Parameters<typeof mergeRequiredContexts>[2] | undefined;
   readonly onOpenExternal?: ((url: string) => void) | undefined;
 }) {
   const t = useWebT();
@@ -345,7 +368,7 @@ export function PullRequestChecksList({
     try { const value = await onLoadLog(url); const state = value.log === null && value.detail !== null && value.detail !== "log unavailable or expired" && value.detail !== "not a GitHub Actions job" ? "error" : "done"; setLogs((all) => ({ ...all, [url]: { open: all[url]?.open ?? false, state, log: value.log } })); }
     catch { setLogs((all) => ({ ...all, [url]: { open: all[url]?.open ?? false, state: "error" } })); }
   };
-  const combined = mergeRequiredContexts(checks, requiredContexts);
+  const combined = mergeRequiredContexts(checks, requiredContexts, requiredPolicy);
   const { attention, running, completed } = groupPullRequestChecks(combined);
   const canCollapse = attention.length + running.length > 0 && completed.length > 0;
   const visibleChecks = [...attention, ...running, ...(showAll || !canCollapse ? completed : [])];

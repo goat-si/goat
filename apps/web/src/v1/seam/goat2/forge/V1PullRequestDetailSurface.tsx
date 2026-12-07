@@ -273,7 +273,7 @@ export function V1PullRequestDetailSurface({
   const statePresentation = summary
     ? resolvePrStatePresentation({ state: summary.state, isDraft: summary.isDraft })
     : null;
-  const effectiveChecks = activeDetail ? mergeRequiredContexts(activeDetail.checks ?? [], activeDetail.requiredContexts) : [];
+  const effectiveChecks = activeDetail ? mergeRequiredContexts(activeDetail.checks ?? [], activeDetail.requiredContexts, activeDetail.requiredPolicy) : [];
   const checksState =
     (effectiveChecks.length ? deriveChecksState(effectiveChecks) : null) ??
     summary?.checksState ??
@@ -354,7 +354,7 @@ export function V1PullRequestDetailSurface({
 
           <div className="flex shrink-0 items-center gap-1">
             {summary ? <Tooltip><TooltipTrigger render={<Button size="xs" variant="outline" aria-label={webT("pullRequestPanel.checkout")} disabled={!available("git_prepare_pull_request_thread") || !cwd || !threadId || !canWriteSource || !checkout.canStart} onClick={() => setCheckoutScope(actionScopeKey)} />}><GitBranchIcon aria-hidden className="size-3.5" /><span>{webT("pullRequestPanel.checkout")}</span></TooltipTrigger><TooltipPopup>{!available("git_prepare_pull_request_thread") ? webT("pullRequestPanel.checkoutUnavailable") : !checkout.canStart ? webT("pullRequestPanel.modelUnavailable") : webT("pullRequestPanel.checkoutPr")}</TooltipPopup></Tooltip> : null}
-            {activeDetail ? <PrMergeBox key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} setSelected={(method) => setMergeSelection({ scope: actionScopeKey, method })} /> : null}
+            {activeDetail ? <PrMergeBox key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} setSelected={(method) => setMergeSelection({ scope: actionScopeKey, method })} github={provider === "github" || activeDetail.summary.host.toLowerCase() === "github.com"} /> : null}
             {summary && safeSummaryUrl ? (
               <a
                 href={safeSummaryUrl}
@@ -602,6 +602,7 @@ export function V1PullRequestDetailSurface({
 
               <section data-pr-detail-checks-section="" className="space-y-2 rounded-lg border border-border/60 p-3">
                 <PullRequestMergeState detail={activeDetail} />
+                {(provider === "github" || activeDetail.summary.host.toLowerCase() === "github.com" || activeDetail.requiredPolicy !== undefined) && activeDetail.requiredPolicy?.state !== "complete" ? <p className="text-xs text-muted-foreground">{webT("pullRequest.requiredChecksUnknown")}</p> : null}
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="font-medium text-xs">
                     {checksPresentation?.label ?? webT("threadPr.checks.heading")}

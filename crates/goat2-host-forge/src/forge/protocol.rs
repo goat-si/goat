@@ -51,6 +51,8 @@ pub struct PullRequestDetailEnvelope {
     pub milestone: Option<goat2_contracts::PullRequestMilestoneDetail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_contexts: Option<Box<Vec<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_policy: Option<Box<goat2_contracts::RequiredCheckPolicy>>,
 }
 /// GitHub's mergeStateStatus. One byte, so the cached ForgeRead::Detail stays near the other
 /// variants; a value GitHub adds later reads as Unknown, which the panel never treats as mergeable.
@@ -356,6 +358,7 @@ pub(super) fn validate_detail(
             "mergeQueueRemoval",
             "mergeQueue",
             "requiredContexts",
+            "requiredPolicy",
         ],
     ) || !optional(&value, "closingIssues", |v| {
         object(v, &["totalCount", "issues"])
@@ -384,14 +387,65 @@ pub(super) fn validate_detail(
                                 && issue.get("repository").is_some_and(trimmed)
                         })
                 })
-    }) || !optional(&value, "requiredContexts", |v| {
-        v.as_array().is_some_and(|items| items.len() <= 100 && items.iter().all(|item| item.as_str().is_some_and(|name| !name.is_empty() && name.trim() == name && name.len() <= 256 && !name.chars().any(char::is_control))))
     }) || !optional(&value, "mergeQueue", |v| {
         object(v, &["enabled", "autoMergeAllowed", "entryState"])
             && v.get("enabled").is_some_and(Value::is_boolean)
             && v.get("autoMergeAllowed").is_some_and(Value::is_boolean)
             && v.get("entryState")
                 .is_some_and(|state| state.is_null() || trimmed(state))
+    }) || !optional(&value, "requiredPolicy", |v| {
+        let name = |value: &Value| {
+            value.as_str().is_some_and(|s| {
+                !s.is_empty() && s.trim() == s && s.len() <= 256 && !s.chars().any(char::is_control)
+            })
+        };
+        let app = |value: &Value| {
+            value
+                .as_u64()
+                .is_some_and(|n| n > 0 && u32::try_from(n).is_ok())
+        };
+        object(v, &["state", "contexts", "checkApps"])
+            && v.get("state")
+                .and_then(Value::as_str)
+                .is_some_and(|s| ["complete", "incomplete", "unknown"].contains(&s))
+            && v.get("contexts")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items.len() <= 100
+                        && items.iter().all(|item| {
+                            object(item, &["name", "appId"])
+                                && item.get("name").is_some_and(name)
+                                && item.get("appId").is_some_and(|id| id.is_null() || app(id))
+                        })
+                })
+            && v.get("checkApps")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items.len() <= 100
+                        && items.iter().all(|item| {
+                            object(item, &["name", "url", "appId"])
+                                && item.get("name").is_some_and(name)
+                                && item.get("url").is_some_and(|url| {
+                                    url.is_null()
+                                        || url
+                                            .as_str()
+                                            .is_some_and(|s| !s.is_empty() && s.len() <= 4096)
+                                })
+                                && item.get("appId").is_some_and(app)
+                        })
+                })
+    }) || !optional(&value, "requiredContexts", |v| {
+        v.as_array().is_some_and(|items| {
+            items.len() <= 100
+                && items.iter().all(|item| {
+                    item.as_str().is_some_and(|name| {
+                        !name.is_empty()
+                            && name.trim() == name
+                            && name.len() <= 256
+                            && !name.chars().any(char::is_control)
+                    })
+                })
+        })
     }) || !optional(&value, "maintainerCanModify", Value::is_boolean)
         || !optional(&value, "canEditMaintainerEdits", Value::is_boolean)
         || !optional(&value, "body", Value::is_string)
@@ -435,12 +489,19 @@ pub(super) fn validate_detail(
         .map_err(|_| ForgeError::Transport)?;
     let required_contexts = value.as_object_mut().and_then(|object| object.remove("requiredContexts"))
         .map(serde_json::from_value).transpose().map_err(|_| ForgeError::Transport)?;
+    let required_policy = value
+        .as_object_mut()
+        .and_then(|object| object.remove("requiredPolicy"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| ForgeError::Transport)?;
     let detail = serde_json::from_value(value).map_err(|_| ForgeError::Transport)?;
     Ok(PullRequestDetailEnvelope {
         detail,
         assignees,
         milestone,
         required_contexts,
+        required_policy,
     })
 }
 fn account(value: &Value) -> bool {
@@ -572,6 +633,7 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
             assignees: None,
             milestone: None,
             required_contexts: None,
+            required_policy: None,
             checks: value
                 .checks
                 .map(|items| items.into_iter().map(Into::into).collect()),
@@ -585,6 +647,7 @@ impl From<PullRequestDetailEnvelope> for goat2_contracts::PullRequestDetail {
         detail.assignees = value.assignees;
         detail.milestone = value.milestone;
         detail.required_contexts = value.required_contexts;
+        detail.required_policy = value.required_policy;
         detail
     }
 }
@@ -711,6 +774,32 @@ mod public_conversion_tests {
             let mut input = detail.clone();
             input["milestone"] = invalid;
             assert!(validate_detail(input, &request).is_err());
+        }
+    }
+
+    #[test]
+    fn required_policy_is_closed_bounded_and_preserved() {
+        let mut detail: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
+        ))
+        .unwrap();
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "goat-si/goat".into(),
+            number: 7712u32.try_into().unwrap(),
+        };
+        let value: goat2_contracts::PullRequestDetail =
+            validate_detail(detail.clone(), &request).unwrap().into();
+        assert_eq!(serde_json::to_value(value).unwrap(), detail);
+        for bad in [
+            serde_json::json!(null),
+            serde_json::json!({"state":"complete","contexts":[{"name":"ci"}],"checkApps":[]}),
+            serde_json::json!({"state":"other","contexts":[],"checkApps":[]}),
+            serde_json::json!({"state":"complete","contexts":[],"checkApps":[{"name":"ci","url":null,"appId":0}]}),
+        ] {
+            detail["requiredPolicy"] = bad;
+            assert!(validate_detail(detail.clone(), &request).is_err());
         }
     }
 

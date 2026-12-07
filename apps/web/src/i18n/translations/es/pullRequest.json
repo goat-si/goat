@@ -73,6 +73,7 @@
   "pullRequest.referenceLink": "Enlace de PR",
   "pullRequest.referenceNumber": "Número de PR",
   "pullRequest.refresh": "Actualizar pull request",
+  "pullRequest.requiredChecksUnknown": "Comprobaciones obligatorias desconocidas",
   "pullRequest.reviewers": "Revisores",
   "pullRequest.sections": "Secciones de pull request",
   "pullRequest.showAllOne": "Mostrar todo ({count})",
