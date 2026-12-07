@@ -1572,6 +1572,8 @@ mod tests {
                     required: Some(true),
                     placeholder: None,
                 }]),
+                merge_state_status: None,
+                behind_by: None,
                 merge_capabilities: None,
             }
         }
@@ -1642,7 +1644,9 @@ mod tests {
             text_generator: None,
             credential_source: None,
             cli_credentials: None,
+            azure_credentials: None,
             gitea_credentials: None,
+            github_app: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
                 checks_pending_interval: Duration::from_secs(600),

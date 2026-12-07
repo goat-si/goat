@@ -451,6 +451,10 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
       const prevRunning = runningItemIds.get(rawId);
       const runningMatches =
         prevRunning !== undefined && (prevRunning.runId === null || prevRunning.runId === runId);
+      // A row shown live keeps the ordinal it was shown with when it finishes, as GOAT 1 kept an item's first position
+      // (TurnItemPositionStore.ts keepExisting @ 905c3e48af): the store re-places a row whose ordinal changed among the
+      // engine's rows only, which moved an answer that streamed across a steer below that steer (lane ST).
+      const liveOrdinal = runningMatches || cache.has(rawId) ? cache.get(rawId)?.item.ordinal : undefined;
 
       if (runningMatches) {
         runningItemIds.delete(rawId);
@@ -464,8 +468,12 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
         (runningMatches ? prevRunning.itemId : undefined) ??
         (!baseUsedItemIds.has(clean) ? clean : encodeScopedTurnItemId(runId, clean));
 
-      const projected = projectTurnItem(scopeRemoteTurnItem(targetId === rawItem.id ? rawItem : { ...rawItem, id: targetId }, threadId));
-      if (projected === null) return null;
+      const finished = projectTurnItem(scopeRemoteTurnItem(targetId === rawItem.id ? rawItem : { ...rawItem, id: targetId }, threadId));
+      if (finished === null) return null;
+      // An item first seen at its completion is new: it takes the next position after everything shown. Engines count
+      // ordinals per turn (Codex restarts at 0), so its own ordinal would place it among earlier turns' rows.
+      const position = liveOrdinal ?? (prevCompletedId === undefined ? maxOrdinal + 1 : finished.ordinal);
+      const projected = finished.ordinal !== position ? { ...finished, ordinal: position } : finished;
 
       const latestRunId = newestRunId(state.lines) ?? state.checkpointFold?.activeRunId ?? null;
       const out = state.toolOutput[rawId];

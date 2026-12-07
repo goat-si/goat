@@ -1,0 +1,9 @@
+{
+  "botActiveWork.allTasks": "All tasks",
+  "botActiveWork.listLabel": "Running tasks",
+  "botActiveWork.many": "{count} tasks running · {title} +{more}",
+  "botActiveWork.one": "1 task running · {title}",
+  "botActiveWork.openOne": "Open running task {title}",
+  "botActiveWork.showMany": "{count} tasks running. Show them",
+  "botActiveWork.untitled": "Untitled task"
+}

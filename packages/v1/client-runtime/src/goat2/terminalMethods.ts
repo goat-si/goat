@@ -328,6 +328,8 @@ function subscribeTerminalStream(
       terminalId: input.hostTerminalId,
       cols: input.cols,
       rows: input.rows,
+      // The host then says the shared grid (others' resizes too); an older host ignores this.
+      resizeNotifications: true,
     })
     .pipe(
       Stream.flatMap((frame) => {
@@ -359,6 +361,18 @@ function subscribeTerminalStream(
             terminalId: input.clientTerminalId,
             exitCode: frame.exitCode ?? null,
             exitSignal: frame.signal ?? null,
+          });
+        }
+        if (frame.type === "terminal_resized") {
+          // v1 carries shared PTY grid changes on `activity` (contracts terminal.ts TerminalActivityEvent).
+          return Stream.succeed<TerminalAttachStreamEvent>({
+            type: "activity",
+            threadId: input.threadId,
+            terminalId: input.clientTerminalId,
+            hasRunningSubprocess: true,
+            label: "",
+            cols: frame.cols,
+            rows: frame.rows,
           });
         }
         return Stream.empty;

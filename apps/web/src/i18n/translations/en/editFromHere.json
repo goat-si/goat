@@ -1,0 +1,8 @@
+{
+  "editFromHere.forkAndEdit": "Fork & edit from here",
+  "editFromHere.forkUnavailableFirstMessage": "Not available on the first message",
+  "editFromHere.forking": "Forking…",
+  "editFromHere.menuLabel": "Edit from here",
+  "editFromHere.restoreFiles": "Restore files in this thread",
+  "editFromHere.restoreFilesSubtitle": "Rewrites files only; keeps conversation"
+}

@@ -21,11 +21,13 @@ use futures_util::future::{AbortHandle, Abortable, BoxFuture, FutureExt, Shared}
 use goat2_contracts::{PullRequestState, PullRequestSummary};
 use tokio::sync::watch;
 
+pub mod azure_credentials;
 pub mod checkout_info;
 pub mod cli_credentials;
 pub mod credentials;
 pub mod git_actions;
 pub mod gitea_credentials;
+pub mod github_app;
 pub mod helper;
 pub mod host;
 pub mod protocol;
@@ -613,8 +615,9 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         }
         let operation = params.operation();
+        let fresh = matches!(params, PrReadParams::ViewedFiles);
         let lease = self.open_fresh(RequestKey::PrRead(request, params), SurfaceScope::Fake)?;
-        self.read_operation(lease.id, operation, false).await
+        self.read_operation(lease.id, operation, fresh).await
     }
     pub async fn read_pr_scoped(
         &self,
@@ -633,11 +636,12 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         }
         let operation = params.operation();
+        let fresh = matches!(params, PrReadParams::ViewedFiles);
         let lease = self.open_fresh(
             RequestKey::PrRead(request, params),
             SurfaceScope::Credential { context, source },
         )?;
-        self.read_operation(lease.id, operation, false).await
+        self.read_operation(lease.id, operation, fresh).await
     }
     fn open_fresh(
         &self,

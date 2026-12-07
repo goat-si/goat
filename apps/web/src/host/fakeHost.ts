@@ -606,7 +606,7 @@ export class FakeHost implements Transport {
               ? {
                   pullRequestMethods: [
                     ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline"] : []),
-                    ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_capabilities", "pull_request_viewed_files", "pull_request_diff"] : []),
+                    ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_capabilities", "pull_request_viewed_files", "pull_request_set_file_viewed", "pull_request_diff"] : []),
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                   ],
                 }
@@ -2124,6 +2124,13 @@ export class FakeHost implements Transport {
         if (!viewed) return this.fail("not_available", "Viewed files are unavailable in this demo.");
         return this.ok({ pullRequestViewedFiles: viewed });
       }
+      case "pull_request_set_file_viewed": {
+        const views = this.world.forgePullRequests?.viewedFiles;
+        const viewed = views?.[frame.pullRequest.number];
+        if (!views || !viewed || !viewed.files.some((file) => file.path === frame.input.path)) return this.fail("not_available", "File is unavailable in this demo.");
+        views[frame.pullRequest.number] = { ...viewed, files: viewed.files.map((file) => file.path === frame.input.path ? { ...file, state: frame.input.viewed ? "viewed" : "unviewed" } : file) };
+        return this.ok({});
+      }
       case "pull_request_diff": {
         const diff = this.world.forgePullRequests?.diffs?.[frame.pullRequest.number];
         if (!diff) return this.fail("not_available", "Diff is unavailable in this demo.");
@@ -2133,6 +2140,14 @@ export class FakeHost implements Transport {
         if (!this.world.forgePullRequests?.viewedFiles?.[frame.pullRequest.number]) return this.fail("not_available", "Capabilities are unavailable in this demo.");
         return this.ok({ pullRequestCapabilities: { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host", review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } } });
       }
+      case "forge_github_app":
+        return this.ok({
+          forgeGithubApp: {
+            configured: false,
+            unavailableReason: "GitHub App sign-in is not available in this demo.",
+            hosts: [],
+          },
+        });
       case "forge_providers":
         if (this.world.forgePullRequests?.viewedFiles) return this.ok({ forgeProviders: [] });
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");

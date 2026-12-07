@@ -1,0 +1,21 @@
+{
+  "app.buildStampTitle": "{branch} · собрано {builtAt}",
+  "app.chunkLoadFailed": "Не удалось загрузить это представление. Перезагрузите страницу и повторите попытку.",
+  "app.demo": "Демо",
+  "app.demoCommit": "Демо · {commit}",
+  "app.demoTooltip": "Хост GOAT не подключён: этот прототип запускает демо-хост прямо на странице.",
+  "app.deviceRefused": "GOAT не принял это устройство.",
+  "app.disconnectedBots": "Нет подключения к хосту GOAT. Отправленные сообщения подождут здесь до подключения.",
+  "app.errorBoundary.copied": "Сведения скопированы",
+  "app.errorBoundary.copyDetails": "Скопировать сведения об ошибке",
+  "app.errorBoundary.copyFailed": "Буфер обмена недоступен",
+  "app.errorBoundary.description": "При отображении этого экрана GOAT столкнулся с непредвиденной ошибкой. Перезагрузите приложение или попробуйте восстановиться без потери сохранённого рабочего пространства.",
+  "app.errorBoundary.detailsSummary": "Сведения об ошибке",
+  "app.errorBoundary.reload": "Перезагрузить приложение",
+  "app.errorBoundary.title": "Что-то пошло не так",
+  "app.errorBoundary.tryAgain": "Попробовать ещё раз",
+  "app.hostRefused": "Хост не принял это.",
+  "app.loading": "Загрузка…",
+  "app.loadingBots": "Загрузка ботов…",
+  "app.reload": "Перезагрузить"
+}

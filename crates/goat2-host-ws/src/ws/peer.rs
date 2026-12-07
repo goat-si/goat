@@ -1129,7 +1129,7 @@ async fn panel_stream_connection(
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
-                        Ok(ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: Some(tid), machine: None }) => {
+                        Ok(ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: Some(tid), machine: None, resize_notifications }) => {
                             if !panel_peer_allowed(&app, &peer, &device_id) {
                                 error(&tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access thread panels on this machine");
                                 continue;
@@ -1150,7 +1150,7 @@ async fn panel_stream_connection(
                                 subs.insert(id, (super::Sub::new(handle, None, live), PeerCapability::ControlThreads));
                             };
                             let _ = crate::terminal::ws::handle(
-                                ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: None, machine: None },
+                                ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: None, machine: None, resize_notifications },
                                 &app.host,
                                 &terminal_ctrl_tx,
                                 &mut terminal_conn,

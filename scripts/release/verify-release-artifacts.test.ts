@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, verify } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,7 @@ import {
   inspectElfArch, inspectMachOArch, inspectNsisInstaller, inspectPeMachine, publicKeyPemSha256, readBundledPublicKeySha256,
 } from "./verify-binary-format.ts";
 import { stageDesktopAppFixture } from "./desktop-fuses.ts";
+import { DEFAULT_MLDSA65_SIGNING_KEY_ENV, SHA256SUMS_MLDSA65_SIG_FILE, verifyMlDsa65Base64 } from "./mldsa65.ts";
 import { seedServerPieces } from "./release-test-fixtures.ts";
 
 const TEST_SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -828,14 +829,21 @@ describe("assembleReleaseArtifacts (P1-2, R2-P1-2, R2-P1-4, P2-2, 5 targets)", (
       const publicPem = publicKey.export({ type: "spki", format: "pem" }).toString();
       const pubKeyFile = join(work, "release-public-key.pem");
       await writeFile(pubKeyFile, publicPem, "utf8");
+      const mldsa = generateKeyPairSync("ml-dsa-65");
+      const mldsaPrivatePem = mldsa.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+      const mldsaPublicPem = mldsa.publicKey.export({ type: "spki", format: "pem" }).toString();
+      const mldsaPubFile = join(work, "release-mldsa65-public-key.pem");
+      await writeFile(mldsaPubFile, mldsaPublicPem, "utf8");
 
       await seedAllFiveTargets(work, dir, reportsDir, "stable", STABLE_VERSION, TEST_SHA, TEST_SHORT_SHA, publicPem);
 
       const assembled = await assembleReleaseArtifacts({
         dir, reportsDir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA,
         tag: `goat2-v${STABLE_VERSION}`, repo: GOAT2_RELEASES_REPO, publicKeyFile: pubKeyFile,
+        mldsa65PublicKeyFile: mldsaPubFile,
         requireFeedSignature: true, promotedFromTag: `goat2-v${NIGHTLY_VERSION}`,
-        builtAt: "2026-12-03T08:00:00.000Z", env: { [DEFAULT_ED25519_SIGNING_KEY_ENV]: privatePem },
+        builtAt: "2026-12-03T08:00:00.000Z",
+        env: { [DEFAULT_ED25519_SIGNING_KEY_ENV]: privatePem, [DEFAULT_MLDSA65_SIGNING_KEY_ENV]: mldsaPrivatePem },
       });
 
       assert.equal(assembled.signedFeed, true);
@@ -869,6 +877,14 @@ describe("assembleReleaseArtifacts (P1-2, R2-P1-2, R2-P1-4, P2-2, 5 targets)", (
       assert.equal(assembled.sha256SumsSigPath, join(dir, "SHA256SUMS.sig"));
       const sumsSig = (await readFile(join(dir, "SHA256SUMS.sig"), "utf8")).trim();
       assert.equal(verifyEd25519Base64(sumsBytes, sumsSig, publicPem), true);
+
+      // R4-PQ-1: SHA256SUMS.mldsa65.sig beside it, outside SHA256SUMS, over the same bytes, release context only.
+      assert.equal(assembled.sha256SumsMldsa65SigPath, join(dir, SHA256SUMS_MLDSA65_SIG_FILE));
+      assert.ok(!names.includes(SHA256SUMS_MLDSA65_SIG_FILE));
+      const mldsaSig = await readFile(join(dir, SHA256SUMS_MLDSA65_SIG_FILE), "utf8");
+      assert.match(mldsaSig, /^[A-Za-z0-9+/]{4412}\n$/u);
+      assert.equal(verifyMlDsa65Base64(sumsBytes, mldsaSig, mldsaPublicPem), true);
+      assert.equal(verify(null, sumsBytes, mldsa.publicKey, Buffer.from(mldsaSig.trim(), "base64")), false, "an empty context must not verify");
     } finally {
       await rm(work, { recursive: true, force: true });
     }

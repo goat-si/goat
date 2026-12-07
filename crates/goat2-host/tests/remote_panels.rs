@@ -3605,6 +3605,8 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
             merged_at: None,
             closed_at: None,
         },
+        merge_state_status: None,
+        behind_by: None,
         body: Some("Body".into()),
         head_sha: Some("deadbeef".into()),
         reviewers: None,
@@ -3626,6 +3628,8 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
         credential_source: None,
         gitea_credentials: None,
         cli_credentials: None,
+        github_app: None,
+        azure_credentials: None,
         poll: ForgePollCadence {
             open_interval: Duration::from_secs(600),
             checks_pending_interval: Duration::from_secs(600),

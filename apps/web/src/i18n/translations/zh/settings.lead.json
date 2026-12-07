@@ -1,0 +1,18 @@
+{
+  "settings.lead.about": "应用版本、更新、发行说明和开源许可证。",
+  "settings.lead.appearance": "此设备的主题、对比度、阅读宽度、字体和动效。",
+  "settings.lead.botsChannels": "管理机器人以及 Slack、Telegram 和 Discord 等消息频道。",
+  "settings.lead.developer": "实时连接状态、构建信息、存储计数、提供方健康状况以及已脱敏的诊断快照。",
+  "settings.lead.devices": "管理此计算机上的模拟器、仿真器、实体设备及代理控制权限。",
+  "settings.lead.general": "显示、阅读、差异、侧边栏、链接、输入框、稍后提醒、工作树和确认的默认设置。",
+  "settings.lead.goatBot": "GOAT Bot 回复你的消息，并替你开始工作。",
+  "settings.lead.goatBotTitle": "GOAT Bot",
+  "settings.lead.integrations": "全局技能、外部 MCP 服务器和智能体工具。",
+  "settings.lead.keybindings": "此应用的键盘快捷键。",
+  "settings.lead.memoryStorage": "记忆文件、磁盘占用、工作树保留规则和已归档线程。",
+  "settings.lead.notifications": "线程与机器人提醒、提示音和角标偏好设置。",
+  "settings.lead.projectsGit": "已跟踪项目、Git 托管平台和工作树默认设置。",
+  "settings.lead.providers": "GOAT 运行的编码智能体，以及它们的账户和模型。",
+  "settings.lead.securitySystem": "密钥库、系统权限、开发者诊断和应用更新。",
+  "settings.lead.storage": "工作树的存放位置、清理时机，以及产物和日志。"
+}

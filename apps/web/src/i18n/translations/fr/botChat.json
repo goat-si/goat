@@ -1,0 +1,7 @@
+{
+  "botChat.askedPrefix": "Demandé : {summary}",
+  "botChat.cancelEditing": "Annuler la modification",
+  "botChat.stopTurnFailed": "Impossible d’arrêter le tour Codex.",
+  "botChat.turnLostThread": "Ce tour Codex ne détient plus ce fil.",
+  "botChat.waitingState": "en attente"
+}

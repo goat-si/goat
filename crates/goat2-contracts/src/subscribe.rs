@@ -3287,6 +3287,24 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    /// GitHub App device sign-in on this host (forge lane L2): `status`, or `start` / `cancel` /
+    /// `signOut` for one allowed `host`. Answer: `command_result` with `forgeGithubApp`. Local
+    /// machine only: never forwarded to peers or remote panels, refused on the phone router.
+    #[serde(deserialize_with = "closed_forge_github_app")]
+    #[schemars(extend("additionalProperties" = false))]
+    ForgeGithubApp {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        action: crate::ForgeGithubAppAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 253))]
+        host: Option<String>,
+    },
     #[serde(deserialize_with = "closed_pull_request_list")]
     #[schemars(extend("additionalProperties" = false))]
     PullRequestList {
@@ -3737,6 +3755,12 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
+        /// Ask for `terminal_resized` frames: the terminal's grid now, then each time it changes
+        /// (another viewer or another client of the core resized it). A host that predates this
+        /// field ignores it and never sends them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        resize_notifications: Option<bool>,
     },
     /// Keys or pasted text, terminal-encoded. No `command_result` (keystrokes are high-rate); a
     /// failure comes back as an `error` frame naming the terminal.
@@ -6634,6 +6658,35 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    #[serde(deserialize_with = "closed_pr_set_file_viewed")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestSetFileViewed {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestFileViewedWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     #[serde(deserialize_with = "closed_pr_request_reviewers")]
     #[schemars(extend("additionalProperties" = false))]
     PullRequestRequestReviewers {
@@ -7370,6 +7423,9 @@ impl ClientFrame {
             | Self::ForgeProviders {
                 client_request_id, ..
             }
+            | Self::ForgeGithubApp {
+                client_request_id, ..
+            }
             | Self::PullRequestList {
                 client_request_id, ..
             }
@@ -7398,6 +7454,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::PullRequestSetReaction {
+                client_request_id, ..
+            }
+            | Self::PullRequestSetFileViewed {
                 client_request_id, ..
             }
             | Self::PullRequestRequestReviewers {
@@ -8026,6 +8085,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "Vec<crate::ForgeProviderStatus>")]
     pub forge_providers: Option<Vec<crate::ForgeProviderStatus>>,
+    /// Result of `forge_github_app` (forge lane L2). Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ForgeGithubAppStatus")]
+    pub forge_github_app: Option<Box<crate::ForgeGithubAppStatus>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -10106,6 +10174,16 @@ pub enum HostFrame {
         #[ts(optional)]
         signal: Option<i32>,
     },
+    /// The terminal's grid (only on a `subscribe_terminal` with `resizeNotifications`): sent once
+    /// for each attach the subscription follows (and again after it fell behind), then whenever
+    /// the grid changes, whoever changed it, the subscription's own client included. A viewer draws
+    /// at most this grid; it does not send a resize back because of it.
+    TerminalResized {
+        sub_id: String,
+        terminal_id: String,
+        cols: u16,
+        rows: u16,
+    },
     /// `subscribe_workspace`: these folders are now watched (v1 `fileWatchResync` ready signal).
     /// A folder listed before this frame may have changed in between, so the client reads each
     /// one again. `failed` names folders that could not be watched (gone, or not a folder).
@@ -12002,6 +12080,40 @@ fn closed_forge_providers<'de, D: serde::Deserializer<'de>>(
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
     Ok((r.req_id, r.client_request_id, r.cwd, r.thread_id, r.machine))
+}
+
+type ForgeGithubAppFields = (String, String, crate::ForgeGithubAppAction, Option<String>);
+/// `host` is required for every action except `status`, and is a bare host name (the host
+/// validates it again against its allowlist).
+fn closed_forge_github_app<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<ForgeGithubAppFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        action: crate::ForgeGithubAppAction,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        host: Option<String>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    let host_ok = match &r.host {
+        Some(host) => {
+            !host.is_empty()
+                && host.len() <= 253
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
+        }
+        None => r.action == crate::ForgeGithubAppAction::Status,
+    };
+    if !host_ok {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((r.req_id, r.client_request_id, r.action, r.host))
 }
 
 #[allow(clippy::type_complexity)]

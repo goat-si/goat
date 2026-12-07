@@ -1,0 +1,10 @@
+{
+  "composerTasks.countOne": "{completed}/{total} tarefa",
+  "composerTasks.countOther": "{completed}/{total} tarefas",
+  "composerTasks.hideAria": "Ocultar tarefas: {count}. Atual: {current}",
+  "composerTasks.panelAria": "Lista de tarefas, {count}",
+  "composerTasks.showAria": "Mostrar tarefas: {count}. Atual: {current}",
+  "composerTasks.status.completed": "Concluída",
+  "composerTasks.status.in_progress": "Em andamento",
+  "composerTasks.status.pending": "Pendente"
+}

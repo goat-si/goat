@@ -610,6 +610,8 @@ fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> Pr
             required: Some(true),
             placeholder: None,
         }]),
+        merge_state_status: None,
+        behind_by: None,
         merge_capabilities: None,
     }
 }
@@ -734,6 +736,8 @@ async fn start_ws_host(
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
+            azure_credentials: None,
             text_generator: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
@@ -2493,8 +2497,10 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
 async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let workspace = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let mut detail = sample_detail(PullRequestChecksState::Passing, "success");
+    detail.merge_state_status = Some(goat2_host::forge::protocol::MergeStateStatus::Blocked);
+    detail.behind_by = Some(3);
+    let backend = MockForgeBackend::with_detail(detail);
     let pr_driver = MockPrDriver::new();
     let (host, mut ws, server) =
         start_ws_host(data.path(), backend.clone(), pr_driver.clone()).await;
@@ -2598,6 +2604,11 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let pg4 = recv_until(&mut ws, |v| v["reqId"] == "pg4").await;
     assert_eq!(pg4["ok"], true, "{pg4}");
     assert_eq!(pg4["value"]["pullRequestDetail"]["headSha"], "deadbeef");
+    assert_eq!(
+        pg4["value"]["pullRequestDetail"]["mergeStateStatus"],
+        "BLOCKED"
+    );
+    assert_eq!(pg4["value"]["pullRequestDetail"]["behindBy"], 3);
     assert_eq!(backend.detail_calls.load(Ordering::SeqCst), 1);
 
     host.shutdown().await;
@@ -3480,6 +3491,8 @@ async fn repository_list_uses_origin_without_project_identity() {
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
+            azure_credentials: None,
             text_generator: None,
             poll: ForgePollCadence::default(),
             git: Default::default(),
@@ -3535,6 +3548,8 @@ async fn repository_list_reports_git_spawn_failure_as_transport() {
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
+            azure_credentials: None,
             text_generator: None,
             poll: ForgePollCadence::default(),
             git: goat2_host::worktree::git::Git::new("/nonexistent/pr-wp1-git"),
@@ -3682,6 +3697,8 @@ async fn p1_4_scoped_forge_service_end_to_end_without_panic() {
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
+            azure_credentials: None,
             text_generator: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
@@ -4132,6 +4149,8 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
+            azure_credentials: None,
             text_generator: None,
             poll: ForgePollCadence::default(),
             git: Default::default(),
@@ -5309,3 +5328,6 @@ mod pr_write_wiring;
 #[cfg(unix)]
 #[path = "forge_wiring/cli_credentials.rs"]
 mod cli_credential_wiring;
+
+#[path = "forge_wiring/github_app.rs"]
+mod github_app_wiring;
