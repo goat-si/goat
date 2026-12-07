@@ -209,6 +209,7 @@ test("an Entra ID token from az login goes as a bearer token; rejections and rat
     mode = "signin";
     await assert.rejects(adapter.getPullRequest(key, credential(jwt, { sourceFingerprint: "other" }), signal()), (e: { code?: string }) => e.code === "unavailable");
     mode = "limited";
+    // discipline-allow: test-wall-clock retryAt is 60 s past the response; no deadline or sleep depends on it
     await assert.rejects(adapter.getPullRequest(key, credential(jwt, { sourceFingerprint: "third" }), signal()), (e: { code?: string; retryAt?: number }) => e.code === "rate_limited" && (e.retryAt ?? 0) > Date.now());
     mode = "gone";
     await assert.rejects(adapter.getPullRequest(key, credential(jwt, { sourceFingerprint: "fourth" }), signal()), (e: { code?: string }) => e.code === "not_found");
