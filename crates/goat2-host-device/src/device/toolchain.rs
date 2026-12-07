@@ -949,6 +949,18 @@ mod tests {
         );
     }
 
+    /// A hand-edited PATH with an unmatched quote hides nothing after it: Windows' own process
+    /// search does not read quotes (fuck-powershell path-unmatched-quote-swallows, WA-7).
+    #[test]
+    fn windows_lookup_survives_an_unmatched_quote() {
+        let is_file = files(&[r"C:\nodejs\node.exe"]);
+        let path = std::ffi::OsStr::new(r#"C:\x;"C:\broken;C:\nodejs"#);
+        assert_eq!(
+            windows_command_on_path("node", Some(path), None, &is_file),
+            Some(PathBuf::from(r"C:\nodejs\node.exe"))
+        );
+    }
+
     #[test]
     fn windows_lookup_skips_relative_and_empty_path_entries() {
         let is_file = files(&[
