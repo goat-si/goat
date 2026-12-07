@@ -1,4 +1,4 @@
-﻿# Windows nightly follow-up
+# Windows nightly follow-up
 
 Base: `5f162926ca24e12033923397bbe133a2a664d2cd`.
 
@@ -15,4 +15,18 @@ Base: `5f162926ca24e12033923397bbe133a2a664d2cd`.
 
 The initial Windows service ran nightly 20261207.2 and was the ancestor of this agent. There were 23 Pen processes from that release and one from 20261207.1. The signed-in user's desktop uninstall entry reports 20261207.3 after the checksum-verified official installer exited successfully. The official server script installed the checked archive for 20261207.3. That published release predates #4136 and #4150.
 
-NOT RUN: candidate tests and integration checks.
+Terra plan review at `b8f46dc3e4` identified two distinct lifetimes. Check the supervised daemon separately from the mesh client before and after its ready handshake. Verify half-close, stream drop, repeated reconnect, host termination and survival of an external Pen. Windows candidate runtime checks include first-thread launch, open/restart cwd and visible windows. Source review alone cannot establish the cause of a remote timeout.
+
+Live inspection classified 21 children of the running host as Pen pipe clients. A separate Pen was running the up command. The official signed-archive host update rolled back to .2 after Task Scheduler returned exit 1. A .3 registration attempt refused the existing .2 action as foreign or changed. The restored host was verified from its process image.
+
+The fx provider uses the configured binary path or PATH. The upstream v0.0.18 release publishes four Linux/macOS archives and no Windows executable. Its missing-binary probe still returns a model catalog, which the desktop send-time check previously accepted. [Upstream release](https://github.com/vercel-labs/fx/releases/tag/v0.0.18)
+
+The memory model manager runs netsh WLAN queries to determine metered connection cost before downloading a model. Both commands set CREATE_NO_WINDOW. A conhost process alone does not establish window visibility.
+
+The live task's DACL grants this session read access (0x120089). Administrators and SYSTEM have write access. The session is not elevated. A scratch task registration and removal succeeded. Activating the installed host needs an administrator. No task permissions were changed.
+
+The Windows mesh regression failed with WAIT_TIMEOUT after the ready pipe was dropped. After assigning owned children to a non-inheritable kill-on-close job, the Windows tests pass for repeated ready-stream drops, half-close with a final response, cancellation before ready and abrupt owner termination while a separately owned pipe survives. The supervisor attaches only the child it spawns. A mesh process count alone cannot establish why a particular fleet request timed out. The fleet updater emits the 30-second message for a target probe that exceeded its deadline.
+
+A detached scratch host opened a project, ran Git status, refreshed fx, accepted first-thread input and opened, restarted and closed an internal terminal. The returned working directory matched the ordinary drive path at open and restart. A system-wide visible-window sampler counted zero new terminal windows over the workload and three minutes. This observation did not identify the creator of the original PowerShell window. Windows tests for availability gating passed, including a missing CLI with a nonempty catalog. The Authenticode and Edge observations are recorded with the release signing owner in the backlog.
+
+NOT RUN: installation of the development build over the live service, a native Windows fx session, an instrumented replay of the original Mac timeout, pre-24H2 flash verification, release or full CI.

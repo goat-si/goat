@@ -95,58 +95,15 @@ fn spawn(program: &str, args: &[String]) -> std::io::Result<Inhibitor> {
     cmd.process_group(0);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     cmd.no_console_window_with(0x00000200); // CREATE_NEW_PROCESS_GROUP
-    #[cfg(windows)]
-    let job = windows_job()?;
     // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard).
     let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
     #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-        let process = child
-            .raw_handle()
-            .ok_or_else(|| std::io::Error::other("missing inhibitor handle"))?;
-        // SAFETY: both handles are live and remain owned by this inhibitor.
-        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
+    let job = goat2_engine_api::windows_job::own(&child)?;
     Ok(Inhibitor {
         child,
         #[cfg(windows)]
         job,
     })
-}
-
-#[cfg(windows)]
-fn windows_job() -> std::io::Result<std::os::windows::io::OwnedHandle> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use windows_sys::Win32::System::JobObjects::{
-        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject,
-    };
-    // SAFETY: null security/name select an unnamed job with default security.
-    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-    if raw.is_null() {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: CreateJobObjectW returned a new owned handle.
-    let job = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: limits points to the correctly sized job information structure.
-    if unsafe {
-        SetInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            std::mem::size_of_val(&limits) as u32,
-        )
-    } == 0
-    {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(job)
 }
 
 async fn stop(inhibitor: &mut Inhibitor) {

@@ -147,6 +147,40 @@ pub fn tokio_status(
     }
 }
 
+/// A helper owned by one caller. Dropping it terminates the child. On Windows
+/// a non-inheritable job also ends its process tree if the host exits abruptly.
+pub struct OwnedChild {
+    child: tokio::process::Child,
+    #[cfg(windows)]
+    _job: std::os::windows::io::OwnedHandle,
+}
+
+impl OwnedChild {
+    pub fn spawn(command: &mut tokio::process::Command) -> std::io::Result<Self> {
+        command.kill_on_drop(true);
+        let child = spawn_locked(|| command.spawn())?;
+        #[cfg(windows)]
+        let job = crate::windows_job::own(&child)?;
+        Ok(Self {
+            child,
+            #[cfg(windows)]
+            _job: job,
+        })
+    }
+}
+
+impl std::ops::Deref for OwnedChild {
+    type Target = tokio::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.child
+    }
+}
+
+impl std::ops::DerefMut for OwnedChild {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.child
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::{create_locked, spawn_locked, tokio_output, tokio_status};
