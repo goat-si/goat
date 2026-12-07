@@ -1215,4 +1215,147 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       globalThis.EncodedVideoChunk = origEncodedVideoChunk;
     }
   });
+
+  it("seeds iOS screen size before 0x82 arrives and syncs portrait/landscape frame aspect flips without clobbering portrait-native rotated screens", async () => {
+    const origFetch = globalThis.fetch;
+    const origWebSocket = globalThis.WebSocket;
+    const origVideoDecoder = globalThis.VideoDecoder;
+    const origEncodedVideoChunk = globalThis.EncodedVideoChunk;
+    const origRaf = globalThis.requestAnimationFrame;
+
+    const screens: Array<{ width: number; height: number; orientation: string }> = [];
+    let emitFrame: ((w: number, h: number) => void) | null = null;
+    let activeWs: { onmessage: ((e: { data: unknown }) => void) | null; close: () => void } | null = null;
+    let pushChunk: ((bytes: Uint8Array) => void) | null = null;
+
+    class FakeWs {
+      static OPEN = 1;
+      readyState = 1;
+      binaryType = "arraybuffer";
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onclose: ((e: { code: number; reason: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        activeWs = this;
+      }
+      send() {}
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    class FakeDecoder {
+      static isConfigSupported = vi.fn(async () => ({ supported: true }));
+      state: "unconfigured" | "configured" | "closed" = "unconfigured";
+      decodeQueueSize = 0;
+      constructor(private init: { output: (frame: { displayWidth: number; displayHeight: number; close: () => void }) => void }) {
+        emitFrame = (w: number, h: number) => {
+          this.init.output({ displayWidth: w, displayHeight: h, close: () => {} });
+        };
+      }
+      configure() {
+        this.state = "configured";
+      }
+      decode() {}
+      close() {
+        this.state = "closed";
+      }
+    }
+
+    class FakeChunk {
+      constructor(public init: EncodedVideoChunkInit) {}
+    }
+
+    const avccStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        pushChunk = (bytes) => controller.enqueue(bytes);
+      },
+    });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/stream.avcc")) return new Response(avccStream, { status: 200 });
+      return new Response(new Uint8Array(), { status: 200 });
+    }) as unknown as typeof fetch;
+    globalThis.WebSocket = FakeWs as unknown as typeof WebSocket;
+    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
+    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
+    // Run paint synchronously inside decoder output in this unit test.
+    (globalThis as { requestAnimationFrame?: typeof requestAnimationFrame }).requestAnimationFrame = undefined as unknown as typeof requestAnimationFrame;
+
+    const client = createDeviceStreamClient(
+      {
+        platform: "ios",
+        deviceId: "sim-17e",
+        access: {
+          httpBase: "http://127.0.0.1:49201/api/device-hub",
+          wsBase: "ws://127.0.0.1:49201/api/device-hub",
+          query: {},
+          credentials: false,
+        },
+      },
+      { present: () => true },
+      {
+        onStatus: () => {},
+        onScreen: (s) => screens.push({ width: s.width, height: s.height, orientation: s.orientation }),
+        onUnauthorized: () => {},
+        onMjpegFallback: () => {},
+        onInputConnected: () => {},
+      },
+    );
+
+    try {
+      client.start();
+      await vi.waitFor(() => expect(pushChunk).not.toBeNull());
+      // Push AVCC description (type 1) so FakeDecoder is created.
+      pushChunk!(packAvcc([{ type: 1, payload: Uint8Array.of(0x01, 0x64, 0x00, 0x28) }]));
+      await vi.waitFor(() => expect(emitFrame).not.toBeNull());
+
+      // Frame 1 arrives before any 0x82 config: landscape 2532x1170 seeds landscape screen.
+      emitFrame!(2532, 1170);
+      expect(screens.at(-1)).toEqual({ width: 2532, height: 1170, orientation: "landscape_left" });
+
+      // Simulator switches back to portrait 1170x2532: orientation flips back to portrait.
+      emitFrame!(1170, 2532);
+      expect(screens.at(-1)).toEqual({ width: 1170, height: 2532, orientation: "portrait" });
+
+      // 0x82 sets portrait-native framebuffer with HID rotation landscape_left.
+      await vi.waitFor(() => expect(activeWs).not.toBeNull());
+      const cfg = new TextEncoder().encode(
+        JSON.stringify({ width: 1170, height: 2532, orientation: "landscape_left" }),
+      );
+      const tagged = new Uint8Array(1 + cfg.length);
+      tagged[0] = 0x82;
+      tagged.set(cfg, 1);
+      activeWs!.onmessage?.({ data: tagged.buffer });
+      expect(screens.at(-1)).toEqual({ width: 1170, height: 2532, orientation: "landscape_left" });
+
+      // Subsequent portrait-native scaled frame (585x1266) must NOT clobber 0x82's landscape_left or native size.
+      const countBefore = screens.length;
+      emitFrame!(585, 1266);
+      expect(screens.length).toBe(countBefore);
+
+      // Trailing portrait frame draining after 0x82 sets landscape_right (2532x1170) must NOT clobber landscape_right.
+      const lrCfg = new TextEncoder().encode(
+        JSON.stringify({ width: 2532, height: 1170, orientation: "landscape_right" }),
+      );
+      const lrTagged = new Uint8Array(1 + lrCfg.length);
+      lrTagged[0] = 0x82;
+      lrTagged.set(lrCfg, 1);
+      activeWs!.onmessage?.({ data: lrTagged.buffer });
+      expect(screens.at(-1)).toEqual({ width: 2532, height: 1170, orientation: "landscape_right" });
+
+      const countAfterLr = screens.length;
+      emitFrame!(1170, 2532); // trailing portrait frame (same aspect as previous frame)
+      emitFrame!(2532, 1170); // new landscape frame matches 0x82 aspect
+      expect(screens.length).toBe(countAfterLr);
+      expect(screens.at(-1)).toEqual({ width: 2532, height: 1170, orientation: "landscape_right" });
+    } finally {
+      client.stop();
+      globalThis.fetch = origFetch;
+      globalThis.WebSocket = origWebSocket;
+      globalThis.VideoDecoder = origVideoDecoder;
+      globalThis.EncodedVideoChunk = origEncodedVideoChunk;
+      globalThis.requestAnimationFrame = origRaf;
+    }
+  });
 });

@@ -82,13 +82,19 @@ fn read_environment_path<'a>(environment: &'a Environment, platform: &str) -> Op
     })
 }
 
-/// v1 `managedCommandPath.ts:14-23`: put `directory` first on PATH.
+/// v1 `managedCommandPath.ts:14-23`: put `directory` first on PATH. On Windows every other
+/// casing of the name (the inherited `Path`) goes, so the child gets this one value: kept beside
+/// it, `Path` sorts after `PATH` and the stale value would win when the environment block is built
+/// (fuck-powershell `env-path-vs-PATH-casing`).
 pub fn with_preferred_path(
     environment: &Environment,
     directory: &Path,
     platform: &str,
 ) -> Environment {
     let mut next = environment.clone();
+    if platform == "win32" {
+        next.retain(|name, _| !name.eq_ignore_ascii_case("PATH"));
+    }
     let directory = directory.to_string_lossy();
     match merge_path_entries(
         Some(&directory),
@@ -351,6 +357,26 @@ mod tests {
         assert_eq!(merge_path_entries(None, None, "linux"), None);
         let e = with_preferred_path(&env(&[("Path", "C:\\x")]), Path::new("C:\\y"), "win32");
         assert_eq!(e["PATH"], "C:\\y;C:\\x");
+        // One PATH whatever the inherited casing (fuck-powershell env-path-vs-PATH-casing).
+        assert_eq!(
+            e.keys().filter(|k| k.eq_ignore_ascii_case("path")).count(),
+            1
+        );
+        let both = with_preferred_path(
+            &env(&[("Path", "C:\\x"), ("PATH", "C:\\z")]),
+            Path::new("C:\\y"),
+            "win32",
+        );
+        assert_eq!(
+            both.iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("path"))
+                .collect::<Vec<_>>(),
+            [(&"PATH".to_owned(), &"C:\\y;C:\\z".to_owned())]
+        );
+        // Elsewhere other casings are other variables, as before.
+        let posix = with_preferred_path(&env(&[("Path", "/x")]), Path::new("/y"), "linux");
+        assert_eq!(posix["Path"], "/x");
+        assert_eq!(posix["PATH"], "/y");
         let stripped = without_npm_prefix(&env(&[("NPM_CONFIG_PREFIX", "x"), ("A", "b")]), "win32");
         assert_eq!(stripped, env(&[("A", "b")]));
         assert_eq!(

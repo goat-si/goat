@@ -1,11 +1,13 @@
-// Instance-scoped Cursor OAuth credential store (0700 dir / 0600 atomic file).
+// Instance-scoped Cursor OAuth credential store (owner-only dir / owner-only atomic file:
+// 0700 / 0600 on POSIX, the owner-only ACL on Windows).
 // Ported from GOAT v1 packages/provider-cursor/src/server/credentialStore.ts:11-113.
 
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { SdkCredentialStore, StoredSdkCredentials } from "@cursor/sdk";
 
+import { type OwnerOnlyKind, restrictToOwner } from "../../ownerOnlyAcl.ts";
 import { sameCursorBackend } from "./backend.ts";
 
 export type StoredCursorCredentials = StoredSdkCredentials;
@@ -74,16 +76,32 @@ export class InMemoryCursorCredentialStore implements SdkCredentialStore {
 
 /**
  * Private JSON file store for one provider instance's Cursor OAuth credential.
- * Enforces owner-only permissions (0700 directory, 0600 atomic file write) on POSIX.
+ * Enforces owner-only permissions (0700 directory, 0600 atomic file write) on POSIX and the
+ * owner-only ACL on Windows, where a mode secures nothing (R-FP-5). The empty temp file is made
+ * owner-only before the credential is written into it; a failure there aborts the save.
  */
 export class FileCursorCredentialStore implements SdkCredentialStore {
   readonly path: string;
+  private readonly restrict: (target: string, kind: OwnerOnlyKind) => Promise<void>;
 
-  constructor(filePath: string) {
+  constructor(
+    filePath: string,
+    restrict: (target: string, kind: OwnerOnlyKind) => Promise<void> = restrictToOwner,
+  ) {
     this.path = filePath;
+    this.restrict = restrict;
   }
 
   async load(): Promise<StoredCursorCredentials | undefined> {
+    // A credential saved before owner-only ACLs on Windows (R-FP-5) is made this account's alone
+    // before it is read; one that cannot be is not used (sign in again).
+    try {
+      await lstat(this.path);
+      await this.restrict(dirname(this.path), "dir");
+      await this.restrict(this.path, "file");
+    } catch {
+      return undefined;
+    }
     let raw: string;
     try {
       raw = await readFile(this.path, "utf8");
@@ -104,11 +122,26 @@ export class FileCursorCredentialStore implements SdkCredentialStore {
     const tmpPath = `${this.path}.tmp-${process.pid}-${randomUUID()}`;
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      await tightenPermissions(dir, 0o700);
-      await writeFile(tmpPath, encoded, { encoding: "utf8", mode: 0o600 });
-      await tightenPermissions(tmpPath, 0o600);
+      await this.restrict(dir, "dir");
+      // The temp is created exclusively and stays open: once the name reads back owner-only and
+      // still names this very file, the credential goes through this handle, never a reopen.
+      const handle = await open(tmpPath, "wx", 0o600);
+      try {
+        await this.restrict(tmpPath, "file");
+        const [held, named] = await Promise.all([
+          handle.stat({ bigint: true }),
+          lstat(tmpPath, { bigint: true }),
+        ]);
+        if (named.isSymbolicLink() || held.ino !== named.ino) {
+          throw new Error("The temp credential file changed while it was being secured.");
+        }
+        await handle.writeFile(encoded, { encoding: "utf8" });
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
       await rename(tmpPath, this.path);
-      await tightenPermissions(this.path, 0o600);
+      await this.restrict(this.path, "file");
     } catch {
       await unlink(tmpPath).catch(() => {});
       throw new Error("Could not save the Cursor sign-in. Try again.");
@@ -148,13 +181,4 @@ export async function readValidStoredCursorCredentials(
 
 function isNodeError(error: unknown, code: string): boolean {
   return typeof error === "object" && error !== null && Reflect.get(error, "code") === code;
-}
-
-async function tightenPermissions(target: string, mode: number): Promise<void> {
-  if (process.platform === "win32") return;
-  try {
-    await chmod(target, mode);
-  } catch {
-    // Best-effort permission tightening on filesystems that support POSIX modes.
-  }
 }

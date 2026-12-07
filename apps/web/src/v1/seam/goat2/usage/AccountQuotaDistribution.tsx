@@ -17,6 +17,7 @@ import { Button, InlineButton } from "../../../components/ui/button";
 import { cn } from "../../../lib/utils";
 import { formatShortTimestamp } from "../../../timestampFormat";
 import { QuotaWindowRow } from "./QuotaWindowRow";
+import { staleReadingAge } from "./staleReading";
 import { asV1DriverKind } from "./usageData";
 
 const INITIAL_VISIBLE_MACHINES = 6;
@@ -139,7 +140,10 @@ function AccountCard({
   const fallbackIdentity =
     account.attribution === "local"
       ? t("usage.fleet.localAccount")
-      : t("usage.fleet.unattributedAccount");
+      : account.attribution === "inferred"
+        ? t("usage.fleet.likelySameAccount")
+        : t("usage.fleet.unattributedAccount");
+  const staleAge = account.status === "stale" ? staleReadingAge(account.checkedAt, now) : null;
 
   const machineCountLabel = t(
     totalMachines === 1 ? "usage.fleet.machineOne" : "usage.fleet.machineOther",
@@ -186,11 +190,18 @@ function AccountCard({
                   {t("usage.remaining.limitReached")}
                 </Badge>
               ) : account.status === "stale" ? (
-                <Badge variant="warning" size="sm">
-                  {t("usage.remaining.noCurrentReading")}
+                <Badge variant="warning" size="sm" data-usage-stale-reading="">
+                  {staleAge !== null
+                    ? t("usage.remaining.noCurrentReadingAge", { age: staleAge })
+                    : t("usage.remaining.noCurrentReading")}
                 </Badge>
               ) : null}
             </div>
+            {account.attribution === "inferred" ? (
+              <div data-usage-account-inferred="" className="mt-0.5 text-xs text-muted-foreground">
+                {t("usage.fleet.likelySameAccountDetail")}
+              </div>
+            ) : null}
             {account.displayName &&
             account.displayName.toLowerCase() !== account.driverLabel.toLowerCase() ? (
               <div className="mt-0.5 text-xs text-muted-foreground">

@@ -17,6 +17,7 @@ use goat2_contracts::{
 use super::authenticator::generate_code;
 use super::requests::*;
 use super::store::{FileSecretStore, SecretStore, StoreError};
+use goat2_engine_api::private_fs::is_private;
 
 const THREAD: &str = "thread-orchestrator";
 const REQUEST: &str = "turn-item:secret-request:1";
@@ -700,6 +701,9 @@ async fn a_file_request_moves_its_value_to_an_owner_only_file_once() {
         assert_eq!(mode(&file), 0o600);
         assert_eq!(mode(file.parent().unwrap()), 0o700);
     }
+    // Every platform (R-FP-5): on Windows a mode is no ACL, so this checks the DACL.
+    assert!(is_private(&file).unwrap());
+    assert!(is_private(file.parent().unwrap()).unwrap());
     // A retried request gets the same file; the value is never a ref again.
     assert_eq!(
         h.service
@@ -1590,6 +1594,9 @@ fn the_file_store_is_owner_only_and_create_never_replaces() {
         assert_eq!(mode(&root), 0o700);
         assert_eq!(mode(&root.join("a.bin")), 0o600);
     }
+    // Every platform (R-FP-5): on Windows this reads the DACL (owner-only), not a mode.
+    assert!(is_private(&root).unwrap());
+    assert!(is_private(&root.join("a.bin")).unwrap());
     for bad in ["../x", "a/b", "a\\b", "a\0b", ""] {
         assert!(matches!(store.get(bad), Err(StoreError::Name)), "{bad:?}");
     }
@@ -3010,4 +3017,58 @@ fn set_gives_up_on_a_handle_that_stays_open_and_keeps_the_old_value() {
         Some(&b"CANARY-old"[..])
     );
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+}
+
+/// R-FP-5: a store folder (and the values in it) written before owner-only ACLs, with an entry
+/// letting Everyone read, is made this user's alone when the store opens.
+#[cfg(windows)]
+#[test]
+fn opening_the_file_store_makes_existing_values_private_on_windows() {
+    let directory = temp_dir();
+    let root = directory.path().join("secrets");
+    std::fs::create_dir(&root).unwrap();
+    let value = root.join("old.bin");
+    std::fs::write(&value, b"CANARY-old").unwrap();
+    for path in [&root, &value] {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .args(["/grant", "*S-1-1-0:R"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(!is_private(path).unwrap());
+    }
+    let store = FileSecretStore::open(&root).unwrap();
+    assert!(is_private(&root).unwrap());
+    assert!(is_private(&value).unwrap());
+    assert_eq!(
+        store.get("old").unwrap().as_deref(),
+        Some(&b"CANARY-old"[..])
+    );
+}
+
+/// R-FP-5: `set_mode` (still called by the phone store) sets the owner-only ACL on Windows for an
+/// owner-only mode and refuses any other mode, where it used to do nothing.
+#[cfg(windows)]
+#[test]
+fn set_mode_maps_owner_only_modes_to_the_acl_on_windows() {
+    use super::store::set_mode;
+    let directory = temp_dir();
+    let dir = directory.path().join("phones");
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("phones.json");
+    std::fs::write(&file, b"{}").unwrap();
+    for path in [&dir, &file] {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .args(["/grant", "*S-1-1-0:R"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+    set_mode(&dir, 0o700).unwrap();
+    set_mode(&file, 0o600).unwrap();
+    assert!(is_private(&dir).unwrap());
+    assert!(is_private(&file).unwrap());
+    assert!(set_mode(&file, 0o644).is_err());
 }

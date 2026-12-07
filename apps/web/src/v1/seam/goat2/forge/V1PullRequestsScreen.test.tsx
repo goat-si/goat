@@ -443,3 +443,75 @@ describe("V1PullRequestsScreen", () => {
     }
   });
 });
+
+describe("V1PullRequestsScreen GitHub-wide search", () => {
+  it("searches every repository, groups by repository and continues with the search cursor", async () => {
+    type SearchInput = Omit<CommandBody<"pull_request_search">, "type">;
+    const searches: SearchInput[] = [];
+    const lists: ListInput[] = [];
+    const cursor = { updatedBefore: "2026-12-03T12:00:00Z", seenAt: [{ repository: "acme/web", number: 7 }], scopeHash: "a".repeat(64) };
+    const elsewhere = (repository: string, number: number, title: string) =>
+      pr(number, { repository, title, url: "https://github.com/" + repository + "/pull/" + number });
+    window.localStorage.setItem(PULL_REQUEST_FILTERS_STORAGE_KEY, JSON.stringify({ ...DEFAULT_PULL_REQUEST_FILTERS, query: "login fix repo:acme/web org:tools" }));
+    installForgePort({
+      ...createTestForgePort({ enabled: true }),
+      listPullRequests: async (input) => { lists.push(input); return listResult([OTHER]); },
+      searchPullRequests: async (input) => {
+        searches.push(input);
+        if (input.cursor) return { scopeId: "s", host: "github.com", query: "q", items: [elsewhere("tools/cli", 8, "Older tools change")], truncated: false };
+        return { scopeId: "s", host: "github.com", query: "q", truncated: true, nextCursor: cursor, unresolved: ["acme/web"],
+          items: [elsewhere("acme/web", 7, "Web login fix"), elsewhere("tools/cli", 9, "CLI login fix")] };
+      },
+    });
+    await renderScreen();
+    expect(searches).toHaveLength(0);
+    const github = container.querySelector<HTMLButtonElement>('[data-pulls-scope-option="github"]');
+    expect(github?.textContent).toBe("All of GitHub");
+    await act(async () => { github?.click(); });
+    await flush();
+    expect(searches).toEqual([{ cwd: "/work/goat", relation: "all", state: DEFAULT_PULL_REQUEST_FILTERS.state, limit: expect.any(Number),
+      query: "login fix", repositories: ["acme/web"], organizations: ["tools"] }]);
+    expect(groupHeadings().join("|")).toContain("acme/web");
+    expect(groupHeadings().join("|")).toContain("tools/cli");
+    expect(container.textContent).not.toContain("Someone else's change");
+    expect(container.querySelector("[data-pulls-search-unresolved]")?.textContent).toContain("acme/web");
+    const more = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Load more pull requests"));
+    expect(more).toBeDefined();
+    await act(async () => { more?.click(); });
+    await flush();
+    expect(searches.at(-1)).toEqual({ ...searches[0], cursor });
+    expect(container.textContent).toContain("Older tools change");
+    expect(container.textContent).toContain("Web login fix");
+    expect([...container.querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent?.includes("Load more pull requests"))).toBe(false);
+    // Back to the workspace lists.
+    const listsBefore = lists.length;
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-pulls-scope-option="workspace"]')?.click(); });
+    await flush();
+    expect(lists.length).toBeGreaterThan(listsBefore);
+    expect(container.querySelector("[data-pulls-search-unresolved]")).toBeNull();
+  });
+
+  it("asks for pull requests involving the viewer when nothing narrows the search, and shows a rate limit", async () => {
+    const searches: Array<Omit<CommandBody<"pull_request_search">, "type">> = [];
+    installForgePort({
+      ...createTestForgePort({ enabled: true }),
+      listPullRequests: async () => listResult([OTHER]),
+      searchPullRequests: async (input) => {
+        searches.push(input);
+        throw Object.assign(new Error("GitHub rate limit reached; try again after 12:30."), { code: "rate_limited", reason: "rate_limited" });
+      },
+    });
+    await renderScreen();
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-pulls-scope-option="github"]')?.click(); });
+    await flush();
+    expect(searches[0]?.relation).toBe("involved");
+    expect(searches[0]?.query).toBeUndefined();
+    expect(container.textContent).toContain("GitHub rate limit reached; try again after 12:30.");
+  });
+
+  it("hides the scope switch when the host cannot search", async () => {
+    installListPort();
+    await renderScreen();
+    expect(container.querySelector("[data-pulls-scope]")).toBeNull();
+  });
+});

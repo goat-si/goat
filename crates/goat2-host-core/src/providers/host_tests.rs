@@ -3136,3 +3136,381 @@ mod plan_support_host_tests {
         host.shutdown().await;
     }
 }
+
+#[cfg(test)]
+mod first_run_tests {
+    //! #4258: a new machine lists every built-in provider, but GOAT switches on only the ones
+    //! installed there; the person's own choice and older machines' set slots are kept.
+    use super::*;
+    use crate::api::WsHost;
+    use goat2_contracts::{
+        ClientFrame, MachineRef, ServerProviderAuthStatus, ServerProviderCli, ServerProviderEntry,
+    };
+
+    /// A built-in driver whose check answers what the test last set.
+    struct Driver {
+        probe: Mutex<Result<ProviderProbeResult, String>>,
+    }
+
+    impl Driver {
+        fn new(probe: ProviderProbeResult) -> Arc<Self> {
+            Arc::new(Self {
+                probe: Mutex::new(Ok(probe)),
+            })
+        }
+        fn answer(&self, probe: ProviderProbeResult) {
+            *self.probe.lock().unwrap() = Ok(probe);
+        }
+        /// A check that cannot tell (the driver failed before it found the provider).
+        fn fail(&self, why: &str) {
+            *self.probe.lock().unwrap() = Err(why.to_owned());
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl EngineFactory for Driver {
+        async fn start(
+            &self,
+            _: crate::engine::SessionSpec,
+        ) -> Result<crate::engine::EngineHandle, EngineError> {
+            Err(EngineError::Unavailable("test".into()))
+        }
+        fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
+            crate::engine::codex::codex_capabilities()
+        }
+        async fn probe_instance(
+            &self,
+            _: &ProviderTarget,
+        ) -> Result<ProviderProbeResult, EngineError> {
+            self.probe
+                .lock()
+                .unwrap()
+                .clone()
+                .map_err(EngineError::Unavailable)
+        }
+    }
+
+    fn probe(value: serde_json::Value) -> ProviderProbeResult {
+        serde_json::from_value(value).unwrap()
+    }
+    fn ready() -> ProviderProbeResult {
+        probe(
+            serde_json::json!({"installed": true, "version": "1.0.0", "cli": "present",
+            "status": "ready", "auth": {"status": "authenticated"}, "models": [],
+            "checkedAt": "2026-12-07T00:00:00Z"}),
+        )
+    }
+    /// Claude signed out: the driver reports an error and the sign-in state together.
+    fn signed_out() -> ProviderProbeResult {
+        probe(
+            serde_json::json!({"installed": true, "version": "2.1.0", "cli": "present",
+            "status": "error", "auth": {"status": "unauthenticated"}, "models": [],
+            "message": "Run claude auth login.", "checkedAt": "2026-12-07T00:00:00Z"}),
+        )
+    }
+    fn missing() -> ProviderProbeResult {
+        probe(
+            serde_json::json!({"installed": false, "cli": "missing", "status": "error",
+            "auth": {"status": "unknown"}, "models": [],
+            "message": "The CLI was not found on PATH.", "checkedAt": "2026-12-07T00:00:00Z"}),
+        )
+    }
+
+    async fn open(path: &std::path::Path, drivers: &[(&str, &Arc<Driver>)]) -> Host {
+        let mut opts =
+            crate::core::HostOptions::new(path.to_path_buf(), 1, "t".into(), "/tmp".into());
+        opts.skills_home_dir = Some(path.join("no-home")); // never this machine's skills
+        let (store, _) = crate::store::LaneAStore::open(path).unwrap();
+        let stall = crate::stall::StallRecorder::open(path).unwrap();
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> = drivers
+            .iter()
+            .map(|(driver, f)| {
+                (
+                    (*driver).to_owned(),
+                    Arc::clone(*f) as Arc<dyn EngineFactory>,
+                )
+            })
+            .collect();
+        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.set_machine(machine());
+        host.start(&[]).await.unwrap();
+        host.providers_ready(Duration::from_secs(10))
+            .await
+            .expect("first provider list");
+        host
+    }
+    fn machine() -> MachineRef {
+        MachineRef {
+            node_id: "new-machine".into(),
+            name: "New machine".into(),
+        }
+    }
+
+    fn entry(host: &Host, id: &str) -> Option<ServerProviderEntry> {
+        host.inner
+            .providers
+            .current()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|e| e.instance_id.as_str() == id)
+    }
+    /// The entry once its check is in (no "Checking status…" row) and `pred` holds.
+    async fn settled(
+        host: &Host,
+        id: &str,
+        pred: impl Fn(&ServerProviderEntry) -> bool,
+    ) -> ServerProviderEntry {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut list = host.inner.providers.subscribe();
+        loop {
+            let checking = |e: &ServerProviderEntry| {
+                e.probe.status == ServerProviderState::Warning
+                    && e.probe.message.as_deref() == Some("Checking status…")
+            };
+            if let Some(e) = entry(host, id).filter(|e| !checking(e) && pred(e)) {
+                return e;
+            }
+            // Woken by the next published list, never by a fixed wait.
+            let changed = tokio::time::timeout_at(deadline, list.changed()).await;
+            assert!(
+                matches!(changed, Ok(Ok(()))),
+                "{id} never settled: {:?}",
+                entry(host, id)
+            );
+        }
+    }
+    async fn refresh(host: &Host, key: &str) {
+        host.command(ClientFrame::RefreshProviders {
+            cwd: None,
+            req_id: key.into(),
+            client_request_id: key.into(),
+            instance_id: None,
+            refresh_models: None,
+            machine: None,
+        })
+        .await
+        .unwrap();
+    }
+    async fn set(host: &Host, key: &str, id: &str, enabled: bool) {
+        host.command(ClientFrame::SetProviderInstance {
+            req_id: key.into(),
+            client_request_id: key.into(),
+            instance_id: id.into(),
+            driver: id.into(),
+            acp_agent_id: None,
+            enabled,
+            display_name: None,
+            config: Default::default(),
+            environment: Vec::new(),
+            machine: None,
+        })
+        .await
+        .unwrap();
+    }
+    /// The saved instance `id` once `pred` holds for it (decisions are saved after the checks).
+    async fn saved(
+        path: &std::path::Path,
+        id: &str,
+        pred: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        let file = path.join("provider-instances.json");
+        let read = || -> Option<serde_json::Value> {
+            let list: Vec<serde_json::Value> =
+                serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+            list.into_iter().find(|i| i["instanceId"] == id)
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(i) = read().filter(|i| pred(i)) {
+                return i;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{id} never saved as expected: {:?}",
+                read()
+            );
+            // discipline-allow: test-fixed-sleep polls the saved file under a 10 s deadline; nothing signals a save
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    fn status_row(host: &Host, id: &str) -> crate::ws::peer::PeerProviderSummary {
+        crate::ws::peer::build_peer_host_status(host, machine())
+            .providers
+            .into_iter()
+            .find(|p| p.instance_id == id)
+            .unwrap()
+    }
+    fn not_installed_off(e: &ServerProviderEntry) {
+        assert!(!e.enabled, "{e:?}");
+        assert_eq!(e.probe.status, ServerProviderState::Disabled, "{e:?}");
+        assert!(!e.probe.installed, "{e:?}");
+        assert_eq!(e.probe.cli, Some(ServerProviderCli::Missing), "{e:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_machine_switches_on_only_the_providers_installed_there() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let codex = Driver::new(ready());
+        let claude = Driver::new(signed_out());
+        let cursor = Driver::new(missing());
+        let drivers = [
+            ("codex", &codex),
+            ("claudeAgent", &claude),
+            ("cursor", &cursor),
+        ];
+        let host = open(&path, &drivers).await;
+
+        not_installed_off(&settled(&host, "cursor", |e| !e.enabled).await);
+        let codex_row = settled(&host, "codex", |_| true).await;
+        assert!(codex_row.enabled);
+        assert_eq!(codex_row.probe.status, ServerProviderState::Ready);
+        let claude_row = settled(&host, "claudeAgent", |_| true).await;
+        assert!(claude_row.enabled, "installed, signed out: on, to sign in");
+        assert_eq!(
+            claude_row.probe.auth.status,
+            ServerProviderAuthStatus::Unauthenticated
+        );
+        // host.status says what each one needs instead of a bare "error".
+        let cursor_status = status_row(&host, "cursor");
+        assert!(!cursor_status.enabled);
+        assert_eq!(cursor_status.status, ServerProviderState::Disabled);
+        assert!(!cursor_status.installed);
+        assert_eq!(cursor_status.needs, None);
+        assert_eq!(
+            status_row(&host, "claudeAgent").needs,
+            Some(crate::ws::peer::PeerProviderNeed::SignIn)
+        );
+        assert_eq!(status_row(&host, "codex").needs, None);
+        // Only GOAT's defaults: no settings file, so the GOAT 2 (Dev) import is still offered.
+        refresh(&host, "all-checked").await;
+        assert!(!path.join("provider-instances.json").exists());
+
+        // A restart decides again (off); installing it later switches it on at the next check.
+        host.shutdown().await;
+        drop(host);
+        let host = open(&path, &drivers).await;
+        not_installed_off(&settled(&host, "cursor", |_| true).await);
+        cursor.answer(ready());
+        refresh(&host, "installed-later").await;
+        let on = settled(&host, "cursor", |e| e.enabled).await;
+        assert_eq!(on.probe.status, ServerProviderState::Ready);
+
+        // The Dev import, after every first check is in, still writes the person's providers.
+        let imported = host
+            .inner
+            .providers
+            .import_if_absent(
+                &host,
+                vec![crate::providers::ProviderInstance {
+                    instance_id: "codex".into(),
+                    driver: "codex".into(),
+                    enabled: true,
+                    display_name: Some("Personal".into()),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        assert_eq!(imported, Some(1));
+        saved(&path, "codex", |i| {
+            i["displayName"] == "Personal" && i["autoEnabled"] == false
+        })
+        .await;
+        host.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_person_s_choice_is_never_moved_by_a_check() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let codex = Driver::new(ready());
+        let cursor = Driver::new(missing());
+        let host = open(&path, &[("codex", &codex), ("cursor", &cursor)]).await;
+        settled(&host, "cursor", |e| !e.enabled).await;
+
+        // Switched on by the person while not installed: stays on, and says it needs installing.
+        set(&host, "cursor-on", "cursor", true).await;
+        refresh(&host, "after-on").await;
+        let on = settled(&host, "cursor", |e| {
+            e.probe.status == ServerProviderState::Error
+        })
+        .await;
+        assert!(on.enabled && !on.probe.installed, "{on:?}");
+        assert_eq!(
+            status_row(&host, "cursor").needs,
+            Some(crate::ws::peer::PeerProviderNeed::Install)
+        );
+        // Switched off by the person while installed: stays off.
+        set(&host, "codex-off", "codex", false).await;
+        refresh(&host, "after-off").await;
+        let off = settled(&host, "codex", |e| !e.enabled).await;
+        assert_eq!(off.probe.status, ServerProviderState::Disabled);
+        saved(&path, "cursor", |i| {
+            i["enabled"] == true && i["autoEnabled"] == false
+        })
+        .await;
+        saved(&path, "codex", |i| {
+            i["enabled"] == false && i["autoEnabled"] == false
+        })
+        .await;
+        host.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_older_machine_hands_over_only_the_slots_nobody_set() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        // Saved before #4258: every slot was written on, whether the person set it or not.
+        std::fs::write(
+            path.join("provider-instances.json"),
+            r#"[{"instanceId":"cursor","driver":"cursor","enabled":true},
+                {"instanceId":"codex","driver":"codex","enabled":false},
+                {"instanceId":"claudeAgent","driver":"claudeAgent","enabled":true,"displayName":"Work"}]"#,
+        )
+        .unwrap();
+        let codex = Driver::new(ready());
+        let claude = Driver::new(missing());
+        let cursor = Driver::new(missing());
+        let host = open(
+            &path,
+            &[
+                ("codex", &codex),
+                ("claudeAgent", &claude),
+                ("cursor", &cursor),
+            ],
+        )
+        .await;
+        // Untouched default: GOAT's to decide, and not installed.
+        not_installed_off(&settled(&host, "cursor", |e| !e.enabled).await);
+        // Switched off by the person: still off.
+        assert!(!settled(&host, "codex", |_| true).await.enabled);
+        // Named by the person: theirs, so it stays on and reads as needing an install.
+        let named = settled(&host, "claudeAgent", |_| true).await;
+        assert!(named.enabled && !named.probe.installed, "{named:?}");
+        assert_eq!(
+            status_row(&host, "claudeAgent").needs,
+            Some(crate::ws::peer::PeerProviderNeed::Install)
+        );
+        // The decision is saved (this machine has a settings file) ...
+        saved(&path, "cursor", |i| {
+            i["enabled"] == false && i["autoEnabled"] == true
+        })
+        .await;
+        // ... and a restart whose first check cannot tell keeps it off and not installed.
+        host.shutdown().await;
+        drop(host);
+        cursor.fail("the status check failed");
+        let host = open(
+            &path,
+            &[
+                ("codex", &codex),
+                ("claudeAgent", &claude),
+                ("cursor", &cursor),
+            ],
+        )
+        .await;
+        not_installed_off(&settled(&host, "cursor", |_| true).await);
+        host.shutdown().await;
+    }
+}

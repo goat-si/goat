@@ -306,7 +306,7 @@
   "providers.port.noRefreshList": "El host no envió su lista de proveedores para la actualización.",
   "providers.port.notServed": "GOAT no ofrece {method}.",
   "providers.port.refused": "El host rechazó esta solicitud.",
-  "providers.port.remoteOnly": "Los flujos interactivos de inicio de sesión, instalación y registro se ejecutan directamente en {machine}. Abre GOAT en {machine} para realizar este paso.",
+  "providers.port.remoteOnly": "Los flujos interactivos de inicio de sesión y registro se ejecutan directamente en {machine}. Abre GOAT en {machine} para realizar este paso.",
   "providers.reconnectMachine": "Reconecta {machine} para configurar sus proveedores.",
   "providers.repair.cantStart": "{name} no puede iniciarse.",
   "providers.repair.cantStartReason": "{name} no puede iniciarse: {reason}",

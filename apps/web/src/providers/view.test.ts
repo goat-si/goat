@@ -37,17 +37,20 @@ describe("added providers", () => {
 });
 
 describe("state", () => {
-  it("names the next step with the board colours", () => {
+  it("names the next step with the board colours (setup steps blue, issue 4258)", () => {
     const list = demo();
     expect(providerState(byId(list, "codex"))).toMatchObject({ dot: "green", word: "Ready", need: "none" });
-    expect(providerState(byId(list, "claudeAgent"))).toMatchObject({ dot: "red", word: "Needs sign-in", need: "sign-in" });
-    expect(providerState(byId(list, "antigravity"))).toMatchObject({ dot: "red", need: "sign-in" }); // pending engine sign-in link
+    expect(providerState(byId(list, "claudeAgent"))).toMatchObject({ dot: "blue", word: "Needs sign-in", need: "sign-in" });
+    expect(providerState(byId(list, "antigravity"))).toMatchObject({ dot: "blue", need: "sign-in" }); // pending engine sign-in link
     expect(providerState(byId(list, "omo"))).toMatchObject({ dot: "red", word: "Needs repair", need: "repair" });
     // Real host, Claude without sign-in: status error + unauthenticated -> sign in first.
     expect(providerState({ ...byId(list, "claudeAgent"), probe: { ...byId(list, "claudeAgent").probe, status: "error", message: "Claude Code is not authenticated. Run `claude auth login` and try again." } }))
-      .toMatchObject({ dot: "red", need: "sign-in" });
+      .toMatchObject({ dot: "blue", need: "sign-in" });
     expect(providerState(byId(list, "muse"))).toMatchObject({ dot: "grey", word: "Off" });
     expect(providerState({ ...byId(list, "muse"), enabled: true })).toMatchObject({ dot: "blue", word: "Not installed", need: "install" });
+    // No one-click install either: still "Not installed", never a red "Not found" (issue 4258).
+    expect(providerState({ ...byId(list, "muse"), enabled: true, setup: { canAuthenticate: true, canInstall: false } }))
+      .toMatchObject({ dot: "blue", word: "Not installed", need: "install" });
     expect(providerState(byId(list, "acp-kilo"))).toMatchObject({ busy: "installing", word: "Installing · 62%" });
     expect(providerState({ ...byId(list, "codex"), probe: { ...byId(list, "codex").probe, status: "warning", auth: { status: "unknown" } } }))
       .toMatchObject({ dot: "grey", word: "Status unknown", need: "unknown" });

@@ -8,7 +8,7 @@ use serde_json::json;
 const LOG: &[u8] = b"remote build failed at step 3\n";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nremote-screenshot-bytes";
 
-fn sha(bytes: &[u8]) -> String {
+pub(super) fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -16,7 +16,12 @@ fn sha(bytes: &[u8]) -> String {
 }
 
 /// A file in the calling thread's own `artifacts/` folder on its machine.
-fn artifact(host_dir: &std::path::Path, thread: &ThreadId, name: &str, bytes: &[u8]) -> String {
+pub(super) fn artifact(
+    host_dir: &std::path::Path,
+    thread: &ThreadId,
+    name: &str,
+    bytes: &[u8],
+) -> String {
     let dir = host_dir
         .join("threads")
         .join(thread.as_str())
@@ -27,7 +32,7 @@ fn artifact(host_dir: &std::path::Path, thread: &ThreadId, name: &str, bytes: &[
     path.to_string_lossy().into_owned()
 }
 
-fn inputs(host: &Host, thread: &ThreadId) -> Vec<goat2_contracts::InputAccepted> {
+pub(super) fn inputs(host: &Host, thread: &ThreadId) -> Vec<goat2_contracts::InputAccepted> {
     host.store()
         .read_after(thread, 0)
         .unwrap()
@@ -39,7 +44,7 @@ fn inputs(host: &Host, thread: &ThreadId) -> Vec<goat2_contracts::InputAccepted>
         .collect()
 }
 
-fn stored(
+pub(super) fn stored(
     dir: &std::path::Path,
     thread: &ThreadId,
     a: &goat2_contracts::ChatAttachment,
@@ -254,7 +259,7 @@ async fn an_older_peer_is_refused_before_anything_is_sent() {
 }
 
 /// Peers wired to each other over loopback Pen 2 (each host's dialer reaches the other).
-async fn linked_pair() -> (PeerNodeHarness, PeerNodeHarness, Arc<LoopbackMeshDialer>) {
+pub(super) async fn linked_pair() -> (PeerNodeHarness, PeerNodeHarness, Arc<LoopbackMeshDialer>) {
     let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
     let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
     let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
@@ -266,7 +271,11 @@ async fn linked_pair() -> (PeerNodeHarness, PeerNodeHarness, Arc<LoopbackMeshDia
     (peer_a, peer_b, dialer_b)
 }
 
-fn report(key: &str, summary: &str, attachments: Option<Vec<String>>) -> OriginReportArgs {
+pub(super) fn report(
+    key: &str,
+    summary: &str,
+    attachments: Option<Vec<String>>,
+) -> OriginReportArgs {
     OriginReportArgs {
         status: OriginReportStatus::Progress,
         summary: summary.into(),
@@ -275,7 +284,7 @@ fn report(key: &str, summary: &str, attachments: Option<Vec<String>>) -> OriginR
     }
 }
 
-fn refusal(answer: SurfaceResult) -> String {
+pub(super) fn refusal(answer: SurfaceResult) -> String {
     match answer {
         SurfaceResult::Error { error } => error.reason,
         other => panic!("expected a refusal, got {other:?}"),

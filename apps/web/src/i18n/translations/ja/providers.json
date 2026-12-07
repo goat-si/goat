@@ -306,7 +306,7 @@
   "providers.port.noRefreshList": "ホストが更新用のプロバイダー一覧を送信しませんでした。",
   "providers.port.notServed": "GOAT は {method} に対応していません。",
   "providers.port.refused": "ホストがこのリクエストを拒否しました。",
-  "providers.port.remoteOnly": "対話型のログイン、インストール、レジストリの操作は {machine} 上で直接実行されます。この手順を実行するには、{machine} で GOAT を開いてください。",
+  "providers.port.remoteOnly": "対話型のログインとレジストリの操作は {machine} 上で直接実行されます。この手順を実行するには、{machine} で GOAT を開いてください。",
   "providers.reconnectMachine": "プロバイダーを設定するには、{machine} に再接続してください。",
   "providers.repair.cantStart": "{name} を起動できません。",
   "providers.repair.cantStartReason": "{name} を起動できません：{reason}",

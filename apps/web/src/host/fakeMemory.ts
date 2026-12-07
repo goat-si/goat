@@ -38,6 +38,7 @@ import {
   makeFakeMemoryFile,
   searchFakeMemoryFiles,
   slugifyPath,
+  fakeMemoryFileEntry,
   utf8Bytes,
   type FakeMemoryFile,
 } from "./fakeMemoryFixtures.ts";
@@ -386,17 +387,7 @@ export class FakeMemory {
       if (!includeConflicts && file.kind === "conflict") continue;
       if (prefix.length > 0 && !file.path.startsWith(prefix)) continue;
       const hasConflict = file.kind !== "conflict" && this.conflictPathsFor(file.path).length > 0;
-      entries.push({
-        path: file.path,
-        kind: file.kind,
-        bytes: utf8Bytes(file.content),
-        revision: file.revision,
-        updatedAt: file.updatedAt,
-        synced: file.synced,
-        virtualMerged: file.virtualMerged,
-        hasConflict,
-        ...(file.provenance !== undefined ? { provenance: file.provenance } : {}),
-      });
+      entries.push(fakeMemoryFileEntry(file, hasConflict));
     }
     entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
     return commandOk({ memoryFiles: entries });

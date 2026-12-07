@@ -716,6 +716,15 @@ export const client_frame__answer_secret_request = {
   "type": "answer_secret_request"
 } satisfies ClientFrame;
 
+export const client_frame__approve_worktree_script = {
+  "clientRequestId": "c",
+  "expectedDigest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "expectedRunId": "prep-1",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "approve_worktree_script"
+} satisfies ClientFrame;
+
 export const client_frame__archive_bot = {
   "botId": "bot-example",
   "clientRequestId": "example",
@@ -2113,6 +2122,33 @@ export const client_frame__pull_request_run_action = {
   },
   "reqId": "r",
   "type": "pull_request_run_action"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_search = {
+  "clientRequestId": "c",
+  "cursor": {
+    "scopeHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "seenAt": [
+      {
+        "number": 7,
+        "repository": "owner/repo"
+      }
+    ],
+    "updatedBefore": "2026-12-07T09:00:00Z"
+  },
+  "cwd": "/work/repo",
+  "limit": 20,
+  "organizations": [
+    "acme"
+  ],
+  "query": "fix login",
+  "relation": "involved",
+  "repositories": [
+    "owner/repo"
+  ],
+  "reqId": "r",
+  "state": "open",
+  "type": "pull_request_search"
 } satisfies ClientFrame;
 
 export const client_frame__pull_request_set_file_viewed = {

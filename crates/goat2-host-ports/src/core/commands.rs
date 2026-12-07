@@ -28,6 +28,7 @@ pub fn require_local_thread_for_command(
         | Command::ListRefs { thread_id, .. }
         | Command::ForgeProviders { thread_id, .. }
         | Command::PullRequestList { thread_id, .. }
+        | Command::PullRequestSearch { thread_id, .. }
         | Command::PullRequestGet { thread_id, .. }
         | Command::PullRequestRunAction { thread_id, .. }
         | Command::PullRequestUpdate { thread_id, .. }

@@ -306,7 +306,7 @@
   "providers.port.noRefreshList": "Der Host hat seine Anbieterliste für die Aktualisierung nicht gesendet.",
   "providers.port.notServed": "GOAT stellt {method} nicht bereit.",
   "providers.port.refused": "Der Host hat diese Anfrage abgelehnt.",
-  "providers.port.remoteOnly": "Interaktive Anmelde-, Installations- und Registry-Abläufe laufen direkt auf {machine}. Öffne GOAT auf {machine}, um diesen Schritt auszuführen.",
+  "providers.port.remoteOnly": "Interaktive Anmelde- und Registry-Abläufe laufen direkt auf {machine}. Öffne GOAT auf {machine}, um diesen Schritt auszuführen.",
   "providers.reconnectMachine": "Verbinde {machine} erneut, um die Anbieter dort einzurichten.",
   "providers.repair.cantStart": "{name} lässt sich nicht starten.",
   "providers.repair.cantStartReason": "{name} lässt sich nicht starten: {reason}",

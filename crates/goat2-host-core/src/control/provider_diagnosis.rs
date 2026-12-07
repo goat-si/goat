@@ -27,11 +27,22 @@ fn safe_dynamic(host: &Host, value: &str) -> String {
 }
 
 fn diagnosis(host: &Host, entry: &ServerProviderEntry) -> Value {
+    let executable_missing = || json!({"id":"executable","status":"fail","reason":"executable_missing","summary":"Provider executable is not installed.","fix":{"actor":"human","instruction":"Install the provider on this machine or set its executable path in GOAT settings.","handoff":"terminal"}});
+    // A built-in GOAT switched off because its check found it missing here (#4258): the reason is the
+    // install, which turns it back on, so the install check follows (v1's reason codes, no new one).
+    let off_not_installed = !entry.enabled
+        && !entry.probe.installed
+        && entry.probe.cli == Some(goat2_contracts::ServerProviderCli::Missing);
     let mut checks = vec![if entry.enabled {
         json!({"id":"enabled","status":"pass","summary":"Provider is enabled."})
+    } else if off_not_installed {
+        json!({"id":"enabled","status":"fail","reason":"disabled","summary":"GOAT turned this provider off because it is not installed on this machine; it turns on once it is installed."})
     } else {
         json!({"id":"enabled","status":"fail","reason":"disabled","summary":"Provider is disabled.","fix":{"actor":"human","instruction":"Enable this provider in GOAT settings.","path":"provider.update"}})
     }];
+    if off_not_installed {
+        checks.push(executable_missing());
+    }
     if entry.enabled {
         if entry.probe.installed {
             let status_only = entry.probe.version.is_none()
@@ -60,7 +71,7 @@ fn diagnosis(host: &Host, entry: &ServerProviderEntry) -> Value {
                 });
             }
         } else {
-            checks.push(json!({"id":"executable","status":"fail","reason":"executable_missing","summary":"Provider executable is not installed.","fix":{"actor":"human","instruction":"Install the provider on this machine or set its executable path in GOAT settings.","handoff":"terminal"}}));
+            checks.push(executable_missing());
         }
     }
     let ready = checks.iter().all(|c| c["status"] != "fail");

@@ -413,7 +413,8 @@ describe("V1UsageScreen redesigned Remaining view", () => {
     const badges = [...host.querySelectorAll('[data-slot="badge"]')].map((el) => el.textContent?.trim());
     expect(badges).not.toContain("Live");
     expect(badges).toContain("Limit reached");
-    expect(badges).toContain("No current reading");
+    // A stale card says how old its reading is (CHECKED_AT is 5 minutes before NOW).
+    expect(badges).toContain("No current reading · last read 5m ago");
 
     // Exhausted Grok appears first, followed by Codex, OpenCode, Antigravity
     const sectionIds = [...host.querySelectorAll("[data-usage-provider-section]")].map((el) =>

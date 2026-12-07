@@ -1,7 +1,7 @@
 // The GOAT 2 side of the provider seam: answers the v1 methods the lifted provider screens call (seam/state/server.ts)
 // with the approved provider frames (docs/part2/provider-wire.md) on a HostClient, real host or fake host alike.
 // v1 methods GOAT 2 does not serve in Part 2 are refused with a plain sentence instead of pretending to work.
-import type { HostClient, ProviderFeedState } from "../host/client.ts";
+import { newId, type HostClient, type ProviderFeedState } from "../host/client.ts";
 import type { ClientFrame, MachineRef } from "@goat2/contracts-rs";
 import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "../v1/seam/goat2/surfaces.types.ts";
 import type { ProviderAuthState, ProviderCommandBody, ProviderCommandValue, ProviderInstallState, ServerProviderEntry } from "./wire.ts";
@@ -179,11 +179,47 @@ const REMOTE_ALLOWED_PROVIDER_METHODS = new Set<HostProviderMethod>([
   "server.refreshProviders",
   "goat2.setProviderInstance",
   "goat2.deleteProviderInstance",
+  // Run on the target over Pen 2 (ui_remote_settings.provider_setup/1); progress rides its providers feed.
+  "providerInstall.start",
+  "providerInstall.cancel",
+  "providerAuth.logout",
 ]);
 
 function remoteProviderMethodUnsupportedMessage(machine: MachineRef): string {
   const label = machine.name.trim() || machine.nodeId;
   return webT("providers.port.remoteOnly", { machine: label });
+}
+
+type CommandAnswer = Awaited<ReturnType<HostClient["providerCommand"]>>;
+/** No answer says whether it ran: a dropped link, a timeout or a lost connection after the command left. */
+const outcomeUnknown = (r: CommandAnswer) => !r.ok && r.error?.code === "unknown_outcome";
+/** Refusals made before the target ran anything (this host's or the link's): they say nothing about an earlier try. */
+const NOT_FROM_TARGET_CODES = new Set(["unknown_outcome", "unavailable", "timeout"]);
+const NOT_FROM_TARGET_REASONS = new Set([
+  "remote_outdated", "remote_unreachable", "peer_unreachable", "identity_changed", "no_answer", "disconnected",
+]);
+/** The target ran the command and answered: ok, or its own refusal. */
+const targetAnswered = (r: CommandAnswer) =>
+  r.ok || (!NOT_FROM_TARGET_CODES.has(r.error?.code ?? "") && !NOT_FROM_TARGET_REASONS.has(r.error?.reason ?? ""));
+/** Provider setup on another machine whose request key is kept while its outcome is unknown (one per action). */
+function setupActionKey(body: HostProviderCommandBody): string | null {
+  switch (body.type) {
+    case "provider_install_start": case "provider_auth_logout": return `${body.type}:${body.instanceId}`;
+    case "provider_install_cancel": return `${body.type}:${body.instanceId}:${body.operationId}`;
+    default: return null;
+  }
+}
+
+/** Request keys of provider setup sent to another machine and not yet answered by it, per HostClient (the connection to
+ * this host), machine and action. They outlive any one provider port (a page closed, the machine gone offline, the
+ * port made again): asking again reuses the key, so the target's request dedupe answers what it already did instead of
+ * installing or signing out a second time. A key is reserved before the command leaves and released only by an answer
+ * from the target. */
+const pendingSetupKeys = new WeakMap<HostClient, Map<string, string>>();
+function setupKeysOf(client: HostClient): Map<string, string> {
+  let keys = pendingSetupKeys.get(client);
+  if (!keys) { keys = new Map(); pendingSetupKeys.set(client, keys); }
+  return keys;
 }
 
 /**
@@ -230,15 +266,40 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
     return () => { listeners.delete(listener); };
   };
   /** The command's result, or a rejection as soon as the port is disposed. */
-  const send = (body: HostProviderCommandBody) => new Promise<Awaited<ReturnType<HostClient["providerCommand"]>>>((resolve, reject) => {
+  const send = (body: HostProviderCommandBody) => new Promise<CommandAnswer>((resolve, reject) => {
     const abort = (error: Error) => { inFlight.delete(abort); reject(error); };
     inFlight.add(abort);
     const scopedBody = targetMachine
       ? ({ ...body, machine: targetMachine } as HostProviderCommandBody)
       : body;
-    client.providerCommand(scopedBody).then(
-      (r) => { if (!inFlight.delete(abort)) return; resolve(r); },
-      (e: unknown) => { if (!inFlight.delete(abort)) return; reject(e instanceof Error ? e : new Error(String(e))); },
+    // On another machine an unknown outcome is asked once more with the same key (the target's request dedupe answers
+    // what it already did). A setup action keeps its key (pendingSetupKeys) until the target itself answers.
+    const setupKeys = setupKeysOf(client);
+    const action = targetMachine ? setupActionKey(body) : null;
+    const slot = action && targetMachine ? `${targetMachine.nodeId}:${action}` : null;
+    const held = slot ? setupKeys.get(slot) : undefined;
+    const clientRequestId = held ?? newId();
+    if (slot) setupKeys.set(slot, clientRequestId);
+    const settle = (answered: boolean) => {
+      if (slot && answered && setupKeys.get(slot) === clientRequestId) setupKeys.delete(slot);
+    };
+    const attempt = () => client.providerCommand(scopedBody, clientRequestId);
+    const settled = targetMachine
+      // A retry that could not be sent at all (no connection) leaves the first answer: still unknown.
+      ? attempt().then((r) => (outcomeUnknown(r) ? attempt().catch(() => r) : r))
+      : attempt();
+    settled.then(
+      (r) => {
+        settle(targetAnswered(r));
+        if (!inFlight.delete(abort)) return;
+        resolve(r);
+      },
+      (e: unknown) => {
+        // Never sent (no connection): a key reserved only for this call goes; one held from an earlier try stays.
+        if (slot && !held && setupKeys.get(slot) === clientRequestId) setupKeys.delete(slot);
+        if (!inFlight.delete(abort)) return;
+        reject(e instanceof Error ? e : new Error(String(e)));
+      },
     );
   });
   const onRefuse = (message: string) => {

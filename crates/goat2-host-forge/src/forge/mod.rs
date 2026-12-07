@@ -44,6 +44,8 @@ use credentials::{CredentialId, CredentialIdentity, CredentialSnapshot, Credenti
 
 const DETAIL_TTL: Duration = Duration::from_secs(60);
 const MERGED_DETAIL_TTL: Duration = Duration::from_secs(10 * 60);
+/// Repeated cross-repository searches within this window reuse the credential-scoped answer.
+const SEARCH_TTL: Duration = Duration::from_secs(30);
 const CACHE_CAPACITY: usize = 128;
 const MAX_FLIGHTS: usize = 64;
 const MAX_WAITERS: usize = 64;
@@ -67,6 +69,20 @@ pub struct PullRequestListRef {
     pub involvement: goat2_contracts::PullRequestInvolvement,
     pub limit: u8,
     pub cursor: Option<goat2_contracts::PullRequestListCursor>,
+}
+
+/// A bounded cross-repository search (docs/design/forge-cross-repo-search.md).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PullRequestSearchRef {
+    pub cwd: PathBuf,
+    pub host: String,
+    pub relation: goat2_contracts::PullRequestSearchRelation,
+    pub state: goat2_contracts::PullRequestListState,
+    pub repositories: Option<Vec<String>>,
+    pub organizations: Option<Vec<String>>,
+    pub query: Option<String>,
+    pub limit: u8,
+    pub cursor: Option<goat2_contracts::PullRequestSearchCursor>,
 }
 
 /// All parameters that affect a PR read belong to its flight and cache key.
@@ -113,6 +129,7 @@ enum RequestKey {
     Single(PullRequestRef),
     List(PullRequestListRef),
     PrRead(PullRequestRef, PrReadParams),
+    Search(PullRequestSearchRef),
 }
 
 impl RequestKey {
@@ -121,6 +138,7 @@ impl RequestKey {
             Self::Single(r) => &r.host,
             Self::List(r) => &r.host,
             Self::PrRead(r, _) => &r.host,
+            Self::Search(r) => &r.host,
         }
     }
 }
@@ -201,6 +219,16 @@ pub trait ScopedForgeBackend: Send + Sync + 'static {
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
         Err(Box::new(ForgeError::Unavailable))
     }
+    fn dispatch_search(
+        &self,
+        _request: &PullRequestSearchRef,
+        _context: &ExecutionContext,
+        _identity: &CredentialIdentity,
+        _value: Option<&SecretValue>,
+        _fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
     /// Compatibility seam for adapters that initiate summary dispatch synchronously.
     fn dispatch(
         &self,
@@ -269,6 +297,7 @@ pub enum ForgeRead {
     ViewedFiles(goat2_contracts::PullRequestViewedFiles),
     CheckLog(goat2_contracts::PullRequestCheckLog),
     WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns),
+    Search(Box<goat2_contracts::PullRequestSearchResult>),
     Diff(goat2_contracts::PullRequestDiffResult),
     DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult),
 }
@@ -294,6 +323,7 @@ pub enum ForgeOperation {
     PullRequestDiffFileContents,
     ProviderStatus,
     PullRequestList,
+    PullRequestSearch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -615,6 +645,30 @@ impl ForgeService {
             SurfaceScope::Credential { context, source },
         )?;
         self.read_operation(lease.id, ForgeOperation::PullRequestList, true)
+            .await
+    }
+    /// Non-fresh searches share one flight and a short credential-scoped cache entry.
+    pub async fn read_search_scoped(
+        &self,
+        request: PullRequestSearchRef,
+        context: ExecutionContext,
+        source: Arc<dyn CredentialSource>,
+        fresh: bool,
+    ) -> ReadResult {
+        if !self.is_scoped()
+            || context.operation != ForgeOperation::PullRequestSearch
+            || context.execution.trim().is_empty()
+            || context.execution != context.execution.trim()
+            || context.execution.chars().any(char::is_control)
+            || request.host.is_empty()
+        {
+            return Err(ForgeError::Unavailable);
+        }
+        let lease = self.open_fresh(
+            RequestKey::Search(request),
+            SurfaceScope::Credential { context, source },
+        )?;
+        self.read_operation(lease.id, ForgeOperation::PullRequestSearch, fresh)
             .await
     }
     pub async fn read_pr_fake(&self, request: PullRequestRef, params: PrReadParams) -> ReadResult {
@@ -971,6 +1025,7 @@ impl ForgeService {
                             .await
                             .map(ForgeRead::Providers),
                         ForgeOperation::PullRequestList
+                        | ForgeOperation::PullRequestSearch
                         | ForgeOperation::PullRequestCheckoutInfo
                         | ForgeOperation::PullRequestTimeline
                         | ForgeOperation::PullRequestViewedFiles
@@ -1023,6 +1078,17 @@ impl ForgeService {
                                         invalidated: generation.clone(),
                                     },
                                 ),
+                                RequestKey::Search(request) => backend.dispatch_search(
+                                    request,
+                                    &context,
+                                    snapshot.identity(),
+                                    snapshot.value(),
+                                    DispatchFence {
+                                        snapshot: snapshot.clone(),
+                                        state: state.clone(),
+                                        invalidated: generation.clone(),
+                                    },
+                                ),
                                 RequestKey::PrRead(request, params) => backend.dispatch_pr_read(
                                     request,
                                     params,
@@ -1064,6 +1130,7 @@ impl ForgeService {
                                 | (ForgeOperation::PullRequestActivity, ForgeRead::Activity(_))
                                 | (ForgeOperation::ProviderStatus, ForgeRead::Providers(_))
                                 | (ForgeOperation::PullRequestList, ForgeRead::List(_))
+                                | (ForgeOperation::PullRequestSearch, ForgeRead::Search(_))
                         ),
                     };
                     if !valid {
@@ -1132,6 +1199,7 @@ impl ForgeService {
                     | ForgeRead::DiffFileContents(_)
                     | ForgeRead::CheckLog(_)
                     | ForgeRead::WorkflowRuns(_) => Duration::ZERO,
+                    ForgeRead::Search(_) => SEARCH_TTL,
                     _ => DETAIL_TTL,
                 };
                 if !ttl.is_zero() {

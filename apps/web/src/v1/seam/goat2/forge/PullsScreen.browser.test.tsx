@@ -36,6 +36,7 @@ const PR_BROWSER: PullRequestSummary = {
   checksState: "passing",
   reviewDecision: "approved",
   mergeability: "mergeable",
+  labels: [{ name: "bug", color: "ff0000" }],
 };
 
 const PR_BROWSER_DETAIL: PullRequestDetail = {
@@ -104,7 +105,8 @@ afterEach(() => {
 describe("PullsScreen (Chromium browser)", () => {
   it("opens Pulls in the full main area from the rail, opens inline PR detail on row click, and leaves cleanly via Escape/Back", async () => {
     await page.viewport(1440, 900);
-    installForgePort(makeBrowserForgePort());
+    let labelReads = 0;
+    installForgePort({ ...makeBrowserForgePort(), listPullRequestLabels: async () => { labelReads++; return []; } });
     const world = demoWorld();
     world.projects = [PROJECT_GOAT];
     world.forgePullRequests = {
@@ -164,6 +166,7 @@ describe("PullsScreen (Chromium browser)", () => {
       expect(store.get().mode).toBe("pulls");
       expect(mount.querySelector('[data-right-panel="pull-requests"]')).toBeNull();
       expect(mount.querySelector("[data-pulls-main]")).not.toBeNull();
+      expect(mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"]')?.textContent).toContain("bug");
 
       const rowButton = mount.querySelector<HTMLButtonElement>(
         '[data-pulls-row="github.com/goat-si/goat#901"] button[data-pulls-row-select]',
@@ -173,6 +176,7 @@ describe("PullsScreen (Chromium browser)", () => {
       await expect
         .poll(() => mount.querySelector("[data-pulls-detail-pane]")?.textContent ?? "")
         .toContain("Renders in Chromium inside GOAT 2's full main area.");
+      expect(labelReads).toBe(0);
 
       // First Escape closes the detail pane.
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));

@@ -2242,6 +2242,8 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         | PeerRpcBody::UiAttachmentChunk { .. }
         // An agent's chunk, likewise (lane AT).
         | PeerRpcBody::AgentAttachmentChunk { .. }
+        // An artifact chunk writes into its put session's part file (lane AT PR 4): it finishes.
+        | PeerRpcBody::ArtifactPutChunk { .. }
         // Holds this machine's admission until OpenCodex ends: never cut by a closing stream.
         | PeerRpcBody::OpencodexChildSync { .. } => true,
         PeerRpcBody::UiThreadPanel { frame } => super::remote_panel::is_mutating_panel_frame(frame),
@@ -2254,9 +2256,14 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         }
         PeerRpcBody::UiNewThreadOptions {}
         | PeerRpcBody::UiListRefs { .. }
+        // Reads this machine's updates; an answer nobody waits for changes nothing.
+        | PeerRpcBody::FleetUpdateReport { .. }
         | PeerRpcBody::UiAttachmentOffer { .. }
         | PeerRpcBody::AgentAttachmentPrepare { .. }
         | PeerRpcBody::AgentAttachmentOffer { .. }
+        | PeerRpcBody::ArtifactOpen { .. }
+        | PeerRpcBody::ArtifactRead { .. }
+        | PeerRpcBody::ArtifactPutBegin { .. }
         | PeerRpcBody::UiAssetOpen { .. }
         | PeerRpcBody::UiAssetRead { .. }
         | PeerRpcBody::LaunchThread { .. }

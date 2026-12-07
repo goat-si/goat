@@ -563,6 +563,7 @@ impl ForgePrDriver for MockPrDriver {
             checks_state: Some(PullRequestChecksState::Pending),
             mergeability: None,
             rebase_required: None,
+            labels: None,
             viewer_review_requested: None,
             merged_at: None,
             closed_at: None,
@@ -598,6 +599,7 @@ fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> Pr
             checks_state: Some(checks_state),
             mergeability: None,
             rebase_required: None,
+            labels: None,
             viewer_review_requested: None,
             merged_at: None,
             closed_at: None,
@@ -3468,6 +3470,69 @@ async fn github_publish_discovery_works_without_a_forge_credential() {
 }
 
 #[tokio::test]
+async fn cross_repository_search_is_cached_per_credential_and_refreshable() {
+    let (_root, _bare, work) = init_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+    let store = CredentialStore::open(data.path().join("forge-credentials")).unwrap();
+    store
+        .create(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://github.com".into(),
+                account: Some("octocat".into()),
+                secret_kind: None,
+            },
+            CredentialMaterial::Value(SecretValue::new("scoped-search-token".to_owned())),
+        )
+        .unwrap();
+    let backend = Arc::new(MockScopedBackend {
+        calls: AtomicUsize::new(0),
+        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
+        expected_token: "scoped-search-token".into(),
+    });
+    let (host, mut ws, server) = start_ws_host_with_config(
+        data.path(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend.clone())),
+            pr_driver: Some(MockPrDriver::new()),
+            ..Default::default()
+        }),
+    )
+    .await;
+    let _thread = start_thread(&host, &work).await;
+    let frame = |id: &str, refresh: bool| {
+        let mut frame = json!({"type":"pull_request_search","reqId":id,"clientRequestId":id,"cwd":work.to_string_lossy(),"relation":"review-requested","state":"open","organizations":["acme"],"limit":20});
+        if refresh {
+            frame["refresh"] = json!(true);
+        }
+        frame
+    };
+    send_json(&mut ws, frame("search-1", false)).await;
+    let reply = recv_until(&mut ws, |v| v["reqId"] == "search-1").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let page = &reply["value"]["pullRequestSearch"];
+    assert_eq!(page["host"], "github.com");
+    assert_eq!(page["items"][0]["repository"], "elsewhere/lib");
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+    // The same search within the cache window is answered without a second forge read.
+    send_json(&mut ws, frame("search-2", false)).await;
+    let cached = recv_until(&mut ws, |v| v["reqId"] == "search-2").await;
+    assert_eq!(cached["value"]["pullRequestSearch"], *page, "{cached}");
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+    send_json(&mut ws, frame("search-3", true)).await;
+    let refreshed = recv_until(&mut ws, |v| v["reqId"] == "search-3").await;
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
+    // A search with no viewer relation and no repository or organization is refused at the wire.
+    send_json(&mut ws, json!({"type":"pull_request_search","reqId":"unbounded","clientRequestId":"unbounded","cwd":work.to_string_lossy(),"relation":"all","state":"open","limit":20})).await;
+    let refused = recv_until(&mut ws, |v| v["reqId"] == "unbounded").await;
+    assert_ne!(refused["ok"], true, "{refused}");
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn repository_list_uses_origin_without_project_identity() {
     let (_root, _bare, work) = init_repo_with_origin();
     run_git(
@@ -3580,6 +3645,37 @@ async fn repository_list_reports_git_spawn_failure_as_transport() {
 }
 
 impl ScopedForgeBackend for MockScopedBackend {
+    fn dispatch_search(
+        &self,
+        request: &goat2_host::forge::PullRequestSearchRef,
+        context: &ExecutionContext,
+        _identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(context.operation, ForgeOperation::PullRequestSearch);
+        assert_eq!(
+            value.map(SecretValue::expose),
+            Some(self.expected_token.as_str())
+        );
+        let mut summary = self.detail.lock().unwrap().summary.clone();
+        summary.repository = "elsewhere/lib".into();
+        summary.url = format!("https://github.com/elsewhere/lib/pull/{}", summary.number);
+        let result = goat2_contracts::PullRequestSearchResult {
+            scope_id: "search-scope".into(),
+            host: request.host.clone(),
+            query: format!("is:pr {:?}", request.relation),
+            items: vec![summary],
+            truncated: false,
+            unresolved: None,
+            next_cursor: None,
+        };
+        Ok(Box::pin(async move {
+            fence.run(|| ()).unwrap();
+            Ok(ForgeRead::Search(Box::new(result)))
+        }))
+    }
     fn dispatch_list(
         &self,
         request: &goat2_host::forge::PullRequestListRef,
@@ -3653,7 +3749,7 @@ impl ScopedForgeBackend for MockScopedBackend {
                 | ForgeOperation::PullRequestDiffFileContents => {
                     Err(Box::new(goat2_host::forge::ForgeError::Unavailable) as ForgeBackendError)
                 }
-                ForgeOperation::PullRequestList => {
+                ForgeOperation::PullRequestList | ForgeOperation::PullRequestSearch => {
                     Err(Box::new(goat2_host::forge::ForgeError::Unavailable) as ForgeBackendError)
                 }
                 ForgeOperation::ProviderStatus => {

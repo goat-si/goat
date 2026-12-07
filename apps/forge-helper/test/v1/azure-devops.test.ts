@@ -184,6 +184,15 @@ test("summary, detail with policy checks, list and timeline read through the pin
   assert.ok(seen.every((call) => call.auth === `Basic ${Buffer.from(`:${pat}`).toString("base64")}`));
 });
 
+test("Azure list carries labels without a color", async () => {
+  const { fetcher } = fakeAzure((url) => url.pathname.endsWith("/pullrequests")
+    ? json({ count: 1, value: [pullRequest(7, { labels: [{ name: "release" }] })] }) : undefined);
+  await withAdapter(fetcher, async (adapter) => {
+    const page = await adapter.listPullRequests!({ cwd: "/", host, repository, scopeId: "s", state: "open", involvement: "all", limit: 20 }, credential(), signal());
+    assert.deepEqual(page.items[0]?.labels, [{ name: "release", color: null }]);
+  });
+});
+
 test("the adapter refuses foreign snapshots, hosts, repositories and links before or after reading", async () => {
   const { fetcher, seen } = fakeAzure((url) => url.pathname.endsWith("/pullRequests/9") ? json(pullRequest(9, { _links: { web: { href: "https://dev.azure.com/org/proj/_git/other/pullrequest/9" } } })) : undefined);
   await withAdapter(fetcher, async (adapter) => {

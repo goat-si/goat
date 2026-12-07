@@ -306,7 +306,7 @@
   "providers.port.noRefreshList": "The host did not send its provider list for the refresh.",
   "providers.port.notServed": "GOAT does not serve {method}.",
   "providers.port.refused": "The host refused this request.",
-  "providers.port.remoteOnly": "Interactive sign-in, install, and registry flows run directly on {machine}. Open GOAT on {machine} to run this step.",
+  "providers.port.remoteOnly": "Interactive sign-in and registry flows run directly on {machine}. Open GOAT on {machine} to run this step.",
   "providers.reconnectMachine": "Reconnect {machine} to set up its providers.",
   "providers.repair.cantStart": "{name} can’t start.",
   "providers.repair.cantStartReason": "{name} can’t start: {reason}",

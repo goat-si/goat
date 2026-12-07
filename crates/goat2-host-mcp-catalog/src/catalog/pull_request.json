@@ -39,23 +39,78 @@
   {
     "path": "pull_request.list",
     "name": "goat_pull_request_list",
-    "aliases": ["list_thread_pull_requests"],
-    "summary": "List pull requests linked to threads owned by this caller",
-    "description": "List pull requests linked to this thread and its children or launched threads, optionally filtered by threadId or state.",
+    "aliases": [
+      "list_thread_pull_requests"
+    ],
+    "summary": "List pull requests linked to threads owned by this caller, or search the forge across repositories",
+    "description": "List pull requests linked to this thread and its children or launched threads, optionally filtered by threadId or state. With scope search, find pull requests across every repository the host's forge account can see: involving you, authored by you, waiting for your review or assigned to you, narrowed by text, repositories or organizations.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "threadId": { "type": "string" },
+        "threadId": {
+          "type": "string"
+        },
         "states": {
           "type": "array",
           "items": {
             "type": "string",
-            "enum": ["open", "closed", "merged"]
+            "enum": [
+              "open",
+              "closed",
+              "merged"
+            ]
           }
         },
-        "cursor": { "type": "string" }
+        "cursor": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "linked",
+            "search"
+          ]
+        },
+        "relation": {
+          "type": "string",
+          "enum": [
+            "involved",
+            "authored",
+            "review-requested",
+            "assigned",
+            "all"
+          ]
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 25
+        },
+        "organizations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 10
+        },
+        "host": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
       },
       "required": [],
       "additionalProperties": false
@@ -64,15 +119,27 @@
       {
         "title": "List open linked pull requests",
         "args": {
-          "states": ["open"]
+          "states": [
+            "open"
+          ]
+        }
+      },
+      {
+        "title": "Find open pull requests waiting for my review in one organization",
+        "args": {
+          "scope": "search",
+          "relation": "review-requested",
+          "organizations": [
+            "acme"
+          ]
         }
       }
     ],
-    "guide": "Inspect pull requests linked to your thread and any child or locally launched threads. Pass threadId to scope to one thread or states to filter by open, closed, or merged.",
+    "guide": "Inspect pull requests linked to your thread and any child or locally launched threads. Pass threadId to scope to one thread or states to filter by open, closed, or merged. scope search asks the forge (GitHub, host defaults to github.com) with this host's signed-in account and is not limited to linked pull requests: relation involved (default), authored, review-requested or assigned; query is matched as one phrase; repositories (owner/name) and organizations widen to any of them, and relation all needs at least one. states takes one value (default open), or open, closed and merged together for every state. Pages hold limit rows (default 20, max 50); pass nextCursor back as cursor with the same arguments until it is null. unresolved names requested repositories GitHub search does not index. Answers are cached for 30 seconds.",
     "annotations": {
-      "title": "List linked pull requests",
+      "title": "List linked pull requests or search the forge",
       "idempotentHint": true,
-      "openWorldHint": false
+      "openWorldHint": true
     }
   },
   {

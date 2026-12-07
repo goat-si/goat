@@ -133,6 +133,10 @@ pub const MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM: &str = "ui_remote_git_action_str
 pub const MESH_CAP_UI_REMOTE_VCS_STATUS: &str = "ui_remote_vcs_status/1";
 /// Peer serves remote settings and provider instance reads, subscriptions and mutations.
 pub const MESH_CAP_UI_REMOTE_SETTINGS: &str = "ui_remote_settings/1";
+/// Peer runs provider install, reinstall, install cancel and sign-out for a person on another
+/// machine (`provider_install_start`, `provider_install_cancel`, `provider_auth_logout` in
+/// `PeerRpcBody::UiSettings`, same `ManageSettings` gate). Progress rides the providers feed.
+pub const MESH_CAP_UI_REMOTE_PROVIDER_SETUP: &str = "ui_remote_settings.provider_setup/1";
 /// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
@@ -140,6 +144,10 @@ pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
 /// Peer runs a fenced, link-bound OpenCodex Child sync for its Home (`opencodex_child_sync` on `/mesh/rpc`, P1-03.1):
 /// it closes admission of new work, checks that none runs, and runs `ocx sync --expect-link` under that hold.
 pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
+/// Peer answers `fleet_update_report` on `/mesh/rpc` (#4264): its own update check of itself (server, desktop app
+/// and runtimes), answered within a few seconds with what it already knows while a slow runtime probe keeps running.
+/// A machine asks this instead of probing the peer over SSH, which a Windows peer cannot answer.
+pub const MESH_CAP_FLEET_UPDATE_REPORT: &str = "fleet.update_report/1";
 /// Peer reads `botWorkKind` on a `launch_thread` RPC and records it on the new thread's card
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
@@ -164,7 +172,12 @@ pub const MESH_CAP_REMOTE_ATTACHMENTS: &str = "remote_dispatch.attachments/1";
 /// [MESH_CAP_REMOTE_ATTACHMENTS]: `DeliverOriginReport` is `deny_unknown_fields`, so a peer that
 /// takes files only for sends and launches is never sent the fields.
 pub const MESH_CAP_REMOTE_REPORT_ATTACHMENTS: &str = "remote_dispatch.report_attachments/1";
-pub const MESH_CAPABILITIES: [&str; 51 + cfg!(unix) as usize] = [
+/// The peer serves and takes an agent's artifacts (lane AT PR 4, docs/design/agent-attachments.md
+/// section 2): [crate::rpc::PeerRpcBody::ArtifactOpen] / `ArtifactRead` (a file of a thread the
+/// caller may read, from a pinned handle) and `ArtifactPutBegin` / `ArtifactPutChunk` (a file into
+/// a thread's `artifacts/` folder).
+pub const MESH_CAP_REMOTE_ARTIFACTS: &str = "remote_dispatch.artifacts/1";
+pub const MESH_CAPABILITIES: [&str; 54 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -215,10 +228,13 @@ pub const MESH_CAPABILITIES: [&str; 51 + cfg!(unix) as usize] = [
     MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM,
     MESH_CAP_UI_REMOTE_VCS_STATUS,
     MESH_CAP_UI_REMOTE_SETTINGS,
+    MESH_CAP_UI_REMOTE_PROVIDER_SETUP,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
+    MESH_CAP_FLEET_UPDATE_REPORT,
     MESH_CAP_REMOTE_ATTACHMENTS,
     MESH_CAP_REMOTE_REPORT_ATTACHMENTS,
+    MESH_CAP_REMOTE_ARTIFACTS,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
@@ -317,8 +333,39 @@ pub struct PeerProviderSummary {
     pub enabled: bool,
     pub status: goat2_contracts::ServerProviderState,
     pub installed: bool,
+    /// What a switched-on provider needs from the person before it can run (#4258): reported
+    /// apart from `status`, which a driver sets to `error` for both. Absent when it needs
+    /// nothing (or from an older host).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<PeerProviderNeed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<goat2_contracts::ProviderWireUsage>,
+}
+
+/// [PeerProviderSummary::needs]: a setup step, not a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerProviderNeed {
+    /// The provider is not installed on this machine.
+    Install,
+    /// Installed, signed out.
+    SignIn,
+}
+
+impl PeerProviderNeed {
+    /// The need of a provider list row: only a switched-on provider needs anything.
+    pub fn of(enabled: bool, probe: &goat2_contracts::ProviderProbeResult) -> Option<Self> {
+        use goat2_contracts::{ServerProviderAuthStatus, ServerProviderCli};
+        if !enabled {
+            None
+        } else if !probe.installed || probe.cli == Some(ServerProviderCli::Missing) {
+            Some(Self::Install)
+        } else if probe.auth.status == ServerProviderAuthStatus::Unauthenticated {
+            Some(Self::SignIn)
+        } else {
+            None
+        }
+    }
 }
 
 /// Serde adapter for `Option<DrainState>` (snake_case string on the wire).

@@ -33,12 +33,14 @@ export function providerState(e: ServerProviderEntry): ProviderState {
   if (!e.enabled) return { dot: "grey", word: webT("providers.state.off"), need: "none", busy: null };
   if (e.authFlow && SIGNING_IN.has(e.authFlow.phase)) return { dot: "blue", word: webT("providers.state.signingIn"), need: "sign-in", busy: "signing-in" };
   const p = e.probe;
+  // Not installed and signed out are setup steps, never failures (issue 4258): blue "needs you", with the install or
+  // sign-in card on the detail page; red stays for a provider that is installed and broken.
   if (!p.installed || p.cli === "missing") {
-    return e.setup?.canInstall ? { dot: "blue", word: webT("providers.state.notInstalled"), need: "install", busy: null } : { dot: "red", word: webT("providers.state.notFound"), need: "install", busy: null };
+    return { dot: "blue", word: webT("providers.state.notInstalled"), need: "install", busy: null };
   }
   // Not signed in comes before a failure: a driver that cannot start without sign-in reports both (Claude:
   // status error + unauthenticated, "Run `claude auth login`"); signing in is the next step.
-  if (p.auth.status === "unauthenticated" || p.auth.action) return { dot: "red", word: webT("providers.state.needsSignIn"), need: "sign-in", busy: null }; // boards 998dfa1: red
+  if (p.auth.status === "unauthenticated" || p.auth.action) return { dot: "blue", word: webT("providers.state.needsSignIn"), need: "sign-in", busy: null };
   if (p.status === "error") return { dot: "red", word: webT("providers.state.needsRepair"), need: "repair", busy: null };
   // Green is Ready and nothing else: callers test the dot, never the (translated) word.
   if (p.status === "ready") return { dot: "green", word: webT("providers.state.ready"), need: "none", busy: null };
@@ -192,8 +194,10 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
       items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.oneClick"), added: false, section: "more", icon: { driver: e.driver },
         action: { kind: "install", instanceId: base.instanceId, driver: e.driver }, cloud: false, installed: false });
     } else {
-      items.push({ key: e.driver, name, blurb, badge: webT("providers.badge.notInstalled"), added: false, section: "more", icon: { driver: e.driver },
-        action: { kind: "none", reason: webT("providers.catalog.installThenRefresh", { name }) }, cloud: false, installed: false });
+      // How to get it, in the row itself (the disabled Add only carries it as a tooltip).
+      const hint = webT("providers.catalog.installThenRefresh", { name });
+      items.push({ key: e.driver, name, blurb: blurb ? `${blurb} ${hint}` : hint, badge: webT("providers.badge.notInstalled"), added: false, section: "more", icon: { driver: e.driver },
+        action: { kind: "none", reason: hint }, cloud: false, installed: false });
     }
   }
   // Local kinds the host does not report: its build lacks the driver (lane E lists only built-in drivers).
@@ -269,8 +273,12 @@ export function enableBody(e: ServerProviderEntry) {
   return { instanceId: e.instanceId, driver: e.driver, enabled: true, ...(e.displayName ? { displayName: e.displayName } : {}), ...(e.acpAgentId ? { acpAgentId: e.acpAgentId } : {}) };
 }
 
-/** A switched-off instance gets a status-only row (probe status "disabled"): its install state is not known. */
-export const installKnown = (e: ServerProviderEntry) => e.probe.status !== "disabled";
+/**
+ * A switched-off instance gets a status-only row (probe status "disabled"): its install state is not known, except
+ * for a built-in GOAT switched off because its check found it missing (installed: false, cli: missing; issue 4258).
+ */
+export const knownMissing = (e: ServerProviderEntry) => !e.probe.installed && e.probe.cli === "missing";
+export const installKnown = (e: ServerProviderEntry) => e.probe.status !== "disabled" || knownMissing(e);
 
 /**
  * The instance id for a registry agent being added. An agent that already has an instance (e.g. removed from the list

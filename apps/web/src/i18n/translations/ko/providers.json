@@ -306,7 +306,7 @@
   "providers.port.noRefreshList": "호스트가 새로 고침한 프로바이더 목록을 보내지 않았어요.",
   "providers.port.notServed": "GOAT는 {method}을(를) 지원하지 않아요.",
   "providers.port.refused": "호스트가 이 요청을 거부했어요.",
-  "providers.port.remoteOnly": "로그인, 설치, 레지스트리 작업은 {machine}에서 직접 실행돼요. 이 단계를 진행하려면 {machine}에서 GOAT를 열어 주세요.",
+  "providers.port.remoteOnly": "로그인과 레지스트리 작업은 {machine}에서 직접 실행돼요. 이 단계를 진행하려면 {machine}에서 GOAT를 열어 주세요.",
   "providers.reconnectMachine": "{machine}의 프로바이더를 설정하려면 다시 연결해 주세요.",
   "providers.repair.cantStart": "{name}을(를) 시작할 수 없어요.",
   "providers.repair.cantStartReason": "{name}을(를) 시작할 수 없어요: {reason}",

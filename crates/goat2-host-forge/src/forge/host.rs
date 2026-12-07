@@ -59,6 +59,9 @@ mod gitea;
 mod pr_checkout;
 #[path = "pr_reads.rs"]
 mod pr_reads;
+#[path = "pr_search.rs"]
+mod pr_search;
+pub use pr_search::PullRequestSearchInput;
 #[path = "pr_writes.rs"]
 mod pr_writes;
 #[path = "publish_fence.rs"]
@@ -3638,6 +3641,7 @@ impl GhCliPrDriver {
                 checks_state: None,
                 mergeability: None,
                 rebase_required: None,
+                labels: None,
                 viewer_review_requested: None,
                 merged_at,
                 closed_at,
@@ -3862,6 +3866,7 @@ impl ForgePrDriver for GhCliPrDriver {
             checks_state: None,
             mergeability: None,
             rebase_required: None,
+            labels: None,
             viewer_review_requested: None,
             merged_at: None,
             closed_at: None,

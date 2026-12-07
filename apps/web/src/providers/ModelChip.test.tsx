@@ -348,10 +348,11 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
       trigger?.click();
     });
 
-    // StatusDot on rail providers that need sign-in / repair.
-    const statusDot = document.querySelector<HTMLElement>("[data-status-dot]");
-    expect(statusDot).not.toBeNull();
-    expect(statusDot?.style.backgroundColor).toBe("var(--goat2-danger, #D83A3A)");
+    // StatusDot on rail providers that need you: red for repair, blue for a setup step (sign in, install; issue 4258).
+    const repairDot = document.querySelector<HTMLElement>('[data-status-dot="repair"]');
+    expect(repairDot?.style.backgroundColor).toBe("var(--goat2-danger, #D83A3A)");
+    const signInDot = document.querySelector<HTMLElement>('[data-status-dot="sign-in"]');
+    expect(signInDot?.style.backgroundColor).toBe("var(--goat2-status-info, #2F6FED)");
 
     // EffortColumn slider thumb shadow token.
     const effortThumb = document.querySelector<HTMLElement>('[data-effort-column] [style*="--goat2-effort-thumb"]');

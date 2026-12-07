@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { DuoViewer } from "@goat/client-runtime/device/duo-viewer";
 import type { DeviceModelSource } from "@goat/client-runtime/device/model";
 import type { createPhoneInteraction } from "@goat/client-runtime/device/phone-interaction";
@@ -8,8 +8,18 @@ import { createDuoPinch } from "@goat/client-runtime/device/duo-control";
 import { mountDeviceViewer } from "./mountDeviceViewer";
 
 const loadDuoViewer = () => import("@goat/client-runtime/device/duo-viewer");
+const duoSourceCanvasKeys = new WeakMap<HTMLCanvasElement, number>();
+let nextDuoSourceCanvasKey = 1;
+function duoCanvasKeyForSource(source: HTMLCanvasElement): number {
+  let key = duoSourceCanvasKeys.get(source);
+  if (key === undefined) {
+    key = nextDuoSourceCanvasKey++;
+    duoSourceCanvasKeys.set(source, key);
+  }
+  return key;
+}
 
-export function DeviceDuoViewport(props: {
+interface DeviceDuoViewportProps {
   readonly model: DeviceModelSource;
   readonly source: HTMLCanvasElement;
   readonly onFrameListener: (listener: (() => void) | null) => void;
@@ -20,7 +30,13 @@ export function DeviceDuoViewport(props: {
   readonly hingePreview: number | null;
   readonly onControlRejectedListener: (listener: (() => void) | null) => void;
   readonly onUnavailable: () => void;
-}) {
+}
+
+export function DeviceDuoViewport(props: DeviceDuoViewportProps) {
+  return <DeviceDuoViewportCanvas key={duoCanvasKeyForSource(props.source)} {...props} />;
+}
+
+function DeviceDuoViewportCanvas(props: DeviceDuoViewportProps) {
   const viewerRef = useRef<
     (DuoViewer & { readonly sources: Record<1 | 3, HTMLCanvasElement> }) | null
   >(null);
@@ -29,15 +45,29 @@ export function DeviceDuoViewport(props: {
   const screenRef = useRef(props.screen);
   const modelRef = useRef(props.model);
   const previewRef = useRef(props.hingePreview);
-  const {
-    source,
-    client,
-    onInputCancel,
-    onControlRejectedListener,
-    onResetReady,
-    onUnavailable,
-    onFrameListener,
-  } = props;
+  const { source } = props;
+  const clientRef = useRef(props.client);
+  const onInputCancelRef = useRef(props.onInputCancel);
+  const onControlRejectedListenerRef = useRef(props.onControlRejectedListener);
+  const onResetReadyRef = useRef(props.onResetReady);
+  const onUnavailableRef = useRef(props.onUnavailable);
+  const onFrameListenerRef = useRef(props.onFrameListener);
+
+  useLayoutEffect(() => {
+    clientRef.current = props.client;
+    onInputCancelRef.current = props.onInputCancel;
+    onControlRejectedListenerRef.current = props.onControlRejectedListener;
+    onResetReadyRef.current = props.onResetReady;
+    onUnavailableRef.current = props.onUnavailable;
+    onFrameListenerRef.current = props.onFrameListener;
+  }, [
+    props.client,
+    props.onInputCancel,
+    props.onControlRejectedListener,
+    props.onResetReady,
+    props.onUnavailable,
+    props.onFrameListener,
+  ]);
 
   useEffect(() => {
     screenRef.current = props.screen;
@@ -52,96 +82,101 @@ export function DeviceDuoViewport(props: {
   }, [props.hingePreview]);
 
   // The 3D viewer lives as long as its canvas; later prop changes are pushed into it above.
-  const mountViewer = (canvas: HTMLCanvasElement | null) => {
-    const host = canvas?.parentElement;
-    if (!canvas || !host) return;
-    return mountDeviceViewer(canvas, host, {
-      load: () =>
-        loadDuoViewer().then(({ createDuoViewer }) => () => {
-          const sources = {
-            1: document.createElement("canvas"),
-            3: document.createElement("canvas"),
-          };
-          const viewer = createDuoViewer({
-            canvas,
-            sources,
-            onUnavailable,
-            onPanelRequested: (panel) =>
-              client.controlDuo({
-                control: "physical",
-                value: panel === 1 ? "facedown" : "faceup",
-              }),
-            onOrientationRequested: (value) => client.controlDuo({ control: "orientation", value }),
-            onModelError: (cause) => console.warn("Device 3D asset could not load", cause),
-            model: modelRef.current,
+  const mountViewer = useCallback(
+    (canvas: HTMLCanvasElement | null) => {
+      const host = canvas?.parentElement;
+      if (!canvas || !host) return;
+      return mountDeviceViewer(canvas, host, {
+        load: () =>
+          loadDuoViewer().then(({ createDuoViewer }) => () => {
+            const sources = {
+              1: document.createElement("canvas"),
+              3: document.createElement("canvas"),
+            };
+            const viewer = createDuoViewer({
+              canvas,
+              sources,
+              onUnavailable: () => onUnavailableRef.current(),
+              onPanelRequested: (panel) =>
+                clientRef.current.controlDuo({
+                  control: "physical",
+                  value: panel === 1 ? "facedown" : "faceup",
+                }),
+              onOrientationRequested: (value) =>
+                clientRef.current.controlDuo({ control: "orientation", value }),
+              onModelError: (cause) => console.warn("Device 3D asset could not load", cause),
+              model: modelRef.current,
+            });
+            return { ...viewer, sources };
+          }),
+        touch: (phase, point) =>
+          clientRef.current.sendRawTouch(phase === "cancel" ? "end" : phase, point.x, point.y),
+        viewerRef,
+        interactionRef,
+        onInputCancel: (cancel) => onInputCancelRef.current(cancel),
+        onResetReady: (reset) => onResetReadyRef.current(reset),
+        onFrameListener: (listener) => onFrameListenerRef.current(listener),
+        onUnavailable: () => onUnavailableRef.current(),
+        cancelInput: (viewer) => viewer.cancelInput(),
+        ready: ({ viewer, cancelTrackpad }) => {
+          onControlRejectedListenerRef.current(() => {
+            cancelTrackpad();
+            viewer.rejectOrientation();
           });
-          return { ...viewer, sources };
-        }),
-      touch: (phase, point) => client.sendRawTouch(phase === "cancel" ? "end" : phase, point.x, point.y),
-      viewerRef,
-      interactionRef,
-      onInputCancel,
-      onResetReady,
-      onFrameListener,
-      onUnavailable,
-      cancelInput: (viewer) => viewer.cancelInput(),
-      ready: ({ viewer, cancelTrackpad }) => {
-        onControlRejectedListener(() => {
-          cancelTrackpad();
-          viewer.rejectOrientation();
-        });
-        viewer.setScreen(screenRef.current);
-        viewer.setHingePreview(previewRef.current);
-        const cover = createCanvasFrameSink(viewer.sources[1], () => viewer.frameUpdated(1));
-        const inner = createCanvasFrameSink(viewer.sources[3], () => viewer.frameUpdated(3));
-        client.setDuoPanels({
-          onScreen(next) {
-            screenRef.current = next;
-            interactionRef.current?.end();
-            viewer.setScreen(next);
-          },
-          cover,
-          inner,
-        });
-        const pinch = createDuoPinch({
-          angle: () =>
-            previewRef.current ??
-            screenRef.current?.hingeAngle ??
-            (screenRef.current?.screenId === 1 ? 0 : 180),
-          contains: (x, y) => !!screenRef.current && viewer.beginHinge(x, y),
-          change: (angle) => {
-            viewer.setHingePreview(angle ?? previewRef.current, true);
-            if (angle !== null) client.controlDuo({ control: "angle", value: angle });
-          },
-        });
-        pinchRef.current = pinch;
-        return {
-          frame: () => {
-            const panel = screenRef.current?.screenId;
-            if (panel === 1 || panel === 3) viewer.frameUpdated(panel, source);
-          },
-          pinch: {
-            begin(x, y) {
+          viewer.setScreen(screenRef.current);
+          viewer.setHingePreview(previewRef.current);
+          const cover = createCanvasFrameSink(viewer.sources[1], () => viewer.frameUpdated(1));
+          const inner = createCanvasFrameSink(viewer.sources[3], () => viewer.frameUpdated(3));
+          clientRef.current.setDuoPanels({
+            onScreen(next) {
+              screenRef.current = next;
               interactionRef.current?.end();
-              return pinch.begin(x, y);
+              viewer.setScreen(next);
             },
-            move: pinch.move,
-            end: pinch.end,
-          },
-          dispose: () => {
-            pinchRef.current = null;
-            onControlRejectedListener(null);
-            client.setDuoPanels(null);
-            cover.dispose?.();
-            inner.dispose?.();
-            for (const id of [1, 3] as const) {
-              viewer.sources[id].width = viewer.sources[id].height = 0;
-            }
-          },
-        };
-      },
-    });
-  };
+            cover,
+            inner,
+          });
+          const pinch = createDuoPinch({
+            angle: () =>
+              previewRef.current ??
+              screenRef.current?.hingeAngle ??
+              (screenRef.current?.screenId === 1 ? 0 : 180),
+            contains: (x, y) => !!screenRef.current && viewer.beginHinge(x, y),
+            change: (angle) => {
+              viewer.setHingePreview(angle ?? previewRef.current, true);
+              if (angle !== null) clientRef.current.controlDuo({ control: "angle", value: angle });
+            },
+          });
+          pinchRef.current = pinch;
+          return {
+            frame: () => {
+              const panel = screenRef.current?.screenId;
+              if (panel === 1 || panel === 3) viewer.frameUpdated(panel, source);
+            },
+            pinch: {
+              begin(x, y) {
+                interactionRef.current?.end();
+                return pinch.begin(x, y);
+              },
+              move: pinch.move,
+              end: pinch.end,
+            },
+            dispose: () => {
+              pinchRef.current = null;
+              onControlRejectedListenerRef.current(null);
+              clientRef.current.setDuoPanels(null);
+              cover.dispose?.();
+              inner.dispose?.();
+              for (const id of [1, 3] as const) {
+                viewer.sources[id].width = viewer.sources[id].height = 0;
+              }
+            },
+          };
+        },
+      });
+    },
+    [source],
+  );
 
   const point = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();

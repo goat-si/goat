@@ -128,8 +128,9 @@
 
 /* Wave 6-W3 + Reading Width & Responsive Rich Breakout:
    Default ("comfortable") raises --chat-content-max-width from v1's 42rem (672px) to 52rem (832px)
-   so desktop prose, code, tool logs, and the composer breathe cleanly, while rich visual/tabular
-   blocks can expand up to --chat-rich-max-width whenever the timeline pane has room.
+   so desktop prose, code, tool logs, and the composer breathe cleanly. --chat-rich-max-width caps how far a wide
+   table's frame may reach into the right gutter (see "Rich blocks in GOAT 2 timelines" below); every rich block
+   still starts on the prose column's left edge.
    Selectors lead with [data-v1] so v1-css-scope.js preserves them unchanged while matching <html> attributes. */
 
 [data-v1] {
@@ -220,92 +221,65 @@
   padding-inline-end: calc(clamp(16px, 4.5cqi, 48px) + var(--chat-lane-inset-end, 0px) - var(--chat-timeline-gutter, 0px));
 }
 
-/* Responsive wide-viewport breakout for Markdown tables, live-html visuals, charts, html-render frames,
-   and Mermaid diagrams inside GOAT 2 timelines. Keeps ordinary prose (p, ul, ol, blockquote, h1..h6),
-   code blocks, user bubbles, work logs, and the composer aligned at --chat-content-max-width (52rem default),
-   while letting rich visual/tabular blocks expand symmetrically up to --chat-rich-max-width without
-   clipping or horizontal page overflow. Pure CSS cqi math: zero :has(), zero box-shadow, zero backdrop-filter. */
-[data-v1] [data-goat2-timeline-root] .chat-content-lane {
+/* Rich blocks in GOAT 2 timelines (owner report 2026-12-07, replacing 56e8b43092c's symmetric breakout, which widened every
+   table, live-html visual, chart, html-render page and Mermaid diagram past both sides of the prose column whether or not
+   its content needed the room). One alignment axis: every rich block starts on the prose column's left edge.
+   - Visuals, charts, html-render pages and Mermaid diagrams keep their column width (their own w-full / max-width 100%);
+     a diagram wider than that scales down or scrolls in its own frame and keeps its expand action.
+   - Tables follow Codex desktop (.TableFrame / .TableViewport): columns size to their content (cells still cap at 22rem
+     and wrap past it), the table is never narrower than the column, and only a table wider than the column scrolls,
+     inside its frame. In a thread timeline that frame may also use the right gutter: it grows past the column's right
+     edge by at most half the pane's spare width (the room the centred lane leaves on its right), so its left edge and
+     first column stay on the prose edge. Short tables never grow past the column.
+   GOAT 1 (v1 index.css .chat-markdown table) sizes every table to width: 100% of the column and wraps cells down to their
+   floor before scrolling; GOAT 2 keeps v1's frame, cell caps and scroll area and swaps only the sizing. */
+[data-v1] [data-goat2-timeline-root] .chat-markdown table {
+  width: max-content;
+  min-width: 100%;
+}
+
+/* :where() keeps these two rules at low specificity, so the full-width, right-panel and narrow-pane rules below win. */
+[data-v1] :where([data-goat2-timeline-root]:not([data-bot-calm-timeline])) .chat-content-lane {
   overflow-x: visible;
 }
 
-[data-v1] [data-goat2-timeline-root] :where(
-  [data-timeline-row-kind="message"][data-message-role="assistant"],
-  [data-timeline-row-kind="sent-message"]
-) .chat-markdown > :where(
-  .chat-markdown-table-container,
-  .goat-table-card,
-  [data-live-visual],
-  [data-chart-json],
-  [data-goat-viz],
-  [data-language="mermaid"]:not(.chat-markdown-codeblock),
-  .chat-markdown-mermaid,
-  [data-markdown-mermaid]
-),
-[data-v1] [data-goat2-timeline-root] :where([data-timeline-row-kind="html-render"]) > div > :where(
-  [data-visual-mode],
-  [data-goat-viz]
-) {
-  --_goat2-rich-width: max(
-    100%,
-    min(
-      var(--chat-rich-max-width),
-      calc(
-        100cqi - 2 * clamp(16px, 4.5cqi, 48px)
-        - var(--chat-lane-inset-start, 0px)
-        - var(--chat-lane-inset-end, 0px)
-        - 8px
-      )
-    )
-  );
-  width: var(--_goat2-rich-width);
-  max-width: none !important;
-  margin-inline: calc((100% - var(--_goat2-rich-width)) / 2);
+/* A Mermaid diagram has no frame of its own, so the diagram itself is the edge a reader sees: start it on the prose edge
+   (v1 MermaidDiagram.tsx centres it in the column with justify-center). */
+[data-v1] [data-goat2-timeline-root] [data-markdown-mermaid] > button > span {
+  justify-content: flex-start;
 }
 
-/* Full-width setting & docked/sheet right panels stay flush at 100% with zero horizontal breakout. */
+[data-v1] :where([data-goat2-timeline-root]:not([data-bot-calm-timeline]) [data-timeline-row-kind="message"][data-message-role="assistant"]) .chat-markdown > .chat-markdown-table-container {
+  width: max-content;
+  min-width: 100%;
+  max-width: max(
+    100%,
+    calc(
+      (
+        100%
+        + min(
+          var(--chat-rich-max-width),
+          calc(
+            100cqi - 2 * clamp(16px, 4.5cqi, 48px)
+            - var(--chat-lane-inset-start, 0px)
+            - var(--chat-lane-inset-end, 0px)
+            - 8px
+          )
+        )
+      ) / 2
+    )
+  );
+}
+
+/* Full chat width, the docked or sheet right panel and narrow panes have no gutter to lend: the frame stays at the column. */
 [data-v1]:is([data-chat-width="full"], [data-chat-width="full"] *) [data-goat2-timeline-root] .chat-content-lane,
 [data-v1] [data-right-panel-surface-content] [data-goat2-timeline-root] .chat-content-lane {
   overflow-x: clip;
 }
 
-[data-v1]:is([data-chat-width="full"], [data-chat-width="full"] *) [data-goat2-timeline-root] :where(
-  [data-timeline-row-kind="message"][data-message-role="assistant"],
-  [data-timeline-row-kind="sent-message"]
-) .chat-markdown > :where(
-  .chat-markdown-table-container,
-  .goat-table-card,
-  [data-live-visual],
-  [data-chart-json],
-  [data-goat-viz],
-  [data-language="mermaid"]:not(.chat-markdown-codeblock),
-  .chat-markdown-mermaid,
-  [data-markdown-mermaid]
-),
-[data-v1]:is([data-chat-width="full"], [data-chat-width="full"] *) [data-goat2-timeline-root] :where([data-timeline-row-kind="html-render"]) > div > :where(
-  [data-visual-mode],
-  [data-goat-viz]
-),
-[data-v1] [data-right-panel-surface-content] [data-goat2-timeline-root] :where(
-  [data-timeline-row-kind="message"][data-message-role="assistant"],
-  [data-timeline-row-kind="sent-message"]
-) .chat-markdown > :where(
-  .chat-markdown-table-container,
-  .goat-table-card,
-  [data-live-visual],
-  [data-chart-json],
-  [data-goat-viz],
-  [data-language="mermaid"]:not(.chat-markdown-codeblock),
-  .chat-markdown-mermaid,
-  [data-markdown-mermaid]
-),
-[data-v1] [data-right-panel-surface-content] [data-goat2-timeline-root] :where([data-timeline-row-kind="html-render"]) > div > :where(
-  [data-visual-mode],
-  [data-goat-viz]
-) {
-  width: 100%;
-  max-width: 100% !important;
-  margin-inline: 0;
+[data-v1]:is([data-chat-width="full"], [data-chat-width="full"] *) [data-goat2-timeline-root] .chat-markdown > .chat-markdown-table-container,
+[data-v1] [data-right-panel-surface-content] [data-goat2-timeline-root] .chat-markdown > .chat-markdown-table-container {
+  max-width: 100%;
 }
 
 @container goat2-markdown-pane (max-width: 56rem) {
@@ -313,26 +287,8 @@
     overflow-x: clip;
   }
 
-  [data-v1] [data-goat2-timeline-root] :where(
-    [data-timeline-row-kind="message"][data-message-role="assistant"],
-    [data-timeline-row-kind="sent-message"]
-  ) .chat-markdown > :where(
-    .chat-markdown-table-container,
-    .goat-table-card,
-    [data-live-visual],
-    [data-chart-json],
-    [data-goat-viz],
-    [data-language="mermaid"]:not(.chat-markdown-codeblock),
-    .chat-markdown-mermaid,
-    [data-markdown-mermaid]
-  ),
-  [data-v1] [data-goat2-timeline-root] :where([data-timeline-row-kind="html-render"]) > div > :where(
-    [data-visual-mode],
-    [data-goat-viz]
-  ) {
-    width: 100%;
-    max-width: 100% !important;
-    margin-inline: 0;
+  [data-v1] [data-goat2-timeline-root] .chat-markdown > .chat-markdown-table-container {
+    max-width: 100%;
   }
 }
 

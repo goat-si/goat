@@ -1592,8 +1592,9 @@ async fn archive_incomplete(
 // Setup script resolution & execution (project scripts + goat.json fallback)
 // ---------------------------------------------------------------------------
 
-/// When enabled, verifies a restore setup script against the host's SHA-256 approval store
-/// using the same opt-in policy as worktree preparation (`prepare.rs`).
+/// When opted in (`GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST=1`), verifies a restore setup script against
+/// the host's SHA-256 approval store. Restore has no approval card, so unlike a new worktree
+/// thread's preparation (`prepare.rs`, on by default) it does not enforce unless opted in.
 pub(crate) fn verify_restore_setup_script(
     data_dir: &Path,
     project_root: &Path,
@@ -1601,10 +1602,10 @@ pub(crate) fn verify_restore_setup_script(
     script: &ProjectScriptSpec,
 ) -> Result<(), String> {
     use super::setup_script::{
-        ApprovedScriptDigests, setup_script_digest_enforcement_env_enabled,
+        ApprovedScriptDigests, setup_script_digest_enforcement_env_opted_in,
         verify_setup_script_digest_for_project,
     };
-    if !setup_script_digest_enforcement_env_enabled() {
+    if !setup_script_digest_enforcement_env_opted_in() {
         return Ok(());
     }
     let approved = ApprovedScriptDigests::load_from_data_dir(data_dir)
@@ -2032,6 +2033,8 @@ async fn recreate_missing_worktree(
         home: std::env::var_os("HOME").map(PathBuf::from),
         submodules: None,
         skip_setup_hook: true,
+        gate_post_checkout_hook: super::setup_script::worktree_hook_digest_enforcement_env_opted_in(
+        ),
         reuse_existing_branch: false,
         adopt_existing_checkout: false,
         carry_snapshot: None,
@@ -3157,6 +3160,8 @@ async fn start_fresh(
         home: std::env::var_os("HOME").map(PathBuf::from),
         submodules: None,
         skip_setup_hook: true,
+        gate_post_checkout_hook: super::setup_script::worktree_hook_digest_enforcement_env_opted_in(
+        ),
         reuse_existing_branch: false,
         adopt_existing_checkout: false,
         carry_snapshot: None,

@@ -141,8 +141,11 @@ fn managed_release(managed: &Path) -> Option<Result<ResolvedRuntime, &'static st
     if !active.exists() {
         return None;
     }
+    // A UTF-8 BOM (a record saved by a Windows editor) is not JSON; it is dropped
+    // (fuck-powershell `windows-utf8-bom-json-parse`).
     let read = |path: &Path| -> Option<serde_json::Value> {
-        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+        let text = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(text.strip_prefix('\u{FEFF}').unwrap_or(&text)).ok()
     };
     let Some(release_id) = read(&active)
         .and_then(|v| v.get("releaseId")?.as_str().map(str::to_owned))
@@ -975,7 +978,8 @@ mod tests {
         executable(&release.join("antigravity"), b"runtime");
         std::fs::write(
             managed.join("active.json"),
-            format!("{{\"releaseId\":\"{id}\"}}"),
+            // With a UTF-8 BOM, as a Windows editor saves it (windows-utf8-bom-json-parse).
+            format!("\u{FEFF}{{\"releaseId\":\"{id}\"}}"),
         )
         .unwrap();
         let record = |bytes: u64| {

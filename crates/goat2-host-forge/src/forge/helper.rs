@@ -42,6 +42,8 @@ use futures_util::{FutureExt, future::BoxFuture};
 
 #[path = "helper_pr_reads.rs"]
 mod pr_reads;
+#[path = "helper_pr_search.rs"]
+mod pr_search;
 
 static NEXT_WIRE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -603,6 +605,16 @@ impl ScopedForgeBackend for HelperBackend {
         }
         .boxed())
     }
+    fn dispatch_search(
+        &self,
+        request: &super::PullRequestSearchRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        pr_search::dispatch(self, request, context, identity, value, fence)
+    }
     fn dispatch(
         &self,
         _request: &PullRequestRef,
@@ -764,6 +776,7 @@ impl ScopedForgeBackend for HelperBackend {
                 json!({"cwd":cwd, "credential":credential}),
             ),
             ForgeOperation::PullRequestList
+            | ForgeOperation::PullRequestSearch
             | ForgeOperation::PullRequestCheckoutInfo
             | ForgeOperation::PullRequestTimeline
             | ForgeOperation::PullRequestWorkflowRuns
@@ -806,6 +819,7 @@ impl ScopedForgeBackend for HelperBackend {
                         validate_providers(value).map(ForgeRead::Providers)
                     }
                     ForgeOperation::PullRequestList
+                    | ForgeOperation::PullRequestSearch
                     | ForgeOperation::PullRequestCheckoutInfo
                     | ForgeOperation::PullRequestTimeline
                     | ForgeOperation::PullRequestWorkflowRuns
@@ -1858,12 +1872,42 @@ pub(super) fn validate_summary(
         "checksState",
         "mergeability",
         "rebaseRequired",
+        "labels",
         "viewerReviewRequested",
         "mergedAt",
         "closedAt",
     ];
     if object.keys().any(|key| !FIELDS.contains(&key.as_str())) {
         return Err(ForgeError::Transport);
+    }
+    if let Some(labels) = object.get("labels") {
+        let valid = labels.as_array().is_some_and(|items| {
+            items.len() <= 20
+                && items.iter().all(|item| {
+                    item.as_object().is_some_and(|label| {
+                        label.len() == 2
+                            && label
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .is_some_and(|name| {
+                                    !name.is_empty()
+                                        && name == name.trim()
+                                        && name.len() <= 512
+                                        && !name.chars().any(char::is_control)
+                                })
+                            && label.get("color").is_some_and(|color| {
+                                color.is_null()
+                                    || color.as_str().is_some_and(|color| {
+                                        color.len() == 6
+                                            && color.bytes().all(|b| b.is_ascii_hexdigit())
+                                    })
+                            })
+                    })
+                })
+        });
+        if !valid {
+            return Err(ForgeError::Transport);
+        }
     }
     for key in [
         "host",
@@ -1960,6 +2004,31 @@ pub(super) fn validate_summary(
 mod tests {
     use super::*;
     use futures_util::poll;
+
+    #[test]
+    fn summary_labels_are_bounded_and_validated() {
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "acme/repo".into(),
+            number: std::num::NonZeroU32::new(7).unwrap(),
+        };
+        let mut value = json!({"host":"github.com","repository":"acme/repo","number":7,"url":"https://github.com/acme/repo/pull/7","state":"open","title":"PR","headBranch":"topic","baseBranch":"main","isDraft":false,"updatedAt":null,"syncedAt":"2026-01-01T00:00:00Z","labels":[{"name":"bug","color":"ff0000"}]});
+        assert_eq!(
+            validate_summary(value.clone(), &request)
+                .unwrap()
+                .labels
+                .unwrap()[0]
+                .name,
+            "bug"
+        );
+        value["labels"] = json!([{ "name": "release", "color": null }]);
+        assert!(validate_summary(value.clone(), &request).is_ok());
+        value["labels"] = json!([{ "name": "bug", "color": "bad" }]);
+        assert!(validate_summary(value.clone(), &request).is_err());
+        value["labels"] = json!(vec![json!({"name":"bug","color":"ff0000"}); 21]);
+        assert!(validate_summary(value, &request).is_err());
+    }
 
     fn generation() -> (Arc<Generation>, mpsc::Receiver<Frame>) {
         let (writer, receiver) = mpsc::channel(QUEUE_CAPACITY + 1);
