@@ -42,7 +42,7 @@ function filterQualifiers(
     ...(filters.review === undefined ? [] : [`review:${REVIEW_QUALIFIERS[filters.review]}`]),
     ...(filters.checks === undefined
       ? []
-      : [`status:${filters.checks === "passing" ? "success" : "failure"}`]),
+      : [`status:${filters.checks === "passing" ? "success" : (filters.checks as string) === "pending" ? "pending" : "failure"}`]),
   ];
 }
 

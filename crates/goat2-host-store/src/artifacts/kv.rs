@@ -43,6 +43,8 @@ pub enum KvErrorCode {
     ValueTooLarge,
     QuotaExceeded,
     RateLimited,
+    /// The caller's guard refused the write once the writer lock was held (P1-C review r2).
+    Refused,
     Io,
     Corrupt,
     Sqlite,
@@ -55,6 +57,7 @@ impl KvErrorCode {
             Self::ValueTooLarge => "value_too_large",
             Self::QuotaExceeded => "quota_exceeded",
             Self::RateLimited => "rate_limited",
+            Self::Refused => "refused",
             Self::Io => "io_error",
             Self::Corrupt => "corrupt",
             Self::Sqlite => "sqlite_error",
@@ -119,6 +122,16 @@ pub struct ArtifactKv {
 
 impl ArtifactKv {
     pub fn new(kv_dir: PathBuf, limits: KvLimits, clock: super::Clock) -> Self {
+        // SQLite's no-follow open refuses a symlink anywhere in the path, and ordinary data dirs
+        // sit below one (macOS `/var -> /private/var`, every temp dir there): resolve the folder's
+        // ancestors once, as the store resolves its data dir. The kv folder itself, its database
+        // and sidecars stay under the no-symlink checks.
+        let kv_dir = match (kv_dir.parent(), kv_dir.file_name()) {
+            (Some(parent), Some(name)) => std::fs::canonicalize(parent)
+                .map(|parent| parent.join(name))
+                .unwrap_or(kv_dir),
+            _ => kv_dir,
+        };
         Self {
             inner: Arc::new(Inner {
                 dir: kv_dir,
@@ -271,12 +284,27 @@ impl ArtifactKv {
     }
 
     pub fn set(&self, id: &ArtifactId, key: &str, value: &str) -> Result<(), KvError> {
+        self.set_guarded(id, key, value, &|| true)
+    }
+
+    /// [Self::set] that asks `guard` once the writer lock is held, right before the write: a
+    /// caller whose right to write ended while it waited for the lock writes nothing (`Refused`).
+    pub fn set_guarded(
+        &self,
+        id: &ArtifactId,
+        key: &str,
+        value: &str,
+        guard: &dyn Fn() -> bool,
+    ) -> Result<(), KvError> {
         let path = self.path(id)?;
         self.validate_key(key)?;
         if value.len() as u64 > self.inner.limits.max_value_bytes {
             return Err(error(KvErrorCode::ValueTooLarge, "storage value too large"));
         }
         let mut rates = self.lock()?;
+        if !guard() {
+            return Err(error(KvErrorCode::Refused, "storage write refused"));
+        }
         let now = (self.inner.clock)();
         self.rate_check(&mut rates, id, now)?;
         let mut conn = self
@@ -300,9 +328,22 @@ impl ArtifactKv {
     }
 
     pub fn delete(&self, id: &ArtifactId, key: &str) -> Result<bool, KvError> {
+        self.delete_guarded(id, key, &|| true)
+    }
+
+    /// [Self::delete] that asks `guard` once the writer lock is held (see [Self::set_guarded]).
+    pub fn delete_guarded(
+        &self,
+        id: &ArtifactId,
+        key: &str,
+        guard: &dyn Fn() -> bool,
+    ) -> Result<bool, KvError> {
         let path = self.path(id)?;
         self.validate_key(key)?;
         let mut rates = self.lock()?;
+        if !guard() {
+            return Err(error(KvErrorCode::Refused, "storage write refused"));
+        }
         let now = (self.inner.clock)();
         self.rate_check(&mut rates, id, now)?;
         let removed = if let Some(mut conn) = self.open(&path, false)? {
@@ -456,6 +497,29 @@ mod tests {
         assert_eq!(reopened.get(&id, "é").unwrap().as_deref(), Some("🌟"));
         assert!(reopened.delete(&id, "é").unwrap());
         assert!(!reopened.delete(&id, "é").unwrap());
+    }
+
+    /// P1-C review r2: a writer whose right ended while it waited for the lock writes nothing and
+    /// spends no rate budget.
+    #[test]
+    fn a_refused_guard_writes_nothing() {
+        let limits = KvLimits {
+            max_writes_per_minute: 1,
+            ..KvLimits::default()
+        };
+        let (dir, kv, _, id) = fixture(limits);
+        let refused = |e: KvError| e.code;
+        assert_eq!(
+            kv.set_guarded(&id, "k", "v", &|| false).map_err(refused),
+            Err(KvErrorCode::Refused)
+        );
+        assert_eq!(
+            kv.delete_guarded(&id, "k", &|| false).map_err(refused),
+            Err(KvErrorCode::Refused)
+        );
+        assert!(!dir.path().join("kv").exists(), "nothing was created");
+        kv.set_guarded(&id, "k", "v", &|| true).unwrap();
+        assert_eq!(kv.get(&id, "k").unwrap().as_deref(), Some("v"));
     }
 
     #[test]
@@ -627,6 +691,30 @@ mod tests {
         symlink(&target, dir.path().join("kv")).unwrap();
         assert_eq!(kv.set(&id, "k", "v").unwrap_err().code, KvErrorCode::Io);
         assert_eq!(kv.get(&id, "k").unwrap_err().code, KvErrorCode::Io);
+    }
+
+    /// macOS post-merge (2026-12-07): a data dir below a symlinked ancestor (`/var -> /private/var`,
+    /// every macOS temp dir) made SQLite's no-follow open refuse every KV file. Ancestors resolve
+    /// once; the kv folder itself must still not be a link (`directory_symlink_is_refused`).
+    #[cfg(unix)]
+    #[test]
+    fn a_kv_folder_below_a_symlinked_ancestor_works() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("private");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("var");
+        symlink(&real, &link).unwrap();
+        let kv = ArtifactKv::new(link.join("kv"), KvLimits::default(), Arc::new(|| 1));
+        let id = id('b');
+        kv.set(&id, "k", "v").unwrap();
+        assert_eq!(kv.get(&id, "k").unwrap().as_deref(), Some("v"));
+        assert_eq!(kv.keys(&id).unwrap(), ["k"]);
+        assert!(kv.delete(&id, "k").unwrap());
+        assert!(real.join("kv").join(format!("{id}.sqlite")).exists());
+        kv.remove_artifact(&id).unwrap();
+        assert!(!real.join("kv").join(format!("{id}.sqlite")).exists());
+        assert_eq!(kv.sweep_orphans(&|_| false).unwrap(), 0);
     }
 
     #[cfg(unix)]

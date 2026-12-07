@@ -129,6 +129,7 @@ impl ScopedForgeBackend for Backend {
                 items: Vec::new(),
                 truncated: false,
                 continues: false,
+                server_filtered_fields: None,
                 next_cursor: None,
             }))
         }
@@ -207,6 +208,9 @@ impl Fixture {
             query: None,
             author: None,
             draft: None,
+            review: None,
+            checks: None,
+            labels: None,
             state: goat2_contracts::PullRequestListState::Open,
             involvement: goat2_contracts::PullRequestInvolvement::All,
             limit: 10,

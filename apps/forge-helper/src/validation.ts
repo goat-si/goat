@@ -211,18 +211,22 @@ function listRepository(repository: string): boolean {
 }
 
 export function parsePullRequestListRequest(value: unknown): { key: PullRequestListKey; context: ForgeRequestContext } {
-  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "scopeId", "query", "author", "draft", "state", "involvement", "limit", "cursor", "credential", "pauses"]) ||
+  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "scopeId", "query", "author", "draft", "review", "checks", "labels", "state", "involvement", "limit", "cursor", "credential", "pauses"]) ||
       !nonempty(value.cwd) || !metadata(value.host) || !metadata(value.repository) || !listRepository(value.repository) || !metadata(value.scopeId) ||
       !optional(value, "query", (q) => typeof q === "string" && q === q.trim() && q.length <= 200) ||
       !optional(value, "author", (a) => typeof a === "string" && /^(?=.{1,39}$)[a-z\d]+(?:-[a-z\d]+)*$/i.test(a)) ||
       !optional(value, "draft", boolean) ||
+      !optional(value, "review", (v) => ["approved", "changes-requested", "review-required", "none"].includes(v as string)) ||
+      !optional(value, "checks", (v) => ["passing", "failing", "pending"].includes(v as string)) ||
+      !optional(value, "labels", (v) => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every((label) => typeof label === "string" && label.length > 0 && label.length <= 100 && label === label.trim() && !/["\\\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(label))) ||
       !["all", "open", "closed", "merged"].includes(value.state as string) ||
       !["all", "reviewing", "authored"].includes(value.involvement as string) ||
       !positiveU32(value.limit) || value.limit > 50 || (Object.hasOwn(value, "pauses") && !Object.hasOwn(value, "credential"))) throw new ForgeError("bad_request");
   if (Object.hasOwn(value, "pauses")) parsePauses(value.pauses);
-  const { cwd, host, repository, scopeId, query, author, draft, state, involvement, limit, cursor } = value;
+  const { cwd, host, repository, scopeId, query, author, draft, review, checks, labels, state, involvement, limit, cursor } = value;
   const key = { cwd, host, repository, scopeId, ...(query === undefined ? {} : { query }), state, involvement, limit,
     ...(author === undefined ? {} : { author }), ...(draft === undefined ? {} : { draft }),
+    ...(review === undefined ? {} : { review }), ...(checks === undefined ? {} : { checks }), ...(labels === undefined ? {} : { labels }),
     ...(cursor === undefined ? {} : { cursor }) } as PullRequestListKey;
   if (Object.hasOwn(value, "cursor") && (!isObject(cursor) || !hasOnlyKeys(cursor, ["updatedBefore", "delivered", "seenAt", "resumeAfter", "scopeHash"]) ||
       !rfc3339(cursor.updatedBefore) || !u32(cursor.delivered) || !optional(cursor, "seenAt", (v) => Array.isArray(v) && v.length <= 128 && v.every(positiveU32)) ||

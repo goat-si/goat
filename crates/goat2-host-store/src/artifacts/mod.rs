@@ -429,6 +429,9 @@ struct Inner {
     /// exclusively while it removes the artifact and its file, so no call recreates a deleted
     /// artifact's file. Taken before the blob gate, never while holding it.
     kv_gate: RwLock<()>,
+    /// Deletes that asked for the KV gate (a test proves a delete is queued behind a storage call).
+    #[cfg(test)]
+    kv_gate_waiters: AtomicU32,
     /// Held for the store's life: one process owns the store.
     _lock: File,
     #[cfg(test)]
@@ -716,6 +719,8 @@ impl ArtifactStore {
                 writes_since_maintenance: AtomicU64::new(0),
                 kv,
                 kv_gate: RwLock::new(()),
+                #[cfg(test)]
+                kv_gate_waiters: AtomicU32::new(0),
                 _lock: lock_file,
                 #[cfg(test)]
                 fail: config.fail,
@@ -746,8 +751,8 @@ impl ArtifactStore {
         &self,
         artifact_id: &ArtifactId,
         version_id: &ArtifactVersionId,
-        still_valid: impl FnOnce() -> bool,
-        op: impl FnOnce(&kv::ArtifactKv) -> Result<T, kv::KvError>,
+        still_valid: impl Fn() -> bool,
+        op: impl FnOnce(&kv::ArtifactKv, &dyn Fn() -> bool) -> Result<T, kv::KvError>,
     ) -> Result<Result<T, kv::KvError>, KvRefusal> {
         let _gate = self.inner.kv_gate.read().unwrap_or_else(|p| p.into_inner());
         {
@@ -777,7 +782,8 @@ impl ArtifactStore {
         if !still_valid() {
             return Err(KvRefusal::Stale);
         }
-        Ok(op(&self.inner.kv))
+        // The KV writer asks again once it holds its lock (`set_guarded` / `delete_guarded`).
+        Ok(op(&self.inner.kv, &still_valid))
     }
 
     /// This host's id (the `hostId` of local requests).
@@ -1275,6 +1281,14 @@ impl ArtifactStore {
         self.fail(FailPoint::AfterRename)?;
 
         // Step 7: transaction B.
+        // An update may prune the version a frame shows: no storage call of that frame runs
+        // across the commit (P1-C review r2). Same order as delete: KV gate, then the writer.
+        let _kv_gate = matches!(plan.target, Target::Update { .. }).then(|| {
+            self.inner
+                .kv_gate
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+        });
         let mut conn = self.writer();
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1600,6 +1614,8 @@ impl ArtifactStore {
     pub fn delete(&self, req: &DeleteArtifact) -> Result<DeleteOutcome, ArtifactStoreError> {
         let _permit = self.inner.writes.try_acquire()?;
         // No storage call runs while the artifact and its storage file go (P1-C).
+        #[cfg(test)]
+        self.inner.kv_gate_waiters.fetch_add(1, Ordering::SeqCst);
         let kv_gate = self
             .inner
             .kv_gate

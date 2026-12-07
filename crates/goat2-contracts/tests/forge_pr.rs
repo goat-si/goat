@@ -4,6 +4,30 @@ use goat2_contracts::{
 use serde_json::json;
 
 #[test]
+fn list_server_filtered_fields_are_closed_and_unique() {
+    let base: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/pull_request_list_result/full.json")).unwrap();
+    let schema = goat2_contracts::codegen::schema_value::<goat2_contracts::PullRequestListResult>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(serde_json::from_value::<goat2_contracts::PullRequestListResult>(base.clone()).is_ok());
+    assert!(validator.is_valid(&base));
+    for fields in [
+        json!(null),
+        json!([]),
+        json!(["labels", "labels"]),
+        json!(["unknown"]),
+    ] {
+        let mut value = base.clone();
+        value["serverFilteredFields"] = fields;
+        assert!(
+            serde_json::from_value::<goat2_contracts::PullRequestListResult>(value.clone())
+                .is_err()
+        );
+        assert!(!validator.is_valid(&value));
+    }
+}
+
+#[test]
 fn detail_assignees_are_additive_and_round_trip() {
     let mut value: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/pull_request_detail/full.json")).unwrap();
