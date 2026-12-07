@@ -10,7 +10,10 @@ test("parses typed workflow inputs and validates submitted values", () => {
 });
 test("rejects absent dispatch, YAML aliases and oversized input", () => {
   assert.equal(parseDispatchWorkflow("on: push\n"), null);
+  assert.deepEqual(parseDispatchWorkflow("on: [push, workflow_dispatch]\n"), []);
+  assert.deepEqual(parseDispatchWorkflow("on:\n  workflow_dispatch:\n"), []);
   assert.throws(() => parseDispatchWorkflow("a: &a [1]\non: {workflow_dispatch: {inputs: *a}}"));
+  assert.throws(() => parseDispatchWorkflow("on: {workflow_dispatch: {inputs: {x: {default: {nested: true}}}}}"));
   assert.throws(() => parseDispatchWorkflow("x".repeat(65537)));
 });
 
