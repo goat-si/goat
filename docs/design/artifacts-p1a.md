@@ -179,7 +179,9 @@ Then, with `store.lock` held (no other writer can exist):
 6. Files under `blobs/` that the store never writes (other names) are left alone, reported in
    `RecoveryReport.unknown_files` with their bytes, and are not part of the logical quota.
 
-Each step is idempotent, so a crash during recovery is finished by the next open. The open returns
+Every directory scan fails closed: an entry or a file type that cannot be read could be a file no
+row accounts for, so the open refuses (`io_error`) instead of skipping it. Each step is idempotent,
+so a crash during recovery is finished by the next open. The open returns
 a `RecoveryReport` with the counts.
 
 ## 6. Limits and quotas (logical, with units)
@@ -248,7 +250,8 @@ can be retried with the same key. Entries live 24 h; past 10,000 entries the lea
   receipts lock while it reads cards and receipts: a soft delete commits its receipt under that
   lock before it removes the card, and a restore holds it while it brings the card back, so a
   soft-deleted thread is never detached.
-- Migration is forward-only by `user_version`, each step in one transaction. A database newer than
+- Migration is forward-only by `user_version`, each step in one transaction. Schema 1 is the first
+  shipped schema: no store existed before this slice landed, so later changes are new steps. A database newer than
   this build (`user_version > ARTIFACT_SCHEMA_VERSION`) is refused with `schema_too_new` and left
   untouched.
 - Disable path: with the switch off the host never opens or creates `<dataDir>/artifacts`; data

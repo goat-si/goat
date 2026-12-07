@@ -228,6 +228,31 @@ fn recovery_fails_closed_when_a_tmp_file_cannot_be_removed() {
     assert_exact(&store);
 }
 
+#[test]
+fn recovery_fails_closed_when_a_directory_entry_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let reserved = {
+        let store = crash_at(dir.path(), FailPoint::BeforeRename);
+        assert!(store.create(create_req("t", "tmp text")).is_err());
+        store.usage().unwrap().reserved_bytes
+    };
+    assert!(reserved > 0);
+    let mut cfg = config(dir.path());
+    cfg.fail = Some(Arc::new(|p| {
+        if p == FailPoint::RecoveryScanEntry {
+            FailAction::FailIo
+        } else {
+            FailAction::Continue
+        }
+    }));
+    assert_eq!(ArtifactStore::open(cfg).unwrap_err().code, Code::IoError);
+    // Nothing was released: the tmp file and its reservation are both still there.
+    assert_eq!(tmp_files(&dir.path().join(ARTIFACTS_DIR)), 1);
+    let (store, report) = ArtifactStore::open(config(dir.path())).unwrap();
+    assert_eq!((report.tmp_files_removed, report.intents_released), (1, 1));
+    assert_exact(&store);
+}
+
 // ---------- child processes ----------
 
 const CHILD_ENV: &str = "GOAT2_ARTIFACTS_TEST_CRASH_CHILD";

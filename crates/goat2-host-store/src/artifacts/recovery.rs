@@ -3,6 +3,7 @@
 //! next open.
 
 use std::fs;
+use std::path::Path;
 
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
@@ -31,18 +32,18 @@ pub(super) fn recover(store: &ArtifactStore) -> Result<RecoveryReport, Stop> {
     let root = store.root().to_path_buf();
     let mut report = RecoveryReport::default();
 
-    // 1. tmp files.
-    for entry in fs::read_dir(blobs::tmp_dir(&root))
-        .map_err(|_| io())?
-        .flatten()
-    {
-        let is_file = entry.file_type().is_ok_and(|t| t.is_file());
-        if is_file && entry.file_name().to_string_lossy().ends_with(".tmp") {
-            // Fail closed: a tmp file that stays would be disk use no row accounts for.
+    // 1. tmp files. Every scan below fails closed: an entry or file type that cannot be read could
+    // be a file no row accounts for, so the open refuses instead of guessing.
+    for (entry, kind) in entries(store, &blobs::tmp_dir(&root))? {
+        if entry.file_name().to_string_lossy().ends_with(".tmp") {
+            // A tmp file that stays would be disk use no row accounts for.
+            if !kind.is_file() {
+                return Err(io());
+            }
             blobs::remove_if_exists(&entry.path()).map_err(|_| io())?;
             report.tmp_files_removed += 1;
         } else {
-            count_unknown(&mut report, &entry);
+            count_unknown(&mut report, &entry, kind);
         }
     }
 
@@ -106,24 +107,22 @@ pub(super) fn recover(store: &ArtifactStore) -> Result<RecoveryReport, Stop> {
 
     // 4. Orphan final files: a well-formed hash name with no blob row.
     let sha_dir = blobs::sha_dir(&root);
-    for ab in fs::read_dir(&sha_dir).map_err(|_| io())?.flatten() {
-        if !ab.file_type().is_ok_and(|t| t.is_dir()) {
-            count_unknown(&mut report, &ab);
+    for (ab, ab_kind) in entries(store, &sha_dir)? {
+        if !ab_kind.is_dir() {
+            count_unknown(&mut report, &ab, ab_kind);
             continue;
         }
-        for cd in fs::read_dir(ab.path()).map_err(|_| io())?.flatten() {
-            if !cd.file_type().is_ok_and(|t| t.is_dir()) {
-                count_unknown(&mut report, &cd);
+        for (cd, cd_kind) in entries(store, &ab.path())? {
+            if !cd_kind.is_dir() {
+                count_unknown(&mut report, &cd, cd_kind);
                 continue;
             }
-            for file in fs::read_dir(cd.path()).map_err(|_| io())?.flatten() {
+            for (file, kind) in entries(store, &cd.path())? {
                 let name = file.file_name().to_string_lossy().into_owned();
-                let well_placed = blobs::sha_of_file_name(&name).filter(|sha| {
-                    file.file_type().is_ok_and(|t| t.is_file())
-                        && blobs::final_path(&root, sha) == file.path()
-                });
+                let well_placed = blobs::sha_of_file_name(&name)
+                    .filter(|sha| kind.is_file() && blobs::final_path(&root, sha) == file.path());
                 let Some(sha) = well_placed else {
-                    count_unknown(&mut report, &file);
+                    count_unknown(&mut report, &file, kind);
                     continue;
                 };
                 let conn = store.writer();
@@ -134,20 +133,18 @@ pub(super) fn recover(store: &ArtifactStore) -> Result<RecoveryReport, Stop> {
                         |r| r.get(0),
                     )
                     .map_err(sql)?;
-                if !known && blobs::remove_if_exists(&file.path()).is_ok() {
+                if !known {
+                    blobs::remove_if_exists(&file.path()).map_err(|_| io())?;
                     report.orphan_blobs_removed += 1;
                 }
             }
         }
     }
     // Other entries directly under blobs/ (besides tmp and sha256).
-    for entry in fs::read_dir(blobs::blobs_dir(&root))
-        .map_err(|_| io())?
-        .flatten()
-    {
+    for (entry, kind) in entries(store, &blobs::blobs_dir(&root))? {
         let name = entry.file_name();
         if name != "tmp" && name != "sha256" {
-            count_unknown(&mut report, &entry);
+            count_unknown(&mut report, &entry, kind);
         }
     }
 
@@ -156,11 +153,24 @@ pub(super) fn recover(store: &ArtifactStore) -> Result<RecoveryReport, Stop> {
     Ok(report)
 }
 
-fn count_unknown(report: &mut RecoveryReport, entry: &fs::DirEntry) {
+/// Every entry of a directory with its file type (not following symlinks); any read error stops
+/// recovery.
+fn entries(store: &ArtifactStore, dir: &Path) -> Result<Vec<(fs::DirEntry, fs::FileType)>, Stop> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|_| io())? {
+        let entry = entry.map_err(|_| io())?;
+        store.fail(FailPoint::RecoveryScanEntry)?;
+        let kind = entry.file_type().map_err(|_| io())?;
+        out.push((entry, kind));
+    }
+    Ok(out)
+}
+
+fn count_unknown(report: &mut RecoveryReport, entry: &fs::DirEntry, kind: fs::FileType) {
     report.unknown_files += 1;
-    report.unknown_file_bytes += entry
-        .metadata()
-        .map_or(0, |m| if m.is_file() { m.len() } else { 0 });
+    if kind.is_file() {
+        report.unknown_file_bytes += entry.metadata().map_or(0, |m| m.len());
+    }
 }
 
 fn io() -> Stop {

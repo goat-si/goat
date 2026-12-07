@@ -175,6 +175,8 @@ pub(crate) enum FailPoint {
     RecoveryBeforeUnlink,
     /// Recovery, releasing an intent: after the unlink, before its transaction commits.
     RecoveryAfterUnlink,
+    /// Recovery, scanning a store directory: one entry (an injected read error fails the open).
+    RecoveryScanEntry,
 }
 
 #[cfg(test)]
