@@ -885,7 +885,7 @@ pub async fn execute_read_scoped(
                 .await
                 .map_err(map_forge_error)?;
             Ok(CommandValue {
-                git_status: Some(status),
+                git_status: Some(Box::new(status)),
                 ..Default::default()
             })
         }
@@ -901,7 +901,7 @@ pub async fn execute_read_scoped(
                 .await
                 .map_err(map_forge_error)?;
             Ok(CommandValue {
-                git_status: Some(status),
+                git_status: Some(Box::new(status)),
                 ..Default::default()
             })
         }

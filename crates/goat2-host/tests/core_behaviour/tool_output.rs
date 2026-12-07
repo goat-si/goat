@@ -58,6 +58,7 @@ async fn read(t: &T, id: &ThreadId, item: &str, key: &str) -> goat2_contracts::T
         .await
         .unwrap_or_else(|e| panic!("{item}: {e:?}"))
         .turn_item
+        .map(|item| *item)
         .unwrap()
 }
 
