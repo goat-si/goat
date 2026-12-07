@@ -15,6 +15,8 @@ import { ScrollToEndButton } from "./timeline/TimelineOverlays.tsx";
 import { TurnForkMenu } from "./timeline/TurnForkMenu.tsx";
 import { RailMorePopover } from "./sidebar/RailMorePopover.tsx";
 import { launchDotLegend } from "./sidebar/Goat2SidebarLaunchGroup.tsx";
+import { WorkingTimelineRow } from "../../components/chat/TimelineWorkGroupRows.tsx";
+import { TimelineRowActivityCtx, TimelineRowCtx } from "../../components/chat/timelineRowContext.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -147,6 +149,30 @@ describe("thread view in Korean", () => {
         text("ko", "sidebar.launch.legendPart", { label: text("ko", "sidebar.launch.dot.done", { count: 2 }), color: text("ko", "sidebar.launch.color.green") }),
       ].join(" · "),
     }));
+  });
+
+  // The live "Working for 12s" line above a running turn (GOAT 1 hard-coded it in English).
+  function workingRow(activity: { isCompacting?: boolean; isPreparingWorktree?: boolean }, createdAt: string | null) {
+    return createElement(TimelineRowCtx.Provider, { value: { activeThreadEnvironmentId: "local" } as never },
+      createElement(TimelineRowActivityCtx.Provider, {
+        value: { isCompacting: false, isPreparingWorktree: false, backgroundWorktreeSetup: null, ...activity } as never,
+      }, createElement(WorkingTimelineRow, { row: { kind: "working", id: "w1", createdAt } as never })));
+  }
+
+  it("the running turn's Working line is Korean, with its timer in Korean word order", () => {
+    const view = mount(workingRow({}, new Date(Date.now() - 12_000).toISOString()));
+    const timer = view.querySelector("span.tabular-nums")?.textContent ?? "";
+    expect(timer).not.toBe("");
+    expect(view.textContent).toContain(text("ko", "timeline.workingFor", { duration: timer }));
+    expect(view.textContent).not.toContain("Working for");
+  });
+
+  it("the Working line's setup, compacting and untimed states are Korean", () => {
+    expect(mount(workingRow({ isPreparingWorktree: true }, null)).textContent).toContain(text("ko", "timeline.settingUpWorktree"));
+    act(() => root?.unmount());
+    expect(mount(workingRow({ isCompacting: true }, null)).textContent).toContain(text("ko", "context.compacting"));
+    act(() => root?.unmount());
+    expect(mount(workingRow({}, null)).textContent).toContain(text("ko", "timeline.working"));
   });
 });
 

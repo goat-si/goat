@@ -78,7 +78,7 @@ function WorkLogLine({ icon, label, trailing, wrapLabel, ...lineProps }: RowCont
         ) : null}
         <div
           className={cn(
-            "min-w-0 flex-1 text-secondary-label/85 select-text",
+            "min-w-0 flex-1 text-secondary-label select-text",
             !wrapLabel && "truncate [&_*]:whitespace-nowrap",
           )}
         >
