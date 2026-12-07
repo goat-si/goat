@@ -100,6 +100,10 @@ export function buildWindowsNsisScript(params: {
   const removeOwnFolder = (dir: string, label: string): string[] => [
     `  RMDir "${dir}"`,
     `  IfFileExists "${dir}\\*.*" 0 goat2_${label}_gone`,
+    // Still there and a link (or unreadable): nothing is done through it, not even to its marker.
+    `  System::Call 'kernel32::GetFileAttributesW(w "${dir}") i .R4'`,
+    "  IntOp $R5 $R4 & 0x400",
+    `  IntCmp $R5 0 0 goat2_${label}_gone goat2_${label}_gone`,
     `  StrCpy $R0 "${dir}"`,
     "  StrCpy $R3 $R0",
     "  Call goat2_remove_tree",

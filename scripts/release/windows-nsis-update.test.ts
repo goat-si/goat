@@ -632,6 +632,15 @@ describe("Windows NSIS installer run with /S", () => {
     assert.deepEqual(sorted(disk.folders.get(PHOTOS)), ["holiday.jpg", MARKER].sort());
   });
 
+  it("touches nothing through a leftover link it cannot remove, not even the marker the folder it points to holds", () => {
+    const disk = installedDisk();
+    addPhotos(disk, [MARKER]);
+    textsOf(disk, disk.folders.get(PHOTOS) as Set<string>).set(MARKER, MARKER_TEXT);
+    disk.links.set(OLD_DIR, PHOTOS);
+    assert.equal(run(disk, "Install", DEFAULT_DIR, { linkRemovalFails: [OLD_DIR], killAfterDeletes: 0 }), 6);
+    assert.equal(markerText(disk, PHOTOS), MARKER_TEXT);
+  });
+
   it("never opens a folder whose attributes cannot be read", () => {
     const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, ...STALE_FILES], undefined, MARKER_TEXT]]);
     assert.equal(run(disk, "Install", DEFAULT_DIR, { unreadableAttributes: [OLD_DIR + "\\resources"] }), 6);
