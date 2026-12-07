@@ -3,10 +3,12 @@
 // A POSIX mode secures nothing on Windows: a file there inherits its folder's entries, so another
 // local account could read a sign-in file written "0600". On Windows this sets the ACL with icacls on
 // this account's SID (never a user name, which may not map to a SID): inheritance removed and one
-// full-control entry for this account (inherited by what a folder holds), then the owner set to this
-// account. It never widens the ACL on the way (no reset), reads the result back as SDDL (protected,
-// exactly that one entry, this SID), refuses a symlink or junction and a path swapped meanwhile, and
-// throws when any step fails, so a caller never keeps a credential it could not make private.
+// full-control entry for this account (inherited by what a folder holds), every other account's
+// explicit entry removed, then the owner set to this account. Each step only narrows the ACL (no
+// reset). It reads the result back as SDDL (protected, exactly that one entry, this SID), refuses a
+// symlink or junction and a path swapped meanwhile, and throws when any step fails, so a caller never
+// keeps a credential it could not make private. Callers keep these files in a folder nobody else may
+// change (the data dir, made so by the host), so the name cannot be swapped between steps.
 // Elsewhere it sets the mode (best effort, as before: some filesystems have no POSIX modes).
 
 import { execFile } from "node:child_process";
@@ -44,6 +46,27 @@ export class OwnerOnlyAclError extends Error {
 
 const SID_PATTERN = /^S-1-\d+(-\d+)+$/;
 
+/** SDDL aliases of well-known accounts (as `icacls /save` writes them) and their SIDs. */
+const SDDL_ALIASES: Readonly<Record<string, string>> = {
+  WD: "S-1-1-0",
+  CO: "S-1-3-0",
+  CG: "S-1-3-1",
+  OW: "S-1-3-4",
+  AN: "S-1-5-7",
+  IU: "S-1-5-4",
+  AU: "S-1-5-11",
+  SY: "S-1-5-18",
+  LS: "S-1-5-19",
+  NS: "S-1-5-20",
+  BA: "S-1-5-32-544",
+  BU: "S-1-5-32-545",
+  BG: "S-1-5-32-546",
+  PU: "S-1-5-32-547",
+  BO: "S-1-5-32-551",
+  RD: "S-1-5-32-555",
+  AC: "S-1-15-2-1",
+};
+
 const defaultRun: AclCommandRunner = (file, args) =>
   new Promise((resolve, reject) => {
     execFile(
@@ -80,7 +103,7 @@ export async function currentUserSid(options: OwnerOnlyOptions = {}): Promise<st
   return sid;
 }
 
-/** The icacls calls that make `target` this account's alone, in order: inheritance removed and one full-control entry for `sid` (OI|CI on a folder), then the owner set to `sid`. */
+/** The first icacls calls that make `target` this account's alone, in order: inheritance removed and one full-control entry for `sid` (OI|CI on a folder), then the owner set to `sid`. Other accounts' explicit entries are removed after (see {@link foreignSids}). */
 export function ownerOnlyIcaclsArgs(
   target: string,
   kind: OwnerOnlyKind,
@@ -93,6 +116,26 @@ export function ownerOnlyIcaclsArgs(
   ];
 }
 
+function daclEntries(sddl: string): string[] {
+  const dacl = /D:([A-Z]*)((?:\([^()]*\))*)/.exec(sddl.trim());
+  return (dacl?.[2]?.match(/\(([^()]*)\)/g) ?? []).map((entry) => entry.slice(1, -1));
+}
+
+/**
+ * The accounts other than `sid` that an SDDL's DACL names, as `*S-1-...` for `icacls /remove`;
+ * undefined when one cannot be named that way (an unknown alias), so the caller fails closed.
+ */
+export function foreignSids(sddl: string, sid: string): string[] | undefined {
+  const out = new Set<string>();
+  for (const entry of daclEntries(sddl)) {
+    const who = entry.split(";").pop() ?? "";
+    const resolved = SID_PATTERN.test(who) ? who : SDDL_ALIASES[who];
+    if (!resolved) return undefined;
+    if (resolved !== sid) out.add(`*${resolved}`);
+  }
+  return [...out];
+}
+
 /**
  * True when an SDDL text (as `icacls /save` writes it) is exactly owner-only for `sid`: the DACL
  * protected, one entry allowing `sid` full control (OI|CI on a folder, no flags on a file), and the
@@ -102,13 +145,12 @@ export function isOwnerOnlySddl(sddl: string, kind: OwnerOnlyKind, sid: string):
   const text = sddl.trim();
   const owner = /O:([^:()]+?)(?=[GDS]:|$)/.exec(text);
   if (owner && owner[1] !== sid) return false;
-  const dacl = /D:([A-Z]*)((?:\([^()]*\))*)/.exec(text);
+  const dacl = /D:([A-Z]*)/.exec(text);
   if (!dacl) return false;
-  const [, flags = "", aces = ""] = dacl;
-  if (!flags.includes("P")) return false;
-  const entries = aces.match(/\(([^()]*)\)/g) ?? [];
+  if (!(dacl[1] ?? "").includes("P")) return false;
+  const entries = daclEntries(text);
   if (entries.length !== 1) return false;
-  const [type, aceFlags, rights, , , who] = (entries[0] ?? "").slice(1, -1).split(";");
+  const [type, aceFlags, rights, , , who] = (entries[0] ?? "").split(";");
   const fullControl = rights === "FA" || rights?.toLowerCase() === "0x1f01ff";
   const expectedFlags = kind === "dir" ? "OICI" : "";
   return type === "A" && aceFlags === expectedFlags && fullControl && who === sid;
@@ -141,15 +183,28 @@ export async function restrictToOwner(
       await run(icacls, args);
     }
     saveDir = await mkdtemp(join(options.tempRoot ?? tmpdir(), "goat-acl-"));
-    const saved = join(saveDir, "acl");
-    await run(icacls, [target, "/save", saved]);
-    const sddl = (await readFile(saved)).toString("utf16le").replace(/^\uFEFF/, "");
-    const lines = sddl.split(/\r?\n/).filter((line) => line.trim());
+    const saveTo = join(saveDir, "acl");
+    const readBack = async (): Promise<string> => {
+      await rm(saveTo, { force: true });
+      await run(icacls, [target, "/save", saveTo]);
+      const text = (await readFile(saveTo)).toString("utf16le").replace(/^\uFEFF/, "");
+      const lines = text.split(/\r?\n/).filter((line) => line.trim());
+      if (lines.length !== 2) throw new OwnerOnlyAclError("The owner-only ACL did not read back.");
+      return lines[1] ?? "";
+    };
+    let sddl = await readBack();
+    const others = foreignSids(sddl, sid);
+    if (others === undefined) throw new OwnerOnlyAclError("The ACL names an unknown account.");
+    if (others.length > 0) {
+      // Explicit entries for other accounts (a legacy grant) survive /grant:r: remove them.
+      await run(icacls, [target, "/remove", ...others]);
+      sddl = await readBack();
+    }
     const after = await identify(target);
     if (after.isLink || after.ino !== before.ino) {
       throw new OwnerOnlyAclError("A private file changed while it was being secured.");
     }
-    if (lines.length !== 2 || !isOwnerOnlySddl(lines[1] ?? "", kind, sid)) {
+    if (!isOwnerOnlySddl(sddl, kind, sid)) {
       throw new OwnerOnlyAclError("The owner-only ACL did not read back.");
     }
   } catch (error) {

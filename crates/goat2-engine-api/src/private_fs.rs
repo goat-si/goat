@@ -201,10 +201,11 @@ pub fn open_private_append(path: &Path) -> io::Result<File> {
 }
 
 /// Make the existing folder `dir` this user's alone ([restrict_dir]) and, on Windows, every file and
-/// folder below it too, never following a symlink or junction (left as is: it holds no bytes of its
-/// own). For stores written before R-FP-5, whose files inherited the folder's old, wider entries
-/// (changing a folder's entries on its handle does not reach what it already holds). Unix files
-/// keep their own modes: their writers set them.
+/// folder below it too. For stores written before R-FP-5, whose files inherited the folder's old,
+/// wider entries (changing a folder's entries on its handle does not reach what it already holds).
+/// A symlink or junction anywhere below is an error, never followed or skipped: in a store someone
+/// else could write before, a link could send a credential read or write outside it (fail closed).
+/// Unix files keep their own modes: their writers set them.
 pub fn secure_existing_tree(dir: &Path) -> io::Result<()> {
     restrict_dir(dir)?;
     #[cfg(windows)]
@@ -222,7 +223,13 @@ fn secure_children(dir: &Path) -> io::Result<()> {
         if meta.file_type().is_symlink()
             || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
         {
-            continue;
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{} is a link inside a private folder",
+                    entry.path().display()
+                ),
+            ));
         }
         if meta.is_dir() {
             restrict_dir(&entry.path())?;
@@ -353,13 +360,6 @@ mod tests {
         let outside = root.path().join("outside");
         std::fs::create_dir(&outside).unwrap();
         icacls(&outside, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
-        let out = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(store.join("link"))
-            .arg(&outside)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "mklink /J failed");
         for path in [&store, &file, &sub, &nested] {
             assert!(!is_private(path).unwrap());
         }
@@ -367,6 +367,16 @@ mod tests {
         for path in [&store, &file, &sub, &nested] {
             assert!(is_private(path).unwrap(), "{}", path.display());
         }
+        // A junction planted inside fails it, never followed.
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(sub.join("link"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J failed");
+        let err = secure_existing_tree(&store).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert!(
             !is_private(&outside).unwrap(),
             "the junction was not followed"

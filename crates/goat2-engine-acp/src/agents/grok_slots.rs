@@ -667,6 +667,32 @@ mod tests {
         }
     }
 
+    /// R-FP-5: a link planted in a slot home (where someone else could write before owner-only
+    /// ACLs) fails the launch, so Grok is never pointed through it.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_in_a_slot_home_fails_closed_on_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GrokSlotStore::under_data_dir(&root.path().join("goat2-data"));
+        let home = store
+            .ensure_slot_home(GrokAuthSlot::Unified, "inst-1")
+            .unwrap();
+        let outside = root.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(home.join("planted"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J failed");
+        assert!(
+            store
+                .ensure_slot_home(GrokAuthSlot::Unified, "inst-1")
+                .is_err()
+        );
+    }
+
     /// R-FP-5 migration: Grok's auth.json in a slot home from before owner-only ACLs on Windows
     /// (inheriting an entry letting Everyone read) is made this user's alone on the next launch.
     #[cfg(windows)]

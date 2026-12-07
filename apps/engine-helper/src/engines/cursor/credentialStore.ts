@@ -3,7 +3,7 @@
 // Ported from GOAT v1 packages/provider-cursor/src/server/credentialStore.ts:11-113.
 
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { SdkCredentialStore, StoredSdkCredentials } from "@cursor/sdk";
 
@@ -123,9 +123,23 @@ export class FileCursorCredentialStore implements SdkCredentialStore {
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       await this.restrict(dir, "dir");
-      await writeFile(tmpPath, "", { encoding: "utf8", mode: 0o600, flag: "wx" });
-      await this.restrict(tmpPath, "file");
-      await writeFile(tmpPath, encoded, { encoding: "utf8", flag: "r+" });
+      // The temp is created exclusively and stays open: once the name reads back owner-only and
+      // still names this very file, the credential goes through this handle, never a reopen.
+      const handle = await open(tmpPath, "wx", 0o600);
+      try {
+        await this.restrict(tmpPath, "file");
+        const [held, named] = await Promise.all([
+          handle.stat({ bigint: true }),
+          lstat(tmpPath, { bigint: true }),
+        ]);
+        if (named.isSymbolicLink() || held.ino !== named.ino) {
+          throw new Error("The temp credential file changed while it was being secured.");
+        }
+        await handle.writeFile(encoded, { encoding: "utf8" });
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
       await rename(tmpPath, this.path);
       await this.restrict(this.path, "file");
     } catch {
