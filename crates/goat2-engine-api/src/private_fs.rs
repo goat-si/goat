@@ -142,6 +142,105 @@ pub fn is_private(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Open `path` for appending, creating it this user's alone when missing. An existing file must
+/// already be this user's alone, or this is an error (fail closed): a file someone else could open
+/// before may still be open in their hands, so a caller with an older, wider file rewrites it into a
+/// new private one ([create_private_file] + rename) first.
+///
+/// Windows: the file is pinned (no rename or delete, links refused), checked or created with the
+/// exact owner-only descriptor, and the append handle is opened while pinned and checked to be it.
+pub fn open_private_append(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
+            return Err(not_private(path));
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        use crate::owner_acl::{Kind, Pinned, Verdict};
+        use std::os::windows::fs::OpenOptionsExt;
+        const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let pin = match Pinned::create(path, Kind::File) {
+            Ok(pin) => pin,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let pin = Pinned::open(path, Kind::File)?;
+                if pin.verdict()? != Verdict::Exact {
+                    return Err(not_private(path));
+                }
+                pin
+            }
+            Err(e) => return Err(e),
+        };
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .custom_flags(OPEN_REPARSE_POINT)
+            .open(path)?;
+        if !pin.same_file(&file)? {
+            return Err(io::Error::other(format!(
+                "{} changed while it was being opened",
+                path.display()
+            )));
+        }
+        Ok(file)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Err(unsupported(path))
+    }
+}
+
+/// Make the existing folder `dir` this user's alone ([restrict_dir]) and, on Windows, every file and
+/// folder below it too, never following a symlink or junction (left as is: it holds no bytes of its
+/// own). For stores written before R-FP-5, whose files inherited the folder's old, wider entries
+/// (changing a folder's entries on its handle does not reach what it already holds). Unix files
+/// keep their own modes: their writers set them.
+pub fn secure_existing_tree(dir: &Path) -> io::Result<()> {
+    restrict_dir(dir)?;
+    #[cfg(windows)]
+    secure_children(dir)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn secure_children(dir: &Path) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = std::fs::symlink_metadata(entry.path())?;
+        if meta.file_type().is_symlink()
+            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            continue;
+        }
+        if meta.is_dir() {
+            restrict_dir(&entry.path())?;
+            secure_children(&entry.path())?;
+        } else {
+            restrict_file(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn not_private(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("{} is not private to this user", path.display()),
+    )
+}
+
 #[cfg(windows)]
 fn make_exact(path: &Path, kind: crate::owner_acl::Kind) -> io::Result<()> {
     use crate::owner_acl::{Pinned, Verdict};
@@ -156,7 +255,10 @@ fn make_exact(path: &Path, kind: crate::owner_acl::Kind) -> io::Result<()> {
 fn unsupported(path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        format!("{}: no owner-only permissions on this platform", path.display()),
+        format!(
+            "{}: no owner-only permissions on this platform",
+            path.display()
+        ),
     )
 }
 
@@ -190,6 +292,85 @@ mod tests {
         let err = create_private_file(&file).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&file).unwrap(), b"old");
+    }
+
+    #[test]
+    fn append_creates_private_and_refuses_a_wider_existing_file() {
+        let root = tempfile::tempdir().unwrap();
+        let log = root.path().join("log");
+        open_private_append(&log)
+            .unwrap()
+            .write_all(b"a\n")
+            .unwrap();
+        open_private_append(&log)
+            .unwrap()
+            .write_all(b"b\n")
+            .unwrap();
+        assert!(is_private(&log).unwrap());
+        assert_eq!(std::fs::read(&log).unwrap(), b"a\nb\n");
+        let wide = root.path().join("wide");
+        std::fs::write(&wide, b"x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&wide, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(windows)]
+        icacls(&wide, &["/grant", "*S-1-1-0:R"]);
+        let err = open_private_append(&wide).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read(&wide).unwrap(), b"x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_never_follows_a_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        std::fs::write(&target, b"x").unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(open_private_append(&link).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"x");
+    }
+
+    /// Windows: a store folder from before owner-only ACLs, whose files and subfolders inherited an
+    /// entry letting Everyone read, ends with every file and folder this user's alone; a junction
+    /// inside is not followed.
+    #[cfg(windows)]
+    #[test]
+    fn secure_existing_tree_reaches_what_the_folder_already_holds_on_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let store = root.path().join("store");
+        std::fs::create_dir(&store).unwrap();
+        icacls(&store, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
+        let file = store.join("auth.json");
+        std::fs::write(&file, b"token").unwrap();
+        let sub = store.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let nested = sub.join("nested.json");
+        std::fs::write(&nested, b"token").unwrap();
+        let outside = root.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        icacls(&outside, &["/grant", "*S-1-1-0:(OI)(CI)R"]);
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(store.join("link"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J failed");
+        for path in [&store, &file, &sub, &nested] {
+            assert!(!is_private(path).unwrap());
+        }
+        secure_existing_tree(&store).unwrap();
+        for path in [&store, &file, &sub, &nested] {
+            assert!(is_private(path).unwrap(), "{}", path.display());
+        }
+        assert!(
+            !is_private(&outside).unwrap(),
+            "the junction was not followed"
+        );
     }
 
     #[cfg(unix)]
@@ -242,11 +423,17 @@ mod tests {
         restrict_file(&file).unwrap();
         use crate::owner_acl::{Kind, Pinned, Verdict};
         assert_eq!(
-            Pinned::open_readonly(&dir, Kind::Dir).unwrap().verdict().unwrap(),
+            Pinned::open_readonly(&dir, Kind::Dir)
+                .unwrap()
+                .verdict()
+                .unwrap(),
             Verdict::Exact
         );
         assert_eq!(
-            Pinned::open_readonly(&file, Kind::File).unwrap().verdict().unwrap(),
+            Pinned::open_readonly(&file, Kind::File)
+                .unwrap()
+                .verdict()
+                .unwrap(),
             Verdict::Exact
         );
         // An existing folder made private through create_private_dir_all as well.

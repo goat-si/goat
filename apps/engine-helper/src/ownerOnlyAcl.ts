@@ -1,13 +1,17 @@
 // Owner-only files and folders on every platform (R-FP-5, windows-posix-mode-does-not-secure-acl).
 //
 // A POSIX mode secures nothing on Windows: a file there inherits its folder's entries, so another
-// local account could read a sign-in file written "0600". On Windows this sets the ACL instead,
-// with icacls on this account's SID (never a user name, which may not map to a SID), reads it back,
-// and throws when any step fails, so a caller never writes a credential it could not make private.
+// local account could read a sign-in file written "0600". On Windows this sets the ACL with icacls on
+// this account's SID (never a user name, which may not map to a SID): inheritance removed and one
+// full-control entry for this account (inherited by what a folder holds), then the owner set to this
+// account. It never widens the ACL on the way (no reset), reads the result back as SDDL (protected,
+// exactly that one entry, this SID), refuses a symlink or junction and a path swapped meanwhile, and
+// throws when any step fails, so a caller never keeps a credential it could not make private.
 // Elsewhere it sets the mode (best effort, as before: some filesystems have no POSIX modes).
 
 import { execFile } from "node:child_process";
-import { chmod } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export type OwnerOnlyKind = "dir" | "file";
@@ -15,11 +19,20 @@ export type OwnerOnlyKind = "dir" | "file";
 /** Runs a program without a shell and resolves its stdout; rejects on a non-zero exit. */
 export type AclCommandRunner = (file: string, args: ReadonlyArray<string>) => Promise<string>;
 
+/** The identity of a path itself (never what a link points at). */
+export interface PathIdentity {
+  readonly isLink: boolean;
+  readonly ino: bigint;
+}
+
 export interface OwnerOnlyOptions {
   readonly platform?: NodeJS.Platform;
   readonly run?: AclCommandRunner;
   /** %SystemRoot%; the tools are run from its System32 by absolute path (no PATH lookup). */
   readonly systemRoot?: string;
+  readonly identify?: (target: string) => Promise<PathIdentity>;
+  /** Where the read back is saved (a private temp folder is made inside and removed). */
+  readonly tempRoot?: string;
 }
 
 export class OwnerOnlyAclError extends Error {
@@ -40,6 +53,11 @@ const defaultRun: AclCommandRunner = (file, args) =>
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
   });
+
+const defaultIdentify = async (target: string): Promise<PathIdentity> => {
+  const stats = await lstat(target, { bigint: true });
+  return { isLink: stats.isSymbolicLink(), ino: stats.ino };
+};
 
 function system32(options: OwnerOnlyOptions): string {
   const root = options.systemRoot ?? process.env.SystemRoot ?? "C:\\Windows";
@@ -62,7 +80,7 @@ export async function currentUserSid(options: OwnerOnlyOptions = {}): Promise<st
   return sid;
 }
 
-/** The icacls calls that make `target` this account's alone: explicit entries reset, then inheritance removed and one full-control entry for `sid` (inherited by children on a folder). */
+/** The icacls calls that make `target` this account's alone, in order: inheritance removed and one full-control entry for `sid` (OI|CI on a folder), then the owner set to `sid`. */
 export function ownerOnlyIcaclsArgs(
   target: string,
   kind: OwnerOnlyKind,
@@ -70,25 +88,30 @@ export function ownerOnlyIcaclsArgs(
 ): ReadonlyArray<ReadonlyArray<string>> {
   const grant = kind === "dir" ? `*${sid}:(OI)(CI)F` : `*${sid}:F`;
   return [
-    [target, "/reset"],
     [target, "/inheritance:r", "/grant:r", grant],
+    [target, "/setowner", `*${sid}`],
   ];
 }
 
 /**
- * True when icacls' listing of one path shows exactly one entry, full control (inherited by
- * children on a folder). Only the access flags are read, which icacls never translates.
+ * True when an SDDL text (as `icacls /save` writes it) is exactly owner-only for `sid`: the DACL
+ * protected, one entry allowing `sid` full control (OI|CI on a folder, no flags on a file), and the
+ * owner, when the text carries one, `sid`.
  */
-export function isOwnerOnlyListing(listing: string, kind: OwnerOnlyKind): boolean {
-  const lines = listing.replace(/\r\n/g, "\n").split("\n");
-  const entries: string[] = [];
-  for (const line of lines) {
-    if (!line.trim()) break;
-    entries.push(line.trim());
-  }
+export function isOwnerOnlySddl(sddl: string, kind: OwnerOnlyKind, sid: string): boolean {
+  const text = sddl.trim();
+  const owner = /O:([^:()]+?)(?=[GDS]:|$)/.exec(text);
+  if (owner && owner[1] !== sid) return false;
+  const dacl = /D:([A-Z]*)((?:\([^()]*\))*)/.exec(text);
+  if (!dacl) return false;
+  const [, flags = "", aces = ""] = dacl;
+  if (!flags.includes("P")) return false;
+  const entries = aces.match(/\(([^()]*)\)/g) ?? [];
   if (entries.length !== 1) return false;
-  const expected = kind === "dir" ? ":(OI)(CI)(F)" : ":(F)";
-  return (entries[0] ?? "").endsWith(expected);
+  const [type, aceFlags, rights, , , who] = (entries[0] ?? "").slice(1, -1).split(";");
+  const fullControl = rights === "FA" || rights?.toLowerCase() === "0x1f01ff";
+  const expectedFlags = kind === "dir" ? "OICI" : "";
+  return type === "A" && aceFlags === expectedFlags && fullControl && who === sid;
 }
 
 /** Make `target` (an existing file or folder) this account's alone. Throws on Windows when it could not. */
@@ -107,18 +130,32 @@ export async function restrictToOwner(
     return;
   }
   const run = options.run ?? defaultRun;
+  const identify = options.identify ?? defaultIdentify;
   const icacls = join(system32(options), "icacls.exe");
+  let saveDir: string | undefined;
   try {
     const sid = await currentUserSid(options);
+    const before = await identify(target);
+    if (before.isLink) throw new OwnerOnlyAclError("Refused a link where a private file belongs.");
     for (const args of ownerOnlyIcaclsArgs(target, kind, sid)) {
       await run(icacls, args);
     }
-    const listing = await run(icacls, [target]);
-    if (!isOwnerOnlyListing(listing, kind)) {
+    saveDir = await mkdtemp(join(options.tempRoot ?? tmpdir(), "goat-acl-"));
+    const saved = join(saveDir, "acl");
+    await run(icacls, [target, "/save", saved]);
+    const sddl = (await readFile(saved)).toString("utf16le").replace(/^\uFEFF/, "");
+    const lines = sddl.split(/\r?\n/).filter((line) => line.trim());
+    const after = await identify(target);
+    if (after.isLink || after.ino !== before.ino) {
+      throw new OwnerOnlyAclError("A private file changed while it was being secured.");
+    }
+    if (lines.length !== 2 || !isOwnerOnlySddl(lines[1] ?? "", kind, sid)) {
       throw new OwnerOnlyAclError("The owner-only ACL did not read back.");
     }
   } catch (error) {
     if (error instanceof OwnerOnlyAclError) throw error;
     throw new OwnerOnlyAclError("Could not make a private file owner-only.");
+  } finally {
+    if (saveDir) await rm(saveDir, { recursive: true, force: true }).catch(() => {});
   }
 }

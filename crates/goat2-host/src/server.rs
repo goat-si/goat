@@ -63,51 +63,49 @@ pub fn owner_tag(owner: HostOwner, owner_id: Option<&str>) -> String {
 
 /// Appends this start's line; only called while holding the store lock. Keeps the newest 200
 /// lines once the file passes 64 KiB.
+///
+/// The log is this user's alone (R-FP-5): a log that is not (an older one, or one from before
+/// owner-only ACLs on Windows, which someone else may still hold open) is rewritten into a new
+/// private file first, and the line is appended only through a handle on a private file
+/// (goat2_engine_api::private_fs::open_private_append; 0600, the owner-only DACL on Windows).
 fn append_owner_generation(data_dir: &Path, entry: &OwnerGeneration) -> std::io::Result<()> {
+    use goat2_engine_api::private_fs;
     use std::io::Write;
     let path = data_dir.join(OWNER_LOG);
     let line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
-    if std::fs::metadata(&path)
+    let too_big = std::fs::metadata(&path)
         .map(|m| m.len() > 64 * 1024)
-        .unwrap_or(false)
-    {
+        .unwrap_or(false);
+    let not_private = match private_fs::is_private(&path) {
+        Ok(private) => !private,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    if too_big || not_private {
         let old = std::fs::read_to_string(&path).unwrap_or_default();
         let lines: Vec<&str> = old.lines().collect();
         let kept = lines[lines.len().saturating_sub(200)..].join("\n");
         let tmp = data_dir.join(format!("{OWNER_LOG}.tmp"));
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).write(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        // A leftover temp file goes first: the new one is created private, never reused.
+        match std::fs::remove_file(&tmp) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
-        // A leftover temp file keeps its old mode (or ACL): make it owner-only again before
-        // writing (0600; the owner-only DACL on Windows, R-FP-5).
-        let mut file = options.open(&tmp)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        let written = private_fs::create_private_file(&tmp).and_then(|mut file| {
+            if !kept.is_empty() {
+                file.write_all(format!("{kept}\n").as_bytes())?;
+            }
+            file.sync_data()?;
+            drop(file);
+            std::fs::rename(&tmp, &path)
+        });
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
         }
-        #[cfg(windows)]
-        goat2_engine_api::private_fs::restrict_file(&tmp)?;
-        file.write_all(format!("{kept}\n").as_bytes())?;
-        file.sync_data()?;
-        drop(file);
-        std::fs::rename(&tmp, &path)?;
     }
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&path)?;
-    // Windows has no mode: the owner-only DACL, before this start's line is written (R-FP-5).
-    #[cfg(windows)]
-    goat2_engine_api::private_fs::restrict_file(&path)?;
+    let mut file = private_fs::open_private_append(&path)?;
     file.write_all(format!("{line}\n").as_bytes())?;
     file.sync_data()
 }
@@ -1920,6 +1918,49 @@ mod tests {
         assert!(!snapshots.write(older, vec![group(10)]));
         let on_disk = read_host_json(&path).unwrap();
         assert_eq!(on_disk.engine_groups, vec![group(10), group(11)]);
+    }
+
+    /// R-FP-5: an owner log someone else could read (an older one; on Windows, one from before
+    /// owner-only ACLs) is rewritten into a new private file, its lines kept, before this start's
+    /// line is appended.
+    #[test]
+    fn a_wider_owner_log_is_rewritten_private() {
+        use goat2_engine_api::private_fs::is_private;
+        let dir = super::test_support::private_tempdir();
+        let entry = |generation| OwnerGeneration {
+            generation,
+            owner: "app:install-a".into(),
+            instance: "i".repeat(32),
+            pid: 1,
+            started_at_ms: 0,
+        };
+        let path = dir.path().join(OWNER_LOG);
+        std::fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string(&entry(1)).unwrap()),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("icacls")
+                .arg(&path)
+                .args(["/grant", "*S-1-1-0:R"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(!is_private(&path).unwrap());
+        append_owner_generation(dir.path(), &entry(2)).unwrap();
+        assert!(is_private(&path).unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert_eq!(last_owner_generation(dir.path()).unwrap().generation, 2);
     }
 
     /// R-FP-5: a new data dir and the owner log are this user's alone on every platform (the

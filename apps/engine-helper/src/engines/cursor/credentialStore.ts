@@ -3,7 +3,7 @@
 // Ported from GOAT v1 packages/provider-cursor/src/server/credentialStore.ts:11-113.
 
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { SdkCredentialStore, StoredSdkCredentials } from "@cursor/sdk";
 
@@ -93,6 +93,15 @@ export class FileCursorCredentialStore implements SdkCredentialStore {
   }
 
   async load(): Promise<StoredCursorCredentials | undefined> {
+    // A credential saved before owner-only ACLs on Windows (R-FP-5) is made this account's alone
+    // before it is read; one that cannot be is not used (sign in again).
+    try {
+      await lstat(this.path);
+      await this.restrict(dirname(this.path), "dir");
+      await this.restrict(this.path, "file");
+    } catch {
+      return undefined;
+    }
     let raw: string;
     try {
       raw = await readFile(this.path, "utf8");

@@ -287,6 +287,9 @@ impl GrokSlotStore {
             create_private_dir(&dir)?;
         }
         self.verify_ancestors_no_symlink(slot, instance_id, true)?;
+        // What the slot home already holds (Grok's auth.json from before owner-only ACLs on
+        // Windows, R-FP-5) is made this user's alone too; every launch and sign-in passes here.
+        goat2_engine_api::private_fs::secure_existing_tree(&dir)?;
         Ok(dir)
     }
 
@@ -662,6 +665,34 @@ mod tests {
             assert!(is_private(&store.slot_home(slot, "inst-1")).unwrap());
             assert!(is_private(&store.slot_record_path(slot, "inst-1")).unwrap());
         }
+    }
+
+    /// R-FP-5 migration: Grok's auth.json in a slot home from before owner-only ACLs on Windows
+    /// (inheriting an entry letting Everyone read) is made this user's alone on the next launch.
+    #[cfg(windows)]
+    #[test]
+    fn an_older_readable_slot_auth_file_is_made_private() {
+        use goat2_engine_api::private_fs::is_private;
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("goat2-data");
+        std::fs::create_dir(&data).unwrap();
+        let out = std::process::Command::new("icacls")
+            .arg(&data)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let store = GrokSlotStore::under_data_dir(&data);
+        let home = store.slot_home(GrokAuthSlot::Unified, "inst-1");
+        std::fs::create_dir_all(&home).unwrap();
+        let auth = store.slot_auth_path(GrokAuthSlot::Unified, "inst-1");
+        std::fs::write(&auth, r#"{"access_token":"t"}"#).unwrap();
+        assert!(!is_private(&auth).unwrap());
+        store
+            .ensure_slot_home(GrokAuthSlot::Unified, "inst-1")
+            .unwrap();
+        assert!(is_private(&home).unwrap());
+        assert!(is_private(&auth).unwrap());
     }
 
     #[test]

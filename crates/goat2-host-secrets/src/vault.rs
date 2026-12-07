@@ -20,9 +20,7 @@ use goat2_contracts::{
 use serde::{Deserialize, Serialize};
 
 use super::requests::Clock;
-use super::store::{
-    FileSecretStore, SecretStore, StoreError, replace_file, write_exclusive,
-};
+use super::store::{FileSecretStore, SecretStore, StoreError, replace_file, write_exclusive};
 
 /// Metadata index filename inside `<data_dir>/secrets`.
 const INDEX_FILENAME: &str = "managed-secrets.json";
@@ -686,8 +684,6 @@ mod tests {
             .unwrap();
         assert!(is_private(&secrets_dir).unwrap());
         assert!(is_private(&secrets_dir.join(INDEX_FILENAME)).unwrap());
-        assert!(
-            is_private(&secrets_dir.join(format!("{}.bin", value_key(&created.id)))).unwrap()
-        );
+        assert!(is_private(&secrets_dir.join(format!("{}.bin", value_key(&created.id)))).unwrap());
     }
 }

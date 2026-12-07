@@ -3041,5 +3041,34 @@ fn opening_the_file_store_makes_existing_values_private_on_windows() {
     let store = FileSecretStore::open(&root).unwrap();
     assert!(is_private(&root).unwrap());
     assert!(is_private(&value).unwrap());
-    assert_eq!(store.get("old").unwrap().as_deref(), Some(&b"CANARY-old"[..]));
+    assert_eq!(
+        store.get("old").unwrap().as_deref(),
+        Some(&b"CANARY-old"[..])
+    );
+}
+
+/// R-FP-5: `set_mode` (still called by the phone store) sets the owner-only ACL on Windows for an
+/// owner-only mode and refuses any other mode, where it used to do nothing.
+#[cfg(windows)]
+#[test]
+fn set_mode_maps_owner_only_modes_to_the_acl_on_windows() {
+    use super::store::set_mode;
+    let directory = temp_dir();
+    let dir = directory.path().join("phones");
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("phones.json");
+    std::fs::write(&file, b"{}").unwrap();
+    for path in [&dir, &file] {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .args(["/grant", "*S-1-1-0:R"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+    set_mode(&dir, 0o700).unwrap();
+    set_mode(&file, 0o600).unwrap();
+    assert!(is_private(&dir).unwrap());
+    assert!(is_private(&file).unwrap());
+    assert!(set_mode(&file, 0o644).is_err());
 }

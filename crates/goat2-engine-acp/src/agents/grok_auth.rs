@@ -123,8 +123,15 @@ impl GrokAuth {
     }
 
     /// v1 `readStoredGrokApiKey` (`auth.ts:39-55`): returns None when absent, blank, or unreadable.
+    /// A stored key is read only once its folder and file are this user's alone (a key saved
+    /// before owner-only ACLs on Windows is made so here, R-FP-5); None when that fails.
     pub fn read_key(&self, instance_id: &str) -> Option<String> {
-        let raw = std::fs::read_to_string(self.credential_path(instance_id)).ok()?;
+        let path = self.credential_path(instance_id);
+        if !path.exists() {
+            return None;
+        }
+        goat2_engine_api::private_fs::secure_existing_tree(&self.credentials_dir).ok()?;
+        let raw = std::fs::read_to_string(path).ok()?;
         non_blank(Some(raw))
     }
 
@@ -145,20 +152,20 @@ impl GrokAuth {
         }
         goat2_engine_api::private_fs::create_private_dir_all(&self.credentials_dir)?;
         let path = self.credential_path(instance_id);
-        let tmp = path.with_extension("key.tmp");
-        // A temp file a failed save left behind goes first: the new one is created private, never
-        // reused with whatever entries the old one had.
-        match std::fs::remove_file(&tmp) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
-        let written = goat2_engine_api::private_fs::create_private_file(&tmp).and_then(|mut file| {
-            file.write_all(trimmed.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&tmp, &path)
-        });
+        // A temp name of its own per save (overlapping saves never touch each other's), created
+        // exclusively and private.
+        let tmp = path.with_extension(format!(
+            "key.tmp-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let written =
+            goat2_engine_api::private_fs::create_private_file(&tmp).and_then(|mut file| {
+                file.write_all(trimmed.as_bytes())?;
+                file.sync_all()?;
+                drop(file);
+                std::fs::rename(&tmp, &path)
+            });
         if let Err(err) = written {
             let _ = std::fs::remove_file(&tmp);
             return Err(err);
@@ -287,6 +294,34 @@ mod tests {
         assert_eq!(auth.read_key("inst-1").as_deref(), Some("xai-key-2"));
         assert!(is_private(&dir).unwrap());
         assert!(is_private(&auth.credential_path("inst-1")).unwrap());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temp file left"
+        );
+    }
+
+    /// R-FP-5 migration: a key saved before owner-only ACLs on Windows (its folder letting
+    /// Everyone read) is made this user's alone before it is read.
+    #[cfg(windows)]
+    #[test]
+    fn an_older_readable_key_is_made_private_before_it_is_read() {
+        use goat2_engine_api::private_fs::is_private;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("grok-keys");
+        std::fs::create_dir(&dir).unwrap();
+        let out = std::process::Command::new("icacls")
+            .arg(&dir)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let auth = GrokAuth::new(dir.clone());
+        let key = auth.credential_path("inst-1");
+        std::fs::write(&key, "xai-old").unwrap();
+        assert!(!is_private(&key).unwrap());
+        assert_eq!(auth.read_key("inst-1").as_deref(), Some("xai-old"));
+        assert!(is_private(&dir).unwrap());
+        assert!(is_private(&key).unwrap());
     }
 }

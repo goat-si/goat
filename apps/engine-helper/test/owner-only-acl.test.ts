@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,9 +7,11 @@ import { test } from "node:test";
 import { FileCursorCredentialStore } from "../src/engines/cursor/credentialStore.ts";
 import {
   type AclCommandRunner,
-  isOwnerOnlyListing,
+  isOwnerOnlySddl,
   OwnerOnlyAclError,
+  type OwnerOnlyOptions,
   ownerOnlyIcaclsArgs,
+  type PathIdentity,
   restrictToOwner,
 } from "../src/ownerOnlyAcl.ts";
 
@@ -17,99 +19,158 @@ const SID = "S-1-5-21-1111111111-2222222222-3333333333-1001";
 const ROOT = "C:\\Windows";
 const WHOAMI = join(ROOT, "System32", "whoami.exe");
 const ICACLS = join(ROOT, "System32", "icacls.exe");
+const CREDENTIAL = { version: 1 as const, backendUrl: "https://api2.cursor.sh", apiKey: "SECRET", createdAtMs: 1 };
 
-function fakeWindows(listing: string, failOn?: (file: string, args: ReadonlyArray<string>) => boolean) {
-  const calls: Array<{ file: string; args: ReadonlyArray<string> }> = [];
-  const run: AclCommandRunner = async (file, args) => {
-    calls.push({ file, args });
-    if (failOn?.(file, args)) throw Object.assign(new Error("exit 5"), { code: 5 });
-    if (file === WHOAMI) return `"desktop\\me","${SID}"\r\n`;
-    if (args.length === 1) return listing;
-    return "processed file: x\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n";
-  };
-  return { calls, options: { platform: "win32" as const, run, systemRoot: ROOT } };
+interface FakeWindows {
+  readonly sddl?: string;
+  readonly failOn?: (args: ReadonlyArray<string>) => boolean;
+  readonly identities?: PathIdentity[];
 }
 
-test("Windows: icacls runs by absolute path on this account's SID and reads the ACL back", async () => {
-  const target = "C:\\Users\\me\\AppData\\cursor\\cred.json";
-  const { calls, options } = fakeWindows(`${target} DESKTOP\\me:(F)\r\n\r\nSuccessfully processed 1 files\r\n`);
-  await restrictToOwner(target, "file", options);
-  assert.deepEqual(calls, [
-    { file: WHOAMI, args: ["/user", "/fo", "csv", "/nh"] },
-    { file: ICACLS, args: [target, "/reset"] },
-    { file: ICACLS, args: [target, "/inheritance:r", "/grant:r", `*${SID}:F`] },
-    { file: ICACLS, args: [target] },
-  ]);
-  assert.deepEqual(ownerOnlyIcaclsArgs("C:\\d", "dir", SID)[1], [
-    "C:\\d",
-    "/inheritance:r",
-    "/grant:r",
-    `*${SID}:(OI)(CI)F`,
-  ]);
+/** A Windows stand-in: whoami prints SID, icacls /save writes `sddl` (UTF-16LE, as icacls does). */
+function fakeWindows(fake: FakeWindows, tempRoot: string) {
+  const calls: Array<{ file: string; args: ReadonlyArray<string> }> = [];
+  const identities = [...(fake.identities ?? [{ isLink: false, ino: 7n }, { isLink: false, ino: 7n }])];
+  const run: AclCommandRunner = async (file, args) => {
+    calls.push({ file, args });
+    if (fake.failOn?.(args)) throw Object.assign(new Error("exit 5"), { code: 5 });
+    if (file === WHOAMI) return `"desktop\\me","${SID}"\r\n`;
+    if (args[1] === "/save") {
+      const body = `cred.json\r\n${fake.sddl ?? `D:PAI(A;;FA;;;${SID})`}\r\n`;
+      await writeFile(args[2] ?? "", Buffer.from(`\uFEFF${body}`, "utf16le"));
+    }
+    return "Successfully processed 1 files; Failed processing 0 files\r\n";
+  };
+  const options: OwnerOnlyOptions = {
+    platform: "win32",
+    run,
+    systemRoot: ROOT,
+    tempRoot,
+    identify: async () => identities.shift() ?? { isLink: false, ino: 7n },
+  };
+  return { calls, options };
+}
+
+async function withTemp(body: (dir: string) => Promise<void>): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "owner-only-"));
+  try {
+    await body(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("Windows: icacls by absolute path on this SID, never widening, then the SDDL read back", async () => {
+  await withTemp(async (temp) => {
+    const target = "C:\\Users\\me\\AppData\\cursor\\cred.json";
+    const { calls, options } = fakeWindows({}, temp);
+    await restrictToOwner(target, "file", options);
+    assert.deepEqual(
+      calls.map((c) => [c.file, ...c.args.slice(0, 2)]),
+      [
+        [WHOAMI, "/user", "/fo"],
+        [ICACLS, target, "/inheritance:r"],
+        [ICACLS, target, "/setowner"],
+        [ICACLS, target, "/save"],
+      ],
+    );
+    assert.ok(!calls.some((c) => c.args.includes("/reset")), "never resets to the parent's entries");
+    assert.deepEqual(calls[1]?.args, [target, "/inheritance:r", "/grant:r", `*${SID}:F`]);
+    assert.deepEqual(calls[2]?.args, [target, "/setowner", `*${SID}`]);
+    assert.deepEqual(ownerOnlyIcaclsArgs("C:\\d", "dir", SID)[0], [
+      "C:\\d",
+      "/inheritance:r",
+      "/grant:r",
+      `*${SID}:(OI)(CI)F`,
+    ]);
+    assert.deepEqual(await readdir(temp), [], "the read back is removed");
+  });
 });
 
-test("Windows: a failed icacls call, a bad SID or a wider ACL read back fails closed", async () => {
-  const target = "C:\\x\\cred.json";
-  const ok = `${target} DESKTOP\\me:(F)\r\n\r\n`;
-  const grantFails = fakeWindows(ok, (_file, args) => args.includes("/grant:r"));
-  await assert.rejects(restrictToOwner(target, "file", grantFails.options), OwnerOnlyAclError);
-  const resetFails = fakeWindows(ok, (_file, args) => args.includes("/reset"));
-  await assert.rejects(restrictToOwner(target, "file", resetFails.options), OwnerOnlyAclError);
-  assert.ok(!resetFails.calls.some((c) => c.args.includes("/grant:r")), "stops at the first failure");
-  const wider = fakeWindows(`${target} DESKTOP\\me:(F)\r\n         Everyone:(R)\r\n\r\n`);
-  await assert.rejects(restrictToOwner(target, "file", wider.options), OwnerOnlyAclError);
-  const badSid: AclCommandRunner = async () => '"desktop\\me","not-a-sid"';
-  await assert.rejects(
-    restrictToOwner(target, "file", { platform: "win32", run: badSid, systemRoot: ROOT }),
-    OwnerOnlyAclError,
-  );
+test("Windows: a failed call, a bad SID, a wider ACL, a link or a swap fails closed", async () => {
+  await withTemp(async (temp) => {
+    const target = "C:\\x\\cred.json";
+    const rejects = (options: OwnerOnlyOptions, kind: "file" | "dir" = "file") =>
+      assert.rejects(restrictToOwner(target, kind, options), OwnerOnlyAclError);
+    await rejects(fakeWindows({ failOn: (a) => a.includes("/grant:r") }, temp).options);
+    const ownerFails = fakeWindows({ failOn: (a) => a.includes("/setowner") }, temp);
+    await rejects(ownerFails.options);
+    assert.ok(!ownerFails.calls.some((c) => c.args.includes("/save")), "stops at the first failure");
+    await rejects(fakeWindows({ failOn: (a) => a.includes("/save") }, temp).options);
+    await rejects(fakeWindows({ sddl: `D:PAI(A;;FA;;;${SID})(A;;FR;;;WD)` }, temp).options);
+    await rejects(fakeWindows({ sddl: `D:AI(A;;FA;;;${SID})` }, temp).options);
+    await rejects(fakeWindows({ sddl: "D:PAI(A;;FA;;;S-1-5-21-9-9-9-500)" }, temp).options);
+    await rejects(fakeWindows({ sddl: `D:PAI(A;;FA;;;${SID})` }, temp).options, "dir");
+    const link = fakeWindows({ identities: [{ isLink: true, ino: 7n }] }, temp);
+    await rejects(link.options);
+    assert.ok(!link.calls.some((c) => c.file === ICACLS), "a link is never touched");
+    await rejects(
+      fakeWindows({ identities: [{ isLink: false, ino: 7n }, { isLink: false, ino: 8n }] }, temp).options,
+    );
+    const badSid: AclCommandRunner = async () => '"desktop\\me","not-a-sid"';
+    await rejects({ platform: "win32", run: badSid, systemRoot: ROOT, tempRoot: temp });
+    assert.deepEqual(await readdir(temp), []);
+  });
 });
 
-test("the read back accepts only one full-control entry of the right kind", () => {
-  assert.equal(isOwnerOnlyListing("C:\\d D\\me:(OI)(CI)(F)\r\n\r\nok", "dir"), true);
-  assert.equal(isOwnerOnlyListing("C:\\d D\\me:(F)\r\n\r\nok", "dir"), false);
-  assert.equal(isOwnerOnlyListing("C:\\f D\\me:(I)(F)\r\n\r\n", "file"), false);
-  assert.equal(isOwnerOnlyListing("C:\\f D\\me:(RX)\r\n\r\n", "file"), false);
-  assert.equal(isOwnerOnlyListing("\r\n", "file"), false);
+test("the SDDL read back accepts only the exact owner-only descriptor", () => {
+  assert.equal(isOwnerOnlySddl(`D:PAI(A;OICI;FA;;;${SID})`, "dir", SID), true);
+  assert.equal(isOwnerOnlySddl(`O:${SID}D:P(A;;0x1f01ff;;;${SID})`, "file", SID), true);
+  assert.equal(isOwnerOnlySddl(`O:BAD:P(A;;FA;;;${SID})`, "file", SID), false);
+  assert.equal(isOwnerOnlySddl(`D:PAI(A;OICIID;FA;;;${SID})`, "dir", SID), false);
+  assert.equal(isOwnerOnlySddl(`D:PAI(A;;FR;;;${SID})`, "file", SID), false);
+  assert.equal(isOwnerOnlySddl(`D:PAI(D;;FA;;;${SID})`, "file", SID), false);
+  assert.equal(isOwnerOnlySddl(`D:PAI`, "file", SID), false);
+  assert.equal(isOwnerOnlySddl("", "file", SID), false);
 });
 
 test("POSIX: folders 0700 and files 0600", async (t) => {
   if (process.platform === "win32") return t.skip("POSIX modes");
-  const dir = await mkdtemp(join(tmpdir(), "owner-only-"));
-  try {
+  await withTemp(async (dir) => {
     const store = new FileCursorCredentialStore(join(dir, "nested", "cred.json"));
-    await store.save({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: "k", createdAtMs: 1 });
+    await store.save(CREDENTIAL);
     assert.equal((await stat(join(dir, "nested"))).mode & 0o777, 0o700);
     assert.equal((await stat(join(dir, "nested", "cred.json"))).mode & 0o777, 0o600);
-    await restrictToOwner(join(dir, "nested", "cred.json"), "file", { platform: "linux" });
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+    assert.equal((await store.load())?.apiKey, "SECRET");
+  });
 });
 
 test("a credential is never written when its file cannot be made owner-only", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "owner-only-"));
-  try {
+  await withTemp(async (dir) => {
     const path = join(dir, "cred.json");
     const kinds: string[] = [];
     const store = new FileCursorCredentialStore(path, async (_target, kind) => {
       kinds.push(kind);
       if (kind === "file") throw new OwnerOnlyAclError("denied");
     });
-    await assert.rejects(
-      store.save({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: "SECRET", createdAtMs: 1 }),
-      /Could not save the Cursor sign-in/,
-    );
+    await assert.rejects(store.save(CREDENTIAL), /Could not save the Cursor sign-in/);
     assert.deepEqual(kinds, ["dir", "file"]);
     assert.deepEqual(await readdir(dir), [], "no credential and no temp file left");
     const dirFails = new FileCursorCredentialStore(path, async () => {
       throw new OwnerOnlyAclError("denied");
     });
-    await assert.rejects(
-      dirFails.save({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: "SECRET", createdAtMs: 1 }),
-    );
+    await assert.rejects(dirFails.save(CREDENTIAL));
     assert.deepEqual(await readdir(dir), []);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  });
+});
+
+test("an older credential is secured before it is read, and not used when it cannot be", async () => {
+  await withTemp(async (dir) => {
+    const path = join(dir, "cred.json");
+    await new FileCursorCredentialStore(path).save(CREDENTIAL);
+    const secured: string[] = [];
+    const store = new FileCursorCredentialStore(path, async (target, kind) => {
+      secured.push(`${kind}:${target}`);
+    });
+    assert.equal((await store.load())?.apiKey, "SECRET");
+    assert.deepEqual(secured, [`dir:${dir}`, `file:${path}`]);
+    const refused = new FileCursorCredentialStore(path, async () => {
+      throw new OwnerOnlyAclError("denied");
+    });
+    assert.equal(await refused.load(), undefined);
+    const missing = new FileCursorCredentialStore(join(dir, "none.json"), async () => {
+      throw new Error("not called for a missing file");
+    });
+    assert.equal(await missing.load(), undefined);
+  });
 });

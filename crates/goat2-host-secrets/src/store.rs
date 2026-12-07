@@ -130,8 +130,7 @@ impl FileSecretStore {
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, StoreError> {
         let dir = dir.into();
         private_fs::create_private_dir_all(&dir).map_err(StoreError::Secure)?;
-        #[cfg(windows)]
-        restrict_existing_files(&dir).map_err(StoreError::Secure)?;
+        private_fs::secure_existing_tree(&dir).map_err(StoreError::Secure)?;
         let lock = lock_for_dir(&dir);
         Ok(Self { dir, lock })
     }
@@ -267,17 +266,30 @@ pub fn write_exclusive(path: &Path, value: &[u8], sync: bool) -> io::Result<()> 
     Ok(())
 }
 
-/// Windows: every regular file directly in `dir` made owner-only (a store folder from before
-/// R-FP-5 holds values that inherited its old, wider entries).
-#[cfg(windows)]
-fn restrict_existing_files(dir: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.file_type()?.is_file() {
-            private_fs::restrict_file(&entry.path())?;
+/// Make `path` owner-only for a POSIX `mode` (callers outside this crate still pass one).
+/// Unix: the mode. Windows, where a mode secures nothing (R-FP-5): an owner-only mode (no group or
+/// other bits) sets the owner-only ACL ([private_fs::restrict_dir] / [private_fs::restrict_file]);
+/// any other mode is refused, never silently ignored.
+pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+    }
+    #[cfg(not(unix))]
+    {
+        if mode & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "only owner-only modes map to an ACL here",
+            ));
+        }
+        if fs::symlink_metadata(path)?.is_dir() {
+            private_fs::restrict_dir(path)
+        } else {
+            private_fs::restrict_file(path)
         }
     }
-    Ok(())
 }
 
 /// v1 `lockedRenameRetry` (`ServerSecretStore.ts` :19-22) and `isWindowsRenameLock`
