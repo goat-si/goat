@@ -326,7 +326,9 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (event === null) return;
     const identity = kind === "completion" ? String(state.completedAt) : (state.attention ?? "");
     const tag = "goat2:" + state.key + ":" + event + ":" + identity;
-    const handle = show(botAttentionTitle(route.botName, event), { tag }, state.key, false);
+    // silent: the OS sound would bypass the person's sound setting (OS-SOUND, docs/design/os-side-effects.md);
+    // v1 apps/web/src/components/goatBot/GoatBotAttentionNotifier.tsx:36-39 left it on.
+    const handle = show(botAttentionTitle(route.botName, event), { tag, silent: true }, state.key, false);
     if (kind === "input" && asking(state)) rememberAsk(state.key, tag, handle);
   };
 

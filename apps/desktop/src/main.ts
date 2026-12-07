@@ -121,7 +121,7 @@ import {
   normalBoundsOnWindowDisplay,
   resolveInitialMainWindowBounds,
 } from "./window/mainWindowPlacement.ts";
-import { isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
+import { createMainWindowNavigationGuard, isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 import {
   createBrowserPermissionDockBridge,
@@ -923,15 +923,9 @@ function createWindow(): BrowserWindow {
     void openExternalIfSafe(url);
     return { action: "deny" };
   });
-  // v1 DesktopWindow will-navigate guard; will-redirect added in GOAT 2 (review r1-4): only the app's
-  // own pages may run here because the preload hands them the host token.
-  const guard = (event: Electron.Event, url: string) => {
-    if (isAppUrl(url)) return;
-    event.preventDefault();
-    void openExternalIfSafe(url);
-  };
-  win.webContents.on("will-navigate", guard);
-  win.webContents.on("will-redirect", guard);
+  const guard = createMainWindowNavigationGuard({ isAppUrl, openExternal: openExternalIfSafe, log });
+  win.webContents.on("will-navigate", guard("navigate"));
+  win.webContents.on("will-redirect", guard("redirect"));
 
   // v1 DesktopWindow.ts:647-654: release 3D device trackpad orbit when momentum scroll finishes.
   win.webContents.on("input-event", (_event, input) => {

@@ -11,6 +11,7 @@ import {
   isBudgetedFile, isProductionApp, isProductionRust, isTestCode, isWebCode,
   normalizeRepoPath, scriptKindFor,
 } from "./ratchet-source.ts";
+import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath } from "./ratchet-source.ts";
 
@@ -34,6 +35,7 @@ export const RATCHET_IDS = [
   "crate-layer-violations",
   "production-pre-exec",
   "unlocked-spawns-and-pipes",
+  "os-side-effect-apis",
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -88,6 +90,8 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
     "Command::pre_exec in production Rust outside PRE_EXEC_ALLOWLIST (forces fork on macOS; scripts/lib/ratchet-source.ts)",
   "unlocked-spawns-and-pipes":
     "Child spawns, pipes and socketpairs in production Rust outside goat2_engine_api::spawn_guard beyond SPAWN_GUARD_ALLOWLIST (macOS CLOEXEC leak)",
+  "os-side-effect-apis":
+    "OS prompt, window, focus, sound, sleep, background-item and non-loopback listen APIs beyond OS_SIDE_EFFECT_ALLOWLIST (docs/design/os-side-effects.md)",
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -571,7 +575,7 @@ export function listBudgetedRepoFiles(repoRoot: string): string[] {
   );
   const unique = new Set<string>();
   for (const entry of raw.split("\0")) {
-    if (entry.length === 0 || !(isBudgetedFile(entry) || isProductionRust(entry) || isProductionApp(entry))) continue;
+    if (entry.length === 0 || !(isBudgetedFile(entry) || isProductionRust(entry) || isProductionApp(entry) || isOsSideEffectSource(entry))) continue;
     try {
       if (NodeFS.statSync(NodePath.join(repoRoot, entry)).isFile()) {
         unique.add(entry);
@@ -608,6 +612,7 @@ export function measureRepoRatchets(
     "crate-layer-violations": [],
     "production-pre-exec": [],
     "unlocked-spawns-and-pipes": [],
+    "os-side-effect-apis": [],
   };
 
   for (const file of files) {
@@ -616,7 +621,7 @@ export function measureRepoRatchets(
       ...(isBudgetedFile(file) ? analyzeSource(file, text) : []),
       ...analyzePlaceholderSource(file, text),
     ];
-    for (const finding of findings) {
+    for (const finding of [...findings, ...analyzeOsSideEffects(file, text)]) {
       byRatchet[finding.ratchet].push(finding);
     }
   }

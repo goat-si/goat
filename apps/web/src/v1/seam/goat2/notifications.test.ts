@@ -521,7 +521,8 @@ describe("thread notifications (P5-N)", () => {
     h.push(worker({ ...ask("approval", "Push?") }));
     h.push(botCard({ ...ask("signin", "Sign in to GitHub") }));
     h.push(worker({ latestRunCompletedAt: at(3) }));
-    expect(h.shown.map((n) => [n.title, n.silent])).toEqual([["Builder needs approval", undefined], ["Builder needs you to sign in", undefined]]);
+    // OS-SOUND (docs/design/os-side-effects.md): a banner never plays the OS sound; GOAT's own sound setting decides.
+    expect(h.shown.map((n) => [n.title, n.silent])).toEqual([["Builder needs approval", true], ["Builder needs you to sign in", true]]);
     h.prefs.botAlerts = "needs_you_and_results";
     h.push(worker({ status: "running", latestRunCompletedAt: at(3) }));
     h.push(worker({ latestRunCompletedAt: at(4) }));
