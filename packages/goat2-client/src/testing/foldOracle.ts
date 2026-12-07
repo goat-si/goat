@@ -50,9 +50,33 @@ export function queueProjection(fold: Fold): string {
 /** Digest of the folds after every line of one trace. */
 export const traceDigest = (folds: ReadonlyArray<Fold>): string => fnv1a(folds.map(queueProjection).join("\n"));
 
-/** The committed digests: one per seed, 1..count. */
+/** Hand-written traces for what random traces never produce: line times fold.rs must accept or reject (iso) and
+ * run ids long enough for the resend summary clamp. */
+export function oracleFixedTraces(): LogLine[][] {
+  const at = (seq: number, time: string, body: Record<string, unknown>) => ({ v: 1, seq, at: time, ...body }) as unknown as LogLine;
+  const accept = at(1, "2026-12-01T00:00:00Z", { type: "input.accepted", inputId: "a", from: { kind: "user" }, mode: "followup", text: "a", clientRequestId: "c" });
+  const startAt = (time: string): LogLine[] => [accept, at(2, time, { type: "run.started", runId: "r", inputIds: ["a"], generation: 1, engineRef: null })];
+  const times = [
+    "2026-12-01T00:00:00Z", "2026-12-01T00:00:00.123456789Z", "2026-12-01T00:00:00+09:00", "2016-12-31T23:59:60Z",
+    "2024-02-29T00:00:00Z", "2026-02-29T00:00:00Z", "2026-02-30T00:00:00Z", "2026-12-01t00:00:00z", "2026-12-01T00:00:00",
+    "2026-12-01T24:00:00Z", "2026-12-01T00:00:00+24:00", "2026-12-01T00:00:00.Z", "2026-13-01T00:00:00Z", "yesterday",
+    "2026-12-01T00:00:00Z\u00e9", "\uff12\uff10\uff12\uff16-12-01T00:00:00Z",
+  ];
+  const longRun = "run-" + "\u00e9".repeat(260);
+  return [
+    ...times.map(startAt),
+    [
+      accept,
+      at(2, "2026-12-01T00:00:01Z", { type: "run.started", runId: longRun, inputIds: ["a"], generation: 1, engineRef: null }),
+      at(3, "2026-12-01T00:00:02Z", { type: "run.finished", runId: longRun, outcome: "unknown" }),
+    ],
+  ];
+}
+
+/** The committed digests: one per seed, 1..count, then one per fixed trace. */
 export interface OracleDigests {
   readonly foldRsCommit: string;
   readonly steps: number;
   readonly digests: ReadonlyArray<string>;
+  readonly fixedDigests: ReadonlyArray<string>;
 }

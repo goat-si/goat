@@ -154,6 +154,8 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     lines: view.lines,
   });
   const delivered = new Set<string>();
+  // Requests first shown from the fold's own resend request (no request.opened line yet).
+  const foldRequests = new Set<string>();
   // Delivered inputs not yet emitted as TranscriptUser entries: checked in O(1) per line instead of scanning all accepted.
   const pendingDelivered = new Set<string>();
   const accepted = new Map<string, AcceptedInfo>();
@@ -207,6 +209,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         if (requests.has(r.requestId) || before.openRequests.some((b) => b.requestId === r.requestId)) continue;
         const at = r.openedAt ?? line.at;
         requests.set(r.requestId, { ...r, at });
+        foldRequests.add(r.requestId);
         ask(r, at);
       }
     }
@@ -264,15 +267,22 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         }
         break;
       }
-      case "request.opened":
-        requests.set(line.requestId, line);
+      case "request.opened": {
+        // The host's own line for a request the fold opened first (fold.rs keeps the first openedAt): its time stays,
+        // its wording replaces the fold's generic one.
+        const first = foldRequests.delete(line.requestId) ? requests.get(line.requestId) : undefined;
+        requests.set(line.requestId, first?.at !== undefined ? { ...line, at: first.at } : line);
+        const shownAsk = first !== undefined ? asks.get(line.requestId) : undefined;
+        if (shownAsk) shownAsk.summary = line.summary.split("\n")[0] ?? "";
         ask(line, line.at);
         ownItem(line);
         break;
+      }
       case "request.resolved": {
         const a = asks.get(line.requestId);
         if (a) a.answer = askAnswer(requests.get(line.requestId), line);
         requests.delete(line.requestId);
+        foldRequests.delete(line.requestId);
         break;
       }
       case "child.started": {

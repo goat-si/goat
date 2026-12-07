@@ -9,7 +9,7 @@ import {
   type QueueInputDraft,
   type QueueTracker,
 } from "./queueTracker.ts";
-import { ORACLE_STEPS, oracleLines, traceDigest, type OracleDigests } from "./testing/foldOracle.ts";
+import { ORACLE_STEPS, oracleFixedTraces, oracleLines, traceDigest, type OracleDigests } from "./testing/foldOracle.ts";
 import oracle from "./testing/foldOracleDigests.json" with { type: "json" };
 import { generateQueueTrace, seedRange } from "./testing/queueTraces.ts";
 
@@ -64,6 +64,19 @@ describe("queue fold against fold.rs", () => {
     // On a mismatch: packages/goat2-client/oracle/run.sh rebuilds the oracle; the first seeds named here reproduce it.
     expect(mismatched.slice(0, 10)).toEqual([]);
   }, 60_000);
+
+  it("matches fold.rs on line times it accepts or rejects and on the resend summary clamp (fixed oracle traces)", () => {
+    const committed = oracle as OracleDigests;
+    const traces = oracleFixedTraces();
+    expect(committed.fixedDigests.length).toBe(traces.length);
+    const got = traces.map((lines) => {
+      const folds: Fold[] = [];
+      let f = emptyFold();
+      for (const l of lines) folds.push((f = applyQueueFoldLine(f, l)));
+      return traceDigest(folds);
+    });
+    expect(got).toEqual(committed.fixedDigests);
+  });
 
   it("keeps a run's inputs queued when it finished completed without reaching the engine, or holds them behind resend", () => {
     const kept = fold([accepted("a"), started("r1", ["a"]), finished("r1", "completed")]);

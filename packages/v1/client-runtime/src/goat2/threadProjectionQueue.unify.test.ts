@@ -30,6 +30,43 @@ function stateOf(trace: ReturnType<typeof generateQueueTrace>): Goat2ThreadState
 }
 
 describe("phone queue = shared fold", () => {
+  const line = (seq: number, body: Record<string, unknown>): LogLine =>
+    ({ v: 1, seq, at: new Date(Date.UTC(2026, 11, 1, 0, 0, seq)).toISOString(), ...body }) as unknown as LogLine;
+  const heldSteer = [
+    line(1, { type: "input.accepted", inputId: "in-a", from: { kind: "user" }, mode: "followup", text: "task", clientRequestId: "c-a" }),
+    line(2, { type: "run.started", runId: "run-1", inputIds: ["in-a"], generation: 1, engineRef: null }),
+    line(3, { type: "run.accepted", runId: "run-1", engineTurnRef: { driver: "codex", id: "turn-1" } }),
+    line(4, { type: "input.accepted", inputId: "in-s", from: { kind: "user" }, mode: "steer", text: "also this", clientRequestId: "c-s" }),
+    line(5, { type: "input.steering", inputId: "in-s", runId: "run-1" }),
+    line(6, { type: "run.finished", runId: "run-1", outcome: "completed" }),
+  ];
+  const project = (lines: LogLine[]) => projectGoat2Thread({ ...emptyThreadState("t-trace"), caughtUp: true, lines });
+
+  it("offers resend/drop for a steer the fold holds at its run's end, with no request.opened line", () => {
+    const held = project(heldSteer);
+    expect(held.runtimeRequests.find((r) => r.id === "resend:run-1")).toMatchObject({ status: "pending" });
+    expect(held.turnItems.some((i) => i.type === "user_message" && i.messageId === "in-s")).toBe(false);
+
+    const resent = project([...heldSteer, line(7, { type: "request.resolved", requestId: "resend:run-1", outcome: "resend" })]);
+    expect(resent.runtimeRequests.find((r) => r.id === "resend:run-1")?.status).not.toBe("pending");
+    expect(resent.runs.filter((r) => r.status === "queued").map((r) => r.id)).toEqual(["in-s"]);
+
+    const dropped = project([...heldSteer, line(7, { type: "request.resolved", requestId: "resend:run-1", outcome: "dropped" })]);
+    expect(dropped.runtimeRequests.find((r) => r.id === "resend:run-1")?.status).not.toBe("pending");
+    expect(dropped.runs.filter((r) => r.status === "queued")).toEqual([]);
+    expect(dropped.turnItems.some((i) => i.type === "user_message" && i.messageId === "in-s")).toBe(false);
+  });
+
+  it("keeps the fold's first time when the host's own request.opened follows", () => {
+    const first = project(heldSteer).runtimeRequests.find((r) => r.id === "resend:run-1");
+    const explicit = project([
+      ...heldSteer,
+      line(7, { type: "request.opened", requestId: "resend:run-1", runId: "run-1", itemId: null, kind: "resend", summary: "Host wording" }),
+    ]).runtimeRequests.find((r) => r.id === "resend:run-1");
+    expect(explicit?.status).toBe("pending");
+    expect(explicit?.createdAt).toEqual(first?.createdAt);
+  });
+
   it("projects the shared fold's queue rows and reorder payload over 5,000 seeded traces", () => {
     const problems: string[] = [];
     for (const seed of seedRange(5000)) {

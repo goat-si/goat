@@ -40,10 +40,55 @@ export function emptyFold(): Fold {
 // fold.rs resend_request_id.
 const resendRequestId = (runId: string): string => `resend:${runId}`;
 
-// RFC 3339 date-time as goat2_contracts::serde_util::is_rfc3339 accepts it (fold.rs iso: a malformed line time leaves
-// the run start unknown).
-const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
-const iso = (at: string): string | undefined => (RFC3339.test(at) && !Number.isNaN(Date.parse(at)) ? at : undefined);
+// goat2_contracts::serde_util::is_rfc3339: YYYY-MM-DDTHH:MM:SS, optional fraction, then Z or +HH:MM / -HH:MM, with
+// field ranges checked (a leap second :60 passes, Feb 30 does not). fold.rs iso: a malformed line time leaves the run
+// start unknown.
+export function isRfc3339(s: string): boolean {
+  const digitsAt = (from: number, to: number): boolean => {
+    if (to > s.length) return false;
+    for (let i = from; i < to; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 48 || c > 57) return false;
+    }
+    return true;
+  };
+  const num = (from: number, to: number): number => Number(s.slice(from, to));
+  if (
+    s.length < 20 ||
+    !digitsAt(0, 4) || s[4] !== "-" || !digitsAt(5, 7) || s[7] !== "-" || !digitsAt(8, 10) || s[10] !== "T" ||
+    !digitsAt(11, 13) || s[13] !== ":" || !digitsAt(14, 16) || s[16] !== ":" || !digitsAt(17, 19)
+  ) {
+    return false;
+  }
+  const year = num(0, 4);
+  const month = num(5, 7);
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [1, 3, 5, 7, 8, 10, 12].includes(month) ? 31 : [4, 6, 9, 11].includes(month) ? 30 : month === 2 ? (leap ? 29 : 28) : 0;
+  const day = num(8, 10);
+  if (day < 1 || day > daysInMonth || num(11, 13) > 23 || num(14, 16) > 59 || num(17, 19) > 60) return false;
+  let i = 19;
+  if (s[i] === ".") {
+    i += 1;
+    const start = i;
+    while (i < s.length && digitsAt(i, i + 1)) i += 1;
+    if (i === start) return false;
+  }
+  const rest = s.slice(i);
+  if (rest === "Z") return true;
+  if ((rest[0] === "+" || rest[0] === "-") && rest.length === 6) {
+    return digitsAt(i + 1, i + 3) && s[i + 3] === ":" && digitsAt(i + 4, i + 6) && num(i + 1, i + 3) <= 23 && num(i + 4, i + 6) <= 59;
+  }
+  return false;
+}
+
+const iso = (at: string): string | undefined => (isRfc3339(at) ? at : undefined);
+
+// goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS and text::clamp_chars (Unicode scalar values).
+const NEEDS_YOU_SUMMARY_MAX_CHARS = 200;
+const clampChars = (text: string, max: number): string => {
+  const chars = Array.from(text);
+  return chars.length > max ? chars.slice(0, max).join("") : text;
+};
 
 /** The mutable working copy of the queue fields one line may change (fold.rs mutates the Fold in place). */
 interface Work {
@@ -76,7 +121,7 @@ function ensureResend(w: Work, runId: string, at: string): number {
       runId,
       itemId: null,
       kind: "resend",
-      summary: `Run ${runId} may not have reached the engine. Resend or drop it.`,
+      summary: clampChars(`Run ${runId} may not have reached the engine. Resend or drop it.`, NEEDS_YOU_SUMMARY_MAX_CHARS),
     });
   }
   const existing = w.heldInputs.findIndex((h) => h.runId === runId);

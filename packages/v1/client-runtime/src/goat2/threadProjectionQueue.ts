@@ -14,7 +14,7 @@ import {
   seedQueueTrackerFromFold as seedSharedQueueTrackerFromFold,
   type QueueTracker,
 } from "@goat2/client";
-import type { Fold, LogLine, QueuedInput } from "@goat2/contracts-rs";
+import type { Fold, LogLine, QueuedInput, RequestOpened } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
 
 export { collectPendingQueuedInputIds, emptyFold, resolveCaughtUpFoldSeq };
@@ -104,6 +104,10 @@ export function deriveGoat2PendingQueueIds(state: {
   for (const line of state.lines) replay.apply(line);
   return pendingQueuedInputs(replay.finish().fold).map((q) => q.inputId);
 }
+
+/** The resend requests the tracker's fold holds open (fold.rs ensure_resend opens one with no request.opened line). */
+export const foldResendRequests = (tracker: Goat2QueueTracker): ReadonlyArray<RequestOpened> =>
+  tracker.fold.openRequests.filter((r) => r.kind === "resend");
 
 /** Updates a retained `Fold` when an older line is evicted by the in-memory line cap. */
 export const applyEvictedQueueFoldLine = (fold: Fold, line: LogLine): Fold => applyQueueFoldLine(fold, line);
