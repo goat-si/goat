@@ -46,7 +46,7 @@ Unknown rows are decided by PC1 runs; each decided row is updated here in the PR
 | #4159 docs | `3f3cf2e6824` | — |
 | WA-1 #4163 | `6910655fb7a` | phones and UI receipt tests fail with os error 5 before, pass after |
 | WA-2 #4165 | `90fe4a41e4c` | `bare_npm_runs_on_windows` fails (npm not found) before, passes after |
-| WA-3 #4173 | see the devlog | grandchild, group-killer and installer tests red before, green after; 50-run load proof |
+| WA-3 #4173 | `88b3d3d15a5` | grandchild, group-killer and installer tests red before, green after; 50-run load proof |
 | WA-4 #4167 | `15171dec313` | staging test with `USERDOMAIN=NO-SUCH-DOMAIN` fails before (icacls), passes after |
 | WA-5 #4169 | `19ae7be1ba6` | vitest (web, platform-independent) |
 | WA-6 #4174 | `b8d59b7c54c` | `vcs_refs` 9 failed before, 13 passed after; mesh lib 135 passed |
