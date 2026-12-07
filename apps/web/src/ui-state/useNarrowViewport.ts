@@ -158,18 +158,22 @@ export function useResponsiveSidebar(
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/** The sheet's tab stops in order: rendered, not inert and in the tab order (a roving tablist's other tabs have tabindex -1). */
 function focusablesIn(root: HTMLElement): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.getClientRects().length > 0 && !el.closest("[inert]"));
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0 && el.getClientRects().length > 0 && !el.closest("[inert]"));
 }
 
-/** Makes every element beside the sheet's ancestors inert, up to body, and returns what it changed. The scrim stays live so a
- * click on it still closes the sheet; elements already inert are left to whoever made them so. */
+/** Makes every element beside the sheet's ancestors inert inside the app root and returns what it changed. Left live: the
+ * elements directly under body (the shared popup root `[data-v1-portal]` where menus, confirm dialogs and toasts mount,
+ * and other portals), live regions (announcements keep reaching screen readers), the scrim (a click on it closes the
+ * sheet) and elements already inert (left to whoever made them so). */
 function inertAround(sheet: HTMLElement): HTMLElement[] {
   const changed: HTMLElement[] = [];
-  for (let node: HTMLElement = sheet; node.parentElement !== null && node !== document.body; node = node.parentElement) {
+  for (let node: HTMLElement = sheet; node.parentElement !== null && node.parentElement !== document.body; node = node.parentElement) {
     for (const sibling of node.parentElement.children) {
       if (sibling === node || !(sibling instanceof HTMLElement) || sibling.inert) continue;
-      if (sibling.hasAttribute("data-right-panel-scrim") || sibling.tagName === "SCRIPT" || sibling.tagName === "STYLE") continue;
+      if (sibling.hasAttribute("data-right-panel-scrim") || sibling.hasAttribute("aria-live")) continue;
+      if (sibling.matches('[role="status"], [role="alert"], [role="log"], script, style')) continue;
       sibling.inert = true;
       changed.push(sibling);
     }

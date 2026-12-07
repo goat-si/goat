@@ -71,19 +71,49 @@ test("a menu portalled out of the sheet keeps its own Tab and Escape", async ({ 
   const sheet = page.getByRole("dialog", { name: "Reviewer" });
   await expect(sheet).toBeVisible();
   await expect.poll(() => focusInSheet(page)).toBe(true);
-  // What a menu library does: a popup appended to body after the sheet opened (base-ui MenuPopup portals).
+  // What the app's menus do: base-ui popups mount in the shared popup root under body (src/popup/popupRoot.ts), which
+  // must stay live while the sheet is open.
   await page.evaluate(() => {
+    let root = document.querySelector<HTMLElement>("body > [data-v1-portal]");
+    if (root === null) {
+      root = document.createElement("div");
+      root.setAttribute("data-v1-portal", "");
+      document.body.append(root);
+    }
     const menu = document.createElement("div");
     menu.setAttribute("role", "menu");
     menu.id = "portalled-menu";
     menu.innerHTML = '<button role="menuitem">One</button><button role="menuitem">Two</button>';
     menu.addEventListener("keydown", (event) => { if (event.key === "Escape") menu.remove(); });
-    document.body.append(menu);
+    root.append(menu);
   });
+  expect(await page.locator("#portalled-menu").evaluate((el) => el.closest("[inert]") === null)).toBe(true);
   await page.getByRole("menuitem", { name: "One" }).focus();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("menuitem", { name: "Two" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.locator("#portalled-menu")).toHaveCount(0);
   await expect(sheet).toBeVisible();
+});
+
+test("Shift+Tab from the sheet's first tab stop wraps to its last, also after picking the Library tab", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.goto("/?fake=2R-1");
+  await page.getByRole("button", { name: "Toggle right panel" }).click();
+  const sheet = page.getByRole("dialog", { name: "Reviewer" });
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole("tab", { name: "Library" }).click();
+  // The roving tablist leaves Activity at tabindex -1: the first real tab stop is whatever Tab reaches first.
+  const firstStop = await page.evaluate(() => {
+    const el = document.querySelector<HTMLElement>('[role="dialog"][data-right-panel-overlay="true"]')!;
+    const stops = [...el.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]")]
+      .filter((node) => node.tabIndex >= 0 && node.getClientRects().length > 0);
+    stops[0]!.focus();
+    return stops.length;
+  });
+  expect(firstStop).toBeGreaterThan(1);
+  await page.keyboard.press("Shift+Tab");
+  expect(await focusInSheet(page)).toBe(true);
+  await page.keyboard.press("Tab");
+  expect(await focusInSheet(page)).toBe(true);
 });
