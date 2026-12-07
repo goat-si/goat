@@ -7,9 +7,9 @@
 //! opens a shell the way `agy` does, writes only whether the variable is present, then runs the
 //! offline ACP mock; GOAT starts it through the real Antigravity launch.
 //!
-//! This file is its own test binary with a single test, because it sets the host process's
-//! `ELECTRON_RUN_AS_NODE` (a host started from such a shell) and nothing else may read the
-//! environment meanwhile.
+//! Each case runs this test again in a child process whose environment has or lacks
+//! `ELECTRON_RUN_AS_NODE` from the start (a host started from such a shell or not), so no process
+//! changes its own environment.
 #![cfg(unix)]
 
 #[path = "support/script.rs"]
@@ -27,6 +27,8 @@ use goat2_engine_acp::agents::antigravity_auth::AntigravityProfile;
 use goat2_engine_api::{EngineFactory, LaunchSpec, McpEndpoint, SessionSpec};
 
 const SWITCH: &str = "ELECTRON_RUN_AS_NODE";
+/// Set in the child runs: the case to check, in a process started with or without [SWITCH].
+const CHILD: &str = "GOAT2_TEST_ANTIGRAVITY_SHELL_ENV_CHILD";
 
 const FAKE_AGY: &str = "#!/bin/sh
 /bin/sh -c 'if [ -n \"${ELECTRON_RUN_AS_NODE+x}\" ]; then echo present; else echo absent; fi' > \"$GOAT2_TEST_SHELL_MARKER\"
@@ -116,22 +118,29 @@ async fn shell_saw_switch() -> String {
 
 #[tokio::test]
 async fn antigravity_shells_never_inherit_electron_run_as_node() {
-    for inherited in [None, Some("1")] {
-        // SAFETY: this binary runs only this test, on one thread; nothing reads the environment
-        // while it changes.
-        unsafe {
-            match inherited {
-                Some(value) => std::env::set_var(SWITCH, value),
-                None => std::env::remove_var(SWITCH),
-            }
-        }
+    if std::env::var_os(CHILD).is_some() {
         assert_eq!(
             shell_saw_switch().await,
             "absent",
             "host has the switch: {}",
-            inherited.is_some()
+            std::env::var_os(SWITCH).is_some()
         );
+        return;
     }
-    // SAFETY: as above.
-    unsafe { std::env::remove_var(SWITCH) };
+    for inherited in [false, true] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "antigravity_shells_never_inherit_electron_run_as_node",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .env_remove(SWITCH);
+        if inherited {
+            child.env(SWITCH, "1");
+        }
+        let status = child.status().unwrap();
+        assert!(status.success(), "host has the switch: {inherited}");
+    }
 }

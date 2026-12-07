@@ -44,22 +44,34 @@ fn the_host_drops_an_inherited_electron_run_as_node_before_its_first_shell() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    // The probe runs before the server starts, so a running server has run it.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while goat2_host::server::status(&data)["running"] != true {
-        if Instant::now() >= deadline || serve.try_wait().unwrap().is_some() {
-            let _ = serve.kill();
-            let _ = serve.wait();
-            panic!("the server never answered");
+    // First the probe proves it ran (the shell writes the marker at once), then the server, which
+    // starts after the probe whatever its outcome, is waited for and stopped. Both bounds are well
+    // over the probe's own startup budget.
+    let wait_for = |what: &str, done: &dyn Fn() -> bool, serve: &mut std::process::Child| {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !done() {
+            if Instant::now() >= deadline || serve.try_wait().unwrap().is_some() {
+                let _ = serve.kill();
+                let _ = serve.wait();
+                panic!("{what} never happened");
+            }
+            // discipline-allow: test-fixed-sleep poll interval of a bounded wait for the shell's marker / the server
+            std::thread::sleep(Duration::from_millis(100));
         }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let seen = std::fs::read_to_string(&marker);
+    };
+    wait_for(
+        "the login-shell probe in SHELL",
+        &|| marker.is_file(),
+        &mut serve,
+    );
+    let seen = std::fs::read_to_string(&marker).unwrap();
+    wait_for(
+        "the server answering",
+        &|| goat2_host::server::status(&data)["running"] == true,
+        &mut serve,
+    );
     let report = goat2_host::server::request_stop(&data).unwrap();
     assert_eq!(report["stopped"], true, "{report}");
     let _ = serve.wait();
-    assert_eq!(
-        seen.expect("the host ran its login-shell probe in SHELL"),
-        "absent"
-    );
+    assert_eq!(seen, "absent");
 }
