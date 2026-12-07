@@ -395,6 +395,8 @@ async fn upload_one(
 pub(crate) enum Delivery {
     Input,
     InputWithCeiling(goat2_contracts::RuntimeMode),
+    /// A report waking its origin (`Msg::Wake`, lane AT PR 3).
+    Wake,
 }
 
 /// Why an input with attachments was not delivered.
@@ -427,6 +429,7 @@ pub(crate) async fn deliver(
                 Delivery::InputWithCeiling(ceiling) => {
                     ask(host, thread, |tx| Msg::InputWithCeiling(input, ceiling, tx)).await
                 }
+                Delivery::Wake => ask(host, thread, |tx| Msg::Wake(input, tx)).await,
             }
         }
     };
