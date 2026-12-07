@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 261] = [
+pub const ROOTS: [&str; 264] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -40,10 +40,13 @@ pub const ROOTS: [&str; 261] = [
     "PullRequestReactionInput",
     "PullRequestFileViewedInput",
     "PullRequestReviewerCandidatesInput",
+    "PullRequestAssigneeCandidatesInput",
     "PullRequestReviewerRequestInput",
     "PullRequestLabelChangeInput",
+    "PullRequestAssigneeChangeInput",
     "PullRequestReviewerCandidateList",
     "PullRequestLabelCandidateList",
+    "PullRequestAssigneeCandidateList",
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -494,10 +497,13 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestReactionInput>(&cfg)?;
         export::<PullRequestFileViewedInput>(&cfg)?;
         export::<PullRequestReviewerCandidatesInput>(&cfg)?;
+        export::<PullRequestAssigneeCandidatesInput>(&cfg)?;
         export::<PullRequestReviewerRequestInput>(&cfg)?;
         export::<PullRequestLabelChangeInput>(&cfg)?;
+        export::<PullRequestAssigneeChangeInput>(&cfg)?;
         export::<PullRequestReviewerCandidateList>(&cfg)?;
         export::<PullRequestLabelCandidateList>(&cfg)?;
+        export::<PullRequestAssigneeCandidateList>(&cfg)?;
         export::<PullRequestCheck>(&cfg)?;
         export::<PullRequestReactionContent>(&cfg)?;
         export::<PullRequestCommentKind>(&cfg)?;
@@ -1020,10 +1026,16 @@ pub fn render_json_schemas() -> Files {
         &mut files,
         "PullRequestReviewerCandidatesInput",
     );
+    schema_file::<PullRequestAssigneeCandidatesInput>(
+        &mut files,
+        "PullRequestAssigneeCandidatesInput",
+    );
     schema_file::<PullRequestReviewerRequestInput>(&mut files, "PullRequestReviewerRequestInput");
     schema_file::<PullRequestLabelChangeInput>(&mut files, "PullRequestLabelChangeInput");
+    schema_file::<PullRequestAssigneeChangeInput>(&mut files, "PullRequestAssigneeChangeInput");
     schema_file::<PullRequestReviewerCandidateList>(&mut files, "PullRequestReviewerCandidateList");
     schema_file::<PullRequestLabelCandidateList>(&mut files, "PullRequestLabelCandidateList");
+    schema_file::<PullRequestAssigneeCandidateList>(&mut files, "PullRequestAssigneeCandidateList");
     schema_file::<PullRequestCheck>(&mut files, "PullRequestCheck");
     schema_file::<PullRequestReactionContent>(&mut files, "PullRequestReactionContent");
     schema_file::<PullRequestCommentKind>(&mut files, "PullRequestCommentKind");
@@ -1323,10 +1335,13 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_reaction_input",
         "pull_request_file_viewed_input",
         "pull_request_reviewer_candidates_input",
+        "pull_request_assignee_candidates_input",
         "pull_request_reviewer_request_input",
         "pull_request_label_change_input",
+        "pull_request_assignee_change_input",
         "pull_request_reviewer_candidate_list",
         "pull_request_label_candidate_list",
+        "pull_request_assignee_candidate_list",
         "pull_request_detail_tab",
         "pull_request_list_state",
         "pull_request_involvement",

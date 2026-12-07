@@ -67,12 +67,13 @@ export function isDetail(value: unknown): value is PullRequestDetail {
     boolean(merge.merge) && boolean(merge.squash) && boolean(merge.rebase) && optional(merge, "fast-forward", boolean);
   const removal = (item: unknown): boolean => isObject(item) && hasOnlyKeys(item, ["id", "removedAt", "reason"]) &&
     trimmed(item.id) && rfc3339(item.removedAt) && nullableString(item.reason);
-  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "checks", "mergeCapabilities", "mergeQueueRemoval", "closingIssues", "maintainerCanModify", "canEditMaintainerEdits", "mergeStateStatus", "behindBy"]) &&
+  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "assignees", "checks", "mergeCapabilities", "mergeQueueRemoval", "closingIssues", "maintainerCanModify", "canEditMaintainerEdits", "mergeStateStatus", "behindBy"]) &&
     optional(value, "maintainerCanModify", boolean) && optional(value, "canEditMaintainerEdits", boolean) &&
     isSummary(value.summary) && optional(value, "closingIssues", (v) => isObject(v) && hasOnlyKeys(v, ["totalCount", "issues"]) && u32(v.totalCount) && Array.isArray(v.issues) && v.issues.length <= 10 && v.totalCount >= v.issues.length && v.issues.every((i) => isObject(i) && hasOnlyKeys(i, ["number", "title", "state", "url", "repository"]) && positiveU32(i.number) && string(i.title) && (i.state === "open" || i.state === "closed") && trimmed(i.url) && trimmed(i.repository))) && optional(value, "body", string) && optional(value, "headSha", trimmed) &&
     optional(value, "mergeQueueRemoval", removal) &&
     optional(value, "mergeStateStatus", string) && optional(value, "behindBy", u32) &&
     optional(value, "reviewers", (items) => Array.isArray(items) && items.every(isActor)) &&
+    optional(value, "assignees", (items) => Array.isArray(items) && items.every(isActor)) &&
     optional(value, "checks", (items) => Array.isArray(items) && items.every(isCheck)) &&
     optional(value, "mergeCapabilities", isMerge);
 }
@@ -203,15 +204,18 @@ function listRepository(repository: string): boolean {
 }
 
 export function parsePullRequestListRequest(value: unknown): { key: PullRequestListKey; context: ForgeRequestContext } {
-  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "scopeId", "query", "state", "involvement", "limit", "cursor", "credential", "pauses"]) ||
+  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "scopeId", "query", "author", "draft", "state", "involvement", "limit", "cursor", "credential", "pauses"]) ||
       !nonempty(value.cwd) || !metadata(value.host) || !metadata(value.repository) || !listRepository(value.repository) || !metadata(value.scopeId) ||
       !optional(value, "query", (q) => typeof q === "string" && q === q.trim() && q.length <= 200) ||
+      !optional(value, "author", (a) => typeof a === "string" && /^(?=.{1,39}$)[a-z\d]+(?:-[a-z\d]+)*$/i.test(a)) ||
+      !optional(value, "draft", boolean) ||
       !["all", "open", "closed", "merged"].includes(value.state as string) ||
       !["all", "reviewing", "authored"].includes(value.involvement as string) ||
       !positiveU32(value.limit) || value.limit > 50 || (Object.hasOwn(value, "pauses") && !Object.hasOwn(value, "credential"))) throw new ForgeError("bad_request");
   if (Object.hasOwn(value, "pauses")) parsePauses(value.pauses);
-  const { cwd, host, repository, scopeId, query, state, involvement, limit, cursor } = value;
+  const { cwd, host, repository, scopeId, query, author, draft, state, involvement, limit, cursor } = value;
   const key = { cwd, host, repository, scopeId, ...(query === undefined ? {} : { query }), state, involvement, limit,
+    ...(author === undefined ? {} : { author }), ...(draft === undefined ? {} : { draft }),
     ...(cursor === undefined ? {} : { cursor }) } as PullRequestListKey;
   if (Object.hasOwn(value, "cursor") && (!isObject(cursor) || !hasOnlyKeys(cursor, ["updatedBefore", "delivered", "seenAt", "resumeAfter", "scopeHash"]) ||
       !rfc3339(cursor.updatedBefore) || !u32(cursor.delivered) || !optional(cursor, "seenAt", (v) => Array.isArray(v) && v.length <= 128 && v.every(positiveU32)) ||

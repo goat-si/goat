@@ -38,6 +38,12 @@ fn pr_write_and_candidate_frames_round_trip_and_refuse_unknown_fields() {
         ("pull_request_reviewer_candidates", json!({"query":"a"})),
         ("pull_request_label_candidates", json!({})),
         ("pull_request_base_candidates", json!({})),
+        ("pull_request_assignee_candidates", json!({"query":"a"})),
+        ("pull_request_assignee_candidates", json!({})),
+        (
+            "pull_request_set_assignees",
+            json!({"assignees":["alice"], "assigned":false}),
+        ),
     ];
     for (kind, input) in inputs {
         let frame = json!({"type":kind, "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "pullRequest":{"host":"github.com", "repository":"org/repo", "number":1}, "input":input});
@@ -58,4 +64,40 @@ fn pr_capabilities_frame_carries_expected_account() {
     let frame = json!({"type":"pull_request_capabilities", "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "pullRequest":{"host":"github.com", "repository":"org/repo", "number":1}, "expectedAccountId":"account"});
     let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+}
+
+#[test]
+fn assignee_capabilities_and_candidates_round_trip() {
+    let candidate = json!({"candidates":[{"id":"u1","login":"alice","name":null,"avatarUrl":null,"isAssigned":true}],"truncated":false});
+    let value = json!({"pullRequestAssigneeCandidates":candidate});
+    let parsed: goat2_contracts::CommandValue = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+
+    let caps = json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":true,"review":{"inlineComment":true,"reply":true,"resolve":true,"verdicts":[]},"reviewers":{"request":true,"listCandidates":true},"assignees":false});
+    let parsed: goat2_contracts::PullRequestCapabilities =
+        serde_json::from_value(caps.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), caps);
+    let viewer = json!({"actions":[],"comment":true,"resolve":true,"verdicts":[],"requestReviewers":true,"assignees":true});
+    let parsed: goat2_contracts::PullRequestViewerPermissions =
+        serde_json::from_value(viewer.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), viewer);
+}
+
+#[test]
+fn assignee_frames_reject_null_and_unknown_input_fields() {
+    for (kind, input) in [
+        ("pull_request_assignee_candidates", json!({"query":null})),
+        ("pull_request_assignee_candidates", json!({"unknown":true})),
+        (
+            "pull_request_set_assignees",
+            json!({"assignees":["alice"],"assigned":true,"unknown":true}),
+        ),
+        ("pull_request_set_assignees", json!({"assignees":["alice"]})),
+    ] {
+        let frame = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"org/repo","number":1},"input":input});
+        assert!(
+            serde_json::from_value::<ClientFrame>(frame).is_err(),
+            "{kind}"
+        );
+    }
 }

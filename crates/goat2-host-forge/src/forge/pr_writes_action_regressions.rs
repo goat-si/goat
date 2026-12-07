@@ -145,13 +145,49 @@ impl ScopedForgeBackend for RerunBackend {
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if method == "pr.capabilities" {
             return Ok(async { Ok(json!({
-            "capabilities":{"diff":true,"comment":true,"actions":["rerun-failed-checks"],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}},
-            "viewerPermissions":{"actions":["rerun-failed-checks"],"comment":true,"resolve":false,"verdicts":[],"requestReviewers":false}
+            "capabilities":{"diff":true,"comment":true,"actions":["rerun-failed-checks","rerun-all-checks"],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}},
+            "viewerPermissions":{"actions":["rerun-failed-checks","rerun-all-checks"],"comment":true,"resolve":false,"verdicts":[],"requestReviewers":false}
         })) }.boxed());
         }
         self.0.lock().unwrap().push(format!("{method} {input}"));
         Ok(async { Ok(json!({})) }.boxed())
     }
+}
+
+#[tokio::test]
+async fn rerun_all_checks_requires_the_shown_head() {
+    let dir = scratch();
+    let backend = Arc::new(RerunBackend(std::sync::Mutex::new(Vec::new())));
+    let host = rerun_host(backend.clone(), &dir);
+    let pr = goat2_contracts::PullRequestRef {
+        host: "example.test".into(),
+        repository: "org/repo".into(),
+        number: 1.try_into().unwrap(),
+    };
+    let result = host
+        .pull_request_run_action(
+            abs("repo"),
+            pr.clone(),
+            json!({"action":"rerun-all-checks","headSha":"abcdef123"}),
+        )
+        .await;
+    assert!(result.is_ok(), "{result:?}");
+    backend.0.lock().unwrap().clear();
+    assert!(
+        host.pull_request_run_action(
+            abs("repo"),
+            pr.clone(),
+            json!({"action":"rerun-all-checks","headSha":"fedcba987"})
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        host.pull_request_run_action(abs("repo"), pr, json!({"action":"rerun-all-checks"}))
+            .await
+            .is_err()
+    );
+    assert!(backend.0.lock().unwrap().is_empty());
 }
 
 fn rerun_host(

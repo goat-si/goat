@@ -11,6 +11,10 @@ use ts_rs::TS;
 
 use crate::ids::ThreadId;
 
+/// The socket capability of a host whose artifact store is open (`host_status.artifacts` on the UI
+/// socket): it serves `subscribe_artifacts` / `artifact_updated` (GOAT Artifacts P1-B).
+pub const ARTIFACTS_CAPABILITY: &str = "artifacts/1";
+
 /// Schema marker of the artifact store (`artifacts.sqlite` `user_version`). Forward-only.
 /// 1: P1-A tables; 2: `artifacts.origin` (P1-B).
 pub const ARTIFACT_SCHEMA_VERSION: u32 = 2;

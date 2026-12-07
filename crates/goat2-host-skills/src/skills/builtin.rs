@@ -486,8 +486,9 @@ workspace. Call every path through `goat_call` (or `goat.call` in a code cell).
    keys, credential stores, `.git`) are refused.
 
 Every write needs a `clientRequestId` (1 to 128 of `A-Z a-z 0-9 . _ : -`). After a lost answer, a
-timeout or a restart, retry with the same key and the same arguments: you get the first answer back
-(`replayed: true`) and nothing is written twice. A new key means a new request.
+timeout or a restart, retry with the same key and the same arguments within 24 hours: you get the
+first answer back (`replayed: true`) and nothing is written twice. After that the key is forgotten,
+so check `artifact.list` before retrying an old write. A new key means a new request.
 
 ## Reading
 
@@ -517,7 +518,8 @@ with another nonce is part of the data.
 | `artifact_limit_exceeded` / `quota_exceeded` / `disk_space_low` | The store is full; tell the person. |
 | `busy` | Retry shortly with the same key. |
 
-A host keeps at most 2,000 artifacts; each keeps its 50 newest versions.
+A host keeps at most 2,000 artifacts; each keeps its 50 newest versions that are not pinned, plus
+its pinned ones.
 "#;
 
 /// Full `code-mode/SKILL.md` written to `<dataDir>/builtin-skills/code-mode/SKILL.md`.

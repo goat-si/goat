@@ -647,6 +647,18 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
     },
+    /// Subscribe to durable artifact changes on this host (capability [crate::ARTIFACTS_CAPABILITY],
+    /// `host_status.artifacts`; GOAT Artifacts P1-B): one `artifact_updated` per committed create,
+    /// update, promote or delete. Send it only to a host that advertises the capability; a host with
+    /// the artifact store off answers `not_available`. A client that never subscribes never receives
+    /// `artifact_updated`.
+    #[serde(deserialize_with = "closed_subscribe_artifacts")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeArtifacts {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+    },
     /// Subscribe to the latest whole cleanup report; absent report means none yet.
     #[serde(deserialize_with = "closed_subscribe_storage_cleanup")]
     #[schemars(extend("additionalProperties" = false))]
@@ -3390,6 +3402,18 @@ pub enum ClientFrame {
             regex(pattern = r"^\s*(?:\S(?:[\s\S]{0,198}\S)?)?\s*$")
         )]
         query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            regex(pattern = "^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$"),
+            length(min = 1, max = 39)
+        )]
+        author: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        draft: Option<bool>,
         state: crate::PullRequestListState,
         involvement: crate::PullRequestInvolvement,
         #[schemars(range(min = 1, max = 50))]
@@ -7302,6 +7326,64 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    #[serde(deserialize_with = "closed_pr_set_assignees")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestSetAssignees {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestAssigneeChangeWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_assignee_candidates")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestAssigneeCandidates {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestAssigneeCandidatesWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
 }
 
 impl ClientFrame {
@@ -7699,6 +7781,12 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::PullRequestBaseCandidates {
+                client_request_id, ..
+            }
+            | Self::PullRequestAssigneeCandidates {
+                client_request_id, ..
+            }
+            | Self::PullRequestSetAssignees {
                 client_request_id, ..
             }
             | Self::PullRequestCapabilities {
@@ -8940,6 +9028,14 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "Vec<String>")]
     pub pull_request_base_candidates: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestAssigneeCandidateList")]
+    pub pull_request_assignee_candidates: Option<Box<crate::PullRequestAssigneeCandidateList>>,
 
     #[serde(
         default,
@@ -9155,6 +9251,20 @@ pub enum HostFrame {
     StorageCleanupRun {
         sub_id: String,
         run: crate::storage_cleanup::StorageCleanupRun,
+    },
+    /// A durable artifact changed (GOAT Artifacts P1-B), on a `subscribe_artifacts` subscription
+    /// only: its record after a create, update or promote, or as it was when it was deleted
+    /// (`deleted`). Metadata only, never artifact text. Sent only to a client that subscribed, so
+    /// an older client never meets this frame type.
+    #[serde(deserialize_with = "closed_artifact_updated")]
+    #[schemars(extend("additionalProperties" = false))]
+    ArtifactUpdated {
+        sub_id: String,
+        artifact: crate::ArtifactRecord,
+        /// True when the artifact was deleted. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        deleted: bool,
     },
     /// Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.
     Fleet {
@@ -9410,6 +9520,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         keep_awake_while_agents_work: bool,
+        /// This host's durable artifact store is open (capability [crate::ARTIFACTS_CAPABILITY],
+        /// GOAT Artifacts P1-B): it serves `subscribe_artifacts` and the `artifact.*` agent tools.
+        /// Omitted when false, which is also what a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        artifacts: bool,
         /// Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
         /// switch, as a host before this field sends; the UI shows the switch only when present.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -10921,6 +11037,8 @@ closed_frame!(closed_phone_pairing_ended, (String, String, crate::PhonePairingOu
     #[serde(deserialize_with = "crate::phone::read_phone_id")] pairing_id: String,
     outcome: crate::PhonePairingOutcome
 }, |r: Raw| (r.sub_id, r.pairing_id, r.outcome));
+closed_frame!(closed_subscribe_artifacts, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_artifact_updated, (String, crate::ArtifactRecord, bool), { sub_id: String, artifact: crate::ArtifactRecord, #[serde(default)] deleted: bool }, |r: Raw| (r.sub_id, r.artifact, r.deleted));
 closed_frame!(closed_subscribe_storage_cleanup, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_storage_cleanup_report, (String, Option<crate::storage_cleanup::StorageCleanupReport>), { sub_id: String, #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] report: Option<crate::storage_cleanup::StorageCleanupReport> }, |r: Raw| (r.sub_id, r.report));
 closed_frame!(closed_storage_cleanup_run, (String, crate::storage_cleanup::StorageCleanupRun), { sub_id: String, run: crate::storage_cleanup::StorageCleanupRun }, |r: Raw| (r.sub_id, r.run));
@@ -12434,6 +12552,8 @@ type PullRequestListFields = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<bool>,
     crate::PullRequestListState,
     crate::PullRequestInvolvement,
     u8,
@@ -12459,6 +12579,10 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         repository: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         query: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        author: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        draft: Option<bool>,
         state: crate::PullRequestListState,
         involvement: crate::PullRequestInvolvement,
         limit: u8,
@@ -12483,6 +12607,14 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
     if !valid_pr_ref(&reference)
         || repository.split('/').count() != 2
         || !(1..=50).contains(&r.limit)
+        || r.author.as_ref().is_some_and(|a| {
+            a.is_empty()
+                || a.len() > 39
+                || a.starts_with('-')
+                || a.ends_with('-')
+                || a.contains("--")
+                || !a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
         || r.query
             .as_ref()
             .is_some_and(|q| q.trim().encode_utf16().count() > 200)
@@ -12512,6 +12644,8 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         r.host,
         r.repository,
         r.query.map(|q| q.trim().to_owned()),
+        r.author,
+        r.draft,
         r.state,
         r.involvement,
         r.limit,

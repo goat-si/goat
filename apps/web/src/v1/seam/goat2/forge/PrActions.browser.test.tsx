@@ -500,6 +500,15 @@ it("re-runs failed checks on the head shown after a confirming second click", as
   await expect.poll(() => action.mock.calls.length).toBe(1);
   expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "rerun-failed-checks", headSha: detail.headSha } });
 });
+it("re-runs all checks on the head shown after confirmation", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-all-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-all-checks"] } };
+  const { action } = show({ caps });
+  await page.getByRole("button", { name: "Re-run all checks" }).click();
+  expect(action.mock.calls.length).toBe(0);
+  await page.getByRole("button", { name: "Confirm re-run all?" }).click();
+  await expect.poll(() => action.mock.calls.length).toBe(1);
+  expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "rerun-all-checks", headSha: PR_DETAIL.headSha } });
+});
 it("offers no re-run when every check passed", async () => {
   const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-failed-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-failed-checks"] } };
   show({ caps });

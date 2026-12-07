@@ -93,6 +93,8 @@ pub struct PullRequestListInput {
     pub host: Option<String>,
     pub repository: Option<String>,
     pub query: Option<String>,
+    pub author: Option<String>,
+    pub draft: Option<bool>,
     pub state: goat2_contracts::PullRequestListState,
     pub involvement: goat2_contracts::PullRequestInvolvement,
     pub limit: u8,
@@ -748,8 +750,8 @@ impl PrSurfaceLease {
                 "forge surface is not open".to_owned(),
             ));
         };
-        match service.read_detail(id).await {
-            Ok(detail) => Ok(detail.into()),
+        match service.read_contract_detail(id).await {
+            Ok(detail) => Ok(detail),
             Err(ForgeError::Unavailable) if !service.is_scoped() => {
                 // Compatibility fallback for fake test backends that implement summary-only reads.
                 let summary = service.read(id).await?;
@@ -762,6 +764,7 @@ impl PrSurfaceLease {
                     body: None,
                     head_sha: None,
                     reviewers: None,
+                    assignees: None,
                     checks: None,
                     merge_state_status: None,
                     behind_by: None,
@@ -2792,6 +2795,8 @@ impl ForgeHost {
             host,
             repository,
             query,
+            author,
+            draft,
             state,
             involvement,
             limit,
@@ -2867,6 +2872,8 @@ impl ForgeHost {
             host,
             repository,
             query,
+            author,
+            draft,
             state,
             involvement,
             limit,
@@ -2980,6 +2987,11 @@ impl ForgeHost {
                         let summary = detail.summary.clone();
                         Ok((summary, Some(detail)))
                     }
+                    Ok(ForgeRead::DetailWithAssignees(d)) => {
+                        let detail: PullRequestDetail = (*d).into();
+                        let summary = detail.summary.clone();
+                        Ok((summary, Some(detail)))
+                    }
                     Ok(ForgeRead::Summary(s)) => Ok((s, None)),
                     Ok(_) => Err(ForgeHostError::Failed(
                         "unexpected forge response".to_owned(),
@@ -2989,8 +3001,7 @@ impl ForgeHost {
             } else {
                 let id = service.open_scoped_surface(request, ctx, source)?;
                 let res = if include_detail {
-                    service.read_detail(id).await.map(|d| {
-                        let detail: PullRequestDetail = d.into();
+                    service.read_contract_detail(id).await.map(|detail| {
                         let summary = detail.summary.clone();
                         (summary, Some(detail))
                     })
@@ -3008,6 +3019,7 @@ impl ForgeHost {
                     .await
                 {
                     Ok(ForgeRead::Detail(d)) => d.into(),
+                    Ok(ForgeRead::DetailWithAssignees(d)) => (*d).into(),
                     Ok(_) => {
                         return Err(ForgeHostError::Failed(
                             "unexpected forge detail response".to_owned(),

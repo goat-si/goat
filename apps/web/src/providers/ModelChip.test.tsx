@@ -383,7 +383,7 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
     expect(failureAlert?.style.color).toBe("var(--goat2-danger, #D83A3A)");
   });
 
-  it("defines the 3 ModelChip tokens in :root with exact values, no html.dark overrides, and zero raw non-fallback hexes in ModelChip.tsx", () => {
+  it("defines the 3 ModelChip tokens in :root (with dark-mode --goat2-danger override) and zero raw non-fallback hexes in ModelChip.tsx", () => {
     const appCss = readFileSync(path.resolve(import.meta.dirname, "../app.css"), "utf8");
     const rootBlock = appCss.match(/:root\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
     const darkBlock = appCss.match(/html\.dark\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
@@ -394,7 +394,7 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
     );
     expect(rootBlock).toContain("--goat2-shadow-switch-thumb: rgb(0 0 0 / 5%) 0px 1px 2px;");
 
-    expect(darkBlock).not.toContain("--goat2-danger:");
+    expect(darkBlock).toContain("--goat2-danger: #F87171;");
     expect(darkBlock).not.toContain("--goat2-shadow-effort-thumb:");
     expect(darkBlock).not.toContain("--goat2-shadow-switch-thumb:");
 

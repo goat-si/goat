@@ -2245,7 +2245,8 @@
             "revert",
             "approve-workflows",
             "cancel-workflow-run",
-            "dismiss-review"
+            "dismiss-review",
+            "rerun-all-checks"
           ],
           "type": "string"
         },
@@ -2304,6 +2305,40 @@
       },
       "required": [
         "action"
+      ],
+      "type": "object"
+    },
+    "PullRequestAssigneeCandidatesWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "PullRequestAssigneeChangeWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "assigned": {
+          "type": "boolean"
+        },
+        "assignees": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "expectedAccountId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignees",
+        "assigned"
       ],
       "type": "object"
     },
@@ -4825,6 +4860,26 @@
         },
         "type": {
           "const": "subscribe_phones",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to durable artifact changes on this host (capability [crate::ARTIFACTS_CAPABILITY],\n`host_status.artifacts`; GOAT Artifacts P1-B): one `artifact_updated` per committed create,\nupdate, promote or delete. Send it only to a host that advertises the capability; a host with\nthe artifact store off answers `not_available`. A client that never subscribes never receives\n`artifact_updated`.",
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_artifacts",
           "type": "string"
         }
       },
@@ -8865,6 +8920,12 @@
     {
       "additionalProperties": false,
       "properties": {
+        "author": {
+          "maxLength": 39,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$",
+          "type": "string"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8877,6 +8938,9 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
         },
         "host": {
           "maxLength": 512,
@@ -14836,6 +14900,96 @@
         "cwd",
         "reference",
         "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestAssigneeChangeWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_set_assignees",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestAssigneeCandidatesWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_assignee_candidates",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
       ],
       "type": "object"
     }

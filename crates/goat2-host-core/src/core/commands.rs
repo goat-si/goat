@@ -3403,6 +3403,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             | Command::PullRequestSetFileViewed { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
+            | Command::PullRequestSetAssignees { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
             | Command::GitPreparePullRequestThread { .. }
@@ -3466,6 +3467,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                 | Command::PullRequestSetFileViewed { .. }
                 | Command::PullRequestRequestReviewers { .. }
                 | Command::PullRequestSetLabels { .. }
+                | Command::PullRequestSetAssignees { .. }
         ),
         unknown_on_drop: remote_control
             || matches!(
@@ -3482,6 +3484,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                     | Command::PullRequestSetFileViewed { .. }
                     | Command::PullRequestRequestReviewers { .. }
                     | Command::PullRequestSetLabels { .. }
+                    | Command::PullRequestSetAssignees { .. }
                     | Command::GitPull { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
@@ -5009,6 +5012,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestSetReaction { .. }
         | Command::PullRequestSetFileViewed { .. }
         | Command::PullRequestRequestReviewers { .. }
+        | Command::PullRequestSetAssignees { .. }
         | Command::PullRequestSetLabels { .. } => 15,
         Command::RemoveGlobalSkill { .. }
         | Command::SubscribeFleet { .. }
@@ -5016,6 +5020,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeFleetUsage { .. }
         | Command::SubscribePhones { .. }
         | Command::SubscribeStorageCleanup { .. }
+        | Command::SubscribeArtifacts { .. }
         | Command::SubscribeProviders { .. }
         | Command::SubscribeInbox { .. }
         | Command::SubscribeAttention { .. }
@@ -5075,6 +5080,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestReviewerCandidates { .. }
         | Command::PullRequestLabelCandidates { .. }
         | Command::PullRequestBaseCandidates { .. }
+        | Command::PullRequestAssigneeCandidates { .. }
         | Command::PullRequestCheckLog { .. }
         | Command::PullRequestWorkflowRuns { .. }
         | Command::PullRequestTimeline { .. }
@@ -11801,6 +11807,13 @@ impl WsHost for Host {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<crate::worktree::storage::RunFeed>> {
         Some(self.inner.storage_cleanup.watch_run())
+    }
+
+    fn watch_artifacts(
+        &self,
+    ) -> Option<tokio::sync::broadcast::Receiver<crate::api::ArtifactUpdate>> {
+        self.artifact_store()
+            .map(|_| self.inner.artifact_updates.subscribe())
     }
 
     fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {

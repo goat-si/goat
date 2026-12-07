@@ -141,10 +141,17 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
             roundtrip::<PullRequestReviewerRequestInput>(value)
         }
         "pull_request_label_change_input" => roundtrip::<PullRequestLabelChangeInput>(value),
+        "pull_request_assignee_candidates_input" => {
+            roundtrip::<PullRequestAssigneeCandidatesInput>(value)
+        }
+        "pull_request_assignee_change_input" => roundtrip::<PullRequestAssigneeChangeInput>(value),
         "pull_request_reviewer_candidate_list" => {
             roundtrip::<PullRequestReviewerCandidateList>(value)
         }
         "pull_request_label_candidate_list" => roundtrip::<PullRequestLabelCandidateList>(value),
+        "pull_request_assignee_candidate_list" => {
+            roundtrip::<PullRequestAssigneeCandidateList>(value)
+        }
         "pull_request_detail_tab" => roundtrip::<PullRequestDetailTab>(value),
         "pull_request_list_state" => roundtrip::<PullRequestListState>(value),
         "pull_request_involvement" => roundtrip::<PullRequestInvolvement>(value),
@@ -428,8 +435,11 @@ fn schema(root: &str) -> Value {
         "pull_request_reviewer_candidates_input" => s!(PullRequestReviewerCandidatesInput),
         "pull_request_reviewer_request_input" => s!(PullRequestReviewerRequestInput),
         "pull_request_label_change_input" => s!(PullRequestLabelChangeInput),
+        "pull_request_assignee_candidates_input" => s!(PullRequestAssigneeCandidatesInput),
+        "pull_request_assignee_change_input" => s!(PullRequestAssigneeChangeInput),
         "pull_request_reviewer_candidate_list" => s!(PullRequestReviewerCandidateList),
         "pull_request_label_candidate_list" => s!(PullRequestLabelCandidateList),
+        "pull_request_assignee_candidate_list" => s!(PullRequestAssigneeCandidateList),
         "pull_request_detail_tab" => s!(PullRequestDetailTab),
         "pull_request_list_state" => s!(PullRequestListState),
         "pull_request_involvement" => s!(PullRequestInvolvement),

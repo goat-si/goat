@@ -3609,6 +3609,9 @@ async fn repository_list_uses_origin_without_project_identity() {
             "{result}"
         );
     }
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"filtered","clientRequestId":"filtered","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","draft":false})).await;
+    let filtered = recv_until(&mut ws, |v| v["reqId"] == "filtered").await;
+    assert_eq!(filtered["ok"], true, "{filtered}");
     host.shutdown().await;
     server.abort();
 }
@@ -3685,6 +3688,10 @@ impl ScopedForgeBackend for MockScopedBackend {
         fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if request.author.is_some() {
+            assert_eq!(request.author.as_deref(), Some("alice"));
+            assert_eq!(request.draft, Some(false));
+        }
         assert_eq!(context.operation, ForgeOperation::PullRequestList);
         assert_eq!(
             value.map(SecretValue::expose),
@@ -3929,6 +3936,17 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     send_json(&mut ws_off, json!({"type":"pull_request_list","reqId":"off-list","clientRequestId":"off-list","cwd":off_workspace.path(),"host":"github.com","repository":"owner/repo","state":"all","involvement":"all","limit":20})).await;
     let off_list = recv_until(&mut ws_off, |v| v["reqId"] == "off-list").await;
     assert_eq!(off_list["error"]["reason"], "forge_disabled", "{off_list}");
+    for (kind, input) in [
+        ("pull_request_assignee_candidates", json!({"query":"alice"})),
+        (
+            "pull_request_set_assignees",
+            json!({"assignees":["alice"],"assigned":true}),
+        ),
+    ] {
+        send_json(&mut ws_off, json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":off_workspace.path(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":42},"input":input})).await;
+        let response = recv_until(&mut ws_off, |v| v["reqId"] == kind).await;
+        assert_eq!(response["error"]["reason"], "forge_disabled", "{response}");
+    }
     send_json(&mut ws_off, json!({"type":"git_prepare_pull_request_thread", "reqId":"off-checkout", "clientRequestId":"off-checkout", "cwd":off_workspace.path(), "reference":{"host":"github.com","repository":"owner/repo","number":42}, "mode":"local"})).await;
     let off_checkout = recv_until(&mut ws_off, |v| v["reqId"] == "off-checkout").await;
     assert_eq!(
@@ -3979,11 +3997,14 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "pull_request_label_candidates",
         "pull_request_base_candidates",
         "pull_request_set_labels",
+        "pull_request_assignee_candidates",
+        "pull_request_set_assignees",
         "pull_request_timeline",
         "pull_request_viewed_files",
         "pull_request_diff",
         "pull_request_diff_file_contents",
         "pull_request_linked_threads",
+        "pull_request_list_filters",
     ] {
         assert!(
             hs_on["pullRequestMethods"]

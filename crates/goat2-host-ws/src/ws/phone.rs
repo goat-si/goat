@@ -1047,6 +1047,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestBaseCandidates { .. }
+        | ClientFrame::PullRequestAssigneeCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestTimeline { .. }
@@ -1205,6 +1206,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestSetReaction { .. }
         | ClientFrame::PullRequestSetFileViewed { .. }
         | ClientFrame::PullRequestRequestReviewers { .. }
+        | ClientFrame::PullRequestSetAssignees { .. }
         | ClientFrame::PullRequestSetLabels { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
         // memory:read / memory:write
@@ -1303,6 +1305,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RunStorageCleanup { .. }
         | ClientFrame::RespondWorktreeCleanupPreview { .. }
         | ClientFrame::SubscribeStorageCleanup { .. }
+        // - Durable artifact changes (GOAT Artifacts P1-B): local UI only until P1-D decides a phone surface
+        | ClientFrame::SubscribeArtifacts { .. }
         | ClientFrame::ForgetMachine { .. }
         | ClientFrame::TrustMachine { .. }
         | ClientFrame::RevokeComputerUseApp { .. }
@@ -1758,6 +1762,10 @@ mod tests {
                 "pull_request_set_labels",
                 json!({"labels":[],"applied":true}),
             ),
+            (
+                "pull_request_set_assignees",
+                json!({"assignees":["alice"],"assigned":true}),
+            ),
         ] {
             let frame:ClientFrame=serde_json::from_value(json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":input})).unwrap();
             assert!(
@@ -1772,6 +1780,10 @@ mod tests {
         for (kind, input) in [
             ("pull_request_reviewer_candidates", Some(json!({}))),
             ("pull_request_label_candidates", Some(json!({}))),
+            (
+                "pull_request_assignee_candidates",
+                Some(json!({"query":"alice"})),
+            ),
             ("pull_request_capabilities", None),
         ] {
             let mut raw = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});

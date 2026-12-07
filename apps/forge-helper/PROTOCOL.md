@@ -86,6 +86,8 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.reviewer_candidates`, `pr.label_candidates` | PR identity, credential and optional reviewer query | candidate list |
 | `pr.base_candidates` | GitHub PR identity and credential | `{candidates: string[], truncated: boolean}`; at most 100 base repository branch names |
 | `pr.request_reviewers`, `pr.set_labels` | PR identity, credential and the v1 input fields | `{}` |
+| `pr.assignee_candidates` | PR identity, credential, optional `query` | `{candidates: [{id, login, name, avatarUrl, isAssigned}], truncated}` |
+| `pr.set_assignees` | PR identity, credential, `{assignees: string[], assigned: boolean}` | `{}` |
 | `pr.search` | `{cwd, host, scopeId, relation, state, repositories?, organizations?, query?, limit, cursor?, credential?, pauses?}` | `{scopeId, host, query, items, truncated, unresolved?, nextCursor?}`; GitHub only, cross-repository search bounded to one page (docs/design/forge-cross-repo-search.md) |
 | `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null}`; GitHub Actions job on the PR head only, log bounded to 4 MiB and 200 lines. Missing logs may contain bounded plain-text check output and up to 50 annotations. |
 | `pr.workflow_runs` | `{cwd, host, repository, number, credential?, pauses?, runId?}` | `{runs, jobs, truncated}`; GitHub Actions runs for the current PR head (at most 30), or jobs for an admitted run (at most 50); `truncated` says more results exist |
@@ -96,6 +98,8 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.checkout_info` | `{cwd, host, repository, number, credential?, pauses?}` | Checkout identity, head branch and SHA, fork repository and provider head ref; optional values are null when unknown |
 | `cancel` | `{targetId}` | `{}` |
 | `shutdown` | `{}` or omitted | `{}`, then exit |
+
+GitHub assignee candidate IDs are opaque GraphQL user node IDs; submit those IDs unchanged when assigning or removing users.
 
 GitHub comment deletion uses `pr.update_comment` with kind `delete-issue-comment` or
 `delete-review-comment`, the comment node ID, and an empty body. GitHub review dismissal uses
@@ -139,6 +143,10 @@ rejects a summary or detail whose summary host, repository or number differs fro
 Optional `labels` contains at most 20 closed `{name, color}` objects. Names are trimmed,
 nonempty, at most 512 UTF-8 bytes and have no control characters; colors are null or six hexadecimal
 digits. An empty array means the provider reported no labels; absence means it did not report them.
+
+`pr.list` accepts optional `author` (a GitHub login of 1–39 ASCII letters, digits and interior
+single hyphens) and `draft` (boolean). Both are bound to the cursor scope; a cursor from a
+different filter set is rejected. GitHub lists apply these as search qualifiers.
 
 PR read results follow `packages/contracts/src/pullRequest.ts:123-206,242-250,698-764` at the
 v1 pin, with closed nested objects. `cursor` and `commit` are trimmed nonempty strings, `path` is

@@ -14,4 +14,4 @@ mergeStateStatus?: string,
 /**
  * Number of commits the branch is behind its base, when known.
  */
-behindBy?: number, body?: string, headSha?: string, reviewers?: Array<PullRequestActor>, checks?: Array<PullRequestCheck>, mergeCapabilities?: MergeCapabilities, mergeQueueRemoval?: PullRequestMergeQueueRemoval, };
+behindBy?: number, body?: string, headSha?: string, reviewers?: Array<PullRequestActor>, checks?: Array<PullRequestCheck>, mergeCapabilities?: MergeCapabilities, mergeQueueRemoval?: PullRequestMergeQueueRemoval, assignees?: Array<PullRequestActor>, };

@@ -345,6 +345,7 @@ impl ForgeHost {
                 .await?
             {
                 ForgeRead::Detail(detail) => Some(detail),
+                ForgeRead::DetailWithAssignees(detail) => Some(detail.detail),
                 _ => {
                     return Err(ForgeHostError::Failed(
                         "Invalid forge detail response.".into(),
@@ -473,7 +474,10 @@ impl ForgeHost {
         }
         let mutation = !matches!(
             method,
-            "pr.reviewer_candidates" | "pr.label_candidates" | "pr.base_candidates"
+            "pr.reviewer_candidates"
+                | "pr.label_candidates"
+                | "pr.base_candidates"
+                | "pr.assignee_candidates"
         );
         let _invalidate = mutation.then(|| InvalidateAfterDispatch {
             host: self,
@@ -640,6 +644,10 @@ fn valid_response(method: &str, value: &Value, request: &PullRequestRef) -> bool
             serde_json::from_value::<goat2_contracts::PullRequestLabelCandidateList>(value.clone())
                 .is_ok()
         }
+        "pr.assignee_candidates" => serde_json::from_value::<
+            goat2_contracts::PullRequestAssigneeCandidateList,
+        >(value.clone())
+        .is_ok(),
         _ => object.is_empty(),
     }
 }
@@ -659,6 +667,7 @@ host_methods! {
     pull_request_reviewer_candidates => "pr.reviewer_candidates", pull_request_request_reviewers => "pr.request_reviewers",
     pull_request_base_candidates => "pr.base_candidates",
     pull_request_label_candidates => "pr.label_candidates", pull_request_set_labels => "pr.set_labels",
+    pull_request_assignee_candidates => "pr.assignee_candidates", pull_request_set_assignees => "pr.set_assignees",
 }
 
 fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
@@ -688,6 +697,8 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         "pr.label_candidates" => &[],
         "pr.base_candidates" => &[],
         "pr.set_labels" => &["labels", "applied"],
+        "pr.assignee_candidates" => &["query"],
+        "pr.set_assignees" => &["assignees", "assigned"],
         _ => {
             return Err(ForgeHostError::InvalidRequest(
                 "Unknown pull request operation.".into(),
@@ -804,6 +815,14 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             let v = parse!(goat2_contracts::PullRequestLabelChangeInput);
             (1..=25).contains(&v.labels.len()) && v.labels.iter().all(|s| nonempty(s))
         }
+        "pr.assignee_candidates" => parse!(goat2_contracts::PullRequestAssigneeCandidatesInput)
+            .query
+            .as_deref()
+            .is_none_or(|s| nonempty(s) && s.encode_utf16().count() <= 100),
+        "pr.set_assignees" => {
+            let v = parse!(goat2_contracts::PullRequestAssigneeChangeInput);
+            (1..=25).contains(&v.assignees.len()) && v.assignees.iter().all(|s| nonempty(s))
+        }
         _ => false,
     };
     if ok { Ok(()) } else { Err(invalid()) }
@@ -832,12 +851,24 @@ fn authorize(
             if input.contains_key("headSha")
                 && (!matches!(
                     action,
-                    "merge" | "enable-auto-merge" | "rerun-failed-checks" | "cancel-workflow-run"
+                    "merge"
+                        | "enable-auto-merge"
+                        | "rerun-failed-checks"
+                        | "cancel-workflow-run"
+                        | "rerun-all-checks"
                 ) || input.contains_key("stackNumber"))
             {
                 return Err(deny());
             }
             if action == "rerun-failed-checks" && !input.contains_key("headSha") {
+                return Err(invalid());
+            }
+            if action == "rerun-all-checks"
+                && (!input.contains_key("headSha")
+                    || input
+                        .keys()
+                        .any(|key| !["action", "headSha"].contains(&key.as_str())))
+            {
                 return Err(invalid());
             }
             if action == "cancel-workflow-run" {
@@ -965,6 +996,9 @@ fn authorize(
         }
         "pr.label_candidates" | "pr.set_labels" => {
             caps.labels == Some(true) && viewer.labels == Some(true)
+        }
+        "pr.assignee_candidates" | "pr.set_assignees" => {
+            caps.assignees == Some(true) && viewer.assignees == Some(true)
         }
         _ => return Err(invalid()),
     };

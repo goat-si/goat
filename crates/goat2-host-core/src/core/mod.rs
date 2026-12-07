@@ -939,6 +939,11 @@ pub struct Inner {
     /// The private local artifact store when `artifacts_store_enabled` is on and it opened
     /// ([crate::artifacts]).
     pub(crate) artifacts: Option<goat2_host_store::artifacts::ArtifactStore>,
+    /// Committed artifact changes for `subscribe_artifacts` (GOAT Artifacts P1-B).
+    pub(crate) artifact_updates: tokio::sync::broadcast::Sender<crate::api::ArtifactUpdate>,
+    /// Serializes each artifact write with its publication, so subscribers see changes in commit
+    /// order ([crate::mcp::artifacts]).
+    pub(crate) artifact_write_order: std::sync::Mutex<()>,
     /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
     /// lines written since the previous one.
     pub gate_logs: crate::gate_log::GateLogs,
@@ -1116,6 +1121,9 @@ pub struct Inner {
     pub forge: Arc<crate::forge::host::ForgeHost>,
     pub(crate) pr_watch_lock: tokio::sync::Mutex<()>,
     pub(crate) pr_watch_cache: Mutex<HashMap<ThreadId, Vec<pr_watch::WatchCardState>>>,
+    /// Threads whose pending pull request watch updates are being sent (one send at a time), and
+    /// whether another send was asked for meanwhile (the running one then goes again).
+    pub(crate) pr_watch_flushing: Mutex<HashMap<ThreadId, bool>>,
     /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
     pub assets: Arc<crate::assets::AssetService>,
     /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
@@ -1985,6 +1993,11 @@ impl Host {
                 bots: Mutex::new(Vec::new()),
                 bot: crate::bot::BotState::with_model_policy(bot_model_policy),
                 artifacts,
+                artifact_updates: tokio::sync::broadcast::channel(
+                    crate::artifacts::UPDATES_CAPACITY,
+                )
+                .0,
+                artifact_write_order: std::sync::Mutex::new(()),
                 inbox_feed: inbox_feed::InboxFeed::default(),
                 dedupe: Mutex::new(commands::DedupeCache::new()),
                 held_queues: Mutex::new(held_queues),
@@ -2003,6 +2016,7 @@ impl Host {
                 forge,
                 pr_watch_lock: tokio::sync::Mutex::new(()),
                 pr_watch_cache: Mutex::new(pr_watch_cache),
+                pr_watch_flushing: Mutex::new(HashMap::new()),
                 assets,
                 uploads,
                 reply_inbox: Mutex::new(crate::api::ReplyInbox::new(

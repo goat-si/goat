@@ -154,6 +154,8 @@ export interface PullRequestListKey {
   readonly repository: string;
   readonly scopeId: string;
   readonly query?: string;
+  readonly author?: string;
+  readonly draft?: boolean;
   readonly state: PullRequestListState;
   readonly involvement: PullRequestInvolvement;
   readonly limit: number;
@@ -233,6 +235,7 @@ export interface PullRequestDetail {
   readonly body?: string;
   readonly headSha?: string;
   readonly reviewers?: ReadonlyArray<PullRequestActor>;
+  readonly assignees?: ReadonlyArray<PullRequestActor>;
   readonly checks?: ReadonlyArray<PullRequestCheck>;
   readonly mergeCapabilities?: {
     readonly merge: boolean;

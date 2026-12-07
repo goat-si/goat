@@ -498,17 +498,18 @@ impl ScopedForgeBackend for HelperBackend {
         ]))
         .map_err(|_| ForgeError::Transport)?;
         let scope_id = format!("{:x}", Sha256::digest(scope_bytes));
+        let mut scope = vec![
+            json!(&scope_id),
+            json!(request.query.as_deref().unwrap_or("")),
+            json!(request.state),
+            json!(request.involvement),
+        ];
+        if request.author.is_some() || request.draft.is_some() {
+            scope.extend([json!(request.author), json!(request.draft)]);
+        }
         let scope_hash = format!(
             "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&json!([
-                    scope_id,
-                    request.query.as_deref().unwrap_or(""),
-                    request.state,
-                    request.involvement
-                ]))
-                .map_err(|_| ForgeError::Transport)?
-            )
+            Sha256::digest(serde_json::to_vec(&scope).map_err(|_| ForgeError::Transport)?)
         );
         if request
             .cursor
@@ -536,6 +537,12 @@ impl ScopedForgeBackend for HelperBackend {
         let mut params = json!({"cwd":cwd,"host":request.host,"repository":request.repository,"scopeId":scope_id,"state":request.state,"involvement":request.involvement,"limit":request.limit,"credential":credential});
         if let Some(query) = &request.query {
             params["query"] = json!(query);
+        }
+        if let Some(author) = &request.author {
+            params["author"] = json!(author);
+        }
+        if let Some(draft) = request.draft {
+            params["draft"] = json!(draft);
         }
         if let Some(cursor) = &request.cursor {
             params["cursor"] = json!(cursor);
@@ -654,6 +661,8 @@ impl ScopedForgeBackend for HelperBackend {
                 | "pr.label_candidates"
                 | "pr.base_candidates"
                 | "pr.set_labels"
+                | "pr.assignee_candidates"
+                | "pr.set_assignees"
         ) {
             return Err(Box::new(ForgeError::BadRequest));
         }
@@ -811,7 +820,13 @@ impl ScopedForgeBackend for HelperBackend {
                         validate_summary(value, &request).map(ForgeRead::Summary)
                     }
                     ForgeOperation::PullRequestDetail => {
-                        validate_detail(value, &request).map(ForgeRead::Detail)
+                        validate_detail(value, &request).map(|detail| {
+                            if detail.assignees.is_some() {
+                                ForgeRead::DetailWithAssignees(Box::new(detail))
+                            } else {
+                                ForgeRead::Detail(detail.detail)
+                            }
+                        })
                     }
                     ForgeOperation::PullRequestActivity => {
                         validate_activity(value).map(ForgeRead::Activity)

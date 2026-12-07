@@ -108,6 +108,8 @@ impl ForgeHost {
             host: Some(host),
             repository: Some(repository),
             query: Some(format!("head:{branch}")),
+            author: None,
+            draft: None,
             state: PullRequestListState::Open,
             involvement: PullRequestInvolvement::All,
             limit: DISCOVERY_LIMIT,

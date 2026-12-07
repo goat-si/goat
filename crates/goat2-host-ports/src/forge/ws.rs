@@ -466,6 +466,8 @@ pub enum ForgeReadRequest {
         host: Option<String>,
         repository: Option<String>,
         query: Option<String>,
+        author: Option<String>,
+        draft: Option<bool>,
         state: goat2_contracts::PullRequestListState,
         involvement: goat2_contracts::PullRequestInvolvement,
         limit: u8,
@@ -543,6 +545,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             | ClientFrame::PullRequestReviewerCandidates { .. }
             | ClientFrame::PullRequestLabelCandidates { .. }
             | ClientFrame::PullRequestBaseCandidates { .. }
+            | ClientFrame::PullRequestAssigneeCandidates { .. }
             | ClientFrame::PullRequestCheckLog { .. }
             | ClientFrame::PullRequestWorkflowRuns { .. }
             | ClientFrame::PullRequestTimeline { .. }
@@ -634,6 +637,8 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             host,
             repository,
             query,
+            author,
+            draft,
             state,
             involvement,
             limit,
@@ -649,6 +654,8 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
                 host,
                 repository,
                 query,
+                author,
+                draft,
                 state,
                 involvement,
                 limit,
@@ -788,6 +795,8 @@ pub async fn execute_read_scoped(
             host: requested_host,
             repository,
             query,
+            author,
+            draft,
             state,
             involvement,
             limit,
@@ -805,6 +814,8 @@ pub async fn execute_read_scoped(
                 host: requested_host,
                 repository,
                 query,
+                author,
+                draft,
                 state,
                 involvement,
                 limit,

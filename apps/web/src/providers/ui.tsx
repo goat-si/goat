@@ -28,7 +28,7 @@ export function Button({ children, primary, danger, actionId, onClick, disabled,
       data-danger-button={isDanger ? "" : undefined}
       data-provider-action={actionId}
       style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", gap: 6, height: 28, paddingInline: 12, borderRadius: 8, cursor: disabled ? "default" : "pointer",
-        opacity: disabled ? 0.5 : 1, flexShrink: 0, color: fg,
+        opacity: disabled ? (isDanger ? 0.65 : 0.5) : 1, flexShrink: 0, color: fg,
         ...(primary
           ? { backgroundColor: INK }
           : { boxShadow: isDanger ? "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset" : "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset" }) }}>
