@@ -3,7 +3,7 @@
 // so a bot takes one step to make. The previews are GOAT 1's face engine (@v1/surfaces V1BotFaceAt, idle); a member bot
 // never wears horns (owner FACE FINAL, PRD b794ff3).
 import { useId, useState, type ReactNode } from "react";
-import { COLORS, SHAPES } from "@goat2/bot-face";
+import { COLORS, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
 import type { BotFace as Face } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
@@ -108,9 +108,10 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
           <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBottom: 16, paddingInline: 24 }}>
             <div style={label}>{t("settings.projects.icon.color")}</div>
             <P.ColorRow>{colors.map((c) => {
-              const root = { ...btn(t("settings.bot.identity.colorAria", { color: COLORS[c].label }), () => setFace((f) => ({ ...f, color: c }))), "aria-pressed": face.color === c, "data-color": c };
+              const on = resolveFaceColorKey(face.color) === c;
+              const root = { ...btn(t("settings.bot.identity.colorAria", { color: COLORS[c].label }), () => setFace((f) => ({ ...f, color: c }))), "aria-pressed": on, "data-color": c };
               const swatch = <div style={{ backgroundColor: COLORS[c].hex, borderRadius: 9999, boxSizing: "border-box", flexShrink: 0, height: 30, width: 30 }} />;
-              return face.color === c ? <P.ColorOptionSelected key={c} swatch={swatch} root={root} /> : <P.ColorOption key={c} swatch={swatch} root={root} />;
+              return on ? <P.ColorOptionSelected key={c} swatch={swatch} root={root} /> : <P.ColorOption key={c} swatch={swatch} root={root} />;
             })}</P.ColorRow>
           </div>
           <div style={{ borderTop: "1px solid " + BORDER, display: "flex", flexDirection: "column", gap: 12, paddingBlock: 12, paddingInline: 24 }}>

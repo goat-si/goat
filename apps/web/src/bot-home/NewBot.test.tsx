@@ -450,4 +450,19 @@ describe("NewBotDialog one-step creation (S2e)", () => {
     act(() => createBtn.click());
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(koCatalog["settings.bot.identity.nameMissing"]);
   });
+
+  it("highlights the matching swatch and draws the hex fill when initial face color is a hex string", () => {
+    const { port } = makePort(multiProviderEntries());
+    const { client } = makeClient();
+    const host = render(
+      <HostProvider value={{ client, now: () => new Date("2026-12-01T10:00:00Z"), desktop: false, build: null }}>
+        <ProvidersProvider port={port}>
+          <NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} initial={{ face: { shape: "round", color: "#e9782f", goat: false } }} />
+        </ProvidersProvider>
+      </HostProvider>,
+    );
+    expect(host.querySelector<HTMLElement>('[data-color="ember"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector<HTMLElement>('[data-color="goat"]')?.getAttribute("aria-pressed")).toBe("false");
+    expect(host.querySelector<SVGPathElement>('[data-part="body"]')?.getAttribute("fill")).toBe("#E9782F");
+  });
 });

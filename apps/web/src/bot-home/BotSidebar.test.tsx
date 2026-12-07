@@ -95,7 +95,7 @@ function syntheticRows(count: number): BotRowData[] {
   }));
 }
 
-function renderSidebar(rows: BotRowData[], ui: UiState) {
+function renderSidebar(rows: BotRowData[], ui: UiState, callbacks?: { onNewBot?: () => void; onOpenPalette?: () => void }) {
   const host = new FakeHost(demoWorld());
   const client = new HostClient(host, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
   const container = document.createElement("div");
@@ -108,11 +108,17 @@ function renderSidebar(rows: BotRowData[], ui: UiState) {
   };
   const draw = () => act(() => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => HARNESS_NOW }}>
-      <BotSidebar rows={rows} ui={state} setUi={setUi} connection="open" onNewBot={() => {}} onOpenPalette={() => {}} connectHub={null} />
+      <BotSidebar rows={rows} ui={state} setUi={setUi} connection="open" onNewBot={callbacks?.onNewBot ?? (() => {})} onOpenPalette={callbacks?.onOpenPalette ?? (() => {})} connectHub={null} />
     </HostProvider>,
   ));
   draw();
   return { container, get: () => state, close: () => { act(() => root.unmount()); client.close(); host.close(); container.remove(); } };
+}
+
+function setSearchValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 describe("pinned grid (A3)", () => {
@@ -254,5 +260,82 @@ describe("Connect Hub and the way back (A1, A4)", () => {
     expect(store.get().mode).toBe("fleet");
     expect(store.get().returnTo).toBeNull();
     expect(q(document.body, "[data-return-banner]")).toBeNull();
+  });
+});
+
+describe("unified inline search and icon-only New bot header", () => {
+  const sampleRows: BotRowData[] = [
+    { botId: "main", threadId: null, name: "GOAT", purpose: "", face: null, role: "main", state: "idle", line: "Chief of staff", updatedAt: null, card: null },
+    { botId: "scout", threadId: null, name: "Scout", purpose: "", face: null, role: "member", state: "idle", line: "Finds docs quickly", updatedAt: null, card: null },
+    { botId: "ci", threadId: null, name: "CI Watch", purpose: "", face: null, role: "member", state: "working", line: "Checking build logs", updatedAt: null, card: null },
+  ];
+
+  it("renders a flat inline search input without a kbd chip and an icon-only New bot button", () => {
+    const onNewBot = vi.fn();
+    const view = renderSidebar(sampleRows, { ...DEFAULT_UI, pinned: ["main"] }, { onNewBot });
+    try {
+      const header = q(view.container, "[data-bot-sidebar-header]")!;
+      const search = q(header, 'input[type="search"][data-bot-sidebar-search]') as HTMLInputElement;
+      expect(search).not.toBeNull();
+      expect(search.placeholder).toBe("Search");
+      expect(search.getAttribute("aria-label")).toBe("Search and commands");
+      expect(q(header, "kbd")).toBeNull();
+      expect(q(header, ".bh-search")).toBeNull();
+      expect(q(header, "[data-bot-sidebar-search-clear]")).toBeNull();
+
+      const newBotBtn = q(header, "button[data-new-bot-button]")!;
+      expect(newBotBtn.getAttribute("aria-label")).toBe("New bot");
+      expect(newBotBtn.getAttribute("title")).toBe("New bot");
+      expect(newBotBtn.textContent).toBe("");
+      expect(newBotBtn.querySelector("svg")).not.toBeNull();
+      act(() => newBotBtn.click());
+      expect(onNewBot).toHaveBeenCalledTimes(1);
+    } finally {
+      view.close();
+    }
+  });
+
+  it("filters bots live by name or line, clears on clear button or Escape, and opens palette on Cmd/Ctrl+K", () => {
+    const onOpenPalette = vi.fn();
+    const view = renderSidebar(sampleRows, { ...DEFAULT_UI, pinned: ["main"] }, { onOpenPalette });
+    try {
+      const search = q(view.container, 'input[type="search"][data-bot-sidebar-search]') as HTMLInputElement;
+
+      // Filter by roster bot name (case-insensitive)
+      act(() => setSearchValue(search, "SCOUT"));
+      expect(q(view.container, '[data-tile="main"]')).toBeNull();
+      expect(qa(view.container, "[data-bot-row]").map((el) => el.dataset.botRow)).toEqual(["scout"]);
+      expect(q(view.container, "[data-bot-sidebar-search-clear]")).not.toBeNull();
+
+      // Filter by status line (case-insensitive)
+      act(() => setSearchValue(search, "build LOGS"));
+      expect(qa(view.container, "[data-bot-row]").map((el) => el.dataset.botRow)).toEqual(["ci"]);
+
+      // Filter by pinned bot name
+      act(() => setSearchValue(search, "goat"));
+      expect(q(view.container, '[data-tile="main"]')).not.toBeNull();
+      expect(qa(view.container, "[data-bot-row]")).toHaveLength(0);
+
+      // Clear via clear button restores all bots
+      act(() => q(view.container, "[data-bot-sidebar-search-clear]")!.click());
+      expect(search.value).toBe("");
+      expect(q(view.container, "[data-bot-sidebar-search-clear]")).toBeNull();
+      expect(q(view.container, '[data-tile="main"]')).not.toBeNull();
+      expect(qa(view.container, "[data-bot-row]").map((el) => el.dataset.botRow)).toEqual(["ci", "scout"]);
+
+      // Clear via Escape key
+      act(() => setSearchValue(search, "scout"));
+      expect(qa(view.container, "[data-bot-row]")).toHaveLength(1);
+      act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+      expect(search.value).toBe("");
+      expect(qa(view.container, "[data-bot-row]")).toHaveLength(2);
+
+      // Cmd+K / Ctrl+K opens command palette
+      act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true })); });
+      act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "K", ctrlKey: true, bubbles: true, cancelable: true })); });
+      expect(onOpenPalette).toHaveBeenCalledTimes(2);
+    } finally {
+      view.close();
+    }
   });
 });

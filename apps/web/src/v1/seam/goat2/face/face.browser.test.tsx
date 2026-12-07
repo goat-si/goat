@@ -7,7 +7,7 @@ import { goatBotFaceMotion, type GoatBotFaceState } from "@goat/client-runtime/g
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 import { setReducedMotion } from "../../hooks/useAppearancePrefs.ts";
-import { V1BotFaceForCards } from "./BotFaceV1.tsx";
+import { BotFaceDrawing, V1BotFaceForCards } from "./BotFaceV1.tsx";
 
 const base = () => Object.values(demoWorld().threads)[0]!.card as unknown as Goat2SidebarCard;
 
@@ -132,6 +132,28 @@ it("stops the moving face when Reduce motion is on in Settings", async () => {
     host.remove();
   } finally {
     setReducedMotion(false);
+  }
+});
+
+it("renders host-stored hex colors on member bot faces without falling back to zinc", () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    for (const [input, expected] of [
+      ["#D6A23F", "#D6A23F"],
+      ["#e9782f", "#E9782F"],
+      ["#12ab34", "#12AB34"],
+      ["wheat", "#D6A23F"],
+      ["invalid", "#18181B"],
+    ] as const) {
+      flushSync(() => root.render(<BotFaceDrawing shape="cloud" color={input} main={false} size={40} place="list" state="idle" />));
+      const body = host.querySelector<SVGPathElement>('[data-part="body"]')!;
+      expect(body.getAttribute("fill"), input).toBe(expected);
+    }
+  } finally {
+    root.unmount();
+    host.remove();
   }
 });
 

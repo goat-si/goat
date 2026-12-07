@@ -2,7 +2,7 @@
 // the face state comes from the activity alone, never from the shape.
 import { describe, expect, it } from "vitest";
 import { goatBotFace, goatBotHeadArt, type GoatBotFaceState } from "@goat/client-runtime/goatBot";
-import { SHAPES } from "@goat2/bot-face";
+import { COLORS, resolveFaceColorHex, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 import { faceArt, GOAT_BOT_EYES } from "./faceArt.ts";
@@ -33,6 +33,14 @@ describe("bot face engine (v1 goatBot)", () => {
     expect(goatBotFace(botFaceInput(null, [], 0, true), now).state).toBe("reading");
     const worker = { ...card(), id: "w", status: "running", updatedAt: at } as Goat2SidebarCard;
     expect(goatBotFace(botFaceInput(null, [worker], 0, false), now).state).toBe("working");
+  });
+  it("resolves host-stored hex colors and palette names consistently", () => {
+    expect(resolveFaceColorHex("#D6A23F")).toBe("#D6A23F");
+    expect(resolveFaceColorHex("#e9782f")).toBe("#E9782F");
+    expect(resolveFaceColorHex("wheat")).toBe(COLORS.wheat.hex);
+    expect(resolveFaceColorHex("not-a-color")).toBe(COLORS.zinc.hex);
+    expect(resolveFaceColorKey("#D6A23F")).toBe("wheat");
+    expect(resolveFaceColorKey("#e9782f")).toBe("ember");
   });
 });
 

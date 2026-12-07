@@ -3,7 +3,7 @@
 // keeps the draft when the host refuses or the connection drops, and on success drops only what it sent: edits typed while
 // it was in flight stay.
 import { useId } from "react";
-import { COLORS, SHAPES } from "@goat2/bot-face";
+import { COLORS, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
 import type { BotFace, BotProfile } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "@v1/surfaces";
 import { Button, INK, MUTED, text } from "../../providers/ui.tsx";
@@ -16,6 +16,7 @@ const COLOR_IDS = Object.keys(COLORS) as Array<keyof typeof COLORS>;
 
 function FaceEditor({ face, disabled, onChange }: { face: BotFace; disabled: boolean; onChange: (face: BotFace) => void }) {
   const tr = useWebT();
+  const selectedColor = resolveFaceColorKey(face.color);
   const shuffle = () => onChange({
     ...face,
     shape: SHAPE_IDS[Math.floor(Math.random() * SHAPE_IDS.length)] ?? face.shape,
@@ -41,7 +42,7 @@ function FaceEditor({ face, disabled, onChange }: { face: BotFace; disabled: boo
       <span style={text(12, MUTED, 500)}>{tr("settings.bot.identity.color")}</span>
       <div role="group" aria-label={tr("settings.bot.identity.color")} style={{ display: "flex", flexWrap: "wrap", gap: 12, paddingLeft: 2 }}>
         {COLOR_IDS.map((c) => {
-          const on = face.color === c;
+          const on = selectedColor === c;
           return (
             <button key={c} type="button" aria-label={tr("settings.bot.identity.colorAria", { color: COLORS[c].label })} aria-pressed={on} data-color={c} disabled={disabled} onClick={() => onChange({ ...face, color: c })}
               style={{ all: "unset", backgroundColor: COLORS[c].hex, borderRadius: 9999, boxShadow: on ? "var(--goat2-canvas, #FFFFFF) 0px 0px 0px 2px, " + INK + " 0px 0px 0px 3.5px" : undefined, boxSizing: "border-box", cursor: disabled ? "default" : "pointer", height: 24, opacity: disabled && !on ? 0.5 : 1, width: 24 }} />
