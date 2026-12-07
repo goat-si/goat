@@ -130,3 +130,35 @@ PC1 through a delegated task.
 - P2 phone: verify the phone denial with the existing `phone.rs` test rather than assert it; A4 includes
   progress during a blocked plan; A1 timing includes the preview fsync under load; S3 runs all A8 checks and
   PC1's console check.
+
+## S1 (contract, single flight, background answers, progress, client): built
+
+- Contract (`crates/goat2-contracts`): `StorageCleanupRun` (+ `CleanupRunId`, open `StorageCleanupRunState`), host
+  frame `storage_cleanup_run {subId, run}`, `CommandValue.storageCleanupRun`, optional `background` on
+  `run_storage_cleanup` / `respond_worktree_cleanup_preview` (closed deserializers updated),
+  `host_status.storageCleanupBackground`; TS/schema regenerated, fixtures added.
+- Host: `goat2-host-worktree/src/worktree/storage.rs` flight slot (begin / join / skip, generation-scoped follow-ups,
+  id-scoped finish and abandon), preview lock + generation; `goat2-host-core/src/worktree/cleanup_run.rs` run task
+  (passes, one merged report, drop guard, throttled progress with a 500 ms ticker), `respond` on the preview lock,
+  `run_command` / `respond_and_publish` with opt-in background answers, non-awaiting schedule (tick skipped, sweep
+  request = follow-up); `goat2-host-ws` feed sends the report then the run, each only on its own change.
+- Client: `apps/web/src/host/client.ts` feed carries `run`; with the capability a confirm / Delete now asks for a
+  background answer and then follows that run id on the feed to its end (its report or error), so every screen keeps
+  "answered = done" without a long request; older hosts keep the retained request. Panel shows
+  "Cleaning up: N of M worktrees checked" (9 catalogs) and stays disabled while the host reports a run; Storage's
+  Delete now shows Deleting… for any running run. fakeHost: `serveCleanupRuns({hold})`, `finishCleanupRun()`.
+
+Proof (Mac mini, kache, base `b8d59b7c54`):
+- RED at the base: `five_confirms_while_a_pass_runs_join_one_run` (old wire) failed, `left: 0, right: 2` (a repeated
+  confirm ran its own run after the first removed both). GREEN after S1.
+- `cargo test -p goat2-host-core worktree::` 67 passed (new: background answers < 1 s each while a pass waits, one run
+  id for five, progress → finished with the report's counts; confirm after the gate → one more pass that removes;
+  tick skipped + sweep request = one more pass); `cargo test -p goat2-host-worktree` (flight unit tests) passed;
+  `cargo test -p goat2-host --test inbox_frames --test remote_panels --test worktree_threads --test worktree_restore
+  --test admission` passed; `cargo test -p goat2-contracts` passed; `cargo test -p goat2-host-ws` 242 passed;
+  `cargo clippy -p goat2-contracts -p goat2-host-worktree -p goat2-host-core -p goat2-host-ws -p goat2-host-ports
+  -p goat2-host --all-targets -D warnings` clean; `cargo fmt --check` clean.
+- Web: `vitest --project unit` storageCleanup / lateMutations / worktreeCleanup / storageSettings 35 passed;
+  `vitest --project browser` worktreeCleanup + WorktreeSettingsSection 11 passed; `tsc -p apps/web` clean;
+  `pnpm check:ratchets` pass; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- NOT RUN (S1): loaded 50-run proof (S3, A6), Windows (S3, A7), Playwright e2e.
