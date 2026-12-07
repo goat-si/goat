@@ -502,6 +502,10 @@ async fn promote(
             .await
             {
                 Ok(Some(outcome)) => Ok(written(outcome)),
+                // The key was taken by a promote with other arguments meanwhile: say so.
+                Err(SurfaceResult::Error { error }) if error.reason == "idempotency_conflict" => {
+                    Err(SurfaceResult::Error { error })
+                }
                 _ => Err(refused),
             };
         }
