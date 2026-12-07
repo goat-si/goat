@@ -377,6 +377,8 @@ struct GroupState {
 #[derive(Clone)]
 pub struct GroupKiller {
     pid: u32,
+    #[cfg_attr(unix, allow(dead_code))]
+    tree: ProcessTree,
     state: Arc<Mutex<GroupState>>,
     #[cfg_attr(unix, allow(dead_code))]
     wake: Arc<tokio::sync::Notify>,
@@ -384,8 +386,11 @@ pub struct GroupKiller {
 
 impl GroupKiller {
     /// KILL the whole group now. Nothing is sent once the leader was reaped (its id may belong to
-    /// a new group). Not unix: the owner's wait sends it.
+    /// a new group). Not unix: the job is closed here, which ends every process of the tree even
+    /// after the leader was reaped, and the owner's wait reaps the leader.
     pub fn kill(&self) {
+        #[cfg(not(unix))]
+        self.tree.close();
         let mut state = self.state.lock().expect("group state");
         if state.gone || state.reaped.is_some() {
             return;
@@ -594,6 +599,7 @@ impl ChildProcess {
     pub fn killer(&self) -> GroupKiller {
         GroupKiller {
             pid: self.pid,
+            tree: self.tree.clone(),
             state: Arc::clone(&self.group),
             wake: Arc::clone(&self.kill_wake),
         }
@@ -680,7 +686,7 @@ impl ChildProcess {
                     () = killed => {}
                     () = &mut expired => {
                         if std::mem::take(&mut self.group.lock().expect("group state").kill_requested) {
-                            let _ = self.child.start_kill();
+                            self.tree.kill(&mut self.child);
                         }
                         return Ok(None);
                     }
@@ -789,7 +795,7 @@ impl ChildProcess {
         }
         #[cfg(not(unix))]
         {
-            self.reaped().is_none()
+            self.tree.alive().unwrap_or(self.reaped().is_none())
         }
     }
 
@@ -807,7 +813,7 @@ impl ChildProcess {
             }
         }
         if self.reaped().is_none() {
-            let _ = self.child.start_kill();
+            self.tree.kill(&mut self.child);
             let until = tokio::time::Instant::now() + Duration::from_secs(1);
             let _ = self.wait_leader(Some(until)).await;
         }

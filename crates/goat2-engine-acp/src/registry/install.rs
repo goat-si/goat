@@ -351,13 +351,29 @@ pub(crate) async fn run_command(
         // The leader's exit is observed without reaping it (WNOWAIT), the group is killed while
         // its id is still surely ours (an unreaped leader keeps it), and only then is the leader
         // reaped: the guard never signals a pgid the system may have reused (final review 8B).
-        let (out, err, ()) = tokio::join!(
+        // Windows: the leader is reaped as it exits and the job closed then, so a lifecycle script
+        // that kept stdout or stderr open cannot hold the reads (WA-3).
+        let leader = async {
+            exited_unreaped(child.id()).await;
+            #[cfg(windows)]
+            {
+                let status = child.wait().await;
+                _tree.close();
+                Some(status)
+            }
+            #[cfg(not(windows))]
+            None::<std::io::Result<std::process::ExitStatus>>
+        };
+        let (out, err, leader) = tokio::join!(
             read_capped(&mut stdout, max),
             read_clean_tail(&mut stderr, &homes),
-            exited_unreaped(child.id())
+            leader
         );
         group.kill_now();
-        let status = child.wait().await;
+        let status = match leader {
+            Some(status) => status,
+            None => child.wait().await,
+        };
         let (out, truncated) = out.map_err(|_| could_not_run())?;
         let err = err.map_err(|_| could_not_run())?;
         let status = status.map_err(|_| could_not_run())?;

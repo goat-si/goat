@@ -186,13 +186,14 @@ impl std::ops::DerefMut for OwnedChild {
 
 /// The process tree of a provider child that keeps its own `tokio::process::Child` (Unix callers
 /// end it with a process group; there this holds nothing). On Windows a kill-on-close job holds the
-/// child and everything it starts, so a Stop, timeout or drop ends npm lifecycle scripts, MCP
+/// child and everything it starts, so a Stop, timeout, cancel or drop ends npm lifecycle scripts, MCP
 /// servers and other descendants, not only the direct child (docs/design/windows-landmine-audit.md
-/// WA-3, fuck-powershell kill-hits-one-pid-or-the-whole-tree).
-#[derive(Debug, Default)]
+/// WA-3, fuck-powershell kill-hits-one-pid-or-the-whole-tree). Clones share the one job, so a
+/// killer held by another task can end the tree while the owner waits.
+#[derive(Clone, Debug, Default)]
 pub struct ProcessTree {
     #[cfg(windows)]
-    job: Option<std::os::windows::io::OwnedHandle>,
+    job: std::sync::Arc<Mutex<Option<std::os::windows::io::OwnedHandle>>>,
 }
 
 impl ProcessTree {
@@ -208,21 +209,93 @@ impl ProcessTree {
         command.no_console_window_with(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
         let child = spawn(command)?;
         #[cfg(windows)]
-        let job = Some(crate::windows_job::own_before_resume(&child)?);
+        let job = crate::windows_job::own_before_resume(&child)?;
         Ok((
             child,
             Self {
                 #[cfg(windows)]
-                job,
+                job: std::sync::Arc::new(Mutex::new(Some(job))),
             },
         ))
     }
 
-    /// Kill `child` now and, on Windows, every process in its job (closing the job's last handle).
-    pub fn kill(&mut self, child: &mut tokio::process::Child) {
+    /// End every process in the tree now: on Windows close the job's only handle (kill on close);
+    /// elsewhere nothing (the caller's process group does it).
+    pub fn close(&self) {
         #[cfg(windows)]
-        self.job.take();
+        self.job
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+
+    /// Kill `child` now and close the tree.
+    pub fn kill(&self, child: &mut tokio::process::Child) {
+        self.close();
         let _ = child.start_kill();
+    }
+
+    /// Whether any process of the tree still runs: `Some` on Windows while the job is open (a
+    /// leader that exited can leave a grandchild), `None` when nothing tells (Unix, or closed).
+    pub fn alive(&self) -> Option<bool> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::JobObjects::{
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+                QueryInformationJobObject,
+            };
+            let job = self.job.lock().unwrap_or_else(PoisonError::into_inner);
+            let job = job.as_ref()?;
+            // SAFETY: plain data; the call only writes into it.
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: the job handle is open while the lock is held; info is correctly sized.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectBasicAccountingInformation,
+                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                    std::mem::size_of_val(&info) as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            (ok != 0).then_some(info.ActiveProcesses > 0)
+        }
+        #[cfg(not(windows))]
+        None
+    }
+
+    /// `child`'s status and all its output, as tokio's `wait_with_output`, except that the tree is
+    /// closed as soon as `child` exits: a descendant that inherited stdout or stderr (an npm
+    /// lifecycle script) would otherwise keep the pipes open and the read waiting (Windows;
+    /// elsewhere the same as tokio's).
+    pub async fn wait_with_output(
+        self,
+        mut child: tokio::process::Child,
+    ) -> std::io::Result<std::process::Output> {
+        use tokio::io::AsyncReadExt;
+        async fn read_all(
+            stream: Option<impl tokio::io::AsyncRead + Unpin>,
+        ) -> std::io::Result<Vec<u8>> {
+            let mut out = Vec::new();
+            if let Some(mut stream) = stream {
+                stream.read_to_end(&mut out).await?;
+            }
+            Ok(out)
+        }
+        child.stdin.take();
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let leader = async {
+            let status = child.wait().await;
+            self.close();
+            status
+        };
+        let (status, stdout, stderr) = tokio::join!(leader, read_all(stdout), read_all(stderr));
+        Ok(std::process::Output {
+            status: status?,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
     }
 }
 #[cfg(test)]

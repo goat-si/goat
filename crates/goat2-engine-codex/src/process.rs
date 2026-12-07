@@ -499,7 +499,7 @@ impl ChildProcess {
         }
         #[cfg(not(unix))]
         {
-            self.reaped.is_none()
+            self.tree.alive().unwrap_or(self.reaped.is_none())
         }
     }
 
@@ -521,7 +521,7 @@ impl ChildProcess {
             }
         }
         if self.reaped.is_none() {
-            let _ = self.child.start_kill();
+            self.tree.kill(&mut self.child);
             if let Ok(Ok(status)) =
                 tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await
             {

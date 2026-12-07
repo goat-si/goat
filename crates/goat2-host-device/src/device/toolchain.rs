@@ -437,16 +437,17 @@ async fn run_installer_command(
         .env("FORCE_COLOR", "0")
         .env("NO_COLOR", "1")
         .kill_on_drop(true);
-    // On Windows the job in `_tree` holds npm and every lifecycle script it starts; it is dropped
-    // with this future (done or timed out), which ends them all (WA-3).
+    // On Windows the job in `tree` holds npm and every lifecycle script it starts: it is closed
+    // when npm exits (a script holding the pipes cannot stall the read) and dropped with this
+    // future on a timeout, which ends them all (WA-3).
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let spawned = goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| {
         goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
     });
     let fut = async move {
-        let (child, _tree) = spawned?;
-        child.wait_with_output().await
+        let (child, tree) = spawned?;
+        tree.wait_with_output(child).await
     };
     match tokio::time::timeout(INSTALL_TIMEOUT, fut).await {
         Ok(Ok(out)) => Ok(out),
