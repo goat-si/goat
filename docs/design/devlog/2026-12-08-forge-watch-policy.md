@@ -21,3 +21,9 @@ On the pre-rebase worktree, `RUST_TEST_THREADS=4 cargo test -p goat2-host-core -
 NOT RUN: Final rebase, generated contracts, final gates, refreshed screenshot and push.
 
 Review verification on `3434992e2c2563a64df8a8c7c8c107409144c507` (with only subsequent test-file whitespace and this note): contract blessing, policy tests and 44 roundtrip tests passed; `RUST_TEST_THREADS=4 cargo test -p goat2-host-core --lib pr_watch` passed 33 tests; four-thread forge wiring passed 70 tests; both old-peer refusal and supporting-target remote settings handler tests passed. Clippy passed on contracts, host-core, host-peer, host-ws and host, all targets with warnings denied. `cargo check -p goat2-host-core -p goat2-host --tests`, workspace typecheck, v1-lift and formatting passed. The scoped Settings and fakeHost unit suites passed 42 tests after reducing test-file whitespace to satisfy the file-length ratchet; ratchets and the Settings browser test passed. Playwright captured current-host and simulated old-host demo views; the latter shows disabled controls and the update note.
+
+## Retained progress during pending rebuilds
+
+The round-two review found that a pending comment wake restored its old pre-progress counter after a retained non-comment event had been deduplicated. A failing-first busy-thread test seeded nine comment wakes, then observed a retained failed check and a comment; the second poll reproduced the incorrect count of 10. The pending base now records the progress reset, so three repeated busy polls keep the count at one and the eventual wake does not stop the watch. `RUST_TEST_THREADS=4 cargo test -p goat2-host-core --lib pr_watch` passed 34 tests after the fix.
+
+On code tree `1b50805bb5666cf586a7b46f1c58cae483b3ad4b`, host-core Clippy with warnings denied and `cargo check -p goat2-host --tests` passed.

@@ -246,6 +246,59 @@ async fn watch_context_waits_for_a_later_wake_without_repeating() {
 }
 
 #[tokio::test]
+async fn retained_progress_reset_survives_repeated_busy_poll_rebuilds() {
+    use goat2_contracts::PullRequestWatchWakeMode;
+    let prs = Prs::default();
+    prs.add(7);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let cwd = dir.path().display().to_string();
+    let (tid, caller) = start_thread_with_mode(
+        &host,
+        &codex,
+        "watch-progress-rebuild",
+        &cwd,
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    host.inner
+        .settings
+        .update(|settings| {
+            settings.pull_request_watch_policy.checks_failed =
+                PullRequestWatchWakeMode::KeepAsContext
+        })
+        .unwrap();
+    watch(&host, &caller, 7).await;
+    let path = watches_file(&host);
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved[0]["comment_wakes"] = json!(9);
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    prs.edit(7, |detail, activity| {
+        detail.checks = Some(vec![check("failure")]);
+        activity
+            .comments
+            .push(comment("comment", "Please review this."));
+    });
+    for _ in 0..3 {
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved[0]["comment_wakes"], 1, "{saved}");
+        assert_eq!(saved[0]["pending"]["ended"], false, "{saved}");
+        assert_eq!(
+            saved[0]["retained_context"].as_array().unwrap().len(),
+            1,
+            "{saved}"
+        );
+    }
+    assert!(codex.finish_turn(&tid, "done"));
+    wait_for_watch_inputs(&host, &tid, 1).await;
+    let text = &watch_inputs(&host, &tid)[0].1;
+    assert!(text.contains("Please review this."));
+    assert!(text.contains("Checks failed"));
+    assert!(!text.contains("stopped watching after 10"));
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn retained_context_survives_rebuild_and_terminal_replacement() {
     use goat2_contracts::PullRequestWatchWakeMode;
     let prs = Prs::default();

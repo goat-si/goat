@@ -1444,7 +1444,7 @@ async fn apply(
     if let Some((base, ..)) = replacing.as_ref() {
         base.restore(&mut watches[index]);
     }
-    let base = Base::of(&watches[index]);
+    let mut base = Base::of(&watches[index]);
     let legacy = std::mem::take(&mut watches[index].cursor.context);
     if !legacy.is_empty() {
         let text = clip(&legacy.join("\n"), MAX_EVENT_BYTES);
@@ -1552,6 +1552,11 @@ async fn apply(
         }
     }
     let new_retained_other = remember_context(&mut watches[index], events.context);
+    // A pending wake is rebuilt from its base. Preserve the progress reset there as well,
+    // because a repeated read will deduplicate the already-retained event.
+    if new_retained_other {
+        base.comment_wakes = 0;
+    }
     let (count, comments_only) = comment_wake_count(
         watches[index].comment_wakes,
         next.head != watches[index].cursor.head,
