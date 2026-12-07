@@ -2,9 +2,17 @@ package daemon
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/goat-si/goat/apps/pen/internal/login"
+	"github.com/goat-si/goat/apps/pen/internal/logintest"
+	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/relaytest"
 )
 
 // The flight's deadlines (login_flight.go): every call keeps its own expiresIn, whether it leads or waits.
@@ -96,5 +104,79 @@ func TestDeviceLoginShortWaiterEndsAtItsOwnDeadline(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("long poll never ended")
+	}
+}
+
+// The service redeems the code when the poll reaches it, but its answer arrives after the poll's own deadline (#4131
+// review): the answer must still be read, or the token is lost and every later poll of the code gets 410 ("the
+// sign-in code expired"). The app's long poll that joined the flight gets the sign-in too.
+func TestDeviceLoginPollAnsweredAfterTheDeadlineStillSignsIn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rs := relaytest.NewUnstarted()
+	rs.Start()
+	t.Cleanup(rs.Close)
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "pc1")
+	if _, err := mesh.Found(st, id, "pc1", 1); err != nil {
+		t.Fatal(err)
+	}
+	f := logintest.New()
+	f.MinPoll = 0
+	f.Interval = 1
+	var tokenDelay atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/device/token" {
+			f.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		f.ServeHTTP(rec, r) // the service decides (and redeems) now
+		time.Sleep(time.Duration(tokenDelay.Load()))
+		for k, v := range rec.Header() {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(rec.Code)
+		w.Write(rec.Body.Bytes())
+	}))
+	t.Cleanup(srv.Close)
+	f.URL = srv.URL
+	n := startDaemonNoWait(t, ctx, Options{Store: st, ZeroRelayAnonymous: true})
+	var s AccountLoginResult
+	if err := Call(st, Request{Op: "account.login", Provider: login.ProviderGoogle, LoginURL: f.URL}, &s); err != nil {
+		t.Fatalf("account.login: %v", err)
+	}
+	if !f.Approve(s.UserCode, googleAcct) {
+		t.Fatal("approve failed")
+	}
+	tokenDelay.Store(int64(2 * time.Second))
+
+	// The callback's poll: interval 1, deadline 2 s. Its poll leaves at 1 s and is answered at 3 s.
+	short := make(chan completeOutcome, 1)
+	go func() {
+		var o completeOutcome
+		o.err = Call(st, completeReq(f, s, 1, 2), &o.res)
+		short <- o
+	}()
+	waitCondition(t, 10*time.Second, func() bool {
+		n.d.loginFlights.mu.Lock()
+		defer n.d.loginFlights.mu.Unlock()
+		return len(n.d.loginFlights.m) == 1
+	})
+	long := make(chan completeOutcome, 1)
+	go func() {
+		var o completeOutcome
+		o.err = Call(st, completeReq(f, s, 2, 600), &o.res)
+		long <- o
+	}()
+	for i, ch := range []chan completeOutcome{short, long} {
+		select {
+		case o := <-ch:
+			if o.err != nil || !o.res.Account.Bound || o.res.Account.AccountID != googleAcct.AccountID {
+				t.Fatalf("completion %d: err=%v account=%+v", i, o.err, o.res.Account)
+			}
+		case <-ctx.Done():
+			t.Fatalf("completion %d never ended", i)
+		}
 	}
 }

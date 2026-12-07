@@ -38,17 +38,19 @@ type deviceLoginFlights struct {
 	m  map[[32]byte]*deviceLoginFlight
 }
 
-func deviceLoginKey(code string) [32]byte { return sha256.Sum256([]byte(code)) }
+// deviceLoginKey names one device code of one login service and provider; the code itself is never kept.
+func deviceLoginKey(loginURL, provider, code string) [32]byte {
+	return sha256.Sum256([]byte(loginURL + "\x00" + provider + "\x00" + code))
+}
 
-// acquire returns the flight for code and whether the caller leads it. A finished flight that is not kept is
+// acquire returns the flight for key and whether the caller leads it. A finished flight that is not kept is
 // replaced by a new one the caller leads.
-func (fs *deviceLoginFlights) acquire(code string, now time.Time) (*deviceLoginFlight, bool) {
+func (fs *deviceLoginFlights) acquire(key [32]byte, now time.Time) (*deviceLoginFlight, bool) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	if fs.m == nil {
 		fs.m = map[[32]byte]*deviceLoginFlight{}
 	}
-	key := deviceLoginKey(code)
 	for k, f := range fs.m {
 		if finished(f) && (!f.kept || !now.Before(f.expires)) {
 			delete(fs.m, k)
@@ -86,13 +88,15 @@ func finished(f *deviceLoginFlight) bool {
 }
 
 func (fs *deviceLoginFlights) finish(f *deviceLoginFlight, res AccountLoginResult, err error, kept bool, now time.Time) {
+	// The codes of the call that led are not kept: each waiter gets its own back (completeDeviceOnce).
+	res.DeviceCode, res.UserCode, res.VerificationURI = "", "", ""
 	fs.mu.Lock()
 	f.res, f.err, f.kept, f.expires = res, err, kept, now.Add(deviceLoginMemo)
 	close(f.done)
 	fs.mu.Unlock()
 }
 
-// forget drops every finished outcome (a sign-out makes a remembered sign-in stale).
+// forget drops every finished outcome (a sign-out or account deletion makes a remembered sign-in stale).
 func (fs *deviceLoginFlights) forget() {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -113,15 +117,15 @@ func keepDeviceLoginOutcome(redeemed bool, err error) bool {
 	return errors.Is(err, login.ErrExpired) || errors.Is(err, login.ErrDenied) || errors.As(err, &conflict)
 }
 
-// completeDeviceOnce runs redeem as the one flight for code, or waits for the running one and returns its outcome.
-// A waiter waits at most waitFor (its own expiresIn, as its own poll would) and leads a new flight when the
-// leader stopped without a final outcome (the leader's own deadline or context ended first).
-func (d *Daemon) completeDeviceOnce(ctx context.Context, code string, pending AccountLoginResult, waitFor time.Duration,
+// completeDeviceOnce runs redeem as the one flight for key, or waits for the running one and returns its outcome.
+// A waiter waits until its own deadline (its expiresIn, as its own poll would) and leads a new flight, still bound by
+// that deadline (redeem takes it), when the leader stopped without a final outcome (its own deadline ended first).
+func (d *Daemon) completeDeviceOnce(ctx context.Context, key [32]byte, pending AccountLoginResult, deadline time.Time,
 	redeem func() (AccountLoginResult, bool, error)) (AccountLoginResult, error) {
-	waitCtx, cancel := context.WithTimeout(ctx, waitFor)
+	waitCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	for {
-		f, lead := d.loginFlights.acquire(code, d.now())
+		f, lead := d.loginFlights.acquire(key, d.now())
 		if lead {
 			res, redeemed, err := redeem()
 			d.loginFlights.finish(f, res, err, keepDeviceLoginOutcome(redeemed, err), d.now())
@@ -136,6 +140,8 @@ func (d *Daemon) completeDeviceOnce(ctx context.Context, code string, pending Ac
 			continue
 		}
 		res := f.res
+		res.DeviceCode, res.UserCode, res.VerificationURI = pending.DeviceCode, pending.UserCode, pending.VerificationURI
+		res.Interval, res.ExpiresIn, res.ExpiresAt = pending.Interval, pending.ExpiresIn, pending.ExpiresAt
 		if f.err == nil {
 			res.Account = d.AccountStatus()
 			res.EarlyAccess = res.Account.EarlyAccess

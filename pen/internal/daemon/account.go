@@ -1401,15 +1401,16 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 		ExpiresAt:       expiresAt,
 		Account:         d.AccountStatus(),
 	}
-	return d.completeDeviceOnce(ctx, st.DeviceCode, res, time.Duration(st.ExpiresIn)*time.Second, func() (AccountLoginResult, bool, error) {
-		return d.redeemDeviceCode(ctx, res, st, prov, loginURL)
+	deadline := time.Now().Add(time.Duration(st.ExpiresIn) * time.Second)
+	return d.completeDeviceOnce(ctx, deviceLoginKey(loginURL, prov, st.DeviceCode), res, deadline, func() (AccountLoginResult, bool, error) {
+		return d.redeemDeviceCode(ctx, res, st, prov, loginURL, deadline)
 	})
 }
 
-// redeemDeviceCode polls st's device code until the sign-in finishes, then registers and binds the account.
-// redeemed reports that the service handed the token out, so the code cannot be polled again.
-func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, st login.Start, prov, loginURL string) (_ AccountLoginResult, redeemed bool, _ error) {
-	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(st.ExpiresIn)*time.Second)
+// redeemDeviceCode polls st's device code until the sign-in finishes or deadline passes, then registers and binds
+// the account. redeemed reports that the service handed the token out, so the code cannot be polled again.
+func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, st login.Start, prov, loginURL string, deadline time.Time) (_ AccountLoginResult, redeemed bool, _ error) {
+	waitCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	cl := login.New(loginURL)
 	tok, err := cl.Wait(waitCtx, d.id, st)
@@ -1974,6 +1975,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	}
 	d.mu.Unlock()
 	acctFileErr := d.persistLocalAccountState(nil)
+	d.loginFlights.forget()
 	entFileErr := d.persistEntitlementToken(nil)
 	d.acctSave.Unlock()
 	var intentRmErr error
