@@ -77,7 +77,6 @@ describe("dark mode surface tokens", () => {
       "threads/ContextUsageRing.tsx",
       "providers/ModelChip.tsx",
       "providers/ProviderDetail.tsx",
-      "bot-home/NowStrip.tsx",
       "v1/seam/goat2/composer/V1ThreadComposer.tsx",
       "v1/seam/goat2/composer/ComposerPromptEditor.tsx",
       "App.tsx",
