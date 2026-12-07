@@ -41,7 +41,8 @@ export async function makeAzureDevOpsAdapter(runtime: Parameters<ProviderAdapter
     const id = JSON.stringify([credential.origin, credential.account, credential.sourceFingerprint, credential.credentialId ?? null, credential.generation ?? null]);
     const held = instances.get(id);
     if (held) { instances.delete(id); instances.set(id, held); return held; }
-    if (instances.size >= MAX_CREDENTIAL_INSTANCES) instances.delete(instances.keys().next().value!);
+    const oldest = instances.keys().next();
+    if (instances.size >= MAX_CREDENTIAL_INSTANCES && !oldest.done) instances.delete(oldest.value);
     const pending = runtime.build(make);
     instances.set(id, pending);
     void pending.catch(() => { if (instances.get(id) === pending) instances.delete(id); });

@@ -28,7 +28,7 @@ export function resetAzureDevOpsApiVersions(): void {
 }
 
 function apiVersionFor(origin: string, preview: boolean): string {
-  const version = API_VERSIONS[apiVersionIndexByOrigin.get(origin) ?? 0]!;
+  const version = API_VERSIONS[apiVersionIndexByOrigin.get(origin) ?? 0] ?? "7.1";
   return preview || previewApiVersionOrigins.has(origin) ? `${version}-preview` : version;
 }
 
@@ -150,7 +150,7 @@ function retryAt(response: Response): number | undefined {
 }
 
 function mediaType(response: Response): string {
-  return (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+  return (response.headers.get("content-type") ?? "").split(";", 1).join("").trim().toLowerCase();
 }
 
 /** One Azure DevOps REST call for the admitted snapshot. JSON routes answer text, the zip route bytes. */

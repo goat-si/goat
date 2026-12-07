@@ -34,7 +34,7 @@ ports and web code.
 | Worktree | PR worktree on a remote machine | Orca start-points/pr-start-point.ts:1 | Worktree option hidden for machine (V1PullRequestDetailSurface.tsx:396) | small | M |
 | Git | Push, pull, publish | T3 GitManager.ts:3223 | git_actions.rs:763; publish host.rs:1727-1838 | none | - |
 | Providers | GitLab, Bitbucket, Forgejo, GitCafe | Orca forge-provider.ts:75-266 | helper drivers/registry.ts:7,82 | none | - |
-| Providers | Azure DevOps reads | T3 AzureDevOpsPullRequestCli.ts:150,232,596; Orca forge-provider.ts:227 | Adapter reports unavailable (drivers/azure-devops.ts:10,19) | large | L |
+| Providers | Azure DevOps reads | T3 AzureDevOpsPullRequestCli.ts:150,232,596; Orca forge-provider.ts:227 | Lane L3 (goat2_forge_azure_devops): credential-bound REST reads (list, summary, detail with policy checks, timeline, diff) in drivers/azure-devops*.ts; az login / AZURE_DEVOPS_EXT_PAT source forge/azure_credentials.rs; writes next | closed (reads) | L |
 | Providers | Gitea reads | Orca forge-provider.ts:266 | Not found | small | M |
 | Platforms | Stopped WSL distro guard | Orca pr-start-point-wsl-gate.ts:10,20,25 | Not found | candidate | M |
 | Performance | Rate limits, caching | T3 GitHubRequestPolicy.ts:458; Orca gh-account-token.ts:117 | Credential-scoped quota drivers/github.ts:150,168; polls host.rs:61 | none | - |

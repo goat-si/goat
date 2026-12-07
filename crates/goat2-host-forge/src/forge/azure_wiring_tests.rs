@@ -364,6 +364,11 @@ fn azure_remotes_parse_to_v1_repository_keys() {
         parse_origin("https://ado.example.com/tfs/coll/proj/_git/repo?x=1"),
         None
     );
+    assert_eq!(
+        parse_origin("http://ado.example.com/tfs/coll/proj/_git/repo"),
+        None,
+        "no https credential could match"
+    );
     assert_eq!(parse_origin("https://dev.azure.com/org/proj/repo"), None);
     assert_eq!(parse_origin("git@ssh.dev.azure.com:v3/org/../repo"), None);
     // Other forges keep the owner/name rule.

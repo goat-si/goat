@@ -191,7 +191,7 @@ export function parsePullRequestRequest(value: unknown): { key: PullRequestKey; 
 function listRepository(repository: string): boolean {
   const parts = repository.split("/");
   if (parts.some((part) => !part || part === "." || part === "..")) return false;
-  return parts.length === 2 || (parts.length >= 3 && parts.length <= 6 && parts[parts.length - 2]!.toLowerCase() === "_git");
+  return parts.length === 2 || (parts.length >= 3 && parts.length <= 6 && parts.at(-2)?.toLowerCase() === "_git");
 }
 
 export function parsePullRequestListRequest(value: unknown): { key: PullRequestListKey; context: ForgeRequestContext } {

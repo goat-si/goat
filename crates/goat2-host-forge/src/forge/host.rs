@@ -342,10 +342,8 @@ fn azure_origin(host: &str, path: &str) -> Option<(String, String)> {
 /// servers on different ports are different servers (v1 parseChangeRequestUrl).
 fn azure_server_origin(remote: &str) -> Option<(String, String)> {
     let url = url::Url::parse(remote).ok()?;
-    if !matches!(url.scheme(), "https" | "http")
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
+    // HTTPS only: a stored credential is looked up under https://<host> (code review R2 P2).
+    if url.scheme() != "https" || url.query().is_some() || url.fragment().is_some() {
         return None;
     }
     let name = url.host_str()?.to_ascii_lowercase();
