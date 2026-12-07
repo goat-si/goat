@@ -593,6 +593,7 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             "stackNumber",
             "expectedStackHeads",
             "replyWithSummary",
+            "runId",
         ],
         "pr.update" => &["title", "body", "maintainerCanModify"],
         "pr.comment" => &["body"],
@@ -726,12 +727,27 @@ fn authorize(
             if input.contains_key("headSha")
                 && (!matches!(
                     action,
-                    "merge" | "enable-auto-merge" | "rerun-failed-checks"
+                    "merge" | "enable-auto-merge" | "rerun-failed-checks" | "cancel-workflow-run"
                 ) || input.contains_key("stackNumber"))
             {
                 return Err(deny());
             }
             if action == "rerun-failed-checks" && !input.contains_key("headSha") {
+                return Err(invalid());
+            }
+            if action == "cancel-workflow-run" {
+                if !input.contains_key("headSha")
+                    || input
+                        .get("runId")
+                        .and_then(Value::as_u64)
+                        .is_none_or(|id| id == 0 || id > 9_007_199_254_740_991)
+                    || input
+                        .keys()
+                        .any(|key| !["action", "headSha", "runId"].contains(&key.as_str()))
+                {
+                    return Err(invalid());
+                }
+            } else if input.contains_key("runId") {
                 return Err(invalid());
             }
             if !includes(&caps.actions, action) || !includes(&viewer.actions, action) {

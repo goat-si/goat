@@ -81,7 +81,7 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.capabilities` | PR identity and credential | `{capabilities, viewerPermissions, accountId?, autoMergeEnabled?, autoMergeMethod?, workflowApprovalsRequired?}` |
 | `pr.routing_identity` | PR identity and credential | `{accountId, viewer}` when the provider can verify a routing identity |
 | `pr.merge_hold` | PR identity and credential | `{reason: null \| "draft" \| "label" \| "description"}` |
-| `pr.run_action`, `pr.update`, `pr.comment`, `pr.update_comment` | PR identity, credential and the v1 input fields | `{}` or `{summary}` for an action |
+| `pr.run_action`, `pr.update`, `pr.comment`, `pr.update_comment` | PR identity, credential and the v1 input fields; `cancel-workflow-run` also requires `headSha` and positive `runId` | `{}` or `{summary}` for an action; an indeterminate cancellation returns `result_unknown` |
 | `pr.submit_review`, `pr.reply_thread`, `pr.set_thread_resolution`, `pr.set_reaction`, `pr.set_file_viewed` | PR identity, credential and the v1 input fields | `{}`; viewed writes accept `{path, viewed}` and require that the path occurs in the bounded PR file read |
 | `pr.reviewer_candidates`, `pr.label_candidates` | PR identity, credential and optional reviewer query | candidate list |
 | `pr.request_reviewers`, `pr.set_labels` | PR identity, credential and the v1 input fields | `{}` |
