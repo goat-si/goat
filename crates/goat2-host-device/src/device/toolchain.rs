@@ -576,7 +576,10 @@ pub fn find_command_on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// The Windows lookup of [find_command_on_path] with PATH, PATHEXT and the file test as inputs, so
-/// it is tested on every platform.
+/// it is tested on every platform. Only what std can start is a candidate (`.com`, `.exe`, and
+/// `.bat`/`.cmd` through cmd.exe), in PATHEXT's order: a `.ps1` PATHEXT lists first would fail to
+/// spawn while npm's `npm.cmd` sits beside it. Each extension is tried lower- then upper-case (a
+/// folder can be case-sensitive), and PATH entries may be quoted and hold `;`.
 #[cfg(any(windows, test))]
 fn windows_command_on_path(
     name: &str,
@@ -591,8 +594,8 @@ fn windows_command_on_path(
     let extensions: Vec<String> = pathext
         .split(';')
         .map(str::trim)
-        .filter(|ext| ext.len() > 1 && ext.starts_with('.'))
         .map(str::to_ascii_lowercase)
+        .filter(|ext| matches!(ext.as_str(), ".com" | ".exe" | ".bat" | ".cmd"))
         .collect();
     let named_ext = name
         .rsplit_once('.')
@@ -601,12 +604,17 @@ fn windows_command_on_path(
         Some(ext) if extensions.contains(&ext) => vec![name.to_owned()],
         _ => extensions
             .iter()
-            .map(|ext| format!("{name}{ext}"))
+            .flat_map(|ext| {
+                [
+                    format!("{name}{ext}"),
+                    format!("{name}{}", ext.to_ascii_uppercase()),
+                ]
+            })
             .collect(),
     };
     let path = path?.to_string_lossy().into_owned();
-    for entry in path.split(';') {
-        let dir = entry.trim().trim_matches('"');
+    for entry in split_windows_path(&path) {
+        let dir = entry.trim();
         let bytes = dir.as_bytes();
         let drive_absolute = bytes.len() >= 3
             && bytes[0].is_ascii_alphabetic()
@@ -624,6 +632,22 @@ fn windows_command_on_path(
         }
     }
     None
+}
+
+/// PATH split the way Windows reads it: `;` separates entries except inside double quotes, and the
+/// quotes themselves are dropped (`"C:\a;b";C:\c` is `C:\a;b` and `C:\c`).
+#[cfg(any(windows, test))]
+fn split_windows_path(path: &str) -> Vec<String> {
+    let mut entries = vec![String::new()];
+    let mut quoted = false;
+    for c in path.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            ';' if !quoted => entries.push(String::new()),
+            _ => entries.last_mut().expect("never empty").push(c),
+        }
+    }
+    entries
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -779,13 +803,34 @@ mod tests {
         );
         assert_eq!(
             find("npm", Some(".COM;.EXE;.PS1;.CMD")),
-            Some(PathBuf::from(r"C:\nodejs\npm.ps1"))
+            Some(PathBuf::from(r"C:\nodejs\npm.cmd"))
         );
+        assert_eq!(find("npm", Some(".PS1;.JS")), None);
         assert_eq!(
             find("npm.cmd", None),
             Some(PathBuf::from(r"C:\nodejs\npm.cmd"))
         );
         assert_eq!(find("pnpm", None), None);
+        let upper = files(&[r"C:\npm-global\codex.CMD"]);
+        assert_eq!(
+            windows_command_on_path(
+                "codex",
+                Some(std::ffi::OsStr::new(r"C:\npm-global")),
+                None,
+                &upper
+            ),
+            Some(PathBuf::from(r"C:\npm-global\codex.CMD"))
+        );
+    }
+
+    #[test]
+    fn windows_lookup_reads_quoted_path_entries() {
+        let is_file = files(&[r"C:\a;b\node.exe"]);
+        let path = std::ffi::OsStr::new(r#"C:\x;"C:\a;b";C:\y"#);
+        assert_eq!(
+            windows_command_on_path("node", Some(path), None, &is_file),
+            Some(PathBuf::from(r"C:\a;b\node.exe"))
+        );
     }
 
     #[test]
