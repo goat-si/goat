@@ -597,12 +597,13 @@ jobs:
           if-no-files-found: error
 
   # Cross-builds the Rust host binaries of the slow hosted legs on lidge (release run 47716032240: "Build Rust host
-  # binaries" took 2737 s on windows-2025 and 1332 s on ubuntu-24.04-arm). Same command, toolchain, GOAT2_BUILD_*,
-  # RUSTFLAGS path remapping and features as desktop_other; desktop_other then packages, verifies and smoke-tests these
-  # binaries on the real platform runner. This workflow only runs on tag pushes and workflow_dispatch in goat-si/goat
-  # (no pull_request trigger), so lidge only builds this repository's own commits. With LIDGE_RUNNERS off the job is
+  # binaries" took 2737 s on windows-2025 and 1332 s on ubuntu-24.04-arm; run 47751750880: 2224 s on windows-11-arm).
+  # Same command, toolchain, GOAT2_BUILD_*, RUSTFLAGS path remapping and features as desktop_other; desktop_other then
+  # packages, verifies and smoke-tests these binaries on the real platform runner. This workflow only runs on tag
+  # pushes and workflow_dispatch in goat-si/goat (no pull_request trigger), so lidge only builds this repository's own
+  # commits. With LIDGE_RUNNERS off the job is
   # skipped and desktop_other builds natively as before. A new target is one matrix entry; xwin_args carries per-target
-  # cargo-xwin flags (e.g. --cross-compiler clang).
+  # cargo-xwin flags and c_driver: clang compiles the target's C with the clang driver (win-arm64).
   host_xbuild:
     name: Cross-build host ${{ matrix.key }}
     needs: [prepare]
@@ -619,6 +620,12 @@ jobs:
             platform: windows
             rust_target: x86_64-pc-windows-msvc
             xwin_args: ""
+          - key: win-arm64
+            platform: windows
+            rust_target: aarch64-pc-windows-msvc
+            xwin_args: ""
+            # Target C goes through the clang driver (step "Compile aarch64 Windows C with the clang driver").
+            c_driver: clang
           - key: linux-arm64
             platform: linux
             rust_target: aarch64-unknown-linux-gnu
@@ -630,6 +637,7 @@ jobs:
       MATRIX_KEY: ${{ matrix.key }}
       RUST_TARGET: ${{ matrix.rust_target }}
       XWIN_ARGS: ${{ matrix.xwin_args }}
+      XBUILD_C_DRIVER: ${{ matrix.c_driver }}
       CARGO_BUILD_JOBS: "8"
       CARGO_INCREMENTAL: "0"
     defaults:
@@ -708,6 +716,43 @@ jobs:
             echo "CL_FLAGS=${cl_flags# }"
           } >> "$GITHUB_ENV"
 
+      # ring 0.17 compiles aarch64-pc-windows-msvc C and assembly with plain `clang` whatever CC says, and psm
+      # preprocesses its GNU aarch64 assembly only for a non-MSVC compiler (with clang-cl it fails on a non-Windows
+      # host), so this leg compiles all target C with the clang driver over the same xwin SDK as win-x64 (the build
+      # step points cc-rs at it). The `clang` shim first on PATH rewrites the clang-cl-only flags in CFLAGS
+      # (`/imsvc DIR` -> `-idirafter DIR`, keeping clang's own headers first as clang-cl does; `/clang:X` -> `X`).
+      # cargo-xwin links its clang-cl to the first clang on PATH, so a call by that name runs the driver in cl mode.
+      # Plain-clang objects name no oldnames.lib, so the link does (as cargo-xwin's own clang mode does).
+      - name: Compile aarch64 Windows C with the clang driver
+        if: matrix.c_driver == 'clang'
+        run: |
+          set -euo pipefail
+          real_clang="$(command -v clang)" || { echo "::error::no clang on PATH"; exit 1; }
+          shim="$RUNNER_TEMP/clang-shim"
+          rm -rf "$shim"
+          mkdir -p "$shim"
+          cat > "$shim/clang" <<EOF
+          #!/bin/sh
+          case "\${0##*/}" in
+            clang-cl) exec "$real_clang" --driver-mode=cl "\$@" ;;
+          esac
+          imsvc=
+          for a do
+            shift
+            if [ -n "\$imsvc" ]; then set -- "\$@" -idirafter "\$a"; imsvc=; continue; fi
+            case "\$a" in
+              /imsvc) imsvc=1 ;;
+              /clang:*) set -- "\$@" "\${a#/clang:}" ;;
+              *) set -- "\$@" "\$a" ;;
+            esac
+          done
+          exec "$real_clang" "\$@"
+          EOF
+          chmod 0755 "$shim/clang"
+          echo "$shim" >> "$GITHUB_PATH"
+          echo "RUSTFLAGS=$RUSTFLAGS -C link-arg=-defaultlib:oldnames" >> "$GITHUB_ENV"
+          echo "clang shim over $real_clang"
+
       - name: Setup pinned Zig + cargo-zigbuild (Linux glibc 2.28 floor)
         if: matrix.platform == 'linux'
         run: bash scripts/release/setup-zigbuild.sh
@@ -724,7 +769,10 @@ jobs:
               -p goat2-screen-cell
           else
             read -r -a xwin_args <<< "${XWIN_ARGS:-}"
-            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo xwin build "${xwin_args[@]}" --release --locked \
+            # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
+            cc_env=()
+            [ -z "${XBUILD_C_DRIVER:-}" ] || cc_env=("CC_${RUST_TARGET}=$XBUILD_C_DRIVER")
+            env "${cc_env[@]}" GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo xwin build "${xwin_args[@]}" --release --locked \
               --target "$RUST_TARGET" \
               -p goat2-host \
               --features goat2-host/semantic-onnx-dynamic \
@@ -827,7 +875,7 @@ jobs:
             key: win-arm64
             rust_target: aarch64-pc-windows-msvc
             runner_default: windows-11-arm
-            xbuild: false
+            xbuild: true
     env:
       SHA: ${{ needs.prepare.outputs.sha }}
       SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
