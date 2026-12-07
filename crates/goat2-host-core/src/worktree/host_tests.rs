@@ -2670,6 +2670,53 @@ mod removal_tests {
         host.shutdown().await;
     }
 
+    // Lane WC A2/R4: planning reads each repository a fixed few times, plus only what a worktree a
+    // rule reaches still needs. Eight old worktrees no thread uses (one holding a commit only it
+    // has): one `worktree list`, the branch tips and the remote-tracking tips, then one
+    // `for-each-ref --contains` for the worktree whose HEAD no branch has as tip. Before lane WC
+    // S2 each of the eight read its commits on no remote, the branches containing it and its status.
+    #[tokio::test]
+    async fn the_plan_reads_each_repository_once() {
+        use crate::worktree::cleanup_run::plan;
+        use crate::worktree::git::spawn_log;
+        use goat2_contracts::{StorageCleanupSettings, WorktreeCleanupRules, WorktreeKeepWhen};
+
+        const N: usize = 8;
+        let f = fixture().await;
+        let mut paths = Vec::new();
+        for i in 0..N {
+            paths.push(worktree(&f, &format!("r/count-{i}")).await);
+        }
+        std::fs::write(paths[0].join("only.txt"), "only in count-0\n").unwrap();
+        sh(&paths[0], &["add", "only.txt"]);
+        sh(&paths[0], &["commit", "-q", "-m", "only here"]);
+        let host = project_host(&f).await;
+        let mut rules = WorktreeCleanupRules::from(&StorageCleanupSettings::default());
+        rules.worktree_on_delete = true;
+        rules.worktree_snapshot_changes = true;
+        rules.worktree_keep_when = WorktreeKeepWhen::UncommittedChanges;
+        let later = chrono::Utc::now().timestamp_millis() + 2 * 60 * 60 * 1000;
+        let root = f._dir.path().to_path_buf();
+        let before = spawn_log::under_by(&root).len();
+        let decisions = plan(&host, &rules, later).await.unwrap();
+        // Only the cleanup's own git (the host's background probes of the project run meanwhile).
+        let spent: Vec<_> = spawn_log::under_by(&root)[before..]
+            .iter()
+            .filter(|(op, _)| {
+                ["worktree.inventory", "worktree.remove", "worktree.cleanup"].contains(op)
+            })
+            .cloned()
+            .collect();
+        let removed = decisions.iter().filter(|d| d.remove.is_some()).count();
+        assert_eq!(removed, N - 1, "{decisions:?}");
+        assert!(
+            spent.len() <= 4,
+            "{} git calls to plan {N} worktrees in one repository: {spent:?}",
+            spent.len()
+        );
+        host.shutdown().await;
+    }
+
     fn real_path(p: &Path) -> PathBuf {
         std::fs::canonicalize(p).unwrap()
     }

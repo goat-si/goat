@@ -271,7 +271,7 @@ impl Git {
     ) -> Result<GitOutput, GitCommandError> {
         let args: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
         #[cfg(feature = "test-support")]
-        spawn_log::record(cwd, &args);
+        spawn_log::record(operation, cwd, &args);
         let command = format!("git {}", args.join(" "));
         let fail = |reason, detail: String, exit_code| GitCommandError {
             operation,
@@ -915,9 +915,10 @@ pub mod spawn_log {
     use std::path::{Path, PathBuf};
     use std::sync::{LazyLock, Mutex};
 
-    static SPAWNS: LazyLock<Mutex<Vec<(PathBuf, String)>>> = LazyLock::new(Default::default);
+    static SPAWNS: LazyLock<Mutex<Vec<(PathBuf, &'static str, String)>>> =
+        LazyLock::new(Default::default);
 
-    pub(super) fn record(cwd: &Path, args: &[String]) {
+    pub(super) fn record(operation: &'static str, cwd: &Path, args: &[String]) {
         let sub = args
             .iter()
             .find(|a| !a.starts_with('-'))
@@ -926,18 +927,23 @@ pub mod spawn_log {
         SPAWNS
             .lock()
             .expect("git spawn log")
-            .push((cwd.to_path_buf(), sub));
+            .push((cwd.to_path_buf(), operation, sub));
     }
 
     /// The subcommands of every git started so far in a folder under `root` (either path form).
     pub fn under(root: &Path) -> Vec<String> {
+        under_by(root).into_iter().map(|(_, sub)| sub).collect()
+    }
+
+    /// [under] with the operation each git was started for.
+    pub fn under_by(root: &Path) -> Vec<(&'static str, String)> {
         let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         SPAWNS
             .lock()
             .expect("git spawn log")
             .iter()
-            .filter(|(cwd, _)| cwd.starts_with(root) || cwd.starts_with(&real))
-            .map(|(_, sub)| sub.clone())
+            .filter(|(cwd, _, _)| cwd.starts_with(root) || cwd.starts_with(&real))
+            .map(|(_, op, sub)| (*op, sub.clone()))
             .collect()
     }
 }

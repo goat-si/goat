@@ -2059,6 +2059,245 @@ mod tests {
         assert!(local_changes(&git, &not_repo, &unknown).await.is_some());
     }
 
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let out = goat2_host_testkit::git()
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@goat.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit(dir: &Path, file: &str) -> String {
+        std::fs::write(dir.join(file), file).unwrap();
+        git_in(dir, &["add", file]);
+        git_in(dir, &["commit", "-q", "-m", file]);
+        git_in(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// `git worktree add -q <options> <wts>/<name> [<start>]` in `repo`.
+    fn add_worktree(
+        repo: &Path,
+        wts: &Path,
+        name: &str,
+        options: &[&str],
+        start: Option<&str>,
+    ) -> PathBuf {
+        let path = wts.join(name);
+        let path_text = path.to_string_lossy().into_owned();
+        let mut args = vec!["worktree", "add", "-q"];
+        args.extend_from_slice(options);
+        args.push(&path_text);
+        args.extend(start);
+        git_in(repo, &args);
+        path
+    }
+
+    /// A repository (with or without a pushed remote) and five linked worktrees: on main's tip,
+    /// on a commit another branch has as tip, on a commit another branch contains, on a commit
+    /// only it has, and detached on a commit two branches have as tip.
+    fn five_worktrees(dir: &Path, with_remote: bool) -> (PathBuf, PathBuf) {
+        let repo = dir.join("project");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_in(&repo, &["init", "-q", "-b", "main"]);
+        commit(&repo, "base.txt");
+        if with_remote {
+            let bare = dir.join("origin.git");
+            let bare_text = bare.to_string_lossy().into_owned();
+            git_in(dir, &["init", "-q", "--bare", &bare_text]);
+            git_in(&repo, &["remote", "add", "origin", &bare_text]);
+            git_in(&repo, &["push", "-q", "origin", "main"]);
+            git_in(&repo, &["fetch", "-q", "origin"]);
+            git_in(&repo, &["remote", "set-head", "origin", "main"]);
+        }
+        let wts = dir.join("wts");
+        add_worktree(&repo, &wts, "pushed", &["-b", "pushed"], None);
+        let tip = add_worktree(&repo, &wts, "tip", &["-b", "tip-a"], None);
+        let c1 = commit(&tip, "c1.txt");
+        git_in(&repo, &["branch", "tip-b", &c1]);
+        let contained = add_worktree(&repo, &wts, "contained", &["-b", "contained"], Some(&c1));
+        let c2 = commit(&contained, "c2.txt");
+        let c3 = git_in(
+            &repo,
+            &[
+                "commit-tree",
+                &format!("{c2}^{{tree}}"),
+                "-p",
+                &c2,
+                "-m",
+                "desc",
+            ],
+        );
+        git_in(&repo, &["branch", "desc", &c3]);
+        let lonely = add_worktree(&repo, &wts, "lonely", &["-b", "lonely"], None);
+        commit(&lonely, "lonely.txt");
+        add_worktree(&repo, &wts, "detached", &["--detach"], Some(&c1));
+        (repo, wts)
+    }
+
+    // Lane WC R4 + plan review P2: what a pass reads once per repository decides only what the
+    // per-worktree git calls would decide (on a remote, the tip of another branch, contained in
+    // another branch, alone, detached; with and without remotes), and the default-branch check
+    // compares with the same ref (a remote default, the project branch, a detached project HEAD:
+    // none).
+    #[tokio::test]
+    async fn repository_facts_answer_as_the_per_worktree_checks_do() {
+        use super::super::inventory::{InventoryContext, scan_with};
+
+        for with_remote in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (repo, wts) = five_worktrees(dir.path(), with_remote);
+            let ctx = InventoryContext {
+                threads: vec![],
+                project_roots: vec![repo.clone()],
+                managed_roots: vec![wts.clone()],
+                managed_records: vec![],
+            };
+            let git = Git::default();
+            let facts = scan_with(&git, &ctx, None, false).await.unwrap();
+            let linked: Vec<&WorktreeFacts> = facts.iter().filter(|f| !f.entry.main).collect();
+            assert_eq!(linked.len(), 5, "{facts:?}");
+            let heads: Vec<String> = linked.iter().filter_map(|f| f.head.clone()).collect();
+            let repository = linked[0].entry.repository.clone();
+            let shared = RepoFacts::read(&git, &repository, &heads).await;
+            let mut saved = Vec::new();
+            for f in &linked {
+                let old = saved_by(&git, &with_ahead(&git, f).await).await;
+                let new = commits_saved(&git, Some(&shared), f).await;
+                assert_eq!(
+                    old.is_some(),
+                    new.is_some(),
+                    "{:?}: {old:?} vs {new:?}",
+                    f.entry.path
+                );
+                if old.as_deref() == Some("every commit is on a remote") {
+                    assert_eq!(new, old);
+                }
+                if new.is_some() {
+                    saved.push(
+                        f.entry
+                            .path
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+                assert_eq!(
+                    integrated_with_default(&git, Some(&shared), f).await,
+                    integrated_with_default(&git, None, f).await,
+                    "{:?}",
+                    f.entry.path
+                );
+            }
+            saved.sort();
+            assert_eq!(
+                saved,
+                ["contained", "detached", "pushed", "tip"],
+                "with_remote={with_remote}"
+            );
+            let pushed = linked
+                .iter()
+                .find(|f| f.entry.path.ends_with("pushed"))
+                .unwrap();
+            assert_eq!(
+                integrated_with_default(&git, Some(&shared), pushed).await,
+                Some(with_remote)
+            );
+            if !with_remote {
+                // No project branch to compare with: both fail closed.
+                git_in(&repo, &["checkout", "-q", "--detach"]);
+                let fresh = RepoFacts::read(&git, &repository, &heads).await;
+                assert_eq!(
+                    integrated_with_default(&git, Some(&fresh), pushed).await,
+                    None
+                );
+                assert_eq!(integrated_with_default(&git, None, pushed).await, None);
+            }
+        }
+    }
+
+    // Lane WC R4/R7: the check right before a removal finds the same worktree as scan_one with two
+    // git calls when its repository is a registered project (the hint), and takes the full check
+    // otherwise: a root the fresh context no longer has, or a hint that is no project.
+    #[tokio::test]
+    async fn still_listed_matches_scan_one_with_fewer_git_calls() {
+        use super::super::git::spawn_log;
+        use super::super::inventory::{InventoryContext, scan_one, still_listed};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, wts) = five_worktrees(dir.path(), false);
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        git_in(&other, &["init", "-q", "-b", "main"]);
+        commit(&other, "o.txt");
+        let ctx = InventoryContext {
+            threads: vec![],
+            project_roots: vec![other.clone(), repo.clone()],
+            managed_roots: vec![wts.clone()],
+            managed_records: vec![],
+        };
+        let git = Git::default();
+        let target = wts.join("lonely");
+        let before = spawn_log::under(dir.path()).len();
+        let slow = scan_one(&git, &ctx, &target)
+            .await
+            .unwrap()
+            .expect("listed");
+        let slow_calls = spawn_log::under(dir.path()).len() - before;
+        let before = spawn_log::under(dir.path()).len();
+        let fast = still_listed(&git, &ctx, &target, Some(&repo))
+            .await
+            .unwrap()
+            .expect("listed");
+        let fast_calls = spawn_log::under(dir.path()).len() - before;
+        assert_eq!(
+            (
+                &fast.entry.path,
+                &fast.entry.branch,
+                &fast.head,
+                fast.entry.managed
+            ),
+            (
+                &slow.entry.path,
+                &slow.entry.branch,
+                &slow.head,
+                slow.entry.managed
+            )
+        );
+        assert_eq!(fast_calls, 2, "worktree list + the hinted root");
+        assert!(slow_calls >= 5, "{slow_calls}");
+        // A hint that is no project of the context: the full check, same answer.
+        assert!(matches!(
+            still_listed(&git, &ctx, &target, Some(&other)).await,
+            Ok(Some(_))
+        ));
+        // The project is gone from the fresh context: refused, as scan_one refuses.
+        let gone = InventoryContext {
+            project_roots: vec![other.clone()],
+            ..ctx
+        };
+        assert!(scan_one(&git, &gone, &target).await.is_err());
+        assert!(
+            still_listed(&git, &gone, &target, Some(&repo))
+                .await
+                .is_err()
+        );
+    }
+
     #[test]
     fn entry_priority_orders_failures_and_removals_ahead_of_kept() {
         let mk = |outcome: StorageCleanupOutcome,
