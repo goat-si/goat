@@ -45,27 +45,34 @@ pub(super) fn recheck_after(host: &Host, thread_id: &ThreadId) -> Duration {
     }
 }
 
-/// One watched thread's held run end and last self-reported run, kept with the dispatch state so
-/// a restart neither sends a wake it held nor drops the one still owed.
+/// How many self-reported runs a watched thread remembers: enough for every run a watcher behind
+/// the log (lag, a restart) may still have to decide.
+const REPORTED_RUNS_KEPT: usize = 64;
+
+/// One watched thread's held run end and self-reported runs, kept with the dispatch state so a
+/// restart neither sends a wake it held nor drops the one still owed.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CompletionGate {
     /// The newest completed run end whose wake waits for the thread to go idle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<goat2_contracts::RunFinished>,
-    /// The newest run that delivered a terminal `origin.report` (completed or failed) itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reported_run: Option<RunId>,
+    /// Runs that delivered a terminal `origin.report` (completed or failed) themselves, oldest
+    /// first, at most [REPORTED_RUNS_KEPT].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reported_runs: Vec<RunId>,
 }
 
 impl CompletionGate {
     fn is_empty(&self) -> bool {
-        self.held.is_none() && self.reported_run.is_none()
+        self.held.is_none() && self.reported_runs.is_empty()
     }
 }
 
-/// A launch or remote dispatch whose result the launching thread still waits on (it asked for a
-/// completion wake). Settled by its first completed or failed report or run-end wake.
+/// A launch or remote dispatch whose result the launching thread waits on (it asked for a
+/// completion wake). Settled by its first completed or failed report or run-end wake. A settled
+/// entry stays (up to twice [AWAITED_RESULT_MAX]) so a watcher behind the waiting thread's log can
+/// still tell that it was pending at an older run end.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AwaitedResult {
@@ -74,6 +81,24 @@ pub(super) struct AwaitedResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_thread_id: Option<ThreadId>,
     pub since_ms: i64,
+    /// The waiting thread's log end when it started waiting.
+    #[serde(default)]
+    pub since_seq: u64,
+    /// The waiting thread's log end once the result reached it (its wake appended).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_seq: Option<u64>,
+}
+
+impl AwaitedResult {
+    fn counts(&self, now_ms: i64) -> bool {
+        let max_ms = i64::try_from(AWAITED_RESULT_MAX.as_millis()).unwrap_or(i64::MAX);
+        now_ms.saturating_sub(self.since_ms) < max_ms
+    }
+
+    /// Pending at log position `seq` of the waiting thread.
+    fn pending_at(&self, seq: u64) -> bool {
+        self.since_seq < seq && self.settled_seq.is_none_or(|settled| settled > seq)
+    }
 }
 
 /// What a watcher does with one run end.
@@ -144,7 +169,11 @@ impl RemoteDispatchService {
     /// end held from before it is settled by it.
     pub(super) fn record_terminal_report(&self, thread_id: &ThreadId, run_id: &RunId) {
         self.update_gate(thread_id, |gate| {
-            gate.reported_run = Some(run_id.clone());
+            if !gate.reported_runs.contains(run_id) {
+                gate.reported_runs.push(run_id.clone());
+            }
+            let excess = gate.reported_runs.len().saturating_sub(REPORTED_RUNS_KEPT);
+            gate.reported_runs.drain(..excess);
             gate.held = None;
         });
     }
@@ -160,31 +189,46 @@ impl RemoteDispatchService {
     /// `waiting` launched or dispatched `correlation_id` and asked to be woken with its result.
     pub(super) fn await_result(
         &self,
+        host: &Host,
         correlation_id: &str,
         waiting: &ThreadId,
         local_thread_id: Option<&ThreadId>,
     ) {
+        let since_seq = host.inner.store.last_seq(waiting).unwrap_or(0);
+        let now = now_ms();
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.persisted.awaited_results.insert(
+        let awaited = &mut guard.persisted.awaited_results;
+        let keep_ms = i64::try_from(AWAITED_RESULT_MAX.as_millis() * 2).unwrap_or(i64::MAX);
+        awaited.retain(|_, a| now.saturating_sub(a.since_ms) < keep_ms);
+        awaited.insert(
             correlation_id.to_owned(),
             AwaitedResult {
                 waiting_thread_id: waiting.clone(),
                 local_thread_id: local_thread_id.cloned(),
-                since_ms: now_ms(),
+                since_ms: now,
+                since_seq,
+                settled_seq: None,
             },
         );
         self.persist_locked(&guard.persisted);
     }
 
-    /// The result of `correlation_id` reached the thread that waits on it (or it never will).
-    pub(super) fn settle_awaited(&self, correlation_id: &str) {
+    /// The result of `correlation_id` reached the thread that waits on it (its wake is in that
+    /// thread's log), or never will.
+    pub(super) fn settle_awaited(&self, host: &Host, correlation_id: &str) {
+        let waiting = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            match guard.persisted.awaited_results.get(correlation_id) {
+                Some(a) if a.settled_seq.is_none() => a.waiting_thread_id.clone(),
+                _ => return,
+            }
+        };
+        let settled_seq = host.inner.store.last_seq(&waiting).unwrap_or(0);
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if guard
-            .persisted
-            .awaited_results
-            .remove(correlation_id)
-            .is_some()
+        if let Some(a) = guard.persisted.awaited_results.get_mut(correlation_id)
+            && a.settled_seq.is_none()
         {
+            a.settled_seq = Some(settled_seq);
             self.persist_locked(&guard.persisted);
         }
     }
@@ -198,9 +242,9 @@ impl RemoteDispatchService {
         }
     }
 
-    /// Whether `thread_id` still waits on the result of a launch or dispatch of its own.
-    fn awaits_results(&self, host: &Host, thread_id: &ThreadId) -> bool {
-        let max_ms = i64::try_from(AWAITED_RESULT_MAX.as_millis()).unwrap_or(i64::MAX);
+    /// Whether `thread_id` waits on the result of a launch or dispatch of its own: now (`at:
+    /// None`), or at its log position `at`.
+    fn awaits_results(&self, host: &Host, thread_id: &ThreadId, at: Option<u64>) -> bool {
         let now = now_ms();
         let waiting: Vec<AwaitedResult> = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -208,8 +252,11 @@ impl RemoteDispatchService {
                 .persisted
                 .awaited_results
                 .values()
-                .filter(|a| &a.waiting_thread_id == thread_id)
-                .filter(|a| now.saturating_sub(a.since_ms) < max_ms)
+                .filter(|a| &a.waiting_thread_id == thread_id && a.counts(now))
+                .filter(|a| match at {
+                    Some(seq) => a.pending_at(seq),
+                    None => a.settled_seq.is_none(),
+                })
                 .cloned()
                 .collect()
         };
@@ -234,7 +281,10 @@ pub(super) fn thread_busy(host: &Host, thread_id: &ThreadId) -> bool {
                 .as_ref()
                 .is_some_and(|goal| goal.status == goat2_contracts::ProviderGoalStatus::Active)
         })
-        || host.inner.remote_dispatch.awaits_results(host, thread_id)
+        || host
+            .inner
+            .remote_dispatch
+            .awaits_results(host, thread_id, None)
 }
 
 /// Whether the thread was busy at the run end at log position `seq`, judged from the log as it
@@ -298,11 +348,16 @@ pub(super) async fn gate_run_end(
     seq: u64,
 ) -> RunEndDecision {
     let gate = host.inner.remote_dispatch.completion_gate(thread_id);
-    let reported = gate.reported_run.as_ref() == Some(&finished.run_id);
+    let reported = gate.reported_runs.contains(&finished.run_id);
     let busy = finished.outcome == RunOutcome::Completed
         && !reported
         && match busy_in_log(host, thread_id, seq).await {
-            Some(busy) => busy || host.inner.remote_dispatch.awaits_results(host, thread_id),
+            Some(busy) => {
+                busy || host
+                    .inner
+                    .remote_dispatch
+                    .awaits_results(host, thread_id, Some(seq))
+            }
             None => thread_busy(host, thread_id),
         };
     let decision = decide_run_end(&finished.outcome, reported, busy);
@@ -620,7 +675,7 @@ mod restart_tests {
         // The lane waits on a remote worker's result.
         host.inner
             .remote_dispatch
-            .await_result("corr-ow-worker", &lane, None);
+            .await_result(&host, "corr-ow-worker", &lane, None);
         let only = RunId::new("run-ow-only");
         run(&host, &lane, &only);
         until("run end held for the worker", || {
@@ -647,6 +702,100 @@ mod restart_tests {
         assert_eq!(
             completion_wakes(&host, &launcher),
             vec![format!("local-complete:{CORRELATION}:{only}")]
+        );
+        host.shutdown().await;
+    }
+
+    fn last_seq(host: &Host, tid: &ThreadId) -> u64 {
+        host.inner.store.last_seq(tid).unwrap_or(0)
+    }
+
+    /// Stands in for a line that reaches the thread after a run end (a result's wake input).
+    fn later_line(host: &Host, tid: &ThreadId) {
+        host.append(tid, vec![LogEvent::GoalUpdated(GoalUpdated { goal: None })])
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_watcher_behind_the_log_holds_a_run_end_that_still_awaited_a_launch_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(&dir).await;
+        let launcher = thread(&host, &dir, "launcher");
+        let lane = thread(&host, &dir, "lane");
+        bind(&host, &launcher, &lane);
+        let start = last_seq(&host, &lane);
+
+        // Everything happens before the watcher reads it (lag, or a host that was down): the lane
+        // waits on a worker, its turn ends, the worker's result arrives and settles the wait, and
+        // the lane's next turn ends.
+        host.inner
+            .remote_dispatch
+            .await_result(&host, "corr-ow-launch", &lane, None);
+        let first = RunId::new("run-ow-await-1");
+        run(&host, &lane, &first);
+        later_line(&host, &lane);
+        host.inner
+            .remote_dispatch
+            .settle_awaited(&host, "corr-ow-launch");
+        let second = RunId::new("run-ow-await-2");
+        run(&host, &lane, &second);
+
+        spawn_local_completion_watcher(
+            host.clone(),
+            lane.clone(),
+            launcher.clone(),
+            CORRELATION.into(),
+            Some(start),
+        );
+        until("the lane's last run end sent", || {
+            !completion_wakes(&host, &launcher).is_empty()
+        })
+        .await;
+        // Run ends are decided in order, so a wake for the first would already be here.
+        assert_eq!(
+            completion_wakes(&host, &launcher),
+            vec![format!("local-complete:{CORRELATION}:{second}")]
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_watcher_behind_the_log_settles_every_run_that_reported_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(&dir).await;
+        let launcher = thread(&host, &dir, "launcher");
+        let lane = thread(&host, &dir, "lane");
+        bind(&host, &launcher, &lane);
+        let start = last_seq(&host, &lane);
+
+        // Two runs each deliver their own terminal report before the watcher reads either end; a
+        // third, unreported run follows.
+        let first = RunId::new("run-ow-rpt-1");
+        let second = RunId::new("run-ow-rpt-2");
+        let third = RunId::new("run-ow-rpt-3");
+        for reported in [&first, &second] {
+            host.inner
+                .remote_dispatch
+                .record_terminal_report(&lane, reported);
+            run(&host, &lane, reported);
+            later_line(&host, &lane);
+        }
+        run(&host, &lane, &third);
+
+        spawn_local_completion_watcher(
+            host.clone(),
+            lane.clone(),
+            launcher.clone(),
+            CORRELATION.into(),
+            Some(start),
+        );
+        until("the unreported run end sent", || {
+            !completion_wakes(&host, &launcher).is_empty()
+        })
+        .await;
+        assert_eq!(
+            completion_wakes(&host, &launcher),
+            vec![format!("local-complete:{CORRELATION}:{third}")]
         );
         host.shutdown().await;
     }

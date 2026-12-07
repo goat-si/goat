@@ -2919,6 +2919,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         }
         if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
             host.inner.remote_dispatch.await_result(
+                host,
                 &correlation_id,
                 &caller.thread_id,
                 Some(&card.id),
@@ -3666,7 +3667,7 @@ async fn launch_on_remote_peer(
     if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
         host.inner
             .remote_dispatch
-            .await_result(&correlation_id, &caller.thread_id, None);
+            .await_result(host, &correlation_id, &caller.thread_id, None);
     }
 
     // Only send `callerThreadTitle` and `launchedBy` when the peer explicitly advertises
@@ -3753,7 +3754,9 @@ async fn launch_on_remote_peer(
             host.inner
                 .remote_dispatch
                 .record_card_hold_for_node(host, &peer_node_id);
-            host.inner.remote_dispatch.settle_awaited(&correlation_id);
+            host.inner
+                .remote_dispatch
+                .settle_awaited(host, &correlation_id);
             return err;
         }
     };
@@ -3772,7 +3775,9 @@ async fn launch_on_remote_peer(
         guard.persisted.dispatched.remove(&correlation_id);
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
         drop(guard);
-        host.inner.remote_dispatch.settle_awaited(&correlation_id);
+        host.inner
+            .remote_dispatch
+            .settle_awaited(host, &correlation_id);
         return resp.into_surface();
     }
 
@@ -5660,7 +5665,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                 .record_terminal_report(&caller.thread_id, &caller.run_id);
             host.inner
                 .remote_dispatch
-                .settle_awaited(&binding.correlation_id);
+                .settle_awaited(host, &binding.correlation_id);
         }
         if let Some(key) = args.client_request_id {
             let mut guard = host
@@ -10474,7 +10479,9 @@ async fn handle_deliver_origin_report(
             })
         {
             if is_terminal_report(status) {
-                host.inner.remote_dispatch.settle_awaited(&correlation_id);
+                host.inner
+                    .remote_dispatch
+                    .settle_awaited(host, &correlation_id);
             }
             return SurfaceResult::ok(json!({
                 "delivered": true,
@@ -10520,7 +10527,9 @@ async fn handle_deliver_origin_report(
         Ok(InputAck { input_id, .. }) => {
             // Settled once its wake is in the origin's log, so the origin never looks idle between.
             if is_terminal_report(status) {
-                host.inner.remote_dispatch.settle_awaited(&correlation_id);
+                host.inner
+                    .remote_dispatch
+                    .settle_awaited(host, &correlation_id);
             }
             SurfaceResult::ok(json!({
                 "delivered": true,
@@ -11006,7 +11015,9 @@ async fn deliver_local_run_completion(
         .await
     {
         // The launcher has this launch's result through its wait.
-        host.inner.remote_dispatch.settle_awaited(correlation_id);
+        host.inner
+            .remote_dispatch
+            .settle_awaited(host, correlation_id);
         return true;
     }
     let status = match finished.outcome {
@@ -11027,7 +11038,9 @@ async fn deliver_local_run_completion(
     .await;
     if settled {
         // The launcher has this launch's result: its own run end no longer waits on it.
-        host.inner.remote_dispatch.settle_awaited(correlation_id);
+        host.inner
+            .remote_dispatch
+            .settle_awaited(host, correlation_id);
     }
     settled
 }

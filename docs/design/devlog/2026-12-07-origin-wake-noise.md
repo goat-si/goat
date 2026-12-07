@@ -89,6 +89,22 @@ This is the same on this machine and over Pen 2.
     lost notice. Duplicate is preferred over loss.
   - P2 fixed forward: the restart test now reopens the host from its data folder.
 
+- **Review round 2** (same reviewer) at `690734a189`: CHANGES, 2 P1. The round-1 fixes and
+  the P2 downgrade of the release/report race were accepted. Both new P1s concern a watcher
+  behind the log. Fixed at the next commit:
+  - Each awaited result now records the waiting thread's log position when it started and when
+    its result's wake was appended (`sinceSeq`, `settledSeq`).
+  - A lagging watcher asks whether the result was pending at that run end, so a result that
+    settled after run 1 no longer makes run 1 look idle. Settled entries are kept up to 48 h for
+    this, then pruned.
+  - The gate keeps up to 64 self-reported runs instead of one, so two reports before a catch-up
+    each settle their own run.
+  - Failing first: with the old rules (pending judged by the current state, only the newest
+    reported run counted), the two new catch-up tests failed with exactly the duplicates the
+    review described: `[await-1, await-2]` and `[rpt-1, rpt-3]`. With the fix they pass.
+  - Two rounds is the cap (AGENTS.md review rules), so no third round; these two fixes are
+    verified here.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
