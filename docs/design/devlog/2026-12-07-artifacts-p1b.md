@@ -23,7 +23,8 @@ read-only parity across engines and an additive `artifacts/1` socket capability;
 - Slices: 1 store (list/delete/origin, schema 2), 2 tools + parity, 3 prompt + skill, 4 socket (lane, 2026-12-07).
 - Delete is permanent and frees unshared blobs; held versions block it (lane; holds arrive in P2).
 - Origin persists in a schema-2 column; a local create keeps the P1-A request hash (lane).
-- Writes use router `idempotency: key` with a required `clientRequestId` plus the store ledger (lane).
+- Writes are `idempotency: domain`: the store's request ledger (create/update/delete) is the only key store, committed with the write; the router keeps no receipt (review r1 P1: router receipts could strand a key across a crash and replay past the switch).
+- `artifact.read` continues a cut line with `startByte` / `range.nextStartByte` and always advances one character (review r1 P1: a one-line artifact over 32 KB was unreadable).
 - Read framing uses a fresh per-read nonce in begin/end markers (lane).
 
 ## Active Branches/SHAs
@@ -40,6 +41,9 @@ read-only parity across engines and an additive `artifacts/1` socket capability;
 
 NOT RUN: macOS and Windows runs (post-merge), 50-run load proof (no new concurrency or crash path in
 slice 1: delete uses the existing writer transaction and GC).
+
+## Reviews
+- Round 1 (terra xhigh, task thr_582fc4b07722c74de9d854ede838c548) on `72855ed618`: REQUEST_CHANGES, P1 router-key stranding, P1 long-line paging, P2 switch bypass by router replay. All three fixed in the round-1 fix commit (domain idempotency + keyed delete, startByte paging, on->off test).
 
 ## Open Gaps
 1. Slices 2-4.

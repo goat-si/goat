@@ -59,6 +59,10 @@ pub struct ArtifactReadArgs {
     pub version: Option<u32>,
     #[serde(default)]
     pub start_line: Option<u32>,
+    /// Byte offset inside `startLine` that continues a line an earlier page cut
+    /// (`range.nextStartByte`); default 0.
+    #[serde(default)]
+    pub start_byte: Option<u32>,
     #[serde(default)]
     pub end_line: Option<u32>,
     #[serde(default)]

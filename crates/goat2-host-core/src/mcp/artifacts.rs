@@ -146,7 +146,7 @@ pub(crate) async fn handle_host(
         "artifact.update" => update(&store, caller, args).await,
         "artifact.read" => read(&store, args).await,
         "artifact.list" => list(&store, args).await,
-        "artifact.delete" => delete(&store, args).await,
+        "artifact.delete" => delete(&store, caller, args).await,
         "artifact.promote" => promote(host, &store, caller, args).await,
         _ => return None,
     };
@@ -215,17 +215,24 @@ async fn list(store: &ArtifactStore, args: Value) -> Result<SurfaceResult, Surfa
     Ok(SurfaceResult::ok(value))
 }
 
-async fn delete(store: &ArtifactStore, args: Value) -> Result<SurfaceResult, SurfaceResult> {
+async fn delete(
+    store: &ArtifactStore,
+    caller: &Caller,
+    args: Value,
+) -> Result<SurfaceResult, SurfaceResult> {
     let a: ArtifactDeleteArgs = decode(args)?;
     let req = DeleteArtifact {
+        request: Some(request_key(store, caller, a.client_request_id)),
         artifact_id: artifact_id(&a.artifact_id)?,
         expected_version: Some(a.expected_version),
     };
     let store = store.clone();
-    let record = blocking(move || store.delete(&req).map_err(store_refusal)).await?;
-    Ok(SurfaceResult::ok(
-        json!({ "deleted": true, "artifact": record }),
-    ))
+    let outcome = blocking(move || store.delete(&req).map_err(store_refusal)).await?;
+    Ok(SurfaceResult::ok(json!({
+        "deleted": true,
+        "artifact": outcome.artifact,
+        "replayed": outcome.replayed,
+    })))
 }
 
 async fn read(store: &ArtifactStore, args: Value) -> Result<SurfaceResult, SurfaceResult> {
@@ -240,8 +247,14 @@ async fn read(store: &ArtifactStore, args: Value) -> Result<SurfaceResult, Surfa
     let store = store.clone();
     let version = a.version;
     let content = blocking(move || store.read(&id, version).map_err(store_refusal)).await?;
-    let page =
-        page_lines(&content.text, a.start_line, a.end_line, max_bytes as usize).map_err(invalid)?;
+    let page = page_lines(
+        &content.text,
+        a.start_line,
+        a.start_byte,
+        a.end_line,
+        max_bytes as usize,
+    )
+    .map_err(invalid)?;
     Ok(SurfaceResult::ok(framed(&content, &page, &new_nonce())))
 }
 
@@ -255,35 +268,47 @@ pub struct Page {
     pub text: String,
     /// First line returned (1-based).
     pub start_line: u32,
-    /// Last line returned; `start_line - 1` when nothing was returned.
+    /// Byte offset inside `start_line` the page starts at (0 unless it continues a cut line).
+    pub start_byte: u32,
+    /// Last line the page reaches (also when it ends inside it); `start_line - 1` when empty.
     pub end_line: u32,
     pub total_lines: u32,
-    /// The one line returned was longer than `maxBytes` and is cut at a character boundary.
+    /// The page ends inside a line longer than `maxBytes`, at a character boundary; the rest of
+    /// that line starts at `next_start_byte`.
     pub line_clipped: bool,
-    /// Where the next page starts, when lines in the asked range remain.
+    /// Where the next page starts, when text in the asked range remains.
     pub next_start_line: Option<u32>,
+    /// Byte offset inside `next_start_line` when this page cut that line.
+    pub next_start_byte: Option<u32>,
 }
 
-/// Whole lines from `start` (default 1) to `end` (default the last) until the next one would pass
-/// `max_bytes`; a first line longer than that comes back clipped.
+/// Whole lines from `start` (default 1, from byte `start_byte` of it) to `end` (default the last)
+/// until the next one would pass `max_bytes`. A line longer than `max_bytes` is cut at a
+/// character boundary and continues on the next page at `next_start_byte`, so every byte of a
+/// one-line (minified) text is reachable; a page always moves forward by at least one character,
+/// even one longer than `max_bytes`.
 pub fn page_lines(
     text: &str,
     start: Option<u32>,
+    start_byte: Option<u32>,
     end: Option<u32>,
     max_bytes: usize,
 ) -> Result<Page, String> {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let total = u32::try_from(lines.len()).unwrap_or(u32::MAX);
     let start = start.unwrap_or(1).max(1);
+    let start_byte = start_byte.unwrap_or(0);
     let last = end.unwrap_or(total).min(total);
-    if total == 0 && start == 1 {
+    if total == 0 && start == 1 && start_byte == 0 {
         return Ok(Page {
             text: String::new(),
             start_line: 1,
+            start_byte: 0,
             end_line: 0,
             total_lines: 0,
             line_clipped: false,
             next_start_line: None,
+            next_start_byte: None,
         });
     }
     if start > total {
@@ -292,33 +317,55 @@ pub fn page_lines(
     if end.is_some_and(|e| e < start) {
         return Err("endLine is before startLine".into());
     }
+    let first = lines[(start - 1) as usize];
+    let offset = start_byte as usize;
+    if offset >= first.len() && offset != 0 || !first.is_char_boundary(offset) {
+        return Err("startByte is not a character boundary inside startLine".into());
+    }
     let mut out = String::new();
     let mut line_no = start;
     let mut clipped = false;
+    let mut next_byte = None;
     while line_no <= last {
-        let line = lines[(line_no - 1) as usize];
+        let base = if line_no == start { offset } else { 0 };
+        let line = &lines[(line_no - 1) as usize][base..];
         if out.len() + line.len() > max_bytes {
             if out.is_empty() {
                 let mut cut = max_bytes;
                 while !line.is_char_boundary(cut) {
                     cut -= 1;
                 }
+                if cut == 0 {
+                    // One character longer than max_bytes: return it whole so paging moves on.
+                    cut = line.chars().next().map_or(0, char::len_utf8);
+                }
                 out.push_str(&line[..cut]);
                 clipped = true;
-                line_no += 1;
+                if cut < line.len() {
+                    next_byte = Some(u32::try_from(base + cut).unwrap_or(u32::MAX));
+                } else {
+                    line_no += 1;
+                }
             }
             break;
         }
         out.push_str(line);
         line_no += 1;
     }
+    let end_line = if next_byte.is_some() {
+        line_no
+    } else {
+        line_no - 1
+    };
     Ok(Page {
         text: out,
         start_line: start,
-        end_line: line_no - 1,
+        start_byte,
+        end_line,
         total_lines: total,
         line_clipped: clipped,
         next_start_line: (line_no <= last).then_some(line_no),
+        next_start_byte: next_byte,
     })
 }
 
@@ -348,11 +395,17 @@ pub fn framed(content: &ArtifactContent, page: &Page, nonce: &str) -> Value {
         "totalBytes": version.raw_bytes,
         "returnedBytes": page.text.len(),
     });
+    if page.start_byte > 0 {
+        range["startByte"] = json!(page.start_byte);
+    }
     if page.line_clipped {
         range["lineClipped"] = json!(true);
     }
     if let Some(next) = page.next_start_line {
         range["nextStartLine"] = json!(next);
+    }
+    if let Some(next) = page.next_start_byte {
+        range["nextStartByte"] = json!(next);
     }
     json!({
         "artifact": artifact,
@@ -456,36 +509,78 @@ mod tests {
     #[test]
     fn pages_keep_whole_lines_and_say_where_to_go_next() {
         let text = "one\ntwo\nthree\nfour";
-        let all = page_lines(text, None, None, 8192).unwrap();
+        let all = page_lines(text, None, None, None, 8192).unwrap();
         assert_eq!(all.text, text);
         assert_eq!((all.start_line, all.end_line, all.total_lines), (1, 4, 4));
         assert_eq!(all.next_start_line, None);
 
-        let first = page_lines(text, None, None, 9).unwrap();
+        let first = page_lines(text, None, None, None, 9).unwrap();
         assert_eq!(first.text, "one\ntwo\n");
         assert_eq!(first.next_start_line, Some(3));
-        let second = page_lines(text, first.next_start_line, None, 9).unwrap();
+        let second = page_lines(text, first.next_start_line, None, None, 9).unwrap();
         assert_eq!(second.text, "three\n");
         assert_eq!(second.next_start_line, Some(4));
 
-        let window = page_lines(text, Some(2), Some(3), 8192).unwrap();
+        let window = page_lines(text, Some(2), None, Some(3), 8192).unwrap();
         assert_eq!(window.text, "two\nthree\n");
         assert_eq!(window.next_start_line, None);
 
         // One line longer than maxBytes: clipped at a character boundary, then the next line.
-        let long = page_lines("ééé\nx", None, None, 3).unwrap();
+        let long = page_lines("ééé\nx", None, None, None, 3).unwrap();
         assert_eq!(long.text, "é");
         assert!(long.line_clipped);
-        assert_eq!(long.next_start_line, Some(2));
+        assert_eq!(
+            (long.next_start_line, long.next_start_byte),
+            (Some(1), Some(2))
+        );
+        let rest = page_lines("ééé\nx", Some(1), Some(2), None, 8).unwrap();
+        assert_eq!(rest.text, "éé\nx");
+        assert_eq!(rest.start_byte, 2);
 
-        assert_eq!(page_lines("", None, None, 10).unwrap().total_lines, 0);
-        assert!(page_lines(text, Some(5), None, 10).is_err());
-        assert!(page_lines(text, Some(3), Some(2), 10).is_err());
+        assert_eq!(page_lines("", None, None, None, 10).unwrap().total_lines, 0);
+        assert!(page_lines(text, Some(5), None, None, 10).is_err());
+        assert!(page_lines(text, Some(3), None, Some(2), 10).is_err());
         // An endLine past the end reads to the end.
         assert_eq!(
-            page_lines(text, Some(4), Some(99), 10).unwrap().text,
+            page_lines(text, Some(4), None, Some(99), 10).unwrap().text,
             "four"
         );
+    }
+
+    #[test]
+    fn a_line_longer_than_max_bytes_is_read_whole_across_pages() {
+        // A minified one-line page of 100 KB with multibyte characters, plus a short last line.
+        let line: String = "<p>ä€😀</p>".repeat(100 * 1024 / 16);
+        let text = format!("{line}\nend");
+        let mut got = String::new();
+        let (mut at_line, mut at_byte) = (Some(1), None);
+        let mut pages = 0;
+        while let Some(l) = at_line {
+            let page = page_lines(&text, Some(l), at_byte, None, 32_768).unwrap();
+            assert!(page.text.len() <= 32_768);
+            got.push_str(&page.text);
+            (at_line, at_byte) = (page.next_start_line, page.next_start_byte);
+            pages += 1;
+            assert!(pages < 100, "paging must move forward");
+        }
+        assert_eq!(got, text);
+        assert!(pages >= 4);
+
+        // maxBytes 1 over 4-byte characters still moves forward one character per page.
+        let mut got = String::new();
+        let (mut at_line, mut at_byte) = (Some(1), None);
+        while let Some(l) = at_line {
+            let page = page_lines("😀😀", Some(l), at_byte, None, 1).unwrap();
+            assert_eq!(page.text, "😀");
+            got.push_str(&page.text);
+            (at_line, at_byte) = (page.next_start_line, page.next_start_byte);
+        }
+        assert_eq!(got, "😀😀");
+
+        // startByte must be a character boundary inside the line.
+        assert!(page_lines("😀x", Some(1), Some(1), None, 8).is_err());
+        assert!(page_lines("ab", Some(1), Some(2), None, 8).is_err());
+        assert!(page_lines("", Some(1), Some(1), None, 8).is_err());
     }
 
     #[test]

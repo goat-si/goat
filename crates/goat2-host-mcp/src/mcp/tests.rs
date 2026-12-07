@@ -1323,6 +1323,12 @@ impl McpHost for Fake {
             "device.open" => "device.open",
             "device.screenshot" => "device.screenshot",
             "device.close" => "device.close",
+            "artifact.create" => "artifact.create",
+            "artifact.update" => "artifact.update",
+            "artifact.read" => "artifact.read",
+            "artifact.list" => "artifact.list",
+            "artifact.delete" => "artifact.delete",
+            "artifact.promote" => "artifact.promote",
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
@@ -2333,6 +2339,24 @@ fn registry_examples_decode() {
                 "device.close" => {
                     serde_json::from_value::<device_dispatch::DeviceCloseArgs>(a).map(|_| ())
                 }
+                "artifact.create" => {
+                    serde_json::from_value::<artifacts::ArtifactCreateArgs>(a).map(|_| ())
+                }
+                "artifact.update" => {
+                    serde_json::from_value::<artifacts::ArtifactUpdateArgs>(a).map(|_| ())
+                }
+                "artifact.read" => {
+                    serde_json::from_value::<artifacts::ArtifactReadArgs>(a).map(|_| ())
+                }
+                "artifact.list" => {
+                    serde_json::from_value::<artifacts::ArtifactListArgs>(a).map(|_| ())
+                }
+                "artifact.delete" => {
+                    serde_json::from_value::<artifacts::ArtifactDeleteArgs>(a).map(|_| ())
+                }
+                "artifact.promote" => {
+                    serde_json::from_value::<artifacts::ArtifactPromoteArgs>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -2945,6 +2969,12 @@ fn registry_schema_fields_match_structs() {
             "device.open" => fields::<device_dispatch::DeviceOpenArgs>(e),
             "device.screenshot" => fields::<device_dispatch::DeviceScreenshotArgs>(e),
             "device.close" => fields::<device_dispatch::DeviceCloseArgs>(e),
+            "artifact.create" => fields::<artifacts::ArtifactCreateArgs>(e),
+            "artifact.update" => fields::<artifacts::ArtifactUpdateArgs>(e),
+            "artifact.read" => fields::<artifacts::ArtifactReadArgs>(e),
+            "artifact.list" => fields::<artifacts::ArtifactListArgs>(e),
+            "artifact.delete" => fields::<artifacts::ArtifactDeleteArgs>(e),
+            "artifact.promote" => fields::<artifacts::ArtifactPromoteArgs>(e),
             // Generated from the contract struct itself; examples omit optional fields.
             "screen.run" => assert_eq!(
                 e["inputSchema"],
@@ -3210,7 +3240,13 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "device.list"
                 | "device.open"
                 | "device.screenshot"
-                | "device.close" => {
+                | "device.close"
+                | "artifact.create"
+                | "artifact.update"
+                | "artifact.read"
+                | "artifact.list"
+                | "artifact.delete"
+                | "artifact.promote" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);

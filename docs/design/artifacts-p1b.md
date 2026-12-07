@@ -40,24 +40,31 @@ gates only the six paths of this page.
   then runs GC, which unlinks blobs no other version names (P1-A section 5). Optional
   `expectedVersion` (`version_conflict` when stale). A version held by a later phase (share, offline
   snapshot: `hold_count > 0`) keeps the whole artifact (`invalid_request`); P1-B never sets holds.
-  Delete is permanent; earlier ledger answers for the artifact stay replayable for their 24 h, as a
-  pruned version's do.
+  Delete is permanent. An optional request key (`opKind` `delete`, payload = id and expected
+  version) is checked first and written in the same transaction, so a retry after a lost answer
+  replays the deleted record (`replayed: true`) instead of `not_found`. Earlier create/update
+  answers for the artifact stay replayable for their 24 h, as a pruned version's do.
 
 ## 3. Tools (slice 2)
 
 All six are `requires: thread`, `hostRoutable: false` (this machine's store only), refused for outside
-MCP clients (fail closed: not in the outside-client allow list). Writes are `idempotency: key` with a
-required `clientRequestId` (1..=128 of `[A-Za-z0-9._:-]`) and reconcile through `artifact.read`; the
-router's durable key store replays a retried call, and the store's own ledger (P1-A section 7, caller
-scope = the calling thread) is the second line.
+and remote MCP clients (fail closed: not in the outside-client allow list). The four writes are
+`idempotency: domain` with a required `clientRequestId` (1..=128 of `[A-Za-z0-9._:-]`): the store's
+request ledger (P1-A section 7; caller scope = the calling thread, `opKind` create/update/delete) is
+the only key store. It commits the key with the write in one transaction, so there is no window
+where a key is held without its answer: a crash before the commit leaves nothing (the retry runs
+again), after it the retry replays (`replayed: true`). The router keeps no receipt for these
+paths, so a replay never bypasses the switch. Create and promote reconcile through
+`artifact.list` (the caller may never have seen the new id), update and delete through
+`artifact.read`.
 
 | Path | Effect | Arguments | Answer |
 |---|---|---|---|
 | `artifact.create` | write | `title`, `kind`, `text`, `projectId?`, `clientRequestId` | `{artifact, version, replayed}` |
 | `artifact.update` | write | `artifactId`, `expectedVersion`, `text` or `oldText`+`newText`, `clientRequestId` | same |
-| `artifact.read` | read | `artifactId`, `version?`, `startLine?`, `endLine?`, `maxBytes?` | framed page (section 4) |
+| `artifact.read` | read | `artifactId`, `version?`, `startLine?`, `startByte?`, `endLine?`, `maxBytes?` | framed page (section 4) |
 | `artifact.list` | read | `threadId?`, `projectId?`, `kind?`, `limit?`, `cursor?` | `{artifacts, nextCursor?}` |
-| `artifact.delete` | destructive | `artifactId`, `expectedVersion`, `clientRequestId` | `{deleted: true, artifact}` |
+| `artifact.delete` | destructive | `artifactId`, `expectedVersion`, `clientRequestId` | `{deleted: true, artifact, replayed}` |
 | `artifact.promote` | write | `path`, `title?`, `kind?`, `projectId?`, `clientRequestId` | `{artifact, version, replayed}` |
 
 - `create` links the artifact to the calling thread (`threadId`); P1-A detaches it when that thread is
@@ -83,11 +90,14 @@ scope = the calling thread) is the second line.
 
 ## 4. Paged, framed read
 
-`artifact.read` pages by lines: `startLine` (1-based, default 1), `endLine` (inclusive, default the
-last), `maxBytes` 1..=32,768 (default 8,192) on the returned text. Lines keep their `\n`; whole lines are
-returned until the next would pass `maxBytes`; a single line longer than `maxBytes` comes back clipped
-at a character boundary with `lineClipped: true`. `range` reports `startLine`, `endLine` (last line
-returned), `totalLines`, `totalBytes`, `returnedBytes` and `nextStartLine` when more remains.
+`artifact.read` pages by lines: `startLine` (1-based, default 1), `startByte` (byte offset inside
+`startLine`, default 0), `endLine` (inclusive, default the last), `maxBytes` 1..=32,768 (default 8,192)
+on the returned text. Lines keep their `\n`; whole lines are returned until the next would pass
+`maxBytes`. A line longer than `maxBytes` is cut at a character boundary (`lineClipped: true`) and
+continues at `range.nextStartLine` + `range.nextStartByte`, so every byte of a one-line (minified)
+artifact is reachable; a page always advances by at least one character, even one longer than
+`maxBytes`. `range` reports `startLine`, `startByte` (when not 0), `endLine`, `totalLines`,
+`totalBytes`, `returnedBytes` and `nextStartLine`/`nextStartByte` when more remains.
 
 Artifact text is untrusted data: anything (a person, another agent, an imported file) may have
 written it. The answer frames it so a model cannot mistake it for instructions:
