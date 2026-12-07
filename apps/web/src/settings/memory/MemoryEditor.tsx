@@ -127,7 +127,8 @@ export function MemoryEditor({
       },
     },
     onCreate: ({ editor: createdEditor }) => {
-      sourceMapRef.current = createMarkdownSourceMap(initialContent, createdEditor.getJSON());
+      // An edit may already have mapped the loaded document (see onUpdate); never remap an edited one.
+      sourceMapRef.current ??= createMarkdownSourceMap(initialContent, createdEditor.getJSON());
     },
     onUpdate: ({ editor: activeEditor, transaction }) => {
       // TipTap emits "create" on a timer; an edit that lands first maps the document it started from.

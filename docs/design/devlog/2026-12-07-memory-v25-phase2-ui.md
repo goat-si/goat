@@ -49,3 +49,55 @@ Scope: TS/UI only (apps/web Settings > Memory, the web fake host, apps/mobile ho
   `scripts/check-discipline.ts`, affected web + mobile vitest.
 - Screenshots of the reader before/after via the fake host, uploaded with `scripts/pr-assets.ts`.
 
+
+## Plan audit (Terra gpt-6.1-terra xhigh, thread thr_0ce273ee381be1867ba8c3370ffaa435)
+
+REQUEST_CHANGES with three P1s, all taken into the build:
+
+- Editing could still rewrite images, emphasis and spacing elsewhere in the file. Fix: block-level source
+  preservation (`createMarkdownSourceMap` / `serializeEditorMarkdown`): an unchanged document saves the original
+  bytes; blocks whose canonical form still matches keep their exact source and spacing (LCS alignment); only edited
+  or new blocks are re-serialized. Image syntax stays literal text in the editor (nothing loads). Conflict
+  "load theirs" rebuilds the map; an edit that lands before TipTap's timer-based `create` maps the doc it started from.
+- Slug must match `validate_slug` exactly: `memoryPageSlug.ts` (NFC, `\\p{Alphabetic}`/`\\p{N}` like Rust
+  `is_alphanumeric`, `-_.`, dot trim, 120-byte cap, Windows device names).
+- Badges only in Current/History would miss episodic/L1 pages and mobile: badges come from a remark plugin on the
+  mdast tree (any page, inline or block comments, code untouched); mobile does the same line based.
+
+## Build (commit 948c6e1705)
+
+- `memoryReaderModel.ts` (frontmatter split, title, `remarkMemoryMetadata`), `MemoryFileView` header leads with the
+  host/frontmatter title and the path in small mono, body hides frontmatter/comments, `li` renders fact badges
+  (aria-labelled; no native `title`, per the `native-title-tooltips` ratchet).
+- Fake host serves `title`/`summary` like the host; two fixtures with opaque names and fact comments.
+- Mobile: rows lead with `title`, file name second; reader header title + path; body without frontmatter/comments,
+  fact badges; 3 new strings in all 9 mobile catalogs. 3 new web keys in all 9 web locales.
+- `apps/web/e2e/settings-list-detail.spec.ts` finds the MEMORY.md row by `data-memory-file-item` (its accessible
+  name now starts with the title).
+
+## Verification (on 948c6e1705)
+
+- `apps/web` vitest unit `src/settings/memory src/host/fakeMemory src/settings/MemorySettings`: 14 files, 80 tests pass.
+- `apps/mobile` `vp test run src/features/library src/i18n/catalogs.test.ts`: 2 files, 8 tests pass.
+- `apps/web` `tsc --noEmit`: clean. `apps/mobile` `pnpm run typecheck`: clean.
+- `pnpm check:i18n`: 0 missing, 0 problems. `node scripts/check-discipline.ts origin/goat2`: 0 findings.
+- `pnpm check:ratchets`: only `rust-file-lines-over-1000` 251/250, identical on the base without this change.
+- Playwright (`GOAT2_WEB_PORT=5791`): the three Memory tests in `settings-list-detail.spec.ts` pass (light, dark, edit).
+- Red first: a jsdom probe on 4e4150eea7 showed the frontmatter H2, literal `<!-- fact:… -->` text and the
+  non-identical untouched codec round trip that the new tests assert against.
+
+NOT RUN: GOAT Dev iPhone simulator before/after (this Mac has no iOS simulators installed); `pnpm -r typecheck`
+across all packages (only apps/web and apps/mobile changed); web browser-project vitest.
+
+## Code review round 1 (Terra xhigh, same thread): REQUEST_CHANGES -> fixed
+
+- P1 list granularity: an edited list now pairs with the unmatched source list of the same kind between the same
+  neighbours and aligns item by item; unchanged items keep their source (markers, numbers, nested lines), edited items
+  keep the list's marker and numbering; `<ol start>` is carried into the editor. Test: edit one item each in a `5.`
+  ordered list with nested `*` children and a `*` bullet list; output differs only in the edited lines.
+- P1 create race: `onCreate` no longer replaces a map an earlier edit built. Test with fake timers (edit, create
+  timer, edit, save) fails with the old assignment and passes now.
+- P2 mobile reader: comments inside code spans and indented code stay; text after a multi-line comment closes is shown
+  (`hostMemoryReader.test.ts`). P2 web: badge colours use tokens without hex fallbacks.
+- Verification after the fixes: web memory vitest 14 files / 82 tests, mobile 3 files / 10 tests, web and mobile tsc
+  clean, check:i18n clean, ratchets only the base `rust-file-lines-over-1000` +1.

@@ -103,7 +103,28 @@ describe("memoryMarkdownCodec", () => {
     editor.destroy();
   });
 
-  it("keeps the source of untouched blocks when a block is added or removed", () => {
+  it("rewrites only the edited item of a list and keeps its neighbours' markers, numbers and nesting", () => {
+    const source = [
+      "## Steps",
+      "5. First step",
+      "6. Second step",
+      "   * nested raw",
+      "",
+      "* star bullet one",
+      "* star bullet two",
+      "",
+    ].join("\n");
+    const editor = loadEditor(source);
+    const map = createMarkdownSourceMap(source, editor.getJSON());
+    typeAfter(editor, "First step", "!");
+    typeAfter(editor, "star bullet two", "!");
+    expect(serializeEditorMarkdown(editor.getJSON(), map)).toBe(
+      source.replace("5. First step", "5. First step!").replace("* star bullet two", "* star bullet two!"),
+    );
+    editor.destroy();
+  });
+
+  it("keeps the source of untouched blocks when a block is added or removed (CRLF, deletions)", () => {
     const crlf = HOST_PAGE.replaceAll("\n", "\r\n");
     const editor = loadEditor(crlf);
     const map = createMarkdownSourceMap(crlf, editor.getJSON());
@@ -249,6 +270,55 @@ describe("MemoryEditor Live WYSIWYG (TipTap 3)", () => {
     });
     expect(onSave).toHaveBeenLastCalledWith(
       HOST_PAGE.replace("Previously worked from Busan.", "Previously worked from Busan and Daegu."),
+    );
+  });
+
+  it("keeps the first mapping when TipTap's delayed create event fires after an edit", () => {
+    vi.useFakeTimers();
+    setWebLocaleForTest("en");
+    const onSave = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+    };
+    act(() => {
+      root.render(
+        <MemoryEditor
+          path="people/jun.md"
+          kind="people"
+          initialContent={HOST_PAGE}
+          saving={false}
+          error={null}
+          conflict={null}
+          requireShrinkConfirm={false}
+          onCancel={() => {}}
+          onSave={onSave}
+          onLoadTheirs={() => {}}
+          onKeepMine={() => {}}
+          onDismissShrinkPrompt={() => {}}
+        />,
+      );
+    });
+    const canvas = container.querySelector("[data-memory-editor-canvas]");
+    const editor: unknown = canvas ? Reflect.get(canvas, "editor") : undefined;
+    if (!(editor instanceof Editor)) throw new Error("TipTap editor not mounted");
+
+    // Edit A lands before the create timer, edit B after it.
+    act(() => typeAfter(editor, "Previously worked from Busan", " and Daegu"));
+    act(() => vi.runAllTimers());
+    act(() => typeAfter(editor, "서울 타임존에서 작업한다", " (KST)"));
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onSave).toHaveBeenLastCalledWith(
+      HOST_PAGE.replace("Previously worked from Busan.", "Previously worked from Busan and Daegu.").replace(
+        "서울 타임존에서 작업한다.",
+        "서울 타임존에서 작업한다 (KST).",
+      ),
     );
   });
 });

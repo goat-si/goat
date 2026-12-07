@@ -52,6 +52,8 @@ interface SourceBlock {
   readonly html: string;
   readonly start: number;
   readonly end: number;
+  /** For a list: the first source line of each top-level item. */
+  readonly itemStarts?: readonly number[];
 }
 
 const LIST_ITEM = /^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/;
@@ -139,14 +141,17 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
     if (LIST_ITEM.test(line)) {
       const stack: ListFrame[] = [];
       const out: string[] = [];
+      const itemStarts: number[] = [];
       while (i < lines.length) {
         const current = lines[i] ?? "";
         const m = LIST_ITEM.exec(current);
         if (!m) break;
         const indent = m[1]?.length ?? 0;
         const kind: "ul" | "ol" = m[2] ? "ul" : "ol";
+        const root = stack[0];
         // A switch between bullet and number at the top level starts a new top-level block.
-        if (stack.length === 1 && indent <= (stack[0]?.indent ?? 0) && stack[0]?.kind !== kind) break;
+        if (root && indent <= root.indent && root.kind !== kind) break;
+        if (!root || indent <= root.indent) itemStarts.push(i);
         const content = m[4] ?? "";
 
         while (true) {
@@ -159,7 +164,9 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
         const top = stack.at(-1);
         if (!top) {
           stack.push({ kind, indent });
-          out.push(`<${kind}><li><p>${renderInlineMarkdownToHtml(content)}</p>`);
+          const startNumber = kind === "ol" ? Number(m[3] ?? "1") : 1;
+          const startAttr = Number.isSafeInteger(startNumber) && startNumber !== 1 ? ` start="${startNumber}"` : "";
+          out.push(`<${kind}${startAttr}><li><p>${renderInlineMarkdownToHtml(content)}</p>`);
         } else if (indent > top.indent) {
           stack.push({ kind, indent });
           out.push(`<${kind}><li><p>${renderInlineMarkdownToHtml(content)}</p>`);
@@ -177,7 +184,7 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
         const closed = stack.pop();
         if (closed) out.push(`</li></${closed.kind}>`);
       }
-      blocks.push({ html: out.join(""), start, end: i - 1 });
+      blocks.push({ html: out.join(""), start, end: i - 1, itemStarts });
       continue;
     }
 
@@ -355,6 +362,16 @@ interface SourceMapBlock {
   readonly raw: string;
   /** What the editor would write for the block as loaded. */
   readonly canonical: string;
+  readonly nodeType: string;
+  /** For a list whose items line up with the editor's: each top-level item's source and comparison form. */
+  readonly items: readonly SourceMapBlock[] | null;
+}
+
+const LIST_TYPES: ReadonlySet<string> = new Set(["bulletList", "orderedList"]);
+
+/** A list item in a form that ignores its number, so renumbering does not count as an edit. */
+function itemComparisonForm(item: JSONContent): string {
+  return serializeListItem(item, "- ", "");
 }
 
 /** What the editor needs to write unchanged blocks of a file back exactly as they were. */
@@ -386,10 +403,22 @@ export function createMarkdownSourceMap(original: string, initialDoc: JSONConten
     return { ...base, blocks: null, gaps: [], lead: "", trail: "" };
   }
   const joinLines = (from: number, to: number) => lines.slice(from, to + 1).join("\n");
-  const blocks = parsed.map((block, idx) => ({
-    raw: joinLines(block.start, block.end),
-    canonical: serializeBlock(nodes[idx] ?? {}),
-  }));
+  const blocks = parsed.map((block, idx): SourceMapBlock => {
+    const node = nodes[idx] ?? {};
+    const nodeType = node.type ?? "";
+    const itemNodes = node.content ?? [];
+    const starts = block.itemStarts ?? [];
+    const items =
+      LIST_TYPES.has(nodeType) && starts.length > 0 && starts.length === itemNodes.length
+        ? starts.map((from, itemIdx) => ({
+            raw: joinLines(from, (starts[itemIdx + 1] ?? block.end + 1) - 1),
+            canonical: itemComparisonForm(itemNodes[itemIdx] ?? {}),
+            nodeType: "listItem",
+            items: null,
+          }))
+        : null;
+    return { raw: joinLines(block.start, block.end), canonical: serializeBlock(node), nodeType, items };
+  });
   const gaps = parsed.slice(1).map((block, idx) => {
     const previousEnd = parsed[idx]?.end ?? 0;
     return `\n${lines.slice(previousEnd + 1, block.start).map((line) => `${line}\n`).join("")}`;
@@ -465,27 +494,71 @@ export function serializeEditorMarkdown(doc: JSONContent, map: MarkdownSourceMap
   if (blocks === null) return tiptapDocToMarkdown(doc);
   const next = serializeTopLevelBlocks(doc);
   if (next.length === 0) return "";
+  const nodes = contentNodes(doc);
   const matches = alignBlocks(
     blocks.map((block) => block.canonical),
     next,
   );
-  let out = "";
+  // An edited list pairs with the unmatched source list of the same kind between the same
+  // neighbours, so its unchanged items keep their source (markers, numbers, nested lines).
+  const pieces = [...next];
+  const sourceIndex = [...matches];
+  const used = new Set(matches.filter((match): match is number => match !== null));
   for (let idx = 0; idx < next.length; idx++) {
     const match = matches[idx] ?? null;
-    const piece = match !== null ? (blocks[match]?.raw ?? next[idx] ?? "") : (next[idx] ?? "");
-    if (idx === 0) {
-      out = (match === 0 ? map.lead : "") + piece;
+    if (match !== null) {
+      pieces[idx] = blocks[match]?.raw ?? next[idx] ?? "";
       continue;
     }
-    const previousMatch = matches[idx - 1] ?? null;
+    const node = nodes[idx];
+    if (!node || !LIST_TYPES.has(node.type ?? "")) continue;
+    const previousSource = sourceIndex.slice(0, idx).findLast((value) => value !== null) ?? -1;
+    const nextSource = matches.slice(idx + 1).find((value) => value !== null) ?? blocks.length;
+    for (let candidate = previousSource + 1; candidate < nextSource; candidate++) {
+      const block = blocks[candidate];
+      if (used.has(candidate) || !block || block.nodeType !== node.type || block.items === null) continue;
+      used.add(candidate);
+      sourceIndex[idx] = candidate;
+      pieces[idx] = mergeListItems(block.items, node);
+      break;
+    }
+  }
+  let out = "";
+  for (let idx = 0; idx < next.length; idx++) {
+    const source = sourceIndex[idx] ?? null;
+    const piece = pieces[idx] ?? "";
+    if (idx === 0) {
+      out = (source === 0 ? map.lead : "") + piece;
+      continue;
+    }
+    const previousSource = sourceIndex[idx - 1] ?? null;
     const separator =
-      previousMatch !== null && match === previousMatch + 1
-        ? (map.gaps[previousMatch] ?? "\n\n")
-        : blockSeparator(next[idx - 1] ?? "", next[idx] ?? "");
+      previousSource !== null && source === previousSource + 1
+        ? (map.gaps[previousSource] ?? "\n\n")
+        : blockSeparator(pieces[idx - 1] ?? "", piece);
     out += separator + piece;
   }
-  const lastMatch = matches[next.length - 1] ?? null;
-  out += lastMatch !== null && lastMatch === blocks.length - 1 ? map.trail : "\n";
+  const lastSource = sourceIndex[next.length - 1] ?? null;
+  out += lastSource !== null && lastSource === blocks.length - 1 ? map.trail : "\n";
   if (map.crlf) out = out.replace(/\r?\n/g, "\r\n");
   return map.bom ? `\uFEFF${out}` : out;
+}
+
+/** An edited list: unchanged items keep their exact source, changed and new items are written fresh. */
+function mergeListItems(sourceItems: readonly SourceMapBlock[], node: JSONContent): string {
+  const items = node.content ?? [];
+  const itemMatches = alignBlocks(
+    sourceItems.map((item) => item.canonical),
+    items.map(itemComparisonForm),
+  );
+  const ordered = node.type === "orderedList";
+  const start = typeof node.attrs?.start === "number" ? node.attrs.start : 1;
+  const marker = /^\s*([-*+])\s/.exec(sourceItems[0]?.raw ?? "")?.[1] ?? "-";
+  return items
+    .map((item, idx) => {
+      const match = itemMatches[idx] ?? null;
+      if (match !== null) return sourceItems[match]?.raw ?? "";
+      return serializeListItem(item, ordered ? `${start + idx}. ` : `${marker} `, "");
+    })
+    .join("\n");
 }

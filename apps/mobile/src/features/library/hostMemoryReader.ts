@@ -22,8 +22,33 @@ export interface HostMemoryReadView {
 }
 
 const COMMENT = /<!--([\s\S]*?)-->/g;
-const COMMENT_ONLY = /^\s*(?:<!--[\s\S]*?-->\s*)+$/;
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
+const CODE_SPAN_OR_COMMENT = /(`+)[^`]*?\1|<!--[\s\S]*?-->/g;
+
+/**
+ * Splits one line into its visible text and the HTML comments it held, leaving code spans as they
+ * are. `opensComment` is true when an unclosed `<!--` (outside code) runs onto the next lines.
+ */
+function splitLineComments(line: string): {
+  readonly text: string;
+  readonly comments: string;
+  readonly opensComment: boolean;
+} {
+  let comments = "";
+  let text = line.replace(CODE_SPAN_OR_COMMENT, (match) => {
+    if (!match.startsWith("<!--")) return match;
+    comments += match;
+    return " ";
+  });
+  let opensComment = false;
+  const withoutCode = text.replace(/(`+)[^`]*?\1/g, (span) => " ".repeat(span.length));
+  const open = withoutCode.indexOf("<!--");
+  if (open >= 0) {
+    text = text.slice(0, open);
+    opensComment = true;
+  }
+  return { text: text.replace(/[ \t]{2,}/g, " ").trimEnd(), comments, opensComment };
+}
 
 export function parseHostMemoryFactMeta(text: string): HostMemoryFactMeta | null {
   let observed: string | null = null;
@@ -67,7 +92,7 @@ export function prepareHostMemoryReadView(content: string): HostMemoryReadView {
   let pending: HostMemoryFactMeta | null = null;
   let inComment = false;
   for (; index < lines.length; index++) {
-    const raw = lines[index] ?? "";
+    let raw = lines[index] ?? "";
     const key = `line-${index + 1}`;
     if (fence !== null) {
       const trimmed = raw.trim();
@@ -79,8 +104,12 @@ export function prepareHostMemoryReadView(content: string): HostMemoryReadView {
       continue;
     }
     if (inComment) {
-      if (raw.includes("-->")) inComment = false;
-      continue;
+      const close = raw.indexOf("-->");
+      if (close < 0) continue;
+      inComment = false;
+      // Text after a multi-line comment closes is content.
+      raw = raw.slice(close + 3);
+      if (raw.trim().length === 0) continue;
     }
     const fenceOpen = FENCE.exec(raw);
     if (fenceOpen) {
@@ -88,16 +117,21 @@ export function prepareHostMemoryReadView(content: string): HostMemoryReadView {
       pending = null;
       continue;
     }
-    if (COMMENT_ONLY.test(raw)) {
-      pending = parseHostMemoryFactMeta(raw) ?? pending;
+    // Indented code (4 spaces or a tab after a blank line or more code) is shown as is.
+    const previous = out.at(-1);
+    if (/^(?: {4}|\t)/.test(raw) && (previous === undefined || previous.text === "" || previous.kind === "code")) {
+      out.push({ key, text: raw, kind: "code", meta: null });
       continue;
     }
-    if (/^\s*<!--/.test(raw) && !raw.includes("-->")) {
-      inComment = true;
+    const split = splitLineComments(raw);
+    if (split.opensComment) inComment = true;
+    const inlineMeta = split.comments.length > 0 ? parseHostMemoryFactMeta(split.comments) : null;
+    const text = split.text;
+    if (text.trim().length === 0 && (split.comments.length > 0 || split.opensComment)) {
+      // A comment-only line describes the bullet below it; it never shows as a blank line.
+      pending = inlineMeta ?? pending;
       continue;
     }
-    const inlineMeta = parseHostMemoryFactMeta(raw);
-    const text = raw.replace(COMMENT, " ").replace(/[ \t]{2,}/g, " ").trimEnd();
     if (text.trim().length === 0) {
       if (out.length > 0 && out.at(-1)?.text !== "") out.push({ key, text: "", kind: "text", meta: null });
       continue;
