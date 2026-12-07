@@ -364,9 +364,13 @@ async fn workspace_unlinked_input_is_framed_and_headers_neutralized() {
     })
     .await;
     assert_eq!(answer["ok"], true);
+    // An unlinked sender gets its own conversation (SOTA-7A), keyed by its Slack user.
     let conversation = rt
         .conversations()
-        .by_key(DEFAULT_CONNECTION_ID, "T0123:C0123456789:1700000100.000100")
+        .by_key(
+            DEFAULT_CONNECTION_ID,
+            "T0123:C0123456789:1700000100.000100:unlinked:U0STRANGER",
+        )
         .unwrap()
         .unwrap();
     let thread = goat2_contracts::ThreadId::new(conversation.thread_id);

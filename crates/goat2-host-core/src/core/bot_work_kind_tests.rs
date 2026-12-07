@@ -238,6 +238,11 @@ async fn requested_capabilities_are_captured_on_local_spawn_paths() {
     use goat2_contracts::bot::BotSessionCapabilities as Caps;
     let (host, dir) = make_host().await;
     let bot = bot_caller(&host, "capability-ceiling").await;
+    // Six spawns below; the bot's default lane limit (4) would queue the later ones.
+    let bot_id = crate::bot::registry::bot_of_thread(&host, &bot.thread_id)
+        .unwrap()
+        .bot_id;
+    crate::bot::work_ledger::with(&host, |ledger| ledger.set_max_lanes(&bot_id, 8));
     let requested = Caps::INCOGNITO_CAPABILITIES;
 
     let mut start_args = start("start with a ceiling", None);

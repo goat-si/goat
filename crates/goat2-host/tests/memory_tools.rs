@@ -339,8 +339,25 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
     };
 
     // Worker thread defaults to Read ceiling: can read/search/status, CANNOT edit/remember/forget.
+    // Real threads: capability lookup fails closed for a thread id with no card.
+    let worker_args: goat2_host::api::ThreadStartMcpInput = serde_json::from_value(json!({
+        "clientRequestId": "worker-1",
+        "title": "worker",
+        "task": "read memory",
+        "cwd": "/tmp",
+    }))
+    .unwrap();
+    let worker_tid = match host.thread_start(&user_caller, worker_args).await {
+        SurfaceResult::Ok { value, .. } => ThreadId::new(
+            value["started"]["childThreadId"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        ),
+        other => panic!("thread_start failed: {other:?}"),
+    };
     let worker_caller = Caller {
-        thread_id: ThreadId::new("worker-thread-1"),
+        thread_id: worker_tid,
         run_id: user_caller.run_id.clone(),
         process_generation: user_caller.process_generation,
         kind: ThreadKind::Worker,
@@ -403,7 +420,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
     assert_eq!(fg_read.reason, "capability_denied");
 
     let other_user_caller = Caller {
-        thread_id: ThreadId::new("other-user-thread"),
+        thread_id: start_thread(&host, ThreadKind::User, "other-user").await,
         run_id: user_caller.run_id.clone(),
         process_generation: user_caller.process_generation,
         kind: ThreadKind::User,

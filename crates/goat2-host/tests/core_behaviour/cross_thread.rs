@@ -413,13 +413,29 @@ async fn a_thread_cannot_message_an_archived_thread_or_one_with_broader_runtime_
     eventually("broad running", || running(&t, &broad)).await;
     let low = caller(&t, &narrow).await;
 
+    // Work an agent started (here the narrow thread's child) never escalates: refused outright.
+    let kid = start_child(&t, &low, "help").await;
+    eventually("kid running", || running(&t, &kid)).await;
+    let kid_caller = caller(&t, &kid).await;
+    let kid_up = t
+        .host
+        .thread_send(&kid_caller, send_args(&broad, "escalate from kid", None))
+        .await;
+    assert_eq!(
+        reason(&kid_up),
+        Some("runtime_mode_escalation_denied"),
+        "{kid_up:?}"
+    );
+    assert!(accepted_from(&t, &broad, "escalate from kid").is_none());
+
+    // A person's own run asks that person before it reaches a broader thread (SOTA-7A
+    // approveEscalation); nothing is delivered until they approve.
     let up = t
         .host
         .thread_send(&low, send_args(&broad, "escalate", None))
         .await;
-    assert_eq!(
-        reason(&up),
-        Some("runtime_mode_escalation_denied"),
+    assert!(
+        matches!(&up, SurfaceResult::NeedsHuman { handoff, .. } if handoff.kind == "approval" && handoff.approval.is_some()),
         "{up:?}"
     );
     assert!(accepted_from(&t, &broad, "escalate").is_none());
@@ -581,9 +597,10 @@ async fn a_parent_cannot_message_its_own_child_after_a_person_raised_the_child_a
         .host
         .thread_send(&me, send_args(&kid, "more work", None))
         .await;
-    assert_eq!(
-        reason(&refused),
-        Some("runtime_mode_escalation_denied"),
+    // The parent's run was started by a person, so the escalation waits for that person's
+    // approval (SOTA-7A approveEscalation) instead of reaching the raised child.
+    assert!(
+        matches!(&refused, SurfaceResult::NeedsHuman { handoff, .. } if handoff.kind == "approval" && handoff.approval.is_some()),
         "{refused:?}"
     );
     assert!(accepted_from(&t, &kid, "more work").is_none());

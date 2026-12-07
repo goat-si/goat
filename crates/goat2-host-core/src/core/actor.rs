@@ -7459,7 +7459,7 @@ impl Actor {
                             ))
                         } else if factory.send_gate_support() {
                             let gate: Arc<dyn crate::engine::SendGate> = Arc::new(MemorySendGate {
-                                host: host.clone(),
+                                host: Arc::downgrade(&host.inner),
                                 thread: spec.thread_id.clone(),
                                 policies: if frozen_l1.is_some() {
                                     vec![(memory_generation, memory_ceiling_at_build)]
@@ -7525,7 +7525,7 @@ impl Actor {
                                     } else {
                                         let retry_gate: Arc<dyn crate::engine::SendGate> =
                                             Arc::new(MemorySendGate {
-                                                host: host.clone(),
+                                                host: Arc::downgrade(&host.inner),
                                                 thread: spec.thread_id.clone(),
                                                 policies: vec![],
                                                 capability_policy: started_caps.policy,
@@ -9186,7 +9186,7 @@ impl Actor {
             && !withdraw_session
         {
             memory_gate = Some(Arc::new(MemorySendGate {
-                host: self.host.clone(),
+                host: Arc::downgrade(&self.host.inner),
                 thread: self.id.clone(),
                 policies,
                 capability_policy: session_capability_policy,
@@ -13403,7 +13403,9 @@ fn alone_with_override(mut batch: Vec<QueuedInput>) -> Vec<QueuedInput> {
 }
 
 struct MemorySendGate {
-    host: Host,
+    /// Weak: a provider session keeps its gate, and must not keep a shut-down host (and its
+    /// store) alive through it.
+    host: std::sync::Weak<super::Inner>,
     thread: ThreadId,
     /// Every policy the write's memory was gathered under (the turn's, the session's).
     policies: Vec<MemoryPolicy>,
@@ -13413,10 +13415,14 @@ struct MemorySendGate {
 #[async_trait::async_trait]
 impl crate::engine::SendGate for MemorySendGate {
     async fn acquire(&self) -> Result<crate::engine::SendPermit, crate::engine::SendRefused> {
-        let fence = self.host.inner.memory.send_fence_read().await;
-        if capability_policy_current(&self.host, &self.thread, self.capability_policy)
+        let Some(inner) = self.host.upgrade() else {
+            return Err(crate::engine::SendRefused);
+        };
+        let host = Host { inner };
+        let fence = host.inner.memory.send_fence_read().await;
+        if capability_policy_current(&host, &self.thread, self.capability_policy)
             && self.policies.iter().all(|&(generation, ceiling)| {
-                memory_send_allowed(&self.host, &self.thread, generation, ceiling)
+                memory_send_allowed(&host, &self.thread, generation, ceiling)
             })
         {
             Ok(crate::engine::SendPermit::new(fence))

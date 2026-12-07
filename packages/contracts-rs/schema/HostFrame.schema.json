@@ -8252,7 +8252,6 @@
             "interrupted",
             "stopped_by_person",
             "tools_changed",
-            "capabilities_changed",
             "unknown"
           ],
           "type": "string"

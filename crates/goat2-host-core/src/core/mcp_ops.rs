@@ -17595,9 +17595,12 @@ mod mcp3b_contract_tests {
             .await
             .expect("send finished")
             .unwrap();
+        // Narrowing the sender bot stops its running work (bot::tools::stop_for_capabilities), so
+        // the paused send meets a stopped run before its capability recheck; the admission-time
+        // recheck itself is covered by the test above.
         assert_eq!(
             result.error().map(|e| e.reason.as_str()),
-            Some("cross_context_capability_denied")
+            Some("no_active_run")
         );
         assert!(host.inner.store.read_after(&recipient.session_thread_id, 0).unwrap().iter().all(|line| !matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "race message")));
         host.shutdown().await;
