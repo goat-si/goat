@@ -95,6 +95,9 @@ pub(crate) struct Grant {
 const GRANT_IDLE: Duration = Duration::from_secs(10 * 60);
 /// Grants one peer may hold at once.
 const GRANTS_PER_PEER: usize = 4;
+/// A grant no offer, chunk or operation used for this long is abandoned: a peer at its limit may
+/// give it up for a new one. A grant in use (every chunk touches it) is never taken away.
+const GRANT_ABANDONED: Duration = Duration::from_secs(2 * 60);
 
 impl Grant {
     pub(crate) fn new(
@@ -178,21 +181,35 @@ impl Receiver {
             existing.used = std::time::Instant::now();
             return Some(id.clone());
         }
-        // A peer at its limit gives up its least recently used grant (its uploads stay until the
-        // upload sweep), so abandoned transfers never lock it out.
+        // A peer at its limit gives up its least recently used abandoned grant (its uploads stay
+        // until the upload sweep), so abandoned transfers never lock it out; with every grant in
+        // use it waits (`None`: busy, retryable) and no transfer in progress is broken.
         let held: Vec<(String, std::time::Instant)> = grants
             .iter()
             .filter(|(_, g)| g.peer == grant.peer)
             .map(|(id, g)| (id.clone(), g.used))
             .collect();
-        if held.len() >= GRANTS_PER_PEER
-            && let Some((oldest, _)) = held.iter().min_by_key(|(_, used)| *used)
-        {
-            grants.remove(oldest);
+        if held.len() >= GRANTS_PER_PEER {
+            let oldest = held
+                .iter()
+                .filter(|(_, used)| used.elapsed() >= GRANT_ABANDONED)
+                .min_by_key(|(_, used)| *used)?;
+            grants.remove(&oldest.0);
         }
         let id = crate::util::new_id("grant");
         grants.insert(id.clone(), grant);
         Some(id)
+    }
+
+    /// Tests only: the peer's grants were last used `ago` (an abandoned transfer, without waiting).
+    #[doc(hidden)]
+    pub fn age_grants_for_tests(&self, ago: Duration) {
+        let mut grants = self.grants.lock().unwrap_or_else(|p| p.into_inner());
+        for grant in grants.values_mut() {
+            if let Some(then) = std::time::Instant::now().checked_sub(ago) {
+                grant.used = then;
+            }
+        }
     }
 
     /// The grant `id` of `peer` (touched), if it is still good.

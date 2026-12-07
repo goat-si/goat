@@ -365,6 +365,134 @@ fn receipt_pending(receipt: &LaunchReceipt) -> bool {
     receipt.response.get("pending").is_some()
 }
 
+/// The fingerprint of a launch's arguments, the key left out (attachment paths are in it).
+fn args_fingerprint<T: Serialize>(unkeyed: &T) -> String {
+    let json = serde_json::to_string(unkeyed).unwrap_or_default();
+    Sha256::digest(json.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The sender's receipt of a keyed launch on another machine (lane AT, PR 2 review r2). Its
+/// fingerprint is every argument but the key, attachment paths included: a retry with other
+/// arguments (other paths, or none) is a mismatch, and a finished launch answers again before its
+/// files are read, so a file changed or gone since does not matter. The owner checks the bytes it
+/// staged against its own receipt.
+struct SentLaunch {
+    key: String,
+    fingerprint: String,
+    _guard: crate::mcp::agent_attachments::KeyGuard,
+}
+
+impl SentLaunch {
+    /// `Ok(None)` without a key; `Err` is the answer: a mismatch, a busy key or the first answer.
+    #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+    fn check(
+        host: &Host,
+        caller: &Caller,
+        client_request_id: Option<&str>,
+        fingerprint: String,
+    ) -> Result<Option<Self>, SurfaceResult> {
+        let Some(k) = client_request_id else {
+            return Ok(None);
+        };
+        let key = format!("sent:{}:{k}", caller.thread_id);
+        let guard = crate::mcp::agent_attachments::guard(host, &key)?;
+        let state = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = state.persisted.launch_receipts.get(&key) {
+            if existing.fingerprint != fingerprint {
+                return Err(SurfaceResult::err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "clientRequestId already used with different launch arguments",
+                    false,
+                ));
+            }
+            if !receipt_pending(existing) {
+                let mut value = existing.response.clone();
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("deduplicated".to_owned(), json!(true));
+                }
+                return Err(SurfaceResult::ok(value));
+            }
+        }
+        Ok(Some(Self {
+            key,
+            fingerprint,
+            _guard: guard,
+        }))
+    }
+
+    /// Reserved on disk before anything leaves for the peer; storage that cannot be written
+    /// refuses the call.
+    #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+    fn reserve(&self, host: &Host) -> Result<(), SurfaceResult> {
+        let mut state = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if state.persisted.launch_receipts.contains_key(&self.key) {
+            return Ok(());
+        }
+        state.persisted.launch_receipts.insert(
+            self.key.clone(),
+            LaunchReceipt {
+                fingerprint: self.fingerprint.clone(),
+                response: json!({ "pending": true }),
+                attachments: None,
+            },
+        );
+        if let Err(error) = host.inner.remote_dispatch.persist_checked(&state.persisted) {
+            state.persisted.launch_receipts.remove(&self.key);
+            tracing::warn!(%error, "keyed remote launch not recorded");
+            return Err(SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "not_available",
+                "This machine could not record the launch, so nothing was sent; try again.",
+                true,
+            ));
+        }
+        Ok(())
+    }
+
+    /// A launch that went through is final; any other answer leaves the reservation, so only the
+    /// same arguments may try again.
+    fn record(&self, host: &Host, result: &SurfaceResult) {
+        let SurfaceResult::Ok { value, .. } = result else {
+            return;
+        };
+        let mut response = value.clone();
+        if let Some(obj) = response.as_object_mut() {
+            obj.remove("deduplicated");
+        }
+        let mut state = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        state.persisted.launch_receipts.insert(
+            self.key.clone(),
+            LaunchReceipt {
+                fingerprint: self.fingerprint.clone(),
+                response,
+                attachments: None,
+            },
+        );
+        if let Err(error) = host.inner.remote_dispatch.persist_checked(&state.persisted) {
+            tracing::warn!(%error, "keyed remote launch answer not recorded");
+        }
+    }
+}
+
 /// A cancel of a dispatched thread waiting to reach its machine ([PersistedState::pending_cancels]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2580,11 +2708,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let launch_fingerprint = {
         let mut unkeyed = args.clone();
         unkeyed.client_request_id = None;
-        let json = serde_json::to_string(&unkeyed).unwrap_or_default();
-        Sha256::digest(json.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
+        args_fingerprint(&unkeyed)
     };
     if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
         && !host.inner.opts.plan_mode_enabled
@@ -2726,6 +2850,17 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
 
     if let Some(peer_host) = remote_host {
+        // A keyed launch's receipt on this machine decides first (a finished one answers before
+        // its files are read).
+        let sent = match SentLaunch::check(
+            host,
+            caller,
+            args.client_request_id.as_deref(),
+            launch_fingerprint.clone(),
+        ) {
+            Ok(sent) => sent,
+            Err(answer) => return answer,
+        };
         // Attachments (lane AT): this machine's files, admitted against this thread's boundary
         // and carried to the peer before the launch.
         let admitted = if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
@@ -2755,7 +2890,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         } else {
             args.runtime_mode
         };
-        return launch_on_remote_peer(
+        // Files refused here reserve nothing: the call can be made again with others.
+        if let Some(sent) = &sent
+            && !matches!(admitted, Some(Err(_)))
+            && let Err(refused) = sent.reserve(host)
+        {
+            return refused;
+        }
+        let result = launch_on_remote_peer(
             host,
             caller,
             caller_card.as_ref(),
@@ -2780,6 +2922,10 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             admitted,
         )
         .await;
+        if let Some(sent) = &sent {
+            sent.record(host, &result);
+        }
+        return result;
     }
 
     // Wait for the provider's Plan status before taking the fence; it is re-read under the fence.
@@ -3294,6 +3440,15 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
     };
 
     if let Some(peer_host) = remote_host {
+        // A keyed task's receipt on this machine decides first, as a launch's (SentLaunch).
+        let sent = match SentLaunch::check(host, caller, args.client_request_id.as_deref(), {
+            let mut unkeyed = args.clone();
+            unkeyed.client_request_id = None;
+            args_fingerprint(&unkeyed)
+        }) {
+            Ok(sent) => sent,
+            Err(answer) => return answer,
+        };
         // Attachments (lane AT): this machine's files, admitted against this thread's boundary
         // and carried to the peer before the launch.
         let admitted = if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
@@ -3498,7 +3653,13 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             Ok(lane) => lane,
             Err(answer) => return *answer,
         };
-        return launch_on_remote_peer(
+        if let Some(sent) = &sent
+            && !matches!(admitted, Some(Err(_)))
+            && let Err(refused) = sent.reserve(host)
+        {
+            return refused;
+        }
+        let result = launch_on_remote_peer(
             host,
             caller,
             Some(&caller_card),
@@ -3523,6 +3684,10 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             admitted,
         )
         .await;
+        if let Some(sent) = &sent {
+            sent.record(host, &result);
+        }
+        return result;
     }
 
     // Local task.create -> delegate to existing thread_start.
@@ -9136,26 +9301,24 @@ async fn handle_remote_launch(
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            // A reservation is not an answer: the launch it holds is finished below.
-            if let Some(existing) = guard
-                .persisted
-                .launch_receipts
-                .get(&key)
-                .filter(|r| !receipt_pending(r))
-            {
-                if existing.fingerprint == fingerprint {
+            // Any receipt fixes the key's arguments (PR 2 review r2); a reservation is not an
+            // answer: the launch it holds is finished below, with its own files.
+            if let Some(existing) = guard.persisted.launch_receipts.get(&key) {
+                if existing.fingerprint != fingerprint {
+                    return SurfaceResult::err(
+                        ErrorCode::Conflict,
+                        "idempotency_mismatch",
+                        "clientRequestId already used with different launch arguments",
+                        false,
+                    );
+                }
+                if !receipt_pending(existing) {
                     let mut value = existing.response.clone();
                     if let Some(obj) = value.as_object_mut() {
                         obj.insert("deduplicated".to_owned(), json!(true));
                     }
                     return SurfaceResult::ok(value);
                 }
-                return SurfaceResult::err(
-                    ErrorCode::Conflict,
-                    "idempotency_mismatch",
-                    "clientRequestId already used with different launch arguments",
-                    false,
-                );
             }
             if let Some((fp, rx)) = guard.in_flight_launches.get(&key) {
                 if fp != &fingerprint {
@@ -9516,6 +9679,11 @@ async fn execute_remote_launch(
             .collect();
         ThreadId::new(format!("thr_{}", &digest[..32]))
     });
+    // The files' identity is reserved with the launch: a recovery names the same files, and the
+    // final receipt keeps them (PR 2 review r2).
+    let files_digest = granted
+        .as_ref()
+        .and_then(|(_, g)| manifest_digest(&g.manifest));
     if let Some(key) = dedupe_key {
         let mut guard = host
             .inner
@@ -9523,13 +9691,22 @@ async fn execute_remote_launch(
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if !guard.persisted.launch_receipts.contains_key(key) {
+        if let Some(existing) = guard.persisted.launch_receipts.get(key) {
+            if existing.fingerprint != fingerprint || existing.attachments != files_digest {
+                return SurfaceResult::err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "clientRequestId already used with different launch arguments or attachments",
+                    false,
+                );
+            }
+        } else {
             guard.persisted.launch_receipts.insert(
                 key.to_owned(),
                 LaunchReceipt {
                     fingerprint: fingerprint.to_owned(),
                     response: json!({ "pending": true }),
-                    attachments: None,
+                    attachments: files_digest.clone(),
                 },
             );
             if let Err(error) = host.inner.remote_dispatch.persist_checked(&guard.persisted) {
@@ -9652,6 +9829,13 @@ async fn execute_remote_launch(
         false
     };
     if first_sent {
+        // The files were bound by the first input; this attempt's copies are not used.
+        if let Some((grant, _)) = &granted {
+            host.inner
+                .remote_dispatch
+                .attachment_receiver()
+                .finish(grant);
+        }
         launch_status = Some(match host.inner.store.card(&card.id).map(|c| c.status) {
             Some(goat2_contracts::ThreadStatus::Running) => "running",
             _ => "queued",
@@ -9740,9 +9924,7 @@ async fn execute_remote_launch(
             LaunchReceipt {
                 fingerprint: fingerprint.to_owned(),
                 response: out.clone(),
-                attachments: granted
-                    .as_ref()
-                    .and_then(|(_, g)| manifest_digest(&g.manifest)),
+                attachments: files_digest,
             },
         );
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
@@ -10068,9 +10250,9 @@ async fn handle_agent_attachment_prepare(
                 );
             }
             let dedupe = format!("{}:{}:launch:{key}", peer.node_id, caller_thread_id);
-            // A finished launch (not a reservation) under this key: done, unless its files were
-            // others (a keyed retry with other files is a mismatch, as its other arguments are).
-            let finished = host
+            // A launch under this key names its files: others are a mismatch, for a reservation
+            // too (PR 2 review r2). A finished one is done; a reservation takes the files again.
+            let receipt = host
                 .inner
                 .remote_dispatch
                 .state
@@ -10079,10 +10261,9 @@ async fn handle_agent_attachment_prepare(
                 .persisted
                 .launch_receipts
                 .get(&dedupe)
-                .filter(|r| !receipt_pending(r))
-                .map(|r| r.attachments.clone());
-            if let Some(stored) = &finished
-                && !manifest.is_empty()
+                .map(|r| (receipt_pending(r), r.attachments.clone()));
+            if let Some((pending, stored)) = &receipt
+                && (*pending || !manifest.is_empty())
                 && *stored != manifest_digest(&manifest)
             {
                 return SurfaceResult::err(
@@ -10092,7 +10273,7 @@ async fn handle_agent_attachment_prepare(
                     false,
                 );
             }
-            (None, finished.is_some())
+            (None, receipt.is_some_and(|(pending, _)| !pending))
         }
         AgentAttachmentOp::Report { .. } => {
             return SurfaceResult::err(

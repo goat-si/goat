@@ -493,7 +493,7 @@ async fn changed_bytes_under_one_key_and_swapped_files_are_refused() {
 }
 
 #[tokio::test]
-async fn a_launch_retry_after_a_crash_finishes_the_same_thread_and_other_files_mismatch() {
+async fn a_launch_retry_after_a_crash_finishes_the_same_thread_with_its_own_files() {
     let (host, dir) = make_host().await;
     host.set_peer_dialer(Arc::new(BoundPeer));
     let (grant, staged) = stage_files(
@@ -501,7 +501,7 @@ async fn a_launch_retry_after_a_crash_finishes_the_same_thread_and_other_files_m
         "thr_origin",
         launch_op("c-1"),
         "k-r",
-        &[("a.log", BYTES)],
+        &[("build.log", BYTES)],
     )
     .await
     .unwrap();
@@ -525,20 +525,19 @@ async fn a_launch_retry_after_a_crash_finishes_the_same_thread_and_other_files_m
         .as_str()
         .unwrap()
         .to_owned();
-    // The owner died after the thread took its input, before its receipt was final.
+    // The owner died after the thread took its input, before its receipt was final: the
+    // reservation it made before the thread existed is what is on disk.
     let dedupe = format!("{PEER}:thr_origin:launch:k-r");
-    host.inner
-        .remote_dispatch
-        .state
-        .lock()
-        .unwrap()
-        .persisted
-        .launch_receipts
-        .get_mut(&dedupe)
-        .unwrap()
-        .response = json!({ "pending": true });
+    let reserved = {
+        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let receipt = state.persisted.launch_receipts.get_mut(&dedupe).unwrap();
+        receipt.response = json!({ "pending": true });
+        receipt.attachments.clone()
+    };
+    assert_eq!(reserved, manifest_digest(&manifest()), "files reserved");
     let cards = host.inner.store.cards().len();
-    let retry = rpc(
+    // A retry that names no files, or other files, does not finish it.
+    let bare = rpc(
         &host,
         "l2",
         launch(
@@ -547,6 +546,42 @@ async fn a_launch_retry_after_a_crash_finishes_the_same_thread_and_other_files_m
             "c-2",
             "k-r",
             AgentFiles::default(),
+        ),
+    )
+    .await;
+    assert_eq!(bare.error.unwrap().reason, "idempotency_mismatch");
+    let other = stage_files(
+        &host,
+        "thr_origin",
+        launch_op("c-3"),
+        "k-r",
+        &[("b.log", b"other")],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(other.reason, "idempotency_mismatch");
+    // The sender's retry prepares its files again (a reservation is not done) and finishes it.
+    let (grant, staged) = stage_files(
+        &host,
+        "thr_origin",
+        launch_op("c-4"),
+        "k-r",
+        &[("build.log", BYTES)],
+    )
+    .await
+    .unwrap();
+    let retry = rpc(
+        &host,
+        "l3",
+        launch(
+            dir.path(),
+            "thr_origin",
+            "c-4",
+            "k-r",
+            AgentFiles {
+                grant: Some(grant.clone()),
+                attachments: staged,
+            },
         ),
     )
     .await;
@@ -566,11 +601,45 @@ async fn a_launch_retry_after_a_crash_finishes_the_same_thread_and_other_files_m
         .filter(|l| matches!(l.event, LogEvent::InputAccepted(_)))
         .count();
     assert_eq!(inputs, 1, "its first input once");
-    // Now final: a retry with other files is a mismatch, with the same files it is done.
+    assert!(
+        host.inner
+            .remote_dispatch
+            .attachment_receiver()
+            .grant(PEER, &grant)
+            .is_none(),
+        "the unused grant ends"
+    );
+    let receipt = host
+        .inner
+        .remote_dispatch
+        .state
+        .lock()
+        .unwrap()
+        .persisted
+        .launch_receipts
+        .get(&dedupe)
+        .cloned()
+        .unwrap();
+    assert!(!receipt_pending(&receipt), "final");
+    assert_eq!(receipt.attachments, reserved, "the original files are kept");
+    // Final: the same files are done, other files a mismatch.
+    let again = rpc(
+        &host,
+        "prepare-again",
+        PeerRpcBody::AgentAttachmentPrepare {
+            caller_thread_id: ThreadId::new("thr_origin"),
+            caller_runtime_mode: RuntimeMode::FullAccess,
+            operation: launch_op("c-5"),
+            key: "k-r".into(),
+            manifest: manifest(),
+        },
+    )
+    .await;
+    assert_eq!(again.value.unwrap()["done"], json!(true));
     let other = stage_files(
         &host,
         "thr_origin",
-        launch_op("c-3"),
+        launch_op("c-6"),
         "k-r",
         &[("b.log", b"other")],
     )
@@ -580,10 +649,121 @@ async fn a_launch_retry_after_a_crash_finishes_the_same_thread_and_other_files_m
 }
 
 #[tokio::test]
-async fn a_peer_with_many_abandoned_transfers_still_gets_a_grant() {
+async fn a_pending_launch_refuses_other_arguments_and_keeps_its_reservation() {
+    let (host, dir) = make_host().await;
+    host.set_peer_dialer(Arc::new(BoundPeer));
+    // A first attempt reserved the key and crashed before its thread existed.
+    let (grant, staged) = stage_files(
+        &host,
+        "thr_origin",
+        launch_op("c-1"),
+        "k-p",
+        &[("a.log", BYTES)],
+    )
+    .await
+    .unwrap();
+    let first = rpc(
+        &host,
+        "l1",
+        launch(
+            dir.path(),
+            "thr_origin",
+            "c-1",
+            "k-p",
+            AgentFiles {
+                grant: Some(grant),
+                attachments: staged,
+            },
+        ),
+    )
+    .await;
+    assert!(first.ok, "{first:?}");
+    let dedupe = format!("{PEER}:thr_origin:launch:k-p");
+    let original = {
+        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let receipt = state.persisted.launch_receipts.get_mut(&dedupe).unwrap();
+        receipt.response = json!({ "pending": true });
+        receipt.clone()
+    };
+    // The same key with another title (another message, model or workspace alike) and the same
+    // files: refused before anything is staged or recovered.
+    let (grant, staged) = stage_files(
+        &host,
+        "thr_origin",
+        launch_op("c-2"),
+        "k-p",
+        &[("a.log", BYTES)],
+    )
+    .await
+    .unwrap();
+    let mut changed = launch(
+        dir.path(),
+        "thr_origin",
+        "c-2",
+        "k-p",
+        AgentFiles {
+            grant: Some(grant),
+            attachments: staged,
+        },
+    );
+    if let PeerRpcBody::LaunchThread { title, message, .. } = &mut changed {
+        *title = "Another launch".into();
+        *message = Some("other work".into());
+    }
+    let refused = rpc(&host, "l2", changed).await;
+    assert_eq!(refused.error.unwrap().reason, "idempotency_mismatch");
+    let kept = host
+        .inner
+        .remote_dispatch
+        .state
+        .lock()
+        .unwrap()
+        .persisted
+        .launch_receipts
+        .get(&dedupe)
+        .cloned()
+        .unwrap();
+    assert_eq!(kept.fingerprint, original.fingerprint, "not overwritten");
+    assert!(receipt_pending(&kept));
+    assert_eq!(kept.attachments, original.attachments);
+}
+
+#[tokio::test]
+async fn a_peer_at_its_grant_limit_waits_and_abandoned_grants_make_room() {
     let (host, _dir) = make_host().await;
     host.set_peer_dialer(Arc::new(BoundPeer));
-    for n in 0..6 {
+    let mut grants = Vec::new();
+    for n in 0..4 {
+        let (grant, _) = stage_files(
+            &host,
+            "thr_origin",
+            launch_op(&format!("c-{n}")),
+            &format!("k-{n}"),
+            &[("a.log", BYTES)],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("grant {n}: {e:?}"));
+        grants.push(grant);
+    }
+    // Four transfers in use: a fifth operation waits, and none of the four is broken.
+    let busy = stage_files(
+        &host,
+        "thr_origin",
+        launch_op("c-4"),
+        "k-4",
+        &[("a.log", BYTES)],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(busy.reason, "busy");
+    assert!(busy.retryable);
+    let receiver = host.inner.remote_dispatch.attachment_receiver();
+    for grant in &grants {
+        assert!(receiver.grant(PEER, grant).is_some(), "{grant} kept");
+    }
+    // Abandoned ones (nothing used them for minutes) make room.
+    receiver.age_grants_for_tests(Duration::from_secs(3 * 60));
+    for n in 4..6 {
         stage_files(
             &host,
             "thr_origin",

@@ -98,6 +98,40 @@ async fn files_reach_a_thread_on_another_machine_with_the_bytes_the_sender_hashe
     assert_eq!(peer_b.host.store().cards().len(), cards);
     assert_eq!(inputs(&peer_b.host, &remote).len(), 1);
 
+    // The key is bound to the paths it was first called with (PR 2 review r2): a file changed
+    // at the same path still answers the first launch, since it is not read again; another path
+    // with the same name and bytes, or no files, is another call.
+    std::fs::write(&log, b"rewritten since the launch\n").unwrap();
+    let replay: ThreadLaunchArgs = serde_json::from_value(json!({
+        "title": "Look at the log",
+        "host": "peer-b",
+        "cwd": "/tmp",
+        "scratch": true,
+        "clientRequestId": "remote-files-1",
+        "attachments": [log],
+    }))
+    .unwrap();
+    let replayed = unwrap_ok(peer_a.host.thread_launch(&caller, replay.clone()).await);
+    assert_eq!(replayed["threadId"], json!(remote));
+    assert_eq!(replayed["deduplicated"], json!(true));
+    let elsewhere = {
+        let dir = std::path::Path::new(&shot).parent().unwrap().join("copy");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("build.log");
+        std::fs::write(&path, LOG).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    for attachments in [json!([elsewhere]), json!([])] {
+        let mut other = replay.clone();
+        other.attachments = serde_json::from_value(attachments).unwrap();
+        match peer_a.host.thread_launch(&caller, other).await {
+            SurfaceResult::Error { error } => assert_eq!(error.reason, "idempotency_mismatch"),
+            answer => panic!("expected a mismatch, got {answer:?}"),
+        }
+    }
+    assert_eq!(peer_b.host.store().cards().len(), cards);
+    assert_eq!(inputs(&peer_b.host, &remote).len(), 1);
+
     // thread.send to that thread with an image.
     let send: ThreadSendArgs = serde_json::from_value(json!({
         "threadId": remote,
