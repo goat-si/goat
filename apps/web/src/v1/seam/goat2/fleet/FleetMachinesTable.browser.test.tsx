@@ -117,9 +117,12 @@ function makeHostValue(): HostContextValue {
   return { client, now: () => new Date("2026-12-06T00:00:00.000Z"), desktop: false, build: null };
 }
 
-function flushFrames(): Promise<void> {
-  return new Promise((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 40)));
+async function flushFrames(): Promise<void> {
+  if (typeof document !== "undefined" && "fonts" in document) {
+    await document.fonts.ready;
+  }
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   });
 }
 
