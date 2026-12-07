@@ -415,3 +415,34 @@ describe("an app opened over SSH on macOS (corpus macos-open-over-ssh-inherits-s
     assert.deepEqual(sshNames(target), ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"]);
   });
 });
+
+const pathKeys = (env: NodeJS.ProcessEnv) => Object.keys(env).filter((name) => name.toUpperCase() === "PATH");
+const WINDOWS_SHELL = "C:/Program Files/Git/bin/bash.exe";
+
+describe("Windows spells it Path (corpus env-path-vs-PATH-casing)", () => {
+  it("installPosixEnvironment merges into the inherited Path instead of adding a second PATH", async () => {
+    const env: NodeJS.ProcessEnv = { Path: "C:\\Windows\\system32", SHELL: WINDOWS_SHELL };
+    const answered = await installPosixEnvironment(env, { ...options(answering({ PATH: "C:\\shims" })), platform: "win32" });
+    assert.equal(answered, true);
+    assert.deepEqual(pathKeys(env), ["Path"], "a second PATH key sits next to Path");
+    assert.equal(env.Path, "C:\\shims;C:\\Windows\\system32");
+  });
+
+  it("the host env, the cache and a cached launch keep exactly one Path with the merged value", async () => {
+    const inherited = { Path: "C:\\Windows\\system32", SHELL: WINDOWS_SHELL };
+    const opts = { ...options(answering({ PATH: "C:\\shims" })), platform: "win32" as const };
+    const target: NodeJS.ProcessEnv = { ...inherited, GOAT2_DATA_DIR: "C:\\data" };
+    const environment = new DesktopShellEnvironment(inherited, opts);
+    environment.installCached(target);
+    assert.deepEqual(pathKeys(target), ["Path"]);
+    assert.equal(target.Path, "C:\\Windows\\system32", "no answer yet: the inherited Path is kept");
+    assert.equal(await environment.refresh(target), true);
+    assert.deepEqual(pathKeys(target), ["Path"], "a second PATH key sits next to Path");
+    assert.equal(target.Path, "C:\\shims;C:\\Windows\\system32");
+
+    const next: NodeJS.ProcessEnv = { ...inherited };
+    assert.equal(new DesktopShellEnvironment(inherited, { ...opts, run: answering({}) }).installCached(next), true);
+    assert.deepEqual(pathKeys(next), ["Path"]);
+    assert.equal(next.Path, "C:\\shims;C:\\Windows\\system32");
+  });
+});
