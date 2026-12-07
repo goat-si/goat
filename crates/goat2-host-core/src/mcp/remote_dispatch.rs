@@ -1396,13 +1396,17 @@ impl RemoteDispatchService {
                     );
                 }
             }
-            if binding.notify_on_completion && binding.report_delivery == ReportDeliveryMode::Wake {
-                let mut binding = binding;
-                if binding.completion_seq.is_none() {
-                    binding.completion_seq = legacy_resume_seq(host, &binding.thread_id);
-                }
-                spawn_remote_completion_watcher(host.clone(), binding);
+            // Every launch is watched: one that turned completion wakes off is still woken by
+            // failures, questions and failed preparations (Defect C of #4182). Such a binding
+            // saved before it was watched has no position and starts at the log's end, so its
+            // old run ends are not replayed.
+            let mut binding = binding;
+            if binding.completion_seq.is_none()
+                && completion_wakes(binding.notify_on_completion, binding.report_delivery)
+            {
+                binding.completion_seq = legacy_resume_seq(host, &binding.thread_id);
             }
+            spawn_remote_completion_watcher(host.clone(), binding);
         }
         for binding in local_bindings {
             let Some(card) = host.inner.store.card(&binding.thread_id) else {
@@ -1437,18 +1441,21 @@ impl RemoteDispatchService {
                     );
                 }
             }
-            if binding.notify_on_completion
-                && binding.report_delivery == ReportDeliveryMode::Wake
-                && launcher_card.is_some()
-            {
-                let resume = binding
-                    .completion_seq
-                    .or_else(|| legacy_resume_seq(host, &binding.thread_id));
+            if launcher_card.is_some() {
+                let wakes = completion_wakes(binding.notify_on_completion, binding.report_delivery);
+                // As for a remote origin: an opted-out binding with no saved position starts at
+                // the log's end.
+                let resume = binding.completion_seq.or_else(|| {
+                    wakes
+                        .then(|| legacy_resume_seq(host, &binding.thread_id))
+                        .flatten()
+                });
                 spawn_local_completion_watcher(
                     host.clone(),
                     binding.thread_id,
                     binding.launcher_thread_id,
                     binding.correlation_id,
+                    wakes,
                     resume,
                 );
             }
@@ -3281,15 +3288,16 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 .scheduled_tasks
                 .mark_scheduled_descendant(card.id.clone());
         }
-        if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
-            spawn_local_completion_watcher(
-                host.clone(),
-                card.id.clone(),
-                caller.thread_id.clone(),
-                correlation_id.clone(),
-                None,
-            );
-        }
+        // Watched whatever the launch asked: completion wakes are its choice, failures,
+        // questions and failed preparations always wake it (Defect C of #4182).
+        spawn_local_completion_watcher(
+            host.clone(),
+            card.id.clone(),
+            caller.thread_id.clone(),
+            correlation_id.clone(),
+            completion_wakes(notify_on_completion, report_delivery),
+            None,
+        );
     }
 
     let mut run_id: Option<RunId> = None;
@@ -6014,7 +6022,9 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         if !resp.ok {
             return resp.into_surface();
         }
-        if is_terminal_report(args.status) {
+        // A report the origin did not take (reportDelivery none) settles nothing: a failed run
+        // end after it still wakes the origin.
+        if is_terminal_report(args.status) && binding.report_delivery == ReportDeliveryMode::Wake {
             host.inner
                 .remote_dispatch
                 .record_terminal_report(&caller.thread_id, &caller.run_id);
@@ -6143,9 +6153,12 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             }
         }
         if is_terminal_report(args.status) {
-            host.inner
-                .remote_dispatch
-                .record_terminal_report(&caller.thread_id, &caller.run_id);
+            // As for a remote origin: only a report the launcher received settles its run.
+            if binding.report_delivery == ReportDeliveryMode::Wake {
+                host.inner
+                    .remote_dispatch
+                    .record_terminal_report(&caller.thread_id, &caller.run_id);
+            }
             host.inner
                 .remote_dispatch
                 .settle_awaited(host, &binding.correlation_id);
@@ -9808,9 +9821,8 @@ async fn execute_remote_launch(
         }
 
         // Subscribe to thread completion BEFORE dispatching initial input so fast runs are never missed.
-        if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
-            spawn_remote_completion_watcher(host.clone(), binding);
-        }
+        // Every launch is watched; the binding says whether completed run ends wake the origin.
+        spawn_remote_completion_watcher(host.clone(), binding);
     }
 
     let mut run_id: Option<RunId> = None;
@@ -11450,7 +11462,9 @@ async fn handle_deliver_origin_report(
             false,
         );
     }
-    if dispatched.report_delivery != ReportDeliveryMode::Wake {
+    if dispatched.report_delivery != ReportDeliveryMode::Wake
+        && !wakes_without_delivery(source, status)
+    {
         return SurfaceResult::ok(json!({
             "delivered": false,
             "suppressed": true,
@@ -11548,12 +11562,14 @@ async fn handle_deliver_origin_report(
 #[path = "completion_gate.rs"]
 mod completion_gate;
 use completion_gate::{
-    AwaitedResult, CompletionGate, RunEndDecision, due_held_completion, gate_run_end,
-    is_terminal_report, recheck_after,
+    AwaitedResult, CompletionGate, RunEndDecision, completion_wakes, due_held_completion,
+    gate_run_end, is_terminal_report, recheck_after, wakes_without_delivery,
 };
 
 fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
     let thread_id = binding.thread_id.clone();
+    let wakes_on_completion =
+        completion_wakes(binding.notify_on_completion, binding.report_delivery);
     // Subscribe synchronously BEFORE returning so we never miss a fast completion.
     let (mut rx, _) = host.watch_thread(&thread_id);
     let now_seq = host.inner.store.last_seq(&thread_id).unwrap_or(0);
@@ -11607,6 +11623,12 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
                 }
                 last_seq = line.seq;
                 let handled = match &line.event {
+                    // The origin turned completion wakes off: a completed run end is not sent.
+                    LogEvent::RunFinished(finished)
+                        if !wakes_on_completion && finished.outcome == RunOutcome::Completed =>
+                    {
+                        true
+                    }
                     LogEvent::RunFinished(finished)
                         if seen_runs.insert(finished.run_id.clone()) =>
                     {
@@ -11881,6 +11903,7 @@ fn spawn_local_completion_watcher(
     thread_id: ThreadId,
     launcher_thread_id: ThreadId,
     correlation_id: String,
+    wakes_on_completion: bool,
     completion_seq: Option<u64>,
 ) {
     let (mut rx, _) = host.watch_thread(&thread_id);
@@ -11937,6 +11960,12 @@ fn spawn_local_completion_watcher(
                 }
                 last_seq = line.seq;
                 let delivered = match &line.event {
+                    // The launcher turned completion wakes off: a completed run end is not sent.
+                    LogEvent::RunFinished(finished)
+                        if !wakes_on_completion && finished.outcome == RunOutcome::Completed =>
+                    {
+                        true
+                    }
                     LogEvent::RunFinished(finished)
                         if seen_runs.insert(finished.run_id.clone()) =>
                     {
@@ -11965,6 +11994,25 @@ fn spawn_local_completion_watcher(
                         )
                         .await
                     }
+                    // A failed workspace preparation ends no run, so it wakes the launcher by
+                    // itself, once per attempt, as it wakes a remote origin.
+                    LogEvent::ItemCompleted(completed) => match &completed.item.body {
+                        TurnItemBody::WorkspacePreparation {
+                            error, can_retry, ..
+                        } => {
+                            deliver_local_wake(
+                                &watched_host,
+                                &watched,
+                                &launcher_thread_id,
+                                &correlation_id,
+                                OriginReportStatus::Failed,
+                                &preparation_failure_summary(error, *can_retry),
+                                format!("local-preparation:{correlation_id}:{}", completed.run_id),
+                            )
+                            .await
+                        }
+                        _ => continue,
+                    },
                     _ => continue,
                 };
                 position_held |= !delivered;
