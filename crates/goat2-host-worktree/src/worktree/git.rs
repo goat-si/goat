@@ -270,6 +270,8 @@ impl Git {
         mut opts: GitOptions<'_>,
     ) -> Result<GitOutput, GitCommandError> {
         let args: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
+        #[cfg(feature = "test-support")]
+        spawn_log::record(cwd, &args);
         let command = format!("git {}", args.join(" "));
         let fail = |reason, detail: String, exit_code| GitCommandError {
             operation,
@@ -282,7 +284,10 @@ impl Git {
         let mut cmd = Command::new(&self.program);
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         cmd.no_console_window();
-        cmd.args(&args).current_dir(cwd);
+        // A canonical path is verbatim on Windows (`\\?\C:\...`); git gets the plain form of its
+        // working folder too (#4158/#4174 did it for path arguments; lane WC R6).
+        cmd.args(&args)
+            .current_dir(goat2_engine_api::verbatim::plain_path(cwd));
         for name in REPOSITORY_SELECTORS {
             cmd.env_remove(name);
         }
@@ -900,5 +905,39 @@ mod tests {
             .unwrap();
         assert_eq!(out.stdout, "hello");
         assert!(out.stdout_bytes.is_empty());
+    }
+}
+
+/// Tests (`test-support`): every git this module starts, by working folder and subcommand, so a
+/// test can count the git processes a step spends under its own fixture folder (lane WC A2).
+#[cfg(feature = "test-support")]
+pub mod spawn_log {
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+
+    static SPAWNS: LazyLock<Mutex<Vec<(PathBuf, String)>>> = LazyLock::new(Default::default);
+
+    pub(super) fn record(cwd: &Path, args: &[String]) {
+        let sub = args
+            .iter()
+            .find(|a| !a.starts_with('-'))
+            .cloned()
+            .unwrap_or_default();
+        SPAWNS
+            .lock()
+            .expect("git spawn log")
+            .push((cwd.to_path_buf(), sub));
+    }
+
+    /// The subcommands of every git started so far in a folder under `root` (either path form).
+    pub fn under(root: &Path) -> Vec<String> {
+        let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        SPAWNS
+            .lock()
+            .expect("git spawn log")
+            .iter()
+            .filter(|(cwd, _)| cwd.starts_with(root) || cwd.starts_with(&real))
+            .map(|(_, sub)| sub.clone())
+            .collect()
     }
 }

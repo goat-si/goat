@@ -31,6 +31,8 @@ use goat2_contracts::storage_cleanup::{
 use goat2_contracts::{IsoDateTime, ThreadCard};
 use serde::{Deserialize, Serialize};
 
+use futures_util::{StreamExt, stream};
+
 use super::git::Git;
 use super::inventory::{
     InventoryContext, WorktreeFacts, contains_project, host_context, saved_by, scan_with,
@@ -411,10 +413,38 @@ async fn local_changes(git: &Git, path: &Path, keep_when: &WorktreeKeepWhen) -> 
 /// Whether HEAD is already in the default branch (used strictly by `worktree_unchanged` on settled
 /// or archived threads, matching v1 `storageCleanupShipping.ts:34-43`): `Some(true)` when in the
 /// remote's default branch, `Some(false)` when the repo has no remotes and HEAD is in the project
-/// checkout's current branch, and `None` when not integrated or unreadable (fail closed).
-async fn integrated_with_default(git: &Git, facts: &WorktreeFacts) -> Option<bool> {
-    let repo = &facts.entry.repository;
+/// checkout's current branch, and `None` when not integrated or unreadable (fail closed). The
+/// ref to compare with is read once per repository and pass (lane WC R4); the ancestry check stays
+/// one exact `merge-base --is-ancestor` per worktree.
+async fn integrated_with_default(
+    git: &Git,
+    repo: Option<&RepoFacts>,
+    facts: &WorktreeFacts,
+) -> Option<bool> {
+    let repository = &facts.entry.repository;
     let head = facts.head.as_deref()?;
+    let (target, remote) = match repo {
+        Some(r) => r
+            .default_target
+            .get_or_init(|| default_target(git, repository))
+            .await
+            .clone()?,
+        None => default_target(git, repository).await?,
+    };
+    super::remove_host::line(
+        git,
+        repository,
+        &["merge-base", "--is-ancestor", head, &target],
+        15,
+    )
+    .await
+    .map(|_| remote)
+}
+
+/// The ref `worktree_unchanged` compares HEAD with: the primary remote's default branch, or the
+/// project checkout's current branch when the repository has no remotes (false), or `None` when
+/// unreadable.
+async fn default_target(git: &Git, repo: &Path) -> Option<(String, bool)> {
     let raw_remotes = super::remove_host::line(git, repo, &["remote"], 10).await?;
     let remotes: Vec<String> = raw_remotes
         .lines()
@@ -429,30 +459,11 @@ async fn integrated_with_default(git: &Git, facts: &WorktreeFacts) -> Option<boo
         if project_ref.is_empty() {
             return None;
         }
-        return super::remove_host::line(
-            git,
-            repo,
-            &["merge-base", "--is-ancestor", head, project_ref],
-            15,
-        )
-        .await
-        .map(|_| false);
+        return Some((project_ref.to_string(), false));
     }
     let remote = super::create::primary_remote(&remotes)?;
     let default = super::remove_host::remote_default_branch(git, repo, &remote).await?;
-    super::remove_host::line(
-        git,
-        repo,
-        &[
-            "merge-base",
-            "--is-ancestor",
-            head,
-            &format!("refs/remotes/{remote}/{default}"),
-        ],
-        15,
-    )
-    .await
-    .map(|_| true)
+    Some((format!("refs/remotes/{remote}/{default}"), true))
 }
 
 /// Computes `folder_age_ms` for a batch of worktree paths on a blocking thread so the async runtime
@@ -525,17 +536,6 @@ pub(crate) async fn plan_facts(
     if let Some(p) = progress {
         p.add_total(candidates.len());
     }
-    let mut noted = 0;
-    let note_kept = |out: &[Decision], noted: &mut usize| {
-        if let Some(p) = progress {
-            for d in &out[*noted..] {
-                if d.remove.is_none() {
-                    p.checked(&StorageCleanupOutcome::Kept);
-                }
-            }
-        }
-        *noted = out.len();
-    };
     let ownerless_paths: Vec<PathBuf> = candidates
         .iter()
         .filter(|f| {
@@ -568,56 +568,78 @@ pub(crate) async fn plan_facts(
         .collect();
     let snapshot_covers =
         rules.worktree_snapshot_changes && !keep_any_local_files(&rules.worktree_keep_when);
-    let mut out = Vec::new();
+    // Step 1 (lane WC R5): every rule that needs no git, in candidate order. A worktree a rule
+    // reaches waits for step 2 with its reason, or with the default-branch check it still needs.
+    enum Slot<'a> {
+        Done(Decision),
+        Pending(PendingCheck<'a>),
+    }
+    let mut slots: Vec<Slot> = Vec::with_capacity(candidates.len());
     for facts in candidates {
-        note_kept(&out, &mut noted);
         let holders = threads_within(&ctx.threads, &facts.entry.path);
         let owners: Vec<&ThreadCard> = holders
             .iter()
             .filter_map(|t| by_id.get(t.thread_id.as_str()).copied())
             .collect();
         let owner = owners.first().map(|c| (*c).clone());
-        let keep = |why: &str| Decision {
-            facts: facts.clone(),
-            owner: owner.clone(),
-            remove: None,
-            keep: why.to_string(),
+        let keep = |why: &str| {
+            Slot::Done(Decision {
+                facts: facts.clone(),
+                owner: owner.clone(),
+                remove: None,
+                keep: why.to_string(),
+            })
         };
         if owners.len() > 1 {
-            out.push(keep(&format!("shared by {} threads", owners.len())));
+            slots.push(keep(&format!("shared by {} threads", owners.len())));
             continue;
         }
         if owners.iter().any(|c| c.pinned_at.is_some()) {
-            out.push(keep("thread is pinned"));
+            slots.push(keep("thread is pinned"));
             continue;
         }
         if holders.iter().any(|t| t.busy) || holders.iter().any(|t| live.contains(&t.thread_id)) {
-            out.push(keep("thread is running or has pending work"));
+            slots.push(keep("thread is running or has pending work"));
             continue;
         }
         if facts.holds_project {
-            out.push(keep("contains a project checkout"));
+            slots.push(keep("contains a project checkout"));
             continue;
         }
         let rank = rank_of.get(&facts.entry.path).copied();
-        let reason: Option<String> = match owners.first() {
+        // Why it stays when no rule reaches it (or the default-branch check answers no).
+        let no_rule = || match (owners.first(), rules.worktree_after_days) {
+            (Some(card), Some(d)) => format!(
+                "inactive for {} of {d} days",
+                (now - activity_at(card)).max(0) / DAY_MS
+            ),
+            (Some(card), None)
+                if rules.worktree_unchanged
+                    && card.settled_at.is_none()
+                    && card.archived_at.is_none() =>
+            {
+                "not settled".into()
+            }
+            _ => "no rule applies".into(),
+        };
+        let reason: Option<Reason> = match owners.first() {
             // No thread uses it (its thread was deleted, or made by hand): never younger than 1 h.
             None => {
                 let age = ages.get(&facts.entry.path).copied().unwrap_or(0);
                 if age < HOUR_MS {
-                    out.push(keep("made less than an hour ago and no thread uses it"));
+                    slots.push(keep("made less than an hour ago and no thread uses it"));
                     continue;
                 }
                 if rules.worktree_on_delete {
-                    Some("no thread uses it".into())
+                    Some(Reason::Rule("no thread uses it".into()))
                 } else if rules
                     .worktree_keep_recent
                     .is_some_and(|k| rank.is_some_and(|r| r >= k as usize))
                 {
-                    Some(format!(
+                    Some(Reason::Rule(format!(
                         "beyond the most recent {} worktrees",
                         rules.worktree_keep_recent.unwrap_or(0)
-                    ))
+                    )))
                 } else {
                     None
                 }
@@ -640,76 +662,309 @@ pub(crate) async fn plan_facts(
                 let unchanged_applies = rules.worktree_unchanged
                     && (card.settled_at.is_some() || card.archived_at.is_some());
                 if old {
-                    Some(format!("inactive for {} days", (now - activity) / DAY_MS))
+                    Some(Reason::Rule(format!(
+                        "inactive for {} days",
+                        (now - activity) / DAY_MS
+                    )))
                 } else if settled {
-                    Some(format!(
+                    Some(Reason::Rule(format!(
                         "settled for {} days",
                         settled_for.unwrap_or(0) / DAY_MS
-                    ))
+                    )))
                 } else if card.archived_at.is_some() && rules.worktree_on_archive {
-                    Some("thread was archived".into())
+                    Some(Reason::Rule("thread was archived".into()))
                 } else if let Some(k) = rules.worktree_keep_recent
                     && rank.is_some_and(|r| r >= k as usize)
                 {
-                    Some(format!("beyond the most recent {k} worktrees"))
+                    Some(Reason::Rule(format!(
+                        "beyond the most recent {k} worktrees"
+                    )))
                 } else if unchanged_applies {
                     // `worktree_on_merge` fails closed until PR merge status is wired from Forge:
                     // plain `merge-base --is-ancestor` matches brand-new zero-commit worktrees
                     // branched from origin/<default> and belongs strictly to `worktree_unchanged`
-                    // (v1 storageCleanup.ts:681-724).
-                    integrated_with_default(git, facts).await.map(|remote| {
-                        if remote {
-                            "no commits beyond the default branch"
-                        } else {
-                            "no commits beyond the project branch"
-                        }
-                        .into()
-                    })
+                    // (v1 storageCleanup.ts:681-724). Checked in step 2.
+                    Some(Reason::Unchanged)
                 } else {
                     None
                 }
             }
         };
-        let Some(reason) = reason else {
-            let why = match (owners.first(), rules.worktree_after_days) {
-                (Some(card), Some(d)) => format!(
-                    "inactive for {} of {d} days",
-                    (now - activity_at(card)).max(0) / DAY_MS
-                ),
-                (Some(card), None)
-                    if rules.worktree_unchanged
-                        && card.settled_at.is_none()
-                        && card.archived_at.is_none() =>
+        match reason {
+            None => slots.push(keep(&no_rule())),
+            Some(reason) => slots.push(Slot::Pending(PendingCheck {
+                facts,
+                owner,
+                reason,
+                no_rule: no_rule(),
+            })),
+        }
+    }
+    if let Some(p) = progress {
+        for slot in &slots {
+            if matches!(slot, Slot::Done(_)) {
+                p.checked(&StorageCleanupOutcome::Kept);
+            }
+        }
+    }
+    // Step 2 (R4, R6): what each repository says once, then the checks of each worktree a rule
+    // reached, at most two at once (one while the host is under pressure), in candidate order.
+    let pending: Vec<&PendingCheck> = slots
+        .iter()
+        .filter_map(|s| match s {
+            Slot::Pending(p) => Some(p),
+            Slot::Done(_) => None,
+        })
+        .collect();
+    let repos = RepoFacts::read_all(git, &pending).await;
+    let concurrency = if matches!(host.pressure().level, crate::pressure::Level::Ok) {
+        2
+    } else {
+        1
+    };
+    // Built up front as boxed futures: a stream adapter's closure trips the async-fn Send check.
+    type Check<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Decision> + Send + 'a>>;
+    let checks: Vec<Check> = pending
+        .into_iter()
+        .map(|p| {
+            let repo = repos.get(&p.facts.entry.repository);
+            let keep_when = &rules.worktree_keep_when;
+            Box::pin(async move {
+                let decision = p.check(git, repo, keep_when, snapshot_covers).await;
+                if let Some(progress) = progress
+                    && decision.remove.is_none()
                 {
-                    "not settled".into()
+                    progress.checked(&StorageCleanupOutcome::Kept);
                 }
-                _ => "no rule applies".into(),
-            };
-            out.push(keep(&why));
-            continue;
-        };
-        // Only commits held elsewhere may go (v1: proof that the commits shipped). An unprobed
-        // plan reads the commits on no remote here, for this worktree only (#3757).
-        if saved_by(git, &with_ahead(git, facts).await).await.is_none() {
-            out.push(keep("has commits on no remote or other branch"));
-            continue;
-        }
-        if let Some(changes) =
-            local_changes(git, &facts.entry.path, &rules.worktree_keep_when).await
-            && !snapshot_covers
-        {
-            out.push(keep(&changes));
-            continue;
-        }
-        out.push(Decision {
+                decision
+            }) as Check
+        })
+        .collect();
+    let checked: Vec<Decision> = stream::iter(checks).buffered(concurrency).collect().await;
+    let mut checked = checked.into_iter();
+    slots
+        .into_iter()
+        .filter_map(|slot| match slot {
+            Slot::Done(d) => Some(d),
+            Slot::Pending(_) => checked.next(),
+        })
+        .collect()
+}
+
+/// Why a rule reaches a worktree (step 1 of the plan).
+enum Reason {
+    Rule(String),
+    /// `worktree_unchanged`: removed only when HEAD is in the default branch (step 2).
+    Unchanged,
+}
+
+/// A worktree a rule reached, waiting for its git checks (step 2 of the plan).
+struct PendingCheck<'a> {
+    facts: &'a WorktreeFacts,
+    owner: Option<ThreadCard>,
+    reason: Reason,
+    /// Why it stays when the default-branch check answers no.
+    no_rule: String,
+}
+
+impl PendingCheck<'_> {
+    /// The checks of the old plan loop, in its order: the default-branch check, commits held
+    /// elsewhere, then local changes (only when a snapshot does not cover them).
+    async fn check(
+        &self,
+        git: &Git,
+        repo: Option<&RepoFacts>,
+        keep_when: &WorktreeKeepWhen,
+        snapshot_covers: bool,
+    ) -> Decision {
+        let facts = self.facts;
+        let keep = |why: String| Decision {
             facts: facts.clone(),
-            owner: owner.clone(),
+            owner: self.owner.clone(),
+            remove: None,
+            keep: why,
+        };
+        let reason = match &self.reason {
+            Reason::Rule(r) => r.clone(),
+            Reason::Unchanged => match integrated_with_default(git, repo, facts).await {
+                Some(true) => "no commits beyond the default branch".into(),
+                Some(false) => "no commits beyond the project branch".into(),
+                None => return keep(self.no_rule.clone()),
+            },
+        };
+        // Only commits held elsewhere may go (v1: proof that the commits shipped).
+        if commits_saved(git, repo, facts).await.is_none() {
+            return keep("has commits on no remote or other branch".into());
+        }
+        // A snapshot covers local changes: no status read is needed to decide (the removal
+        // still reads it before it snapshots and moves the worktree).
+        if !snapshot_covers
+            && let Some(changes) = local_changes(git, &facts.entry.path, keep_when).await
+        {
+            return keep(changes);
+        }
+        Decision {
+            facts: facts.clone(),
+            owner: self.owner.clone(),
             remove: Some(reason),
             keep: String::new(),
-        });
+        }
     }
-    note_kept(&out, &mut noted);
-    out
+}
+
+/// What one pass reads once per repository and every worktree check of it shares (lane WC R4).
+/// `None` fields could not be read: each worktree then reads its own answer, as before.
+#[derive(Default)]
+struct RepoFacts {
+    /// Branch tips (`refs/heads`): commit -> branch names.
+    tips: Option<HashMap<String, Vec<String>>>,
+    /// The pass's worktree HEADs whose commits are not all on a remote-tracking ref.
+    not_on_remote: Option<std::collections::HashSet<String>>,
+    /// The ref `worktree_unchanged` compares with and whether it is the remote's default branch.
+    default_target: tokio::sync::OnceCell<Option<(String, bool)>>,
+}
+
+impl RepoFacts {
+    async fn read_all(git: &Git, pending: &[&PendingCheck<'_>]) -> HashMap<PathBuf, RepoFacts> {
+        let mut heads: HashMap<PathBuf, Vec<String>> = HashMap::new();
+        for p in pending {
+            let entry = heads.entry(p.facts.entry.repository.clone()).or_default();
+            if let Some(head) = &p.facts.head
+                && !entry.contains(head)
+            {
+                entry.push(head.clone());
+            }
+        }
+        let mut out = HashMap::new();
+        for (repository, heads) in heads {
+            let facts = RepoFacts::read(git, &repository, &heads).await;
+            out.insert(repository, facts);
+        }
+        out
+    }
+
+    /// Two or three git calls: the branch tips, the remote-tracking tips, and (when there are
+    /// any) which of `heads` have commits on no remote.
+    async fn read(git: &Git, repository: &Path, heads: &[String]) -> RepoFacts {
+        let tips = super::remove_host::line(
+            git,
+            repository,
+            &[
+                "for-each-ref",
+                "--format=%(objectname) %(refname:short)",
+                "refs/heads",
+            ],
+            30,
+        )
+        .await
+        .map(|out| {
+            let mut tips: HashMap<String, Vec<String>> = HashMap::new();
+            for line in out.lines() {
+                if let Some((sha, name)) = line.split_once(' ') {
+                    tips.entry(sha.to_string())
+                        .or_default()
+                        .push(name.to_string());
+                }
+            }
+            tips
+        });
+        let remote_tips = super::remove_host::line(
+            git,
+            repository,
+            &["for-each-ref", "--format=%(objectname)", "refs/remotes"],
+            30,
+        )
+        .await;
+        let not_on_remote = match remote_tips {
+            None => None,
+            // No remote-tracking ref: no commit is on a remote.
+            Some(r) if r.trim().is_empty() => Some(heads.iter().cloned().collect()),
+            // `rev-list --count <head> --not --remotes` is 0 exactly when <head> is not among the
+            // commits reachable from the heads but from no remote-tracking ref.
+            Some(r) => {
+                let mut stdin: String = heads.iter().map(|h| format!("{h}\n")).collect();
+                for tip in r.lines().map(str::trim).filter(|t| !t.is_empty()) {
+                    stdin.push_str(&format!("^{tip}\n"));
+                }
+                rev_list_stdin(git, repository, stdin).await.map(|out| {
+                    let listed: std::collections::HashSet<&str> =
+                        out.lines().map(str::trim).collect();
+                    heads
+                        .iter()
+                        .filter(|h| listed.contains(h.as_str()))
+                        .cloned()
+                        .collect()
+                })
+            }
+        };
+        RepoFacts {
+            tips,
+            not_on_remote,
+            default_target: tokio::sync::OnceCell::new(),
+        }
+    }
+}
+
+/// `git rev-list --stdin` (revisions and `^` exclusions on stdin), complete or `None`.
+async fn rev_list_stdin(git: &Git, repository: &Path, stdin: String) -> Option<String> {
+    let out = git
+        .run(
+            "worktree.cleanup",
+            repository,
+            &["rev-list", "--stdin"],
+            super::git::GitOptions {
+                allow_non_zero_exit: true,
+                timeout: Some(std::time::Duration::from_secs(60)),
+                stdin: Some(stdin),
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()?;
+    if !out.success() {
+        return None;
+    }
+    super::git::complete("worktree.cleanup", repository, &out).ok()?;
+    Some(out.stdout)
+}
+
+/// `inventory::saved_by(with_ahead(..))`, answered from the repository's facts when they
+/// decide it: every commit on a remote (HEAD reachable from a remote-tracking ref), or HEAD is the
+/// tip of another branch. Anything else reads what that worktree needs, as before.
+async fn commits_saved(
+    git: &Git,
+    repo: Option<&RepoFacts>,
+    facts: &WorktreeFacts,
+) -> Option<String> {
+    let Some(repo) = repo else {
+        return saved_by(git, &with_ahead(git, facts).await).await;
+    };
+    let mut known = facts.clone();
+    if known.entry.ahead_count.is_none()
+        && let (Some(head), Some(not_on_remote)) = (&facts.head, &repo.not_on_remote)
+        && !not_on_remote.contains(head)
+    {
+        known.entry.ahead_count = Some(0);
+    }
+    if known.entry.ahead_count == Some(0) {
+        return saved_by(git, &known).await;
+    }
+    if let (Some(head), Some(tips)) = (&facts.head, &repo.tips)
+        && let Some(other) = tips.get(head).and_then(|names| {
+            names
+                .iter()
+                .filter(|n| Some(n.as_str()) != facts.entry.branch.as_deref())
+                .min()
+        })
+    {
+        return Some(format!("its commits are on branch {other}"));
+    }
+    // The commits on no remote were read for the pass: `saved_by` needs no count, only the
+    // branches that contain HEAD.
+    if repo.not_on_remote.is_some() {
+        return saved_by(git, &known).await;
+    }
+    saved_by(git, &with_ahead(git, facts).await).await
 }
 
 /// Plans every managed linked worktree of the projects' repositories (v1 `cleanWorktrees`'s
@@ -1544,7 +1799,13 @@ async fn run_pass_inner(
                         return Some("its threads could not be read".into());
                     };
                     if !matches!(
-                        super::inventory::scan_one(&git, &ctx, &path).await,
+                        super::inventory::still_listed(
+                            &git,
+                            &ctx,
+                            &path,
+                            Some(&d.facts.entry.repository)
+                        )
+                        .await,
                         Ok(Some(_))
                     ) {
                         return Some("worktree ownership changed".into());
