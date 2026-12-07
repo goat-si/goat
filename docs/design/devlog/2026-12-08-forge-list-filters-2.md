@@ -1,6 +1,6 @@
 # Forge list filters, GH-21 and GH-22
 
-- Base rebased: `0a832f4b2b6cb4f5811990cf07aaaaf14b35ecd9`; GH-20: `32ef773ec469ba1d390e8a0a4a93e14d9ed878f3`.
+- Base rebased: `e2769af4fadbf86faa89385a31b9f4fdebc2de20`; GH-20: `32ef773ec469ba1d390e8a0a4a93e14d9ed878f3`.
 - Source inspected: T3 Code `1516df5c74da`, `packages/source-control-github/src/server/GitHubPullRequestApi.ts:941-983`.
 - In progress: helper cursor scope, request validation and GitHub search routing for review, checks and label filters, host and web wiring. Final schema regeneration and browser validation remain outstanding; do not ship this state.
 - `node --test test/list-cursor.test.ts` in `apps/forge-helper`: 4 passed after the cursor regression failed before the change.
