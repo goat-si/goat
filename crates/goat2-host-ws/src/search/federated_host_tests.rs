@@ -58,6 +58,7 @@ fn seed_local_index(entries: &[(&str, &str, &str)]) -> (tempfile::TempDir, Arc<S
             .create(
                 &tid,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: (*title).to_owned(),
                     project_id: Some(ProjectId::new("proj-1")),

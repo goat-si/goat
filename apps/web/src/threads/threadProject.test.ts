@@ -15,4 +15,8 @@ describe("threadProjectLabel (header breadcrumb project)", () => {
     expect(threadProjectLabel(card(id), [])).toBe("direction");
     expect(threadProjectLabel(card(id), [{ id, title: "direction-board", deletedAt: "2026-11-30T00:00:00Z" }])).toBe("direction");
   });
+  it("takes the folder name from a Windows host's path", () => {
+    expect(threadProjectLabel(card(null, "C:\\Users\\super\\Developer\\direction"), projects)).toBe("direction");
+    expect(threadProjectLabel(card(null, "C:\\Users\\super\\Developer\\direction\\"), projects)).toBe("direction");
+  });
 });

@@ -23,22 +23,21 @@ const MODAL_OR_POPUP_SELECTOR = [
   '[role="dialog"]',
   '[role="alertdialog"]',
   '[role="menu"]',
-  '[role="listbox"]',
   '[contenteditable="true"]',
   '[data-slot="popover-popup"]',
-  '[data-slot$="popup"]:not([data-slot="tooltip-popup"])',
+  '[data-slot$="popup"]:not([data-slot="tooltip-popup"]):not([data-slot="sheet-popup"]):not([data-slot="toast-popup"]):not([hidden]):not([data-closed])',
   "[data-context-usage-popover]",
 ].join(", ");
 
 const OPEN_DISMISSIBLE_POPUP_SELECTOR = [
-  '[data-slot="popover-popup"]:not([data-closed])',
-  '[data-slot="menu-popup"]:not([data-closed])',
-  '[data-slot="dialog-popup"]:not([data-closed])',
-  '[data-slot="alert-dialog-popup"]:not([data-closed])',
-  '[data-slot="select-popup"]:not([data-closed])',
-  '[data-slot="combobox-popup"]:not([data-closed])',
-  '[data-slot="context-menu-popup"]:not([data-closed])',
-  '[data-slot$="popup"]:not([data-slot="tooltip-popup"]):not([data-closed])',
+  '[data-slot="popover-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="menu-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="dialog-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="alert-dialog-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="select-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="combobox-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot="context-menu-popup"]:not([data-closed]):not([hidden])',
+  '[data-slot$="popup"]:not([data-slot="tooltip-popup"]):not([data-slot="sheet-popup"]):not([data-slot="toast-popup"]):not([data-closed]):not([hidden])',
   "[data-context-usage-popover]",
 ].join(", ");
 

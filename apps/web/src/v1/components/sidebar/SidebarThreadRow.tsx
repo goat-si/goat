@@ -632,7 +632,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           ? {
               label: "Approval",
               icon: "approval" as const,
-              className: "text-warning-foreground",
+              className: "text-(--fg-primary)",
             }
           : status === "input"
             ? {

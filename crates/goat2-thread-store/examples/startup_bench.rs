@@ -50,6 +50,7 @@ fn args() -> Args {
 
 fn created(i: usize) -> ThreadCreated {
     ThreadCreated {
+        capability_ceiling: None,
         kind: if i == 0 {
             ThreadKind::Bot
         } else {

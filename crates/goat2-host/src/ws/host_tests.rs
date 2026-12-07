@@ -322,6 +322,7 @@ impl WsHost for Fake {
 
 fn created() -> ThreadCreated {
     ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: "test".into(),
         project_id: None,

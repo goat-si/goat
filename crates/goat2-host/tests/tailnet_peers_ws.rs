@@ -73,6 +73,7 @@ fn device(name: &str, ip: &str) -> TailnetDevice {
         host_name: name.into(),
         ips: vec![ip.parse().unwrap()],
         online: true,
+        os: String::new(),
     }
 }
 

@@ -29,6 +29,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use goat2_engine_api::spawn_guard::ProcessTree;
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
 use crate::stderr::StderrTail;
@@ -266,7 +267,7 @@ pub fn resolve_program(
     // execvp: an entry that exists but cannot be executed is skipped and remembered, so the
     // search ends in EACCES rather than ENOENT (final review 9 finding 1).
     let mut denied = false;
-    for entry in std::env::split_paths(search) {
+    for entry in goat2_engine_api::path_env::split_paths(search) {
         // An empty entry is the current directory, as in execvp.
         let dir = if entry.as_os_str().is_empty() {
             child_cwd()?
@@ -376,6 +377,8 @@ struct GroupState {
 #[derive(Clone)]
 pub struct GroupKiller {
     pid: u32,
+    #[cfg_attr(unix, allow(dead_code))]
+    tree: ProcessTree,
     state: Arc<Mutex<GroupState>>,
     #[cfg_attr(unix, allow(dead_code))]
     wake: Arc<tokio::sync::Notify>,
@@ -383,8 +386,11 @@ pub struct GroupKiller {
 
 impl GroupKiller {
     /// KILL the whole group now. Nothing is sent once the leader was reaped (its id may belong to
-    /// a new group). Not unix: the owner's wait sends it.
+    /// a new group). Not unix: the job is closed here, which ends every process of the tree even
+    /// after the leader was reaped, and the owner's wait reaps the leader.
     pub fn kill(&self) {
+        #[cfg(not(unix))]
+        self.tree.close();
         let mut state = self.state.lock().expect("group state");
         if state.gone || state.reaped.is_some() {
             return;
@@ -406,6 +412,7 @@ impl GroupKiller {
 pub struct ChildProcess {
     pid: u32,
     child: Child,
+    tree: ProcessTree,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
     /// The child's stderr when the caller reads it ([Self::spawn_with_caller_stderr]).
@@ -519,7 +526,7 @@ impl ChildProcess {
         );
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = spawn_retrying_text_busy(&mut command)?;
+        let (mut child, tree) = ProcessTree::spawn(&mut command, spawn_retrying_text_busy)?;
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
@@ -570,6 +577,7 @@ impl ChildProcess {
         Ok(Self {
             pid,
             child,
+            tree,
             stdin,
             stdout,
             stderr: caller_stderr,
@@ -591,6 +599,7 @@ impl ChildProcess {
     pub fn killer(&self) -> GroupKiller {
         GroupKiller {
             pid: self.pid,
+            tree: self.tree.clone(),
             state: Arc::clone(&self.group),
             wake: Arc::clone(&self.kill_wake),
         }
@@ -642,7 +651,7 @@ impl ChildProcess {
                 }
                 #[cfg(not(unix))]
                 if std::mem::take(&mut state.kill_requested) {
-                    let _ = self.child.start_kill();
+                    self.tree.kill(&mut self.child);
                 }
             }
             #[cfg(unix)]
@@ -677,7 +686,7 @@ impl ChildProcess {
                     () = killed => {}
                     () = &mut expired => {
                         if std::mem::take(&mut self.group.lock().expect("group state").kill_requested) {
-                            let _ = self.child.start_kill();
+                            self.tree.kill(&mut self.child);
                         }
                         return Ok(None);
                     }
@@ -754,7 +763,7 @@ impl ChildProcess {
     pub fn kill_group(&mut self) {
         self.stdin.take();
         self.signal_group(Signal::Kill);
-        let _ = self.child.start_kill();
+        self.tree.kill(&mut self.child);
     }
 
     /// Same as [Self::kill_group].
@@ -786,7 +795,7 @@ impl ChildProcess {
         }
         #[cfg(not(unix))]
         {
-            self.reaped().is_none()
+            self.tree.alive().unwrap_or(self.reaped().is_none())
         }
     }
 
@@ -804,7 +813,7 @@ impl ChildProcess {
             }
         }
         if self.reaped().is_none() {
-            let _ = self.child.start_kill();
+            self.tree.kill(&mut self.child);
             let until = tokio::time::Instant::now() + Duration::from_secs(1);
             let _ = self.wait_leader(Some(until)).await;
         }
@@ -842,7 +851,7 @@ impl ChildProcess {
         {
             drop(state);
             let _ = signal;
-            let _ = self.child.start_kill();
+            self.tree.kill(&mut self.child);
         }
     }
 }

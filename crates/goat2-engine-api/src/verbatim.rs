@@ -1,5 +1,4 @@
-//! The plain form of a canonical path, for code (and tests) that hand a path to git as an
-//! argument or in its environment.
+//! The plain form of a canonical path for external programs, including Git and terminal shells.
 //!
 //! On Windows `std::fs::canonicalize` returns verbatim paths (`\\?\C:\Users\me\repo`,
 //! `\\?\UNC\server\share\repo`). git for Windows cannot open one given as an argument: `git clone
@@ -24,7 +23,7 @@ use std::path::Path;
 /// Longest plain path kept: SetCurrentDirectory takes at most MAX_PATH - 2 characters.
 const MAX_PLAIN_UTF16: usize = 258;
 
-/// The form of `path` to give git as an argument on this OS: on Windows a verbatim path is
+/// The form of `path` to give an external program on this OS: on Windows a verbatim path is
 /// simplified when the plain form names the same file, otherwise (and on every other OS) unchanged.
 pub fn plain_path(path: &Path) -> Cow<'_, Path> {
     #[cfg(windows)]

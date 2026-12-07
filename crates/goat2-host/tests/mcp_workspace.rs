@@ -41,6 +41,7 @@ fn add_thread(store: &LaneAStore, id: &str, root: &std::path::Path, parent: Opti
         .create(
             &thread,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: if parent.is_some() {
                     ThreadKind::Worker
                 } else {

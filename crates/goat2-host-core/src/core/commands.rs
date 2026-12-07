@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{
     BotId, BotProfile, BotRole, ChatAttachment, ChildStarted, EngineConfig, FollowUpMode,
-    InputSource, ItemId, LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RunId,
+    InputSource, ItemId, LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RequestId, RunId,
     RuntimeMode, ThreadCard, ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadStatus,
     TurnItemBody,
 };
@@ -1476,10 +1476,21 @@ pub(crate) fn create_thread(
 pub(crate) fn create_thread_with_workspace(
     host: &Host,
     id: Option<ThreadId>,
-    mut t: NewThread,
+    t: NewThread,
     workspace: Option<(&std::path::Path, goat2_contracts::WorkspaceStrategy)>,
 ) -> Result<ThreadCard, StoreError> {
+    create_thread_with_workspace_and_capabilities(host, id, t, workspace, None)
+}
+
+pub(crate) fn create_thread_with_workspace_and_capabilities(
+    host: &Host,
+    id: Option<ThreadId>,
+    mut t: NewThread,
+    workspace: Option<(&std::path::Path, goat2_contracts::WorkspaceStrategy)>,
+    requested: Option<goat2_contracts::bot::BotSessionCapabilities>,
+) -> Result<ThreadCard, StoreError> {
     let id = id.unwrap_or_else(|| ThreadId::new(new_id("thr")));
+    let capability_ceiling = crate::bot::capabilities::spawn_ceiling(host, &id, &t, requested);
     // Every new thread (a remote peer's launch too) is created here, on the host that runs it.
     crate::worktree::home_path::expand_engine_folder(&mut t.engine);
     let follow_up_mode = match &t.kind {
@@ -1501,6 +1512,7 @@ pub(crate) fn create_thread_with_workspace(
     let appended = match host.create(
         &id,
         ThreadCreated {
+            capability_ceiling,
             kind: t.kind,
             title: t.title,
             project_id: t.project_id,
@@ -2693,7 +2705,16 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
         warm_plan_probe(host, &frame).await;
     }
     // Serialize ChangeThread operations per thread without making other threads wait.
-    let change_fence = if let Command::ChangeThread { thread_id, .. } = &frame {
+    let change_thread = match &frame {
+        Command::ChangeThread { thread_id, .. } => Some(thread_id),
+        Command::ResolveRequest {
+            thread_id,
+            request_id,
+            ..
+        } if crate::bot::escalation::is_request(request_id) => Some(thread_id),
+        _ => None,
+    };
+    let change_fence = if let Some(thread_id) = change_thread {
         let lock = change_fence(host, thread_id);
         Some(lock.lock_owned().await)
     } else {
@@ -2716,6 +2737,25 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
     };
     crate::send_trace::mark("command_lock_acquired");
     let args = dedupe_args(&frame);
+    // An approval is a one-shot decision, even if a client repeats the same command key. Check
+    // the durable request before the generic command cache can replay a prior success.
+    if let Command::ResolveRequest {
+        thread_id,
+        request_id,
+        ..
+    } = &frame
+        && crate::bot::escalation::is_request(request_id)
+        && !host.inner.store.fold(thread_id).is_some_and(|fold| {
+            fold.open_requests
+                .iter()
+                .any(|request| request.request_id == *request_id)
+        })
+    {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "this approval is no longer open",
+        ));
+    }
     // Cached acknowledgements are valid only while the settings file still matches the host.
     if matches!(frame, Command::ClientSettingsUpdate { .. }) {
         host.inner
@@ -3297,6 +3337,8 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             | Command::CodeJoinFinish { .. }
             | Command::CodeJoinAnswer { .. }
             // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
+            // lan_lease changes the in-memory switch only (docs/design/pen-lan-off.md rule 4 B).
+            | Command::LanLease { .. }
             | Command::OpencodexSync { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
@@ -3444,6 +3486,8 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             // A code join is a live session with Pen: a repeat starts or ends that session again, never a replay.
             | Command::CodeJoinStart { .. }
             | Command::CodeJoinFinish { .. }
+            // A lease renewal is a fresh lease each time (rule 4 B), never a replay.
+            | Command::LanLease { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -5000,6 +5044,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CodeJoinStart { .. }
         | Command::CodeJoinFinish { .. }
         | Command::CodeJoinAnswer { .. }
+        | Command::LanLease { .. }
         | Command::TailnetPeersList { .. }
         | Command::IdentityRead { .. }
         | Command::IdentitySet { .. }
@@ -5030,7 +5075,12 @@ fn execute_boxed<'a>(
         1 => Box::pin(execute_1(host, frame, arrived, conn_id, conn_alive)),
         2 => Box::pin(execute_2(host, frame, arrived)),
         3 => Box::pin(execute_3(host, frame, arrived)),
-        4 => Box::pin(execute_4(host, frame, arrived)),
+        4 => Box::pin(execute_4(
+            host,
+            frame,
+            arrived,
+            conn_id != 0 && conn_alive.is_some() && !restrict_workspace,
+        )),
         5 => Box::pin(execute_5(host, frame, arrived)),
         6 => Box::pin(execute_6(host, frame, arrived)),
         7 => Box::pin(execute_7(host, frame, arrived)),
@@ -5551,6 +5601,30 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
+        Command::LanLease {
+            lease_id, release, ..
+        } => {
+            // docs/design/pen-lan-off.md rule 4 B: an open Add a machine dialog keeps connections on this network open.
+            let lan = &host.inner.lan;
+            if !goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH || lan.is_relay_only() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "This machine does not open connections on this network (relay only).",
+                )
+                .into());
+            }
+            let now = std::time::Instant::now();
+            if release {
+                lan.release(&lease_id);
+            } else {
+                lan.lease(&lease_id, now);
+            }
+            let setting = host.inner.settings.get().lan_connections;
+            Ok(CommandValue {
+                lan_connections: Some(Box::new(lan.status(setting, now))),
+                ..CommandValue::default()
+            })
+        }
         Command::CodeJoinAnswer { id, accept, .. } => {
             let answer = host
                 .code_join_state()
@@ -5726,7 +5800,9 @@ async fn execute_11(host: &Host, frame: Command) -> Executed {
             // whether the shared USER.md / MEMORY.md slots are included.
             let exclude_shared_memory = bot_id.as_deref().is_some_and(|id| {
                 host.bot(&goat2_contracts::BotId::new(id))
-                    .is_some_and(|bot| bot.exclude_shared_memory)
+                    .is_none_or(|bot| {
+                        !crate::bot::capabilities::effective_bot_capabilities(&bot).personal_memory
+                    })
             });
             crate::memory::commands::effective_prompt(mem, bot_id, exclude_shared_memory).await
         }
@@ -5745,6 +5821,7 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::ForkThread {
             client_request_id,
             thread_id,
+            capabilities,
             parent,
             run_id,
             title,
@@ -5752,12 +5829,15 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             ..
         } => super::fork::coordinator::fork_thread(
             host,
-            client_request_id,
-            thread_id,
-            parent,
-            run_id,
-            title,
-            worktree,
+            super::fork::coordinator::ForkRequest {
+                request_id: client_request_id,
+                source_id: thread_id,
+                parent,
+                run_id,
+                title,
+                worktree,
+                requested: capabilities,
+            },
         )
         .await
         .map(|id| thread_value(&id)),
@@ -7211,8 +7291,151 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
     }
 }
 
+#[inline(never)]
+async fn retire_stale_escalation(
+    host: &Host,
+    thread_id: &ThreadId,
+    request_id: &RequestId,
+) -> Result<(), Refused> {
+    let expired = host.inner.store.fold(thread_id).is_some_and(|fold| {
+        fold.open_requests
+            .iter()
+            .any(|request| request.request_id == *request_id && crate::bot::asks::expired(request))
+    });
+    let resolution = Resolution {
+        request_id: request_id.clone(),
+        outcome: if expired {
+            goat2_contracts::RequestOutcome::Expired
+        } else {
+            goat2_contracts::RequestOutcome::Cancel
+        },
+        option_id: None,
+        text: Some("The message policy changed or the approval expired.".into()),
+        answers: None,
+        answered_by: None,
+    };
+    ask(host, thread_id, |tx| Msg::ResolveEscalation(resolution, tx)).await?;
+    crate::bot::escalation::remove(host, request_id)
+        .map_err(|_| command_error(Reason::Internal, "could not remove stale approval"))?;
+    Ok(())
+}
+
+#[inline(never)]
+async fn resolve_escalation_request(
+    host: &Host,
+    thread_id: ThreadId,
+    resolution: Resolution,
+    local_person: bool,
+) -> Executed {
+    if !local_person {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "this approval requires a person in the local app",
+        )
+        .into());
+    }
+    let _approval_lock = crate::bot::escalation::transaction().await;
+    let request_id = resolution.request_id.clone();
+    let pending = crate::bot::escalation::load(host, &request_id).map_err(|_| {
+        command_error(
+            Reason::NotAllowed,
+            "the pending escalation is unavailable or has expired",
+        )
+    })?;
+    if pending.sender != thread_id {
+        return Err(command_error(Reason::NotAllowed, "approval belongs to another thread").into());
+    }
+    if !matches!(
+        resolution.outcome,
+        goat2_contracts::RequestOutcome::Accept
+            | goat2_contracts::RequestOutcome::Decline
+            | goat2_contracts::RequestOutcome::Cancel
+    ) {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "choose approve or decline for this message",
+        )
+        .into());
+    }
+    let open = host.inner.store.fold(&thread_id).is_some_and(|fold| {
+        fold.open_requests.iter().any(|request| {
+            request.request_id == request_id
+                && request.kind == goat2_contracts::RequestKind::Approval
+                && request.origin == Some(goat2_contracts::RequestOrigin::Engine)
+        })
+    });
+    if !open {
+        return Err(command_error(Reason::NotAllowed, "this approval is no longer open").into());
+    }
+    if resolution.outcome == goat2_contracts::RequestOutcome::Accept {
+        if !crate::bot::escalation::valid_now(host, &pending) {
+            Box::pin(retire_stale_escalation(host, &thread_id, &request_id)).await?;
+            return Err(command_error(
+                Reason::NotAllowed,
+                "the approved policy changed or the request expired; a new approval is required",
+            )
+            .into());
+        }
+        let input = super::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(pending.sender.clone()),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            text: pending.text.clone(),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            mode: super::actor::agent_send_mode(pending.mode.clone()),
+            client_request_id: format!("approved-escalation:{}", pending.digest),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        let grant = crate::bot::escalation::grant(&pending.digest);
+        let admitted = ask(host, &pending.recipient, |tx| {
+            Msg::ApprovedInput(
+                Box::new(super::actor::ApprovedDelivery {
+                    input,
+                    pending: Box::new(pending.clone()),
+                    grant,
+                }),
+                tx,
+            )
+        })
+        .await;
+        if let Err(error) = admitted {
+            if !crate::bot::escalation::valid_now(host, &pending) {
+                Box::pin(retire_stale_escalation(host, &thread_id, &request_id)).await?;
+                return Err(command_error(Reason::NotAllowed, "the approved policy changed or the request expired; a new approval is required").into());
+            }
+            return Err(error.into());
+        }
+    }
+    ask(host, &thread_id, |tx| {
+        Msg::ResolveEscalation(resolution, tx)
+    })
+    .await?;
+    crate::bot::escalation::remove(host, &request_id).map_err(|_| {
+        command_error(
+            Reason::Internal,
+            "approval resolved but pending message cleanup failed",
+        )
+    })?;
+    Ok(CommandValue {
+        request_id: Some(request_id),
+        ..thread_value(&thread_id)
+    })
+}
+
 #[allow(unused_variables)]
-async fn execute_4(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+async fn execute_4(
+    host: &Host,
+    frame: Command,
+    arrived: tokio::time::Instant,
+    local_person: bool,
+) -> Executed {
     let store = host.inner.store.clone();
     match frame {
         Command::ResolveRequest {
@@ -7224,6 +7447,23 @@ async fn execute_4(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             option_id,
             ..
         } => {
+            if crate::bot::escalation::is_request(&request_id) {
+                let resolution = Resolution {
+                    request_id,
+                    outcome,
+                    option_id,
+                    text,
+                    answers,
+                    answered_by: None,
+                };
+                return Box::pin(resolve_escalation_request(
+                    host,
+                    thread_id,
+                    resolution,
+                    local_person,
+                ))
+                .await;
+            }
             let resolution = Resolution {
                 request_id: request_id.clone(),
                 outcome,
@@ -7819,6 +8059,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             default_model_selection,
             instructions,
             exclude_shared_memory,
+            capabilities,
             tools,
             approved_fallbacks,
             ..
@@ -7831,6 +8072,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 face,
                 default_model_selection,
                 instructions,
+                capabilities,
                 tools,
                 approved_fallbacks,
             },
@@ -11502,6 +11744,10 @@ impl WsHost for Host {
         Some(self.inner.lan.status(setting, std::time::Instant::now()))
     }
 
+    fn watch_lan_connections(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH.then(|| self.inner.lan.subscribe())
+    }
+
     fn current_providers(&self) -> crate::providers::ProviderList {
         self.inner.providers.current()
     }
@@ -13050,6 +13296,7 @@ mod dedupe_tests {
             .create(
                 &local,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "local".into(),
                     project_id: None,
@@ -13867,6 +14114,7 @@ mod dedupe_tests {
             ThreadId::new("concurrent-merge-caller")
         };
         let created = |forked_from| ThreadCreated {
+            capability_ceiling: None,
             kind: ThreadKind::User,
             title: "merge".into(),
             project_id: None,

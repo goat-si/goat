@@ -423,14 +423,32 @@ async fn run_installer_command(
     program: &str,
     args: &[&str],
 ) -> Result<std::process::Output, InstallerSpawnError> {
-    let mut cmd = Command::new(program);
+    // A bare `npm` never reaches Node's `npm.cmd` on Windows: std appends only `.exe`. Spawn the
+    // PATHEXT match from an absolute PATH entry instead; std quotes a `.cmd` target's arguments and
+    // refuses ones cmd.exe would reinterpret (docs/design/windows-landmine-audit.md WA-2).
+    #[cfg(windows)]
+    let target = find_command_on_path(program).ok_or(InstallerSpawnError::NotFound)?;
+    #[cfg(not(windows))]
+    let target = program;
+    let mut cmd = Command::new(target);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     cmd.no_console_window();
     cmd.args(args)
         .env("FORCE_COLOR", "0")
         .env("NO_COLOR", "1")
         .kill_on_drop(true);
-    let fut = goat2_engine_api::spawn_guard::tokio_output(&mut cmd);
+    // On Windows the job in `tree` holds npm and every lifecycle script it starts: it is closed
+    // when npm exits (a script holding the pipes cannot stall the read) and dropped with this
+    // future on a timeout, which ends them all (WA-3).
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let spawned = goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| {
+        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+    });
+    let fut = async move {
+        let (child, tree) = spawned?;
+        tree.wait_with_output(child).await
+    };
     match tokio::time::timeout(INSTALL_TIMEOUT, fut).await {
         Ok(Ok(out)) => Ok(out),
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -532,21 +550,13 @@ pub fn prune_old_tool_versions(data_dir: &Path, kind: DeviceToolKind) {
 }
 
 /// Search `PATH` (and standard macOS prefixes) for an executable command.
+#[cfg(not(windows))]
 pub fn find_command_on_path(name: &str) -> Option<PathBuf> {
     if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
+        for dir in goat2_engine_api::path_env::split_paths(&path_var) {
             let candidate = dir.join(name);
             if is_executable_file(&candidate) {
                 return Some(candidate);
-            }
-            #[cfg(windows)]
-            {
-                for ext in ["exe", "cmd", "bat"] {
-                    let with_ext = dir.join(format!("{name}.{ext}"));
-                    if is_executable_file(&with_ext) {
-                        return Some(with_ext);
-                    }
-                }
             }
         }
     }
@@ -556,6 +566,79 @@ pub fn find_command_on_path(name: &str) -> Option<PathBuf> {
             let candidate = Path::new(fallback_dir).join(name);
             if is_executable_file(&candidate) {
                 return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Search `PATH` for a command the way Windows' shell would, minus its risks: only absolute PATH
+/// entries count (a `.` entry or a relative one would let the host's working folder, a cloned
+/// checkout, supply `node.exe`), and the name takes PATHEXT's extensions in order, never the bare
+/// name (npm's extensionless `npm` is a `sh` script) (docs/design/windows-landmine-audit.md WA-2).
+#[cfg(windows)]
+pub fn find_command_on_path(name: &str) -> Option<PathBuf> {
+    windows_command_on_path(
+        name,
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("PATHEXT").as_deref(),
+        &|path: &Path| is_executable_file(path),
+    )
+}
+
+/// The Windows lookup of [find_command_on_path] with PATH, PATHEXT and the file test as inputs, so
+/// it is tested on every platform. Only what std can start is a candidate (`.com`, `.exe`, and
+/// `.bat`/`.cmd` through cmd.exe), in PATHEXT's order: a `.ps1` PATHEXT lists first would fail to
+/// spawn while npm's `npm.cmd` sits beside it. Each extension is tried lower- then upper-case (a
+/// folder can be case-sensitive), and PATH entries may be quoted and hold `;`.
+#[cfg(any(windows, test))]
+fn windows_command_on_path(
+    name: &str,
+    path: Option<&std::ffi::OsStr>,
+    pathext: Option<&std::ffi::OsStr>,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let pathext = pathext
+        .map(|v| v.to_string_lossy().into_owned())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
+    let extensions: Vec<String> = pathext
+        .split(';')
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|ext| matches!(ext.as_str(), ".com" | ".exe" | ".bat" | ".cmd"))
+        .collect();
+    let named_ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| format!(".{}", ext.to_ascii_lowercase()));
+    let candidates: Vec<String> = match named_ext {
+        Some(ext) if extensions.contains(&ext) => vec![name.to_owned()],
+        _ => extensions
+            .iter()
+            .flat_map(|ext| {
+                [
+                    format!("{name}{ext}"),
+                    format!("{name}{}", ext.to_ascii_uppercase()),
+                ]
+            })
+            .collect(),
+    };
+    let path = path?.to_string_lossy().into_owned();
+    for entry in goat2_engine_api::path_env::split_windows(&path) {
+        let dir = entry.trim();
+        let bytes = dir.as_bytes();
+        let drive_absolute = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+        if !drive_absolute && !dir.starts_with("\\\\") {
+            continue;
+        }
+        let sep = if dir.ends_with(['\\', '/']) { "" } else { "\\" };
+        for candidate in &candidates {
+            let hit = PathBuf::from(format!("{dir}{sep}{candidate}"));
+            if is_file(&hit) {
+                return Some(hit);
             }
         }
     }
@@ -664,6 +747,228 @@ pub fn device_host_env_overrides() -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bare `npm` must reach Node's `npm.cmd` on Windows: std appends only `.exe` to a bare
+    /// program, so before WA-2 every device tool install there failed with NotFound
+    /// (docs/design/windows-landmine-audit.md, spawn-npm-enoent-einval).
+    #[cfg(windows)]
+    #[ignore = "needs Node's npm on PATH; run on a Windows machine with --ignored"]
+    #[tokio::test]
+    async fn bare_npm_runs_on_windows() {
+        let out = match run_installer_command("npm", &["--version"]).await {
+            Ok(out) => out,
+            Err(InstallerSpawnError::NotFound) => panic!("npm not found"),
+            Err(InstallerSpawnError::Other(e)) => panic!("npm failed to start: {e}"),
+        };
+        assert!(
+            out.status.success(),
+            "npm --version exited {:?}",
+            out.status
+        );
+        assert!(!String::from_utf8_lossy(&out.stdout).trim().is_empty());
+    }
+
+    /// npm (here cmd.exe) exits while a lifecycle script it started still holds stdout: the
+    /// install returns instead of waiting on the pipe, and the script ends with it
+    /// (docs/design/windows-landmine-audit.md WA-3, reviews r1 and r2).
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_installer_returns_when_its_script_keeps_the_pipe() {
+        let dir = std::env::temp_dir().join(format!("goat2-wa3-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("script.pid");
+        // The script is a PowerShell started with `start /b`, so it inherits the installer's
+        // stdout; it writes its own pid, then sleeps holding the pipe. The installer (cmd.exe)
+        // waits for that pid file before it exits, so the script is running when it does.
+        let script = format!(
+            "Set-Content -LiteralPath '{}' -Value $PID; Start-Sleep -Seconds 60",
+            pid_file.display()
+        );
+        let wait = format!(
+            "while (-not (Test-Path -LiteralPath '{}')) {{ Start-Sleep -Milliseconds 50 }}",
+            pid_file.display()
+        );
+        let args: Vec<String> = [
+            "/d",
+            "/c",
+            "start",
+            "/b",
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+        ]
+        .into_iter()
+        .map(String::from)
+        .chain([script, "&".into(), "powershell".into(), "-NoProfile".into()])
+        .chain(["-NonInteractive".into(), "-Command".into(), wait])
+        .collect();
+        let mut run = std::pin::pin!(async {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            run_installer_command("cmd", &args)
+                .await
+                .map_err(|e| match e {
+                    InstallerSpawnError::NotFound => "not found".to_owned(),
+                    InstallerSpawnError::Other(e) => e,
+                })
+        });
+        // The script proves it started before any deadline is armed (AGENTS.md); the install runs
+        // meanwhile (it may end right after the pid file appeared).
+        let started_by = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let ready = async {
+            loop {
+                let pid = std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|text| text.trim().parse::<u32>().ok());
+                if let Some(pid) = pid {
+                    break pid;
+                }
+                if std::time::Instant::now() >= started_by {
+                    panic!("the installer's script never started");
+                }
+                // discipline-allow: test-fixed-sleep bounded poll for the script's pid file, not a timing assumption
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        };
+        let mut ended = None;
+        let script_pid = tokio::select! {
+            pid = ready => pid,
+            result = run.as_mut() => {
+                let pid = std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|text| text.trim().parse::<u32>().ok());
+                ended = Some(result);
+                pid.expect("the install ended before its script started")
+            }
+        };
+        let finished = match ended {
+            Some(result) => Ok(result),
+            None => tokio::time::timeout(std::time::Duration::from_secs(20), run).await,
+        };
+        let alive = || {
+            let out = std::process::Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {script_pid}"), "/FO", "CSV", "/NH"])
+                .output()
+                .expect("tasklist runs");
+            String::from_utf8_lossy(&out.stdout).contains(&format!("\"{script_pid}\""))
+        };
+        let gone_by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while alive() && std::time::Instant::now() < gone_by {
+            // discipline-allow: test-fixed-sleep bounded poll for the script's exit
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let survived = alive();
+        if survived {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &script_pid.to_string(), "/F"])
+                .status();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let result = finished.expect("the install waited on its script's pipe");
+        assert!(
+            result.as_ref().is_ok_and(|out| out.status.success()),
+            "the install failed"
+        );
+        assert!(!survived, "the script outlived the install");
+    }
+
+    fn files(paths: &[&str]) -> impl Fn(&Path) -> bool {
+        let set: std::collections::HashSet<String> =
+            paths.iter().map(|p| (*p).to_owned()).collect();
+        move |p: &Path| set.contains(p.to_string_lossy().as_ref())
+    }
+
+    #[test]
+    fn windows_lookup_takes_pathext_order_never_the_bare_shim() {
+        let is_file = files(&[
+            r"C:\nodejs\npm",
+            r"C:\nodejs\npm.ps1",
+            r"C:\nodejs\npm.cmd",
+            r"C:\nodejs\node.exe",
+        ]);
+        let path = std::ffi::OsStr::new(r"C:\nodejs");
+        let find = |name: &str, pathext: Option<&str>| {
+            windows_command_on_path(
+                name,
+                Some(path),
+                pathext.map(std::ffi::OsStr::new),
+                &is_file,
+            )
+        };
+        assert_eq!(find("npm", None), Some(PathBuf::from(r"C:\nodejs\npm.cmd")));
+        assert_eq!(
+            find("node", None),
+            Some(PathBuf::from(r"C:\nodejs\node.exe"))
+        );
+        assert_eq!(
+            find("npm", Some(".COM;.EXE;.PS1;.CMD")),
+            Some(PathBuf::from(r"C:\nodejs\npm.cmd"))
+        );
+        assert_eq!(find("npm", Some(".PS1;.JS")), None);
+        assert_eq!(
+            find("npm.cmd", None),
+            Some(PathBuf::from(r"C:\nodejs\npm.cmd"))
+        );
+        assert_eq!(find("pnpm", None), None);
+        let upper = files(&[r"C:\npm-global\codex.CMD"]);
+        assert_eq!(
+            windows_command_on_path(
+                "codex",
+                Some(std::ffi::OsStr::new(r"C:\npm-global")),
+                None,
+                &upper
+            ),
+            Some(PathBuf::from(r"C:\npm-global\codex.CMD"))
+        );
+    }
+
+    #[test]
+    fn windows_lookup_reads_quoted_path_entries() {
+        let is_file = files(&[r"C:\a;b\node.exe"]);
+        let path = std::ffi::OsStr::new(r#"C:\x;"C:\a;b";C:\y"#);
+        assert_eq!(
+            windows_command_on_path("node", Some(path), None, &is_file),
+            Some(PathBuf::from(r"C:\a;b\node.exe"))
+        );
+    }
+
+    /// A hand-edited PATH with an unmatched quote hides nothing after it: Windows' own process
+    /// search does not read quotes (fuck-powershell path-unmatched-quote-swallows, WA-7).
+    #[test]
+    fn windows_lookup_survives_an_unmatched_quote() {
+        let is_file = files(&[r"C:\nodejs\node.exe"]);
+        let path = std::ffi::OsStr::new(r#"C:\x;"C:\broken;C:\nodejs"#);
+        assert_eq!(
+            windows_command_on_path("node", Some(path), None, &is_file),
+            Some(PathBuf::from(r"C:\nodejs\node.exe"))
+        );
+    }
+
+    #[test]
+    fn windows_lookup_skips_relative_and_empty_path_entries() {
+        let is_file = files(&[
+            r".\node.exe",
+            r"node.exe",
+            r"tools\node.exe",
+            r"D:\node\node.exe",
+        ]);
+        let path = std::ffi::OsStr::new(r".;;tools;D:\node\");
+        assert_eq!(
+            windows_command_on_path("node", Some(path), None, &is_file),
+            Some(PathBuf::from(r"D:\node\node.exe"))
+        );
+        let unc = files(&[r"\\server\share\node.exe"]);
+        assert_eq!(
+            windows_command_on_path(
+                "node",
+                Some(std::ffi::OsStr::new(r"\\server\share")),
+                None,
+                &unc
+            ),
+            Some(PathBuf::from(r"\\server\share\node.exe"))
+        );
+    }
 
     #[test]
     fn pinned_versions_match_embedded_json() {

@@ -619,7 +619,31 @@ export class FakeHost implements Transport {
       ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
+      ...(this.lanScene !== null ? { lanConnections: this.lanStatus() } : {}),
       remoteThreadContext: true } as HostFrame);
+  }
+  /** Connections on this network as goat2-host reports them (host_status.lanConnections, docs/design/pen-lan-off.md):
+   * the person's setting from update_settings, Add a machine leases from lan_lease, Windows relay only, and the
+   * relayless reason while the setting is on. Off until serveLanConnections(). */
+  private lanScene: { readonly relayOnly: boolean; readonly relayless: boolean; readonly leases: Set<string> } | null = null;
+  readonly lanLeaseCalls: Array<{ readonly leaseId: string; readonly release: boolean }> = [];
+  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean } = {}) {
+    this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, leases: new Set() };
+    if (opts.setting !== undefined) this.settings = { ...this.settings, lanConnections: opts.setting };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  private lanStatus() {
+    const scene = this.lanScene!;
+    const setting = scene.relayOnly ? false : this.settings.lanConnections;
+    const leased = !scene.relayOnly && scene.leases.size > 0;
+    return {
+      enabled: !scene.relayOnly && (leased || (setting ?? true)),
+      ...(setting !== undefined ? { setting } : {}),
+      ...(leased ? { leased: true } : {}),
+      ...(setting === true && scene.relayless ? { reason: "relayless" } : {}),
+      ...(scene.relayOnly ? { relayOnly: true } : {}),
+      direct: !scene.relayOnly && (leased || setting !== false) ? "192.0.2.10:47021" : "off",
+    };
   }
   private devImportStatus: DevImportStatus | null = null;
   private devImportReport: DevImportReport | null = null;
@@ -1783,6 +1807,16 @@ export class FakeHost implements Transport {
         queueMicrotask(() => { for (const subId of this.hostStatusSubs) this.emitHostStatus(subId); });
         return this.ok({ codeJoinAnswer: { id: frame.id, state: listed ? (frame.accept ? "accepted" : "declined") : "absent" } });
       }
+      case "lan_lease": {
+        this.lanLeaseCalls.push({ leaseId: frame.leaseId, release: frame.release });
+        if (this.lanScene === null || this.lanScene.relayOnly) {
+          return this.fail("not_available", "This machine does not open connections on this network (relay only).");
+        }
+        if (frame.release) this.lanScene.leases.delete(frame.leaseId);
+        else this.lanScene.leases.add(frame.leaseId);
+        queueMicrotask(() => { for (const subId of this.hostStatusSubs) this.emitHostStatus(subId); });
+        return this.ok({ lanConnections: this.lanStatus() });
+      }
       // Tailscale's peer list and the GOAT probes need a real host; only the serveTailnetPeers() scene answers.
       case "tailnet_peers_list":
         if (this.tailnetPeers !== null) {
@@ -2820,6 +2854,10 @@ export class FakeHost implements Transport {
         if (frame.sourceControlWritingStyle !== undefined) this.settings = { ...this.settings, sourceControlWritingStyle: frame.sourceControlWritingStyle };
         if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
         if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
+        if (frame.lanConnections !== undefined) {
+          this.settings = { ...this.settings, lanConnections: frame.lanConnections };
+          if (this.lanScene !== null) queueMicrotask(() => { for (const subId of this.hostStatusSubs) this.emitHostStatus(subId); });
+        }
         if (instructions !== undefined) this.settings = { ...this.settings, threadTitleInstructions: instructions };
         if (frame.disabledGlobalSkills !== undefined) this.settings = { ...this.settings, disabledGlobalSkills: [...frame.disabledGlobalSkills] };
         if (frame.agentToolListing !== undefined) this.settings = { ...this.settings, agentToolListing: frame.agentToolListing };

@@ -1326,6 +1326,14 @@ export const client_frame__keybindings_save = {
   "type": "keybindings_save"
 } satisfies ClientFrame;
 
+export const client_frame__lan_lease = {
+  "clientRequestId": "cli-lan-lease-1",
+  "leaseId": "dialog-3f2a",
+  "release": false,
+  "reqId": "req-lan-lease-1",
+  "type": "lan_lease"
+} satisfies ClientFrame;
+
 export const client_frame__link_thread_pull_request = {
   "clientRequestId": "c",
   "pullRequest": {

@@ -352,6 +352,7 @@ async fn carried_checkout_retries_failed_setup_without_reusing_consumed_ref() {
     fixture.engine.cwd = root.to_string_lossy().into_owned();
     let admission = super::wiring::ForkAdmission {
         created: goat2_contracts::ThreadCreated {
+            capability_ceiling: None,
             kind: goat2_contracts::ThreadKind::User,
             title: "fork".into(),
             project_id: None,
@@ -529,6 +530,7 @@ async fn carried_checkout_recovers_stop_after_ref_deletion() {
         .create(
             &id,
             goat2_contracts::ThreadCreated {
+                capability_ceiling: None,
                 kind: goat2_contracts::ThreadKind::User,
                 title: "interrupted fork".into(),
                 project_id: None,
@@ -1316,6 +1318,7 @@ mod removal_tests {
                 .create(
                     &ThreadId::from(*id),
                     ThreadCreated {
+                        capability_ceiling: None,
                         kind: ThreadKind::User,
                         title: (*id).into(),
                         project_id: None,
@@ -1741,6 +1744,7 @@ mod removal_tests {
             .create(
                 &tid,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "wt term".into(),
                     project_id: Some(ProjectId::new("proj")),
@@ -2018,6 +2022,7 @@ mod removal_tests {
             .create(
                 &tid,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "wt restore term".into(),
                     project_id: Some(ProjectId::new("proj")),
@@ -2244,6 +2249,7 @@ mod removal_tests {
             .create(
                 tid,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     bot_work_kind: None,
                     title: "fresh".into(),
@@ -3387,6 +3393,7 @@ mod worktree_safety_tests {
             .create(
                 &thread_id,
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: goat2_contracts::ThreadKind::User,
                     title: "preview test".into(),
                     project_id: None,

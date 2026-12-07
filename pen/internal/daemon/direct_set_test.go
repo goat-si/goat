@@ -371,6 +371,93 @@ func TestLANAdviceCountsARelayThatWasUpOnce(t *testing.T) {
 	}
 }
 
+// Once decided, the advice follows the node: a relay that comes up later turns a "lan" advice "off", so the host's
+// reason line does not outlive it (slice 2a review r2).
+func TestLANAdviceFollowsARelayThatComesUpLater(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	st := shortDir(t)
+	if _, err := mesh.Found(st, identity(t, st, rs.URL, "a"), "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	rs.Close() // no uplink comes up on its own
+	a := startDaemonNoWait(t, ctx, Options{Store: st, MDNSDisabled: true, LANAdviceWindow: 200 * time.Millisecond})
+	if _, _, err := a.d.createInvite(time.Minute.Milliseconds()); err != nil {
+		t.Fatal(err)
+	}
+	waitAdvice(t, a, "lan")
+	a.d.upMu.Lock()
+	if len(a.d.slots) == 0 {
+		a.d.upMu.Unlock()
+		t.Fatal("no configured uplink slot")
+	}
+	sl := a.d.slots[0]
+	a.d.upMu.Unlock()
+	a.d.setUplinkState(sl, "up")
+	for deadline := time.Now().Add(10 * time.Second); a.d.currentLANAdvice() != "off"; time.Sleep(20 * time.Millisecond) { // discipline-allow: test-fixed-sleep bounded poll of the advice under a 10 s deadline, no fake child
+		if time.Now().After(deadline) {
+			t.Fatalf("advice %q after a relay came up, want off", a.d.currentLANAdvice())
+		}
+	}
+}
+
+// Starting an account deletion clears the relay latch under relaysMu, so no advice published after it counts a relay
+// the deletion takes down (slice 2a review r2).
+func TestStartingAnAccountDeletionClearsTheRelayLatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	st := shortDir(t)
+	if _, err := mesh.Found(st, identity(t, st, rs.URL, "a"), "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	rs.Close()
+	a := startDaemonNoWait(t, ctx, Options{Store: st, MDNSDisabled: true, LANAdviceWindow: time.Hour})
+	a.d.relayReachedUp.Store(true)
+	a.d.relayLastUp.Store(time.Now().UnixNano())
+	if !a.d.beginAccountDeletion() {
+		t.Fatal("no deletion was running")
+	}
+	defer a.d.accountDeleting.Store(false)
+	if a.d.relayReachedUp.Load() || a.d.relayLastUp.Load() != 0 {
+		t.Fatal("a deletion start left the relay latch set")
+	}
+	if a.d.beginAccountDeletion() {
+		t.Fatal("a second deletion started while one runs")
+	}
+}
+
+// The advice window after a relay counts from when it stopped being usable, so a long-lived uplink that drops still
+// counts for the whole window after the drop (slice 2b review r1).
+func TestARelayThatDropsCountsForTheWindowAfterTheDrop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	st := shortDir(t)
+	if _, err := mesh.Found(st, identity(t, st, rs.URL, "a"), "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	rs.Close()
+	a := startDaemonNoWait(t, ctx, Options{Store: st, MDNSDisabled: true, LANAdviceWindow: time.Hour})
+	a.d.upMu.Lock()
+	if len(a.d.slots) == 0 {
+		a.d.upMu.Unlock()
+		t.Fatal("no configured uplink slot")
+	}
+	sl := a.d.slots[0]
+	a.d.upMu.Unlock()
+	a.d.setUplinkState(sl, "up")
+	a.d.relayLastUp.Store(time.Now().Add(-2 * time.Minute).UnixNano()) // up for two minutes
+	a.d.setUplinkState(sl, "connecting")
+	a.d.relaysMu.Lock()
+	usable := a.d.relayUsableLocked(time.Minute)
+	a.d.relaysMu.Unlock()
+	if !usable {
+		t.Fatal("a relay that dropped just now does not count within the window after the drop")
+	}
+}
+
 // A late "up" from a slot that is no longer configured never counts as a usable relay (slice 1 review r2 P1).
 func TestLANAdviceIgnoresARemovedSlotsLateUp(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

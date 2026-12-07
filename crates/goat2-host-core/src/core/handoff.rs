@@ -934,6 +934,7 @@ mod tests {
             .create(
                 id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "handoff-unit".into(),
                     project_id: None,

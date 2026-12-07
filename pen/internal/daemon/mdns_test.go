@@ -359,8 +359,9 @@ func mdnsRunning(d *Daemon) bool {
 	return d.mdns != nil
 }
 
-// Without direct.set mDNS runs as before, even with no listener; once direct.set is used it follows the listener.
-func TestMDNSFollowsTheListenerOnlyAfterDirectSet(t *testing.T) {
+// mDNS runs only with the listener, from startup on and through direct.set (slice 2b review r1: a node started without
+// a listener runs no mDNS even though nobody sends it direct.set).
+func TestMDNSFollowsTheListener(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
@@ -368,13 +369,13 @@ func TestMDNSFollowsTheListenerOnlyAfterDirectSet(t *testing.T) {
 	bus := mdns.NewMemoryBus()
 	addrs := []netip.Addr{netip.MustParseAddr("192.168.50.20")}
 
-	legacy := shortDir(t)
-	if _, err := mesh.Found(legacy, identity(t, legacy, rs.URL, "l"), "l", 1); err != nil {
+	off := shortDir(t)
+	if _, err := mesh.Found(off, identity(t, off, rs.URL, "l"), "l", 1); err != nil {
 		t.Fatal(err)
 	}
-	l := startMDNSNode(t, ctx, rs, legacy, bus, "node-l", addrs, "")
-	if !mdnsRunning(l.d) {
-		t.Fatal("a node with no listener and no direct.set stopped running mDNS")
+	l := startMDNSNode(t, ctx, rs, off, bus, "node-l", addrs, "")
+	if mdnsRunning(l.d) {
+		t.Fatal("a node started without a listener runs mDNS")
 	}
 
 	st := shortDir(t)
@@ -399,7 +400,7 @@ func TestMDNSFollowsTheListenerOnlyAfterDirectSet(t *testing.T) {
 	}
 }
 
-// A failed direct.set lan leaves no mDNS running, even mDNS that ran before the switch took over (review r1 P2).
+// A failed direct.set lan leaves no mDNS running (review r1 P2).
 func TestDirectSetBindFailureStopsMDNS(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -415,8 +416,8 @@ func TestDirectSetBindFailureStopsMDNS(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := startMDNSNode(t, ctx, rs, st, mdns.NewMemoryBus(), "node-a", []netip.Addr{netip.MustParseAddr("192.168.50.20")}, "")
-	if !mdnsRunning(a.d) {
-		t.Fatal("legacy mDNS did not run")
+	if mdnsRunning(a.d) {
+		t.Fatal("mDNS runs without a listener")
 	}
 	a.d.opt.DirectLAN = taken.Addr().String()
 	res, err := a.d.do(ctx, Request{Op: "direct.set", LAN: true})

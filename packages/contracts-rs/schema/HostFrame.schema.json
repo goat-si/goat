@@ -642,6 +642,16 @@
         "botId": {
           "$ref": "#/$defs/BotId"
         },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotSessionCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "defaultModelSelection": {
           "$ref": "#/$defs/ModelSelection",
           "description": "v1 `defaultModelSelection`."
@@ -684,6 +694,9 @@
             }
           ],
           "description": "v1 `BotProfile.tools` (`botProfile.ts:46`): the MCP servers and skills this bot may use.\nAbsent means all. GOAT 2 cannot apply a narrower list to an engine yet, so as in v1\n(`channelBotTools.ts:16-22`) a bot whose list is narrower than all does not run: its\nrunning work ends with `run.finished` `stoppedBy: \"tools_changed\"` and later starts are\nrefused until its tools are all again."
+        },
+        "trustOrigin": {
+          "$ref": "#/$defs/BotTrustOrigin"
         }
       },
       "required": [
@@ -776,6 +789,38 @@
       ],
       "type": "string"
     },
+    "BotSessionCapabilities": {
+      "description": "Personal resources available within a bot session.",
+      "properties": {
+        "chats": {
+          "type": "boolean"
+        },
+        "contextAwareness": {
+          "type": "boolean"
+        },
+        "history": {
+          "type": "boolean"
+        },
+        "personalMemory": {
+          "type": "boolean"
+        },
+        "personalSkills": {
+          "type": "boolean"
+        },
+        "personalVaults": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "personalMemory",
+        "history",
+        "contextAwareness",
+        "personalSkills",
+        "personalVaults",
+        "chats"
+      ],
+      "type": "object"
+    },
     "BotToolAllowlist": {
       "anyOf": [
         {
@@ -810,6 +855,17 @@
       "description": "The `\"all\"` of a [BotToolAllowlist].",
       "enum": [
         "all"
+      ],
+      "type": "string"
+    },
+    "BotTrustOrigin": {
+      "description": "Provenance determines the ceiling for access to personal resources.",
+      "enum": [
+        "local_owner",
+        "organization",
+        "installed_template",
+        "shared_external",
+        "unknown"
       ],
       "type": "string"
     },
@@ -2260,6 +2316,10 @@
         "keybindingsConfigPath": {
           "description": "With `keybindings`: the file that holds them on this machine (`<dataDir>/keybindings.json`),\nshown in Settings > Shortcuts. Absent-only; null is invalid.",
           "type": "string"
+        },
+        "lanConnections": {
+          "$ref": "#/$defs/LanConnectionsStatus",
+          "description": "Result of `lan_lease`: connections on this network after the lease changed."
         },
         "listRefs": {
           "anyOf": [
@@ -8188,8 +8248,12 @@
           "description": "Pen listens on this network now (the setting, or an open Add a machine dialog).",
           "type": "boolean"
         },
+        "leased": {
+          "description": "True while an Add a machine dialog holds connections open (rule 4 B), whatever the setting says.",
+          "type": "boolean"
+        },
         "reason": {
-          "description": "Why the first start kept it on: `relayless` when this machine has no usable relay and other machines or\nphones reach it directly. Absent otherwise.",
+          "description": "Why it matters that the setting is on: `relayless` while this machine has no usable relay and other machines\nor phones reach it directly, so turning it off would disconnect them. Absent otherwise.",
           "type": [
             "string",
             "null"
@@ -8198,6 +8262,13 @@
         "relayOnly": {
           "description": "True on Windows: relay only, the switch cannot turn on (rule 3).",
           "type": "boolean"
+        },
+        "setting": {
+          "description": "The person's setting (`HostSettings.lanConnections`); absent until the first start after the update decides it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
@@ -20471,7 +20542,8 @@
             "person",
             "host",
             "engine",
-            "tools_changed"
+            "tools_changed",
+            "capabilities_changed"
           ],
           "type": "string"
         },
@@ -20974,6 +21046,16 @@
         }
       ]
     },
+    "TailnetOs": {
+      "description": "A tailnet device's operating system, as Tailscale reports it (\"OS\"); phones and anything else are `other`.\nCode join reads it (docs/design/pen-lan-off.md rule 4): a computer that does not answer yet may answer once its\nperson opens Add a machine, except on Windows, which never takes a code join.",
+      "enum": [
+        "macos",
+        "linux",
+        "windows",
+        "other"
+      ],
+      "type": "string"
+    },
     "TailnetPeer": {
       "additionalProperties": false,
       "description": "One online tailnet device that is not a member of this fleet.",
@@ -20995,6 +21077,17 @@
           "minLength": 1,
           "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
           "type": "string"
+        },
+        "os": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TailnetOs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its operating system when Tailscale reports one (absent from hosts before pen-lan-off slice 2b)."
         }
       },
       "required": [
@@ -21916,6 +22009,10 @@
         "botWorkKind": {
           "$ref": "#/$defs/BotWorkKind",
           "description": "What the starting bot dispatched this thread for; the fold copies it to\n`ThreadCard.botWorkKind`. Absent when no bot's thread started it; null is invalid."
+        },
+        "capabilityCeiling": {
+          "$ref": "#/$defs/BotSessionCapabilities",
+          "description": "Immutable ceiling captured when this thread was spawned; absent in legacy records."
         },
         "clientRequestId": {
           "description": "Idempotency key retained for retry reconciliation, 1..=256 UTF-16 units; not user content.",

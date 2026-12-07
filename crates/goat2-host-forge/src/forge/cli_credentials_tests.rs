@@ -3,6 +3,8 @@
 use super::*;
 
 const FAKE_GH: &str = r#"#!/bin/sh
+# The fake finds its own tools; the PATH it was given may hold none (and never a real gh).
+PATH=/usr/bin:/bin:$PATH; export PATH
 dir="$(dirname "$0")"
 echo "$*" >> "$dir/calls.log"
 case "$1 $2" in
@@ -236,10 +238,10 @@ async fn missing_gh_is_reported_with_the_install_hint() {
 async fn gh_outside_path_is_found_in_an_install_folder() {
     let fake = Fake::new();
     fake.login("github.com", "tok-alice-1");
-    // launchd's PATH: gh is not on it.
+    // A service PATH without gh's folder. Not /usr/bin: Linux machines often have a real gh there.
     let creds = CliCredentials::new(CliCredentialConfig {
         gh_program: None,
-        env: Some(fake.env(&[("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")])),
+        env: Some(fake.env(&[("PATH", "/nonexistent-goat-test-path")])),
         search_dirs: Some(vec![PathBuf::from("/nonexistent-goat-test"), fake.bin()]),
         timeout: None,
     });

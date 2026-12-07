@@ -401,10 +401,8 @@ impl ProcessSpawner for RealProcessSpawner {
             .env(config.channel.home_env(), &config.pen_home)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
-        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .stderr(Stdio::piped());
+        let mut child = goat2_engine_api::spawn_guard::OwnedChild::spawn(&mut cmd)
             .map_err(|err| format!("failed to spawn {}: {err}", config.binary.display()))?;
         let stderr_buf = Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(
             MAX_STDERR_TAIL_BYTES,
@@ -446,7 +444,7 @@ fn spawn_stderr_drain(
 }
 
 struct RealPenProcess {
-    child: tokio::process::Child,
+    child: goat2_engine_api::spawn_guard::OwnedChild,
     graceful_stop_timeout: Duration,
     stderr_buf: Arc<std::sync::Mutex<VecDeque<u8>>>,
     stderr_task: Option<tokio::task::JoinHandle<()>>,

@@ -804,7 +804,7 @@ impl TerminalService {
                 "terminal.run",
                 json!({
                     "argv": options.argv,
-                    "cwd": cwd,
+                    "cwd": goat2_engine_api::verbatim::plain_path(std::path::Path::new(cwd)),
                     "labels": options.labels,
                     "env": options.env,
                     "size": {"cols": cols, "rows": rows},

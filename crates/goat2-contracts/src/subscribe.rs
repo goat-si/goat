@@ -1919,6 +1919,10 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         exclude_shared_memory: Option<bool>,
+        /// Replaces this bot's session capability selection when present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        capabilities: Option<crate::bot::BotSessionCapabilities>,
         /// `BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.
         /// Narrowing them ends the bot's running work (`run.finished` `stoppedBy:
         /// "tools_changed"`) and replaces its session.
@@ -4204,6 +4208,15 @@ pub enum ClientFrame {
     #[serde(deserialize_with = "closed_fork_thread")]
     #[schemars(extend("additionalProperties" = false))]
     ForkThread {
+        /// Optional ceiling captured on the new fork.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::bot::BotSessionCapabilities")]
+        capabilities: Option<crate::bot::BotSessionCapabilities>,
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         req_id: String,
@@ -6204,6 +6217,24 @@ pub enum ClientFrame {
         join_id: String,
         confirm: bool,
     },
+    /// Keep connections on this network open while an Add a machine dialog is open (docs/design/pen-lan-off.md rule 4
+    /// B), so a new machine can join with a code: the dialog takes lease `leaseId` when it opens and renews it every
+    /// minute, and ends it with `release` when it closes; a lease not renewed ends after 10 minutes. Refused on Windows
+    /// (relay only) and on a host without `host_status.lanConnections`. The answer carries `lanConnections`. Never
+    /// replayed. Local UI socket only.
+    #[serde(deserialize_with = "closed_lan_lease")]
+    #[schemars(extend("additionalProperties" = false))]
+    LanLease {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(min = 1, max = 64), regex(pattern = r"^[A-Za-z0-9_-]{1,64}$"))]
+        lease_id: String,
+        release: bool,
+    },
     /// Accept or decline a machine waiting in `host_status.codeJoins` (the Home's dock, J4). Accepting admits it
     /// once its own person confirmed the code too. Local UI socket only.
     #[serde(deserialize_with = "closed_code_join_answer")]
@@ -7473,6 +7504,9 @@ impl ClientFrame {
             | Self::CodeJoinFinish {
                 client_request_id, ..
             }
+            | Self::LanLease {
+                client_request_id, ..
+            }
             | Self::CodeJoinAnswer {
                 client_request_id, ..
             }
@@ -8296,6 +8330,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::TailnetPeerList")]
     pub tailnet_peers: Option<Box<crate::TailnetPeerList>>,
+    /// Result of `lan_lease`: connections on this network after the lease changed.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::LanConnectionsStatus")]
+    pub lan_connections: Option<Box<crate::LanConnectionsStatus>>,
     /// Result of `ssh_hosts_list`.
     #[serde(
         default,
@@ -10616,6 +10659,25 @@ closed_frame!(closed_code_join_finish, (String, String, String, bool), {
     #[serde(deserialize_with = "crate::code_join::request_id")] join_id: String,
     confirm: bool,
 }, |r: Raw| (r.req_id, r.client_request_id, r.join_id, r.confirm));
+closed_frame!(closed_lan_lease, (String, String, String, bool), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "lan_lease_id")] lease_id: String,
+    release: bool,
+}, |r: Raw| (r.req_id, r.client_request_id, r.lease_id, r.release));
+
+/// A lan_lease id: 1-64 ASCII letters, digits, '_' or '-'.
+fn lan_lease_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        Ok(s)
+    } else {
+        Err(serde::de::Error::custom("invalid lease id"))
+    }
+}
 closed_frame!(closed_code_join_answer, (String, String, String, bool), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -10859,7 +10921,8 @@ closed_frame!(closed_clone_project, (String, String, crate::ProjectText, crate::
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] title: Option<crate::ProjectText>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] protocol: Option<crate::SourceControlCloneProtocol>
 }, |r: Raw| (r.req_id, r.client_request_id, r.remote_url, r.destination_path, r.title, r.protocol));
-closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<ThreadId>, Option<RunId>, Option<String>, Option<ForkWorktreeOptions>, Option<crate::MachineRef>), {
+closed_frame!(closed_fork_thread, (Option<crate::bot::BotSessionCapabilities>, String, String, ThreadId, Option<ThreadId>, Option<RunId>, Option<String>, Option<ForkWorktreeOptions>, Option<crate::MachineRef>), {
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] capabilities: Option<crate::bot::BotSessionCapabilities>,
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     thread_id: ThreadId,
@@ -10868,7 +10931,7 @@ closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<ThreadId>, O
     #[serde(default, deserialize_with = "fork_title")] title: Option<String>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] worktree: Option<ForkWorktreeOptions>,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.parent, r.run_id, r.title, r.worktree, r.machine));
+}, |r: Raw| (r.capabilities, r.req_id, r.client_request_id, r.thread_id, r.parent, r.run_id, r.title, r.worktree, r.machine));
 closed_frame!(closed_merge_back, (String, String, ThreadId, ThreadId, Option<RunId>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

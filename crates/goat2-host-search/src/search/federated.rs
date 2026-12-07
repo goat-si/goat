@@ -951,6 +951,7 @@ mod tests {
                 .create(
                     &tid,
                     ThreadCreated {
+                        capability_ceiling: None,
                         kind: ThreadKind::User,
                         title: (*title).to_owned(),
                         project_id: Some(ProjectId::new("proj-1")),

@@ -10,10 +10,14 @@
 pub mod brain_deadline;
 pub mod fs_gate;
 pub mod node_inspector;
+pub mod path_env;
 pub mod process;
 pub mod spawn_guard;
 pub mod time;
 pub mod tool_redaction;
+pub mod verbatim;
+#[cfg(windows)]
+pub mod windows_job;
 
 pub use goat2_contracts::{RESERVED_MCP_SERVER_NAME, is_reserved_mcp_server_name};
 pub use process::{DEFAULT_STDERR_TAIL_BYTES, GroupGuard, StderrTail, append_char_tail};

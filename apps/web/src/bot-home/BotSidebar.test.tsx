@@ -76,7 +76,7 @@ describe("explicit Pin / Unpin", () => {
     expect(q(container, '[data-bot-row="scout"]')).not.toBeNull();
   });
 
-  it("selects a pinned bot from its tile with the keyboard and marks it with a ring and aria-current", async () => {
+  it("selects a pinned bot from its tile with the keyboard and marks it selected with aria-current", async () => {
     const { container, store } = await mountBotHome({ pinned: ["scout", "ci"] });
     const tile = q(container, '[data-tile="scout"]')!;
     expect(tile.getAttribute("role")).toBe("button");

@@ -1,6 +1,8 @@
 // Machine setting controls and live diagnostics disclosure for Settings › Machines.
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { FleetMachine } from "@goat2/contracts-rs";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import type { FleetMachine, LanConnectionsStatus } from "@goat2/contracts-rs";
+import type { HostClient } from "../../host/client.ts";
+import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
 import { Planned, plannedProps } from "../../planned/Planned.tsx";
 import type { PlannedId } from "../../planned/registry.ts";
@@ -273,6 +275,85 @@ export function Chip({ children, faint = false }: { readonly children: string; r
   );
 }
 
+
+type LanStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => LanConnectionsStatus | null };
+const lanStores = new WeakMap<HostClient, LanStore>();
+const NO_LAN: LanStore = { subscribe: () => () => {}, get: () => null };
+
+/** host_status.lanConnections as an external store per client (as CodeJoinGate reads its capabilities). */
+function lanStore(client: HostClient): LanStore {
+  const existing = lanStores.get(client);
+  if (existing) return existing;
+  let value: LanConnectionsStatus | null = null;
+  const store: LanStore = {
+    subscribe: (cb) =>
+      client.watchLanConnections((next) => {
+        value = next;
+        cb();
+      }),
+    get: () => value,
+  };
+  lanStores.set(client, store);
+  return store;
+}
+
+/** Settings › Machines › On this computer: "Connections on this network" (docs/design/pen-lan-off.md, owner decision
+ * 2026-12-07): other machines and phones on this network connect to this one directly, off until the person turns it
+ * on, never on Windows (relay only). Shown only on a host that reports host_status.lanConnections. */
+export function LanConnectionsRow() {
+  const webT = useWebT();
+  const client = useOptionalHostClient();
+  const store = client ? lanStore(client) : NO_LAN;
+  const lan = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  if (client === null || lan === null) return null;
+  const on = !lan.relayOnly && (lan.setting ?? lan.enabled);
+  const change = async (next: boolean) => {
+    setSaving(true);
+    setSaveError(null);
+    const result = await client.updateSettings({ lanConnections: next });
+    setSaving(false);
+    if (!result.ok) setSaveError(webT("settings.machines.lan.saveFailed", { message: result.error?.message ?? "" }));
+  };
+  const notes: string[] = [];
+  if (lan.relayOnly) {
+    notes.push(webT("settings.machines.lan.relayOnly"));
+  } else {
+    if (on && lan.reason === "relayless") notes.push(webT("settings.machines.lan.relayless"));
+    if (!on && lan.leased) notes.push(webT("settings.machines.lan.leased"));
+    if (lan.direct === "failed") notes.push(webT("settings.machines.lan.failed", { message: lan.directError ?? "" }));
+  }
+  if (saveError !== null) notes.push(saveError);
+  const title = webT("settings.machines.lan.title");
+  return (
+    <Row
+      title={title}
+      line={webT("settings.machines.lan.line")}
+      control={
+        <MachineSwitch
+          on={on}
+          label={title}
+          disabled={saving || lan.relayOnly === true}
+          testId="lan-connections"
+          onChange={(next) => void change(next)}
+        />
+      }
+      extra={
+        notes.length === 0 ? undefined : (
+          <div data-lan-connections-notes="" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            {notes.map((note) => (
+              <div key={note} role="status" style={mText(12, 16, FAINT)}>
+                {note}
+              </div>
+            ))}
+          </div>
+        )
+      }
+    />
+  );
+}
+
 export function OnThisMachineSection() {
   const webT = useWebT();
 
@@ -290,6 +371,7 @@ export function OnThisMachineSection() {
           overflow: "clip",
         }}
       >
+        <LanConnectionsRow />
         <Row
           title={webT("settings.machines.runAgentsTitle")}
           line={webT("settings.machines.runAgentsLine")}
@@ -302,11 +384,12 @@ export function OnThisMachineSection() {
           planned="machines-connect"
           control={<PlannedToggle id="machines-connect" on={false} />}
           extra={
-            <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, opacity: 0.6 }}>
-              <div style={mText(12, 16, FAINT)}>{webT("settings.machines.reachableFrom")}</div>
+            <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6 }}>
+              <div style={mText(12, 16, MUTED)}>{webT("settings.machines.reachableFrom")}</div>
               <Chip>{webT("settings.machines.sameNetwork")}</Chip>
               <Chip>{webT("settings.machines.yourTailnet")}</Chip>
-              <Chip faint>{webT("settings.machines.directRoute")}</Chip>
+              <Chip>{webT("settings.machines.directRoute")}</Chip>
+              <div style={mText(12, 16, MUTED)}>{webT("settings.machines.notAvailableYet")}</div>
             </div>
           }
         />

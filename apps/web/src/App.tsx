@@ -57,9 +57,10 @@ import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "./bot-home/SplitThreadLayout.tsx";
 import { restoreSplitFocus } from "./bot-home/splitFocus.ts";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, DeviceSystemCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, hasActiveComputerUseStrip, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, ThreadComputerUseStrip, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, DeviceSystemCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, hasActiveComputerUseStrip, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, ThreadComputerUseStrip, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { useAgents } from "./agents/useAgents.ts";
-import { composerStopButtonProps, usePersistentComposerStop } from "./threads/usePersistentComposerStop.ts";
+import { usePersistentComposerStop } from "./threads/usePersistentComposerStop.ts";
+import { ComposerPrimaryActionButton } from "./composer/ComposerPrimaryActionButton.tsx";
 import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
@@ -82,7 +83,7 @@ import { ConfirmUpdateWorkspace } from "./desktop/ConfirmUpdateWorkspace.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 import { modShortcutLabel } from "./ui-state/shortcuts.ts";
 
-import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_FLEET_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH, withPreservedScope } from "./settings/SettingsMode.tsx";
+import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_FLEET_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, withPreservedScope } from "./settings/SettingsMode.tsx";
 import { useMemoryDreamReview } from "./settings/memory/useMemoryDreamReview.ts";
 import { routineBotOptions } from "./settings/routines/types.ts";
 import { RouteSuspenseFallback } from "./components/RouteSuspenseFallback.tsx";
@@ -131,10 +132,11 @@ import { BotStallDock } from "./bot-home/BotStallDock.tsx";
 const SettingsRouteContent = lazy(() => import("./settings/SettingsRouteContent.tsx").then((m) => ({ default: m.SettingsRouteContent })));
 
 const FleetMode = lazy(() => import("./fleet/FleetMode.tsx").then((m) => ({ default: m.FleetMode })));
+const InboxMode = lazy(() => import("./inbox/InboxMode.tsx").then((m) => ({ default: m.InboxMode })));
 const PullsMode = lazy(() => import("./pulls/PullsMode.tsx").then((m) => ({ default: m.PullsMode })));
 const UsageMode = lazy(() => import("./usage/UsageMode.tsx").then((m) => ({ default: m.UsageMode })));
 const NewBotDialog = lazy(() => import("./bot-home/NewBot.tsx").then((m) => ({ default: m.NewBotDialog })));
-const RoutinesSettingsMain = lazy(() => import("./settings/RoutinesSettingsPage.tsx").then((m) => ({ default: m.RoutinesSettingsMain })));
+const RoutinesMode = lazy(() => import("./settings/routines/RoutinesMode.tsx").then((m) => ({ default: m.RoutinesMode })));
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -340,7 +342,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   useEffect(() => {
     if (splitThreadId && splitPanelOpen) openSplitOverlay();
   }, [splitThreadId, splitPanelOpen, openSplitOverlay]);
-  const modeHasSidebar = ui.mode !== "inbox" && ui.mode !== "usage" && ui.mode !== "routines" && ui.mode !== "pulls" && ui.mode !== "fleet";
+  const modeHasSidebar = ui.mode !== "fleet";
   useEffect(() => {
     if (ui.mode !== "bots") closeRightPanelOverlay();
     if (!modeHasSidebar) closeSidebarOverlay();
@@ -377,7 +379,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       setUi,
       toggleSidebar: () => {
         const mode = shortcutStateRef.current.ui.mode;
-        if (mode !== "inbox" && mode !== "usage" && mode !== "routines" && mode !== "pulls" && mode !== "fleet") toggleSidebar();
+        if (mode !== "fleet") toggleSidebar();
       },
       toggleSidebarActivity: () => {
         void sidebarActivityRef.current.toggleActivity();
@@ -948,31 +950,27 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   let screen: ReactNode;
   if (ui.mode === "routines") {
     screen = (
-      <P.Frame
+      <LazyRouteBoundary route="routines-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><RoutinesMode
         top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)}
         rail={rail}
-        sidebar={null}
-        main={
-          <LazyRouteBoundary route="routines-content"><Suspense fallback={<RouteSuspenseFallback />}><RoutinesSettingsMain
-            bots={routineBotOptions(hostBots)}
-            returnBanner={returnBot ? {
-              targetId: returnBot.botId,
-              label: returnBot.name,
-              onReturn: () => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null, returnContext: null }),
-              onDismiss: () => setUi({ returnTo: null, returnContext: null }),
-            } : null}
-            {...(routineDraftThreadId ? { draftBotThreadId: routineDraftThreadId, onDraftDone: () => setUi({ routineDraftBotId: null }) } : {})}
-            onOpenThread={(threadId) => {
-              const botRow = rows.find((r) => r.threadId === threadId);
-              setUi(
-                botRow
-                  ? { mode: "bots", botId: botRow.botId, panelThreadId: null }
-                  : { mode: "threads", threadId },
-              );
-            }}
-          /><LazyRouteLoaded route="routines-content" /></Suspense></LazyRouteBoundary>
-        }
-      />
+        wrapSidebar={wrapFrameSidebar}
+        bots={routineBotOptions(hostBots)}
+        returnBanner={returnBot ? {
+          targetId: returnBot.botId,
+          label: returnBot.name,
+          onReturn: () => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null, returnContext: null }),
+          onDismiss: () => setUi({ returnTo: null, returnContext: null }),
+        } : null}
+        {...(routineDraftThreadId ? { draftBotThreadId: routineDraftThreadId, onDraftDone: () => setUi({ routineDraftBotId: null }) } : {})}
+        onOpenThread={(threadId) => {
+          const botRow = rows.find((r) => r.threadId === threadId);
+          setUi(
+            botRow
+              ? { mode: "bots", botId: botRow.botId, panelThreadId: null }
+              : { mode: "threads", threadId },
+          );
+        }}
+      /><LazyRouteLoaded route="routines-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "threads") {
     screen = (
@@ -1007,23 +1005,25 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     );
   } else if (ui.mode === "pulls") {
     screen = (
-      <LazyRouteBoundary route="pulls-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><PullsMode rail={rail} top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} projects={projects} projectsUnavailable={projectsUnavailable} onExit={() => setUi({ mode: "threads" })} /><LazyRouteLoaded route="pulls-content" /></Suspense></LazyRouteBoundary>
+      <LazyRouteBoundary route="pulls-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><PullsMode rail={rail} top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} wrapSidebar={wrapFrameSidebar} projects={projects} projectsUnavailable={projectsUnavailable} onExit={() => setUi({ mode: "threads" })} onOpenSourceControl={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_PROJECTS_GIT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))} /><LazyRouteLoaded route="pulls-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "usage") {
     screen = (
-      <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><WithHostCards render={(cards) => <UsageMode setUi={setUi} rail={rail} cards={cards} bots={rows}
+      <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><WithHostCards render={(cards) => <UsageMode setUi={setUi} rail={rail} wrapSidebar={wrapFrameSidebar} cards={cards} bots={rows}
         top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} />} /><LazyRouteLoaded route="usage-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "inbox") {
     screen = (
-      <P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)} rail={rail} sidebar={null}
-        main={<V1Boundary data-inbox-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
-          {/* An item opens where it is answered (docs/structure/71, 70): a bot's own thread in bot home, any other in thread mode. */}
-          <V1InboxScreen onOpenThread={(threadId) => {
-            const bot = rows.find((r) => r.threadId === threadId);
-            setUi(bot ? { mode: "bots", botId: bot.botId, panelThreadId: null } : { mode: "threads", threadId });
-          }} />
-        </V1Boundary>} />
+      <LazyRouteBoundary route="inbox-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><InboxMode
+        top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)}
+        rail={rail}
+        wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
+        onOpenThread={(threadId) => {
+          const bot = rows.find((r) => r.threadId === threadId);
+          setUi(bot ? { mode: "bots", botId: bot.botId, panelThreadId: null } : { mode: "threads", threadId });
+        }}
+        onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+      /><LazyRouteLoaded route="inbox-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "settings") {
     screen = <Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.settings")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}>
@@ -1821,39 +1821,6 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     followUpBehavior,
     macPlatform,
   });
-  const sendBtn = (
-    <div
-      {...(btn(
-        sendLabels.ariaLabel,
-        () => void send(),
-        {
-          "aria-disabled": !canSend,
-          "data-send": "",
-          ...(sendLabels.title ? { title: sendLabels.title } : {}),
-          onClick: (e) => void send({ alternateModifier: e.metaKey || e.ctrlKey }),
-          onKeyDown: (e) => {
-            if (isImeComposingEvent(e)) return;
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              void send({ alternateModifier: e.metaKey || e.ctrlKey });
-            }
-          },
-        },
-      ) as object)}
-      style={{
-        alignItems: "center",
-        backgroundColor: canSend ? "var(--goat2-ink, #0D0D0D)" : "var(--goat2-primary-disabled, #0D0D0D33)",
-        borderRadius: 9999,
-        display: "flex",
-        flexShrink: 0,
-        height: 28,
-        justifyContent: "center",
-        width: 28,
-      }}
-    >
-      <svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-    </div>
-  );
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => {
     const cards = client.getSnapshot().state.cards;
@@ -1932,12 +1899,18 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   };
   const hasRunningDraft = composer.hasContent || editing !== null || uploads.attachments.length > 0;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
-  const stopAndSend =
-    running && bot.threadId
-      ? hasRunningDraft && !stopRequested
-        ? sendBtn
-        : <P.ComposerStop button={composerStopButtonProps(effectiveStopButton, { "data-bot-stop": "" })} />
-      : sendBtn;
+  const showStop = Boolean(running && bot.threadId && (!hasRunningDraft || stopRequested));
+  const stopAndSend = (
+    <ComposerPrimaryActionButton
+      mode={showStop ? "stop" : "send"}
+      canSend={canSend}
+      sendAriaLabel={sendLabels.ariaLabel}
+      sendTitle={sendLabels.title}
+      onSend={(opts) => void send(opts)}
+      stop={effectiveStopButton}
+      stopDataAttrs={{ "data-bot-stop": "" }}
+    />
+  );
 
   return (
     <P.ChatColumn

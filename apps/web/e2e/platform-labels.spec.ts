@@ -31,3 +31,20 @@ for (const p of platforms) {
     await expect(page.locator("body")).not.toContainText(p.wrong);
   });
 }
+
+// Catalog strings that name the machine follow it too, in every language (coordinator copy decision 2026-12-07):
+// a provider's detail page has a row for this machine, "This PC" / "이 PC" on Windows, "This Mac" / "이 Mac" on macOS.
+const detailRows = [
+  { platform: "Win32", en: "This PC", ko: "이 PC" },
+  { platform: "MacIntel", en: "This Mac", ko: "이 Mac" },
+  { platform: "Linux x86_64", en: "This computer", ko: "이 컴퓨터" },
+];
+for (const p of detailRows) {
+  test(`${p.platform}: a provider's row for this machine names it in English and Korean`, async ({ page }) => {
+    await asPlatform(page, p.platform);
+    await page.goto("/?fake=1PBB-2");
+    await expect(page.getByText(p.en, { exact: true }).first()).toBeVisible();
+    await page.evaluate(() => { document.documentElement.lang = "ko"; });
+    await expect(page.getByText(p.ko, { exact: true }).first()).toBeVisible();
+  });
+}

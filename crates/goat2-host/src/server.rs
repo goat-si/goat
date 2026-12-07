@@ -1807,6 +1807,7 @@ mod tests {
         held.create(
             &id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "left running".into(),
                 project_id: None,

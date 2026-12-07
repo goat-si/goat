@@ -424,3 +424,25 @@ it("hides reported auto-merge and workflow actions when the host does not advert
   await page.getByRole("button", { name: "More pull request actions" }).click();
   expect(document.body.textContent).not.toMatch(/auto-merge|approve workflows|awaiting approval/i);
 });
+it("re-runs failed checks on the head shown after a confirming second click", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-failed-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-failed-checks"] } };
+  const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "failing" as const }, checks: [{ name: "build", status: "failure" as const, description: null, url: null }, { name: "lint", status: "success" as const, description: null, url: null }] };
+  const { action } = show({ detail, caps });
+  await page.getByRole("button", { name: "Re-run failed checks" }).click();
+  expect(action.mock.calls.length).toBe(0);
+  await page.getByRole("button", { name: "Confirm re-run?" }).click();
+  await expect.poll(() => action.mock.calls.length).toBe(1);
+  expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "rerun-failed-checks", headSha: detail.headSha } });
+});
+it("offers no re-run when every check passed", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-failed-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-failed-checks"] } };
+  show({ caps });
+  await expect.element(page.getByText("build").first()).toBeVisible();
+  expect(document.body.textContent).not.toContain("Re-run failed checks");
+});
+it("offers no re-run without the permission", async () => {
+  const failing = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "failing" as const }, checks: [{ name: "build", status: "failure" as const, description: null, url: null }] };
+  show({ detail: failing });
+  await expect.element(page.getByText("build").first()).toBeVisible();
+  expect(document.body.textContent).not.toContain("Re-run failed checks");
+});

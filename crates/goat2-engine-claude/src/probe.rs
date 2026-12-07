@@ -1586,6 +1586,7 @@ print(json.dumps(response), flush=True)
     /// (ETXTBSY), so a probe started right after the write could see "not installed" (E2's lidge
     /// gate: Error where Ready was expected). The fake proves it starts before any probe deadline
     /// is armed (AGENTS.md: fake child, short deadline).
+    #[cfg(unix)]
     fn install_fake_cli(path: &std::path::Path, script: &str) {
         crate::test_script::write_script(path, script);
         let until = Instant::now() + Duration::from_secs(10);

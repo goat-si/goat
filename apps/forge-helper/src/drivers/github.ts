@@ -21,9 +21,10 @@ import { toDetail, toSummary } from "./mapping.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
-import { failClosedPermissions, pullRequestHoldReason } from "../pr-writes.ts";
+import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError } from "../pr-writes.ts";
 import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
+import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
 import type { PullRequestThreadCommentsResult } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
@@ -190,9 +191,13 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         verifyUrl(key, detail.url);
         const identity = pr.getRoutingIdentity ? await read(pr.getRoutingIdentity(key), key, credential, signal) : undefined;
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
-        return { capabilities: pr.capabilities, viewerPermissions: failClosedPermissions({ ...viewerPermissions,
+        // Re-running failed jobs needs write access, the same grant as approving workflow runs.
+        const actions = viewerPermissions.actions.includes("approve-workflows")
+          ? [...viewerPermissions.actions, "rerun-failed-checks" as const] : viewerPermissions.actions;
+        return { capabilities: { ...pr.capabilities, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const] },
+          viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
-          maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), ...capabilityMetadata(detail, identity) };
+          maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), actions }, ...capabilityMetadata(detail, identity) };
       }
       if (method === "pr.routing_identity") {
         if (!pr.getRoutingIdentity) throw new ForgeError("unavailable");
@@ -204,8 +209,28 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         return { reason: await pullRequestHoldReason(detail) };
       }
       const invoke = <A>(effect: Effect.Effect<A, unknown>) => read(effect, key, credential, signal, fixedFailure, true);
+      // Re-run the failed jobs behind this pull request's failed checks, on the head the caller saw (required;
+      // pr-writes.ts). A moved head or nothing left to re-run refuses instead of claiming success.
+      const rerunChecks = async (input: { headSha?: unknown }) => {
+        const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+        verifyUrl(key, detail.url);
+        // Refusals before any re-run request are preconditions, not unknown outcomes (server.ts).
+        if (typeof input.headSha !== "string" || detail.headSha !== input.headSha) throw new WritePreconditionError();
+        const headRepository = detail.headRepositoryNameWithOwner ?? null;
+        if (!detail.headBranch || !headRepository) throw new WritePreconditionError();
+        const candidates = failedCheckRunIds(detail.checks, key.host, key.repository);
+        if (candidates.ids.length === 0) throw new WritePreconditionError();
+        const outcome = await invoke(rerunFailedChecks(instance.rest.rest, { host: key.host, repository: key.repository,
+          headSha: input.headSha, runIds: candidates.ids, target: { number: key.number, headBranch: detail.headBranch, headRepository } }));
+        if (outcome.rerun === 0 && outcome.failed === 0) throw new WritePreconditionError();
+        // Some runs restarted and some did not (or were left out): report it rather than claim either.
+        if (outcome.rerun > 0 && (outcome.failed > 0 || candidates.truncated)) throw new ForgeError("result_unknown");
+        if (outcome.failed > 0) throw new ForgeError(outcome.refused ? "forbidden" : "transport");
+        return {};
+      };
       switch (method) {
         case "pr.run_action": {
+          if ((args as { action?: unknown }).action === "rerun-failed-checks") return rerunChecks(args as { headSha?: unknown });
           const result = await invoke(pr.runAction(args as Parameters<typeof pr.runAction>[0]));
           if (result === undefined) return {};
           verifyUrl(key, result.url);

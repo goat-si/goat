@@ -609,6 +609,7 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
         host.create(
             &tid,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: id.into(),
                 project_id: Some(pid("p-stop")),
@@ -972,6 +973,7 @@ async fn run_project_script_wires_stop_on_settle_and_goat_scratch() {
     host.create(
         &tid,
         ThreadCreated {
+            capability_ceiling: None,
             kind: ThreadKind::User,
             title: "Run Script Thread".into(),
             project_id: Some(pid("p-run-script")),
@@ -1089,6 +1091,7 @@ async fn deleting_thread_stops_tracked_script_and_releases_held_worktree_lease()
     host.create(
         &tid,
         goat2_contracts::ThreadCreated {
+            capability_ceiling: None,
             kind: goat2_contracts::ThreadKind::User,
             title: "Del Lease".into(),
             project_id: None,

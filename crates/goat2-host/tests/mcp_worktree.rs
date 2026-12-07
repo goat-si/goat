@@ -92,6 +92,7 @@ async fn worktree_list_reads_only_own_thread_and_own_children() {
             .create(
                 &ThreadId::from(id),
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::Worker,
                     title: id.into(),
                     project_id: Some(ProjectId::new(project)),
@@ -255,6 +256,7 @@ async fn inventory_and_cleanup_preview_show_only_the_callers_projects() {
             .create(
                 &ThreadId::from(id),
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::Worker,
                     title: id.into(),
                     project_id: project.map(ProjectId::new),
@@ -298,6 +300,7 @@ async fn inventory_and_cleanup_preview_show_only_the_callers_projects() {
         .create(
             &ThreadId::from("stranger-nested"),
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Worker,
                 title: "Confidential client X deal".into(),
                 project_id: Some(ProjectId::new("b")),
@@ -498,6 +501,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         .create(
             &id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Worker,
                 title: "finished".into(),
                 project_id: Some(ProjectId::new("project")),
@@ -531,6 +535,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         .create(
             &kept_id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Worker,
                 title: "finished kept".into(),
                 project_id: Some(ProjectId::new("project")),
@@ -601,6 +606,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         .create(
             &caller_id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Bot,
                 title: "caller".into(),
                 project_id: Some(ProjectId::new("project")),
@@ -883,6 +889,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
             .create(
                 &sweep_id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::Worker,
                     title: "sweep idle engine".into(),
                     project_id: Some(ProjectId::new("project")),
@@ -950,6 +957,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         .create(
             &queued_id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Worker,
                 title: "queued engine".into(),
                 project_id: Some(ProjectId::new("project")),

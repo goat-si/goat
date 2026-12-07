@@ -213,6 +213,11 @@ pub fn spawn_managed(
         let lan = mesh.lan.clone();
         let _service = AbortOnDrop(spawn(host, data_dir.clone(), options, mesh));
         let node = pen_node(&data_dir);
+        // A fresh install (no Pen node yet) has nothing to migrate: its setting is stored off before any Pen starts
+        // (docs/design/pen-lan-off.md, slice 2b review r2).
+        if let Some(lan) = &lan {
+            lan.settle_fresh_install(node.check_channel().is_ok());
+        }
         let mut supervisor: Option<crate::pen_supervisor::PenSupervisor> = None;
         loop {
             let should_supervise =

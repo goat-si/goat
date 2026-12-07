@@ -96,7 +96,9 @@ export function useHostStorageSettings(): HostStorageSettingsState {
     runInFlightRef.current = true;
     setRunPending(true);
     try {
-      const result = await client.command({ type: "run_storage_cleanup" });
+      // The host answers after the whole run, which outlasts the ordinary command bound on a busy machine: keep it
+      // pending while connected so Delete now stays on Deleting… instead of reporting a failure mid-run.
+      const result = await client.command({ type: "run_storage_cleanup" }, undefined, { retainWhileConnected: true });
       if (mountedClientRef.current !== client) {
         return { ok: false, notAvailable: false, ignored: true, error: "" };
       }

@@ -25,6 +25,11 @@ describe("startableSelection", () => {
     expect(startableSelection({ instanceId: "cursor", model: "composer-2" }, list, null)).toMatchObject({ ok: false }); // turned off since the pick
     expect(startableSelection(null, list, null)).toEqual({ ok: false, reason: noModelReason });
   });
+  it("refuses a missing CLI even when its fallback catalog lists the selected model", () => {
+    const fx = entry("fx", "fx", [["default"]]);
+    const missing = { ...fx, probe: { ...fx.probe, installed: false, status: "error" as const } };
+    expect(startableSelection({ instanceId: "fx", model: "default" }, [missing], null)).toMatchObject({ ok: false });
+  });
   it("waits for the provider list; a host that refused it decides itself", () => {
     expect(startableSelection(DEFAULT_SELECTION, null, null)).toEqual({ ok: false, reason: modelsLoadingReason });
     expect(startableSelection(DEFAULT_SELECTION, null, "not_available")).toEqual({ ok: true, selection: DEFAULT_SELECTION });

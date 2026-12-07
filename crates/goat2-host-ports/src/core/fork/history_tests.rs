@@ -73,6 +73,7 @@ fn create_thread(
         .create(
             id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: card.title,
                 project_id: None,

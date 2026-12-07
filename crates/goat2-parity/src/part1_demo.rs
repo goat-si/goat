@@ -1604,6 +1604,7 @@ fn start_main_bot(
             }),
             instructions: None,
             exclude_shared_memory: None,
+            capabilities: None,
             approved_fallbacks: None,
             tools: None,
         },
