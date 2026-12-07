@@ -16,6 +16,13 @@ export const SPLIT_SUBGROUP_MIN_KEYS = 10;
 export const SUBGROUPED_DOMAINS: readonly string[] = ["settings"];
 
 const DOMAIN_NAME = /^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)?$/;
+/** A catalog key: a word, then dotted parts (the shape scripts/lib/web-i18n.ts reads from source). */
+export const CATALOG_KEY = /^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_-]+)+$/;
+
+/** Sets an own entry; plain assignment of "__proto__" would call Object.prototype's setter and drop the value. */
+function setEntry(target: FlatCatalog, key: string, value: string): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
 
 /** The domain a key belongs to: the longest domain d with key.startsWith(d + "."), else null. */
 export function domainOf(key: string, domains: readonly string[]): string | null {
@@ -47,7 +54,7 @@ export function planDomains(keys: Iterable<string>): string[] {
 /** One domain file's text: keys sorted by UTF-16 code unit, two-space JSON, trailing newline. */
 export function renderDomainFile(entries: Readonly<FlatCatalog>): string {
   const sorted: FlatCatalog = {};
-  for (const key of Object.keys(entries).sort()) sorted[key] = entries[key] ?? "";
+  for (const key of Object.keys(entries).sort()) setEntry(sorted, key, entries[key] ?? "");
   return JSON.stringify(sorted, null, 2) + "\n";
 }
 
@@ -155,7 +162,8 @@ export function readWebCatalog(catalogsDir: string, locale: string): FlatCatalog
   if (!NodeFS.existsSync(dir)) return null;
   const merged: FlatCatalog = {};
   for (const domain of localeDomains(catalogsDir, locale)) {
-    Object.assign(merged, JSON.parse(NodeFS.readFileSync(NodePath.join(dir, domain + ".json"), "utf8")) as FlatCatalog);
+    const entries = parseDomainFile(NodeFS.readFileSync(NodePath.join(dir, domain + ".json"), "utf8")).entries;
+    for (const [key, value] of Object.entries(entries)) setEntry(merged, key, value);
   }
   return merged;
 }
@@ -213,6 +221,10 @@ export function checkCatalogLayout(catalogsDir: string, locales: readonly string
       if (parsed.keys.length === 0) problems.push(file + " is empty" + FIX);
       for (const key of parsed.duplicates) problems.push("duplicate " + locale + " " + key + " in " + file);
       for (const key of new Set(parsed.keys)) {
+        if (!CATALOG_KEY.test(key)) {
+          problems.push(locale + " " + JSON.stringify(key) + " in " + file + " is not a catalog key (word.word...)");
+          continue;
+        }
         const home = domainOf(key, domains);
         if (home !== domain) {
           problems.push(locale + " " + key + " is in " + domain + ".json, belongs in " + (home ?? key.split(".")[0]) + ".json" + FIX);
@@ -220,7 +232,7 @@ export function checkCatalogLayout(catalogsDir: string, locales: readonly string
         const other = homeOf.get(key);
         if (other !== undefined) problems.push(locale + " " + key + " is in both " + other + ".json and " + domain + ".json");
         homeOf.set(key, domain);
-        merged[key] = parsed.entries[key] ?? "";
+        setEntry(merged, key, parsed.entries[key] ?? "");
       }
       if (parsed.duplicates.length === 0 && text !== renderDomainFile(parsed.entries)) {
         problems.push(file + " is not canonical (keys sorted, 2-space JSON, final newline)" + FIX);
@@ -244,41 +256,54 @@ export function checkCatalogLayout(catalogsDir: string, locales: readonly string
 /**
  * Rewrites every language into the canonical layout without changing any key or value: absorbs a legacy single-file
  * <locale>.json, moves misplaced keys to their domain, sorts, drops empty files and regenerates the <locale>.ts modules.
- * Refuses (throws, writes nothing) on a duplicate key or on one key with two different values.
+ * English's domain files are the registry (a legacy English file is split with planDomains); an English key with no
+ * domain gets a new file for its first segment. Refuses (throws, writes nothing) on a duplicate key, one key with two
+ * different values, a malformed key, or a non-English key no English domain holds.
  * Returns the files written or removed, relative to catalogsDir.
  */
 export function fixCatalogLayout(catalogsDir: string, locales: readonly string[]): string[] {
   const byLocale = new Map<string, FlatCatalog>();
-  const existingDomains = new Set<string>();
   const errors: string[] = [];
+  const englishLocale = locales[0] ?? "en";
   for (const locale of locales) {
     const merged: FlatCatalog = {};
     const sources: Array<readonly [string, string]> = [];
     const legacy = NodePath.join(catalogsDir, locale + ".json");
     if (NodeFS.existsSync(legacy)) sources.push([locale + ".json", legacy]);
     for (const domain of localeDomains(catalogsDir, locale)) {
-      existingDomains.add(domain);
       sources.push([locale + "/" + domain + ".json", NodePath.join(catalogsDir, locale, domain + ".json")]);
     }
     for (const [name, file] of sources) {
-      const parsed = parseDomainFile(NodeFS.readFileSync(file, "utf8"));
+      let parsed: ParsedDomainFile;
+      try {
+        parsed = parseDomainFile(NodeFS.readFileSync(file, "utf8"));
+      } catch (error) {
+        errors.push(name + " is not a flat JSON object of strings: " + (error as Error).message);
+        continue;
+      }
       for (const key of parsed.duplicates) errors.push("duplicate key " + key + " in " + name);
       for (const [key, value] of Object.entries(parsed.entries)) {
+        if (!CATALOG_KEY.test(key)) errors.push(JSON.stringify(key) + " in " + name + " is not a catalog key");
         if (Object.hasOwn(merged, key) && merged[key] !== value) errors.push(locale + " " + key + " has two values");
-        merged[key] = value;
+        setEntry(merged, key, value);
       }
     }
     byLocale.set(locale, merged);
   }
   if (errors.length > 0) throw new Error("not fixing the catalog layout:\n" + errors.join("\n"));
 
-  const english = byLocale.get(locales[0] ?? "en") ?? {};
-  const domains = new Set(existingDomains.size > 0 ? existingDomains : planDomains(Object.keys(english)));
-  for (const catalog of byLocale.values()) {
+  const english = byLocale.get(englishLocale) ?? {};
+  const registered = localeDomains(catalogsDir, englishLocale);
+  const domains = new Set(registered.length > 0 ? registered : planDomains(Object.keys(english)));
+  for (const key of Object.keys(english)) {
+    if (domainOf(key, [...domains]) === null) domains.add(key.split(".")[0] ?? key);
+  }
+  for (const [locale, catalog] of byLocale) {
     for (const key of Object.keys(catalog)) {
-      if (domainOf(key, [...domains]) === null) domains.add(key.split(".")[0] ?? key);
+      if (domainOf(key, [...domains]) === null) errors.push(locale + " " + key + " has no English domain file");
     }
   }
+  if (errors.length > 0) throw new Error("not fixing the catalog layout:\n" + errors.join("\n"));
   const domainList = [...domains].sort();
   const changed: string[] = [];
   const write = (relative: string, text: string) => {
@@ -293,7 +318,7 @@ export function fixCatalogLayout(catalogsDir: string, locales: readonly string[]
     for (const [key, value] of Object.entries(catalog)) {
       const domain = domainOf(key, domainList) ?? "";
       const group = grouped.get(domain) ?? {};
-      group[key] = value;
+      setEntry(group, key, value);
       grouped.set(domain, group);
     }
     for (const [domain, entries] of grouped) write(locale + "/" + domain + ".json", renderDomainFile(entries));

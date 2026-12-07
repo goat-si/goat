@@ -153,3 +153,45 @@ test("a comparison lists every missing, extra and changed key", () => {
   const result = compareCatalogs("de", { "a.one": "1", "a.two": "2", "a.three": "3" }, { "a.one": "1", "a.two": "zwei", "a.four": "4" });
   assert.deepEqual([result.missing, result.extra, result.changed], [["a.three"], ["a.four"], ["a.two"]]);
 });
+
+test("a key named __proto__ is refused by --fix-layout, which writes nothing, and reported by the check", () => {
+  const files = { ...validLayout(), "en.json": '{\n  "__proto__": "preserve me",\n  "a.one": "One"\n}\n' };
+  withCatalogs(files, (dir) => {
+    assert.throws(() => fixCatalogLayout(dir, LOCALES), /"__proto__" in en\.json is not a catalog key/);
+    assert.ok(NodeFS.existsSync(NodePath.join(dir, "en.json")));
+  });
+  const nested = validLayout();
+  nested["en/a.json"] = '{\n  "__proto__": "x",\n  "a.one": "One",\n  "a.x.y": "Deep"\n}\n';
+  withCatalogs(nested, (dir) => {
+    const report = checkCatalogLayout(dir, LOCALES);
+    assert.ok(report.problems.some((p) => /"__proto__" in .*en\/a\.json is not a catalog key/.test(p)), JSON.stringify(report.problems));
+    assert.equal(Object.hasOwn(readWebCatalog(dir, "en") ?? {}, "__proto__"), true);
+  });
+});
+
+test("English's files are the domain registry: a stray domain file in another language never repartitions English", () => {
+  const files = validLayout();
+  files["en/a.json"] = renderDomainFile({ "a.one": "One", "a.x.y": "Deep", "a.b.one": "AB" });
+  delete files["en/a.b.json"];
+  files["en.ts"] = renderAggregator("en", ["a", "c"]);
+  files["ko/a.json"] = renderDomainFile({ "a.one": "하나", "a.x.y": "깊이" });
+  files["ko/a.b.json"] = renderDomainFile({ "a.b.one": "에이비" });
+  withCatalogs(files, (dir) => {
+    const before = { en: readWebCatalog(dir, "en"), ko: readWebCatalog(dir, "ko") };
+    fixCatalogLayout(dir, LOCALES);
+    assert.deepEqual(checkCatalogLayout(dir, LOCALES).problems, []);
+    assert.deepEqual(NodeFS.readdirSync(NodePath.join(dir, "en")).sort(), ["a.json", "c.json"]);
+    assert.deepEqual(NodeFS.readdirSync(NodePath.join(dir, "ko")).sort(), ["a.json", "c.json"]);
+    assert.deepEqual(readWebCatalog(dir, "en"), before.en);
+    assert.deepEqual(readWebCatalog(dir, "ko"), before.ko);
+  });
+});
+
+test("--fix-layout refuses a non-English key no English domain holds", () => {
+  const files = validLayout();
+  files["ko/c.json"] = renderDomainFile({ "c.one": "씨 {n}", "zz.only": "고아" });
+  withCatalogs(files, (dir) => {
+    assert.throws(() => fixCatalogLayout(dir, LOCALES), /ko zz\.only has no English domain file/);
+    assert.equal(NodeFS.existsSync(NodePath.join(dir, "ko/zz.json")), false);
+  });
+});

@@ -42,3 +42,12 @@ were the top merge-conflict file set: every pull request that added a string app
 - `scripts/lib/web-i18n-layout.test.ts`: negative fixtures for each layout problem, lossless and idempotent split,
   refusal without writes. `apps/web/src/i18n/catalogLayout.test.ts`: each `<locale>.ts` equals its folder's merge.
 - Gates and bundle results: see the pull request's Verification section.
+
+## Review round 1 (Terra, REQUEST_CHANGES on 48d318c2fa)
+
+- P1: \`--fix-layout\` dropped a JSON key named \`__proto__\` (plain assignment hits the prototype setter) and then
+  deleted the legacy file. Fix: keys must match \`CATALOG_KEY\` (the check reports others, the fixer refuses before
+  writing) and every merge sets own properties. Regression test failed on 48d318c2fa, passes now.
+- P2: the fixer took its registry from every language's folders, so a stray \`ko/a.b.json\` repartitioned English.
+  Fix: English's files are the registry; a stray non-English file's keys move back to their English domain, and a
+  non-English key no English domain holds makes the fixer refuse. Two regression tests, failing before, pass now.
