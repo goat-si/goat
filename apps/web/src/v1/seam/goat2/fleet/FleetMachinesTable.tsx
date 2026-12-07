@@ -51,21 +51,23 @@ const percent = (used: number, total: number) =>
 const loadPercent = (sample: HostSample) =>
   sample.loadPerCore === null ? null : Math.min(100, Math.round(sample.loadPerCore * 100));
 
+const ROW_HEIGHT = 50;
+
 function Bar({ value, dim }: { readonly value: number | null; readonly dim: boolean }) {
   return (
-    <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 8, width: "100%", opacity: dim ? 0.55 : 1 }}>
-      <div style={{ backgroundColor: "var(--goat2-surface-muted, #EEEEEE)", borderRadius: 999, boxSizing: "border-box", flex: "1 1 0%", height: 4, minWidth: 0, overflow: "clip" }}>
+    <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 6, minWidth: 0, width: "100%", opacity: dim ? 0.55 : 1 }}>
+      <div style={{ backgroundColor: "var(--goat2-surface-muted, #EEEEEE)", borderRadius: 999, boxSizing: "border-box", flex: "1 1 0%", height: 4, maxWidth: 44, minWidth: 24, overflow: "clip" }}>
         <div style={{ backgroundColor: INK, boxSizing: "border-box", height: 4, width: `${value ?? 0}%` }} />
       </div>
       <div
         data-fleet-percent=""
         style={{
-          ...text(12, 17, MUTED),
+          ...text(12, 16, MUTED),
           flexShrink: 0,
           fontVariantNumeric: "tabular-nums",
           textAlign: "right",
           whiteSpace: "nowrap",
-          width: 36,
+          width: 32,
         }}
       >
         {value === null ? "—" : `${value}%`}
@@ -75,6 +77,9 @@ function Bar({ value, dim }: { readonly value: number | null; readonly dim: bool
 }
 
 const line: CSSProperties = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 };
+
+const compactGoatVersion = (version: string) =>
+  formatGoatVersion(version.trim().replace(/^goat2-(?=v?\d)/i, ""));
 
 /**
  * How the host reaches a machine right now: "Relay", or "Direct" with its route (GOAT 1 names the same two routes,
@@ -112,15 +117,35 @@ function ConnectionCell({
       data-fleet-host-relay={machineId}
       data-fleet-path={known ?? (status?.state === "online" && status.path != null ? "connected" : undefined)}
       style={{
-        ...text(12, 17, MUTED),
+        ...text(12, 16, MUTED),
         ...line,
         fontVariantNumeric: "tabular-nums",
         textAlign: "right",
+        width: "100%",
       }}
     >
       {status && status.enabled !== false && (status.link?.phase === "reconnecting" || status.link?.phase === "connecting" || status.link?.reason) ? (
         <Tooltip>
-          <TooltipTrigger render={<button type="button" onClick={(event) => event.stopPropagation()} style={{ ...line, display: "block", width: "100%", textAlign: "right" }} />}>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                onClick={(event) => event.stopPropagation()}
+                style={{
+                  ...line,
+                  background: "transparent",
+                  border: "none",
+                  color: "inherit",
+                  cursor: "pointer",
+                  display: "block",
+                  font: "inherit",
+                  padding: 0,
+                  textAlign: "right",
+                  width: "100%",
+                }}
+              />
+            }
+          >
             <MachineConnectionStatus status={status} />
           </TooltipTrigger>
           <TooltipPopup><MachineConnectionStatus status={status} /></TooltipPopup>
@@ -139,11 +164,13 @@ function VersionCell({ versions }: { readonly versions: FleetMachineVersions | u
   const webT = useWebT();
   const goat = versions?.goat ?? null;
   const latest = versions?.goatState === "behind" ? versions.goatLatest : null;
+  const currentLabel = goat === null ? "—" : webT("fleet.table.goatVersion", { version: compactGoatVersion(goat) });
+  const latestLabel = latest === null ? null : webT("fleet.table.versionAvailable", { version: compactGoatVersion(latest) });
   return (
     <div role="cell" data-fleet-version="" style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", minWidth: 0 }}>
-      <div style={{ ...text(12, 16, INK), ...line }}>{goat === null ? "—" : webT("fleet.table.goatVersion", { version: formatGoatVersion(goat) })}</div>
-      {latest !== null ? (
-        <div style={{ ...text(12, 16, NEEDS_YOU), ...line }}>{webT("fleet.table.versionAvailable", { version: formatGoatVersion(latest) })}</div>
+      <div style={{ ...text(12, 16, INK), ...line }}>{currentLabel}</div>
+      {latestLabel !== null ? (
+        <div style={{ ...text(12, 16, NEEDS_YOU), ...line }}>{latestLabel}</div>
       ) : versions?.goatState === "current" ? (
         <div style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.upToDate")}</div>
       ) : null}
@@ -159,14 +186,15 @@ function ProvidersCell({ versions }: { readonly versions: FleetMachineVersions |
     return <div role="cell" data-fleet-providers="" style={text(12, 16, FAINT)}>—</div>;
   }
   const behind = providers.filter((p) => p.latest !== null).length;
+  const summary = [...providers]
+    .sort((a, b) => Number(b.latest !== null) - Number(a.latest !== null))
+    .map((p) => (p.latest === null ? `${p.label} ${p.current}` : `${p.label} ${p.current} → ${p.latest}`))
+    .join(" · ");
   return (
     <div role="cell" data-fleet-providers="" style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", minWidth: 0 }}>
       {/* Behind runtimes first, each with the version it can update to, so a narrow column still shows them. */}
       <div style={{ ...text(12, 16, INK), ...line }}>
-        {[...providers]
-          .sort((a, b) => Number(b.latest !== null) - Number(a.latest !== null))
-          .map((p) => (p.latest === null ? `${p.label} ${p.current}` : `${p.label} ${p.current} → ${p.latest}`))
-          .join(" · ")}
+        {summary}
       </div>
       <div style={{ ...text(12, 16, behind > 0 ? NEEDS_YOU : FAINT), ...line }}>
         {behind > 0
@@ -239,8 +267,8 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
         style={{
           borderBottom: "1px solid var(--goat2-line, #F0F0F0)",
           boxSizing: "border-box",
-          height: 48,
-          minHeight: 48,
+          height: ROW_HEIGHT,
+          minHeight: ROW_HEIGHT,
           cursor: "pointer",
           backgroundColor:
             props.selected === machine.id ? "var(--goat2-surface-subtle, #FAFAFA)" : undefined,
@@ -253,14 +281,16 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             boxSizing: "border-box",
             display: "flex",
             flexWrap: "nowrap",
-            gap: 8,
+            gap: 6,
             minWidth: 0,
             overflow: "hidden",
           }}
         >
           <div style={{ backgroundColor: props.dotOf(view, machine.id, live), borderRadius: 999, flexShrink: 0, height: 7, width: 7 }} />
           <LaptopGlyph size={15} />
-          <div style={{ ...text(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
+          <div
+            style={{ ...text(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}
+          >
             {machine.label}
           </div>
           {isHome ? <HomeHostTag /> : null}
@@ -274,6 +304,8 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             ...text(13, 18, INK),
             fontVariantNumeric: "tabular-nums",
             opacity: answering ? 1 : 0.55,
+            textAlign: "right",
+            whiteSpace: "nowrap",
           }}
         >
           {machine.answering && view.runningKnownIds.has(machine.id) ? machine.running : "—"}
@@ -281,7 +313,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
 
         {sample === undefined ? (
           <>
-            <div role="cell" style={text(12, 16, FAINT)}>
+            <div role="cell" style={{ ...text(12, 16, FAINT), ...line }}>
               {props.machineLine(view, machine, live)}
             </div>
             <div role="cell" />
@@ -289,13 +321,13 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           </>
         ) : (
           <>
-            <div role="cell">
+            <div role="cell" style={{ minWidth: 0 }}>
               <Bar value={loadPercent(sample)} dim={!answering} />
             </div>
-            <div role="cell">
+            <div role="cell" style={{ minWidth: 0 }}>
               <Bar value={percent(sample.memoryUsedBytes, sample.memoryTotalBytes)} dim={!answering} />
             </div>
-            <div role="cell">
+            <div role="cell" style={{ minWidth: 0 }}>
               <Bar value={percent(sample.disk.totalBytes - sample.disk.availableBytes, sample.disk.totalBytes)} dim={!answering} />
             </div>
           </>
@@ -311,7 +343,20 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           warningThreshold={view.relay?.deviceWarningBytes ?? null}
         />
 
-        <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 6, justifyContent: "end" }}>
+        <div
+          role="cell"
+          data-fleet-machine-actions={machine.id}
+          style={{
+            alignItems: "center",
+            boxSizing: "border-box",
+            display: "flex",
+            flexWrap: "nowrap",
+            gap: 5,
+            justifyContent: "flex-end",
+            minWidth: 0,
+            whiteSpace: "nowrap",
+          }}
+        >
           {live && machine.id !== view.currentMachineId && record && (record.status.enabled !== undefined || record.status.link !== undefined) && !identityBlocked ? <HostMachineConnection status={record.status} live={live} compact /> : null}
           <button
             type="button"
@@ -322,11 +367,15 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             className="bg-transparent transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)]"
             style={{
               all: "unset",
+              alignItems: "center",
               borderRadius: 6,
               boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
               boxSizing: "border-box",
               cursor: "pointer",
-              paddingBlock: 4,
+              display: "inline-flex",
+              flexShrink: 0,
+              height: 26,
+              justifyContent: "center",
               paddingInline: 8,
               whiteSpace: "nowrap",
               ...text(12, 16, MUTED),
@@ -386,7 +435,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
         </div>
       ) : null}
 
-      <div style={{ minWidth: 0, overflowX: "auto" }}>
+      <div data-fleet-machines-scroll="" style={{ minWidth: 0, overflowX: "auto" }}>
       <div
         role="table"
         data-fleet-machines-table=""
@@ -398,7 +447,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           display: "flex",
           flexDirection: "column",
           minHeight: 0,
-          minWidth: 1220,
+          minWidth: filteredMachines.length > FLEET_VIRTUALIZE_THRESHOLD ? 1020 : 1000,
           width: "100%",
         }}
       >
@@ -412,14 +461,14 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
               paddingBlock: 8,
             }}
           >
-            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colMachine")}</div>
-            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colRunning")}</div>
-            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colLoad")}</div>
-            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colMemory")}</div>
-            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colDisk")}</div>
-            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colVersion")}</div>
-            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colProviders")}</div>
-            <div role="columnheader" style={{ ...text(12, 16, FAINT), textAlign: "right" }}>{webT("fleet.table.colConnection")}</div>
+            <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.colMachine")}</div>
+            <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line, textAlign: "right" }}>{webT("fleet.table.colRunning")}</div>
+            <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.colLoad")}</div>
+            <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.colMemory")}</div>
+            <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.colDisk")}</div>
+            <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.colVersion")}</div>
+            <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.colProviders")}</div>
+            <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line, textAlign: "right" }}>{webT("fleet.table.colConnection")}</div>
             <div role="columnheader" aria-label={webT("fleet.table.colActionsAria")} />
           </div>
         </div>
@@ -437,7 +486,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
         ) : (
           <FleetVirtualList
             items={filteredMachines}
-            rowHeight={48}
+            rowHeight={ROW_HEIGHT}
             maxViewportHeight={520}
             listRole="rowgroup"
             renderItem={(machine) => renderRow(machine)}

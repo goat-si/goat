@@ -89,3 +89,24 @@ it("hides stale errors when the selected machine changes", async () => {
   expect(el.querySelector('[role="alert"]')).toBeNull();
   act(() => root.unmount());
 });
+it("keeps compact table controls strictly on a single non-wrapping line", async () => {
+  const send = vi.fn().mockResolvedValue({ ok: true });
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  await act(async () => root.render(<MachineConnection status={machine} live compact send={send} />));
+  const wrapper = el.querySelector<HTMLElement>("[data-machine-connection-compact]");
+  expect(wrapper).not.toBeNull();
+  expect(wrapper?.style.flexWrap).toBe("nowrap");
+  expect(wrapper?.style.whiteSpace).toBe("nowrap");
+  expect(wrapper?.style.flexShrink).toBe("0");
+  expect(el.textContent).not.toContain("Reconnecting");
+  const toggle = el.querySelector<HTMLButtonElement>('[role="switch"]');
+  const retry = el.querySelector<HTMLButtonElement>("[data-machine-retry]");
+  expect(toggle?.style.whiteSpace).toBe("nowrap");
+  expect(toggle?.style.flexShrink).toBe("0");
+  expect(toggle?.style.height).toBe("26px");
+  expect(retry?.style.whiteSpace).toBe("nowrap");
+  expect(retry?.style.flexShrink).toBe("0");
+  expect(retry?.style.height).toBe("26px");
+  act(() => root.unmount());
+});
