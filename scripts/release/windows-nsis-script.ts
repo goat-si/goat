@@ -103,8 +103,24 @@ export function buildWindowsNsisScript(params: {
     `  StrCpy $R0 "${dir}"`,
     "  StrCpy $R3 $R0",
     "  Call goat2_remove_tree",
+    // The marker goes only once nothing else is left: a run stopped here, or a file still in use, leaves the folder
+    // marked for the next run.
+    `  FindFirst $R1 $R2 "${dir}\\*.*"`,
+    `goat2_${label}_scan:`,
+    `  StrCmp $R2 "" goat2_${label}_empty`,
+    `  StrCmp $R2 "." goat2_${label}_scan_next`,
+    `  StrCmp $R2 ".." goat2_${label}_scan_next`,
+    `  StrCmpS $R2 "${WINDOWS_UPDATE_FOLDER_MARKER}" goat2_${label}_scan_next`,
+    "  FindClose $R1",
+    `  Goto goat2_${label}_gone`,
+    `goat2_${label}_scan_next:`,
+    "  FindNext $R1 $R2",
+    `  Goto goat2_${label}_scan`,
+    `goat2_${label}_empty:`,
+    "  FindClose $R1",
     `  Delete "${dir}\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
     `  RMDir "${dir}"`,
+    // Still there (something appeared, or the folder is held open): it stays ours.
     `  IfFileExists "${dir}\\*.*" 0 goat2_${label}_gone`,
     ...markFolder(dir),
     `goat2_${label}_gone:`,
@@ -244,13 +260,20 @@ export function buildWindowsNsisScript(params: {
     "SectionEnd",
     "",
     // Removes what is inside the folder $R0, then the folder; the marker directly in the top folder ($R3) stays for the
-    // caller to delete last. Each entry is first given to a plain RMDir, which removes a link (junction or symbolic
-    // link to a folder) or an empty folder as it is; only a real folder still there afterwards is opened, so nothing
-    // a link points to is ever deleted (NSIS's own RMDir /r follows junctions). $R1 and $R2 are kept across the
-    // recursion on the stack; $R0 is restored by the caller.
+    // caller to delete last. Nothing a link points to is ever deleted (NSIS's own RMDir /r follows junctions): every
+    // path is first asked for its attributes, and a reparse point (junction, mount point, symbolic link), or a path
+    // whose attributes cannot be read (-1 has every bit set), is only ever removed as a link (RMDir, Delete), never
+    // opened, whether or not that removal works. Only a plain folder is opened. $R1 and $R2 are kept across the
+    // recursion on the stack; $R0 is restored by the caller; $R4 and $R5 are scratch.
     "Function goat2_remove_tree",
     "  Push $R1",
     "  Push $R2",
+    "  System::Call 'kernel32::GetFileAttributesW(w \"$R0\") i .R4'",
+    "  IntOp $R5 $R4 & 0x400",
+    "  IntCmp $R5 0 goat2_tree_open",
+    '  RMDir "$R0"',
+    "  Goto goat2_tree_end",
+    "goat2_tree_open:",
     "  ClearErrors",
     '  FindFirst $R1 $R2 "$R0\\*.*"',
     "goat2_tree_entry:",
@@ -260,8 +283,16 @@ export function buildWindowsNsisScript(params: {
     `  StrCmpS $R2 "${WINDOWS_UPDATE_FOLDER_MARKER}" 0 goat2_tree_remove`,
     "  StrCmp $R0 $R3 goat2_tree_next",
     "goat2_tree_remove:",
+    "  System::Call 'kernel32::GetFileAttributesW(w \"$R0\\$R2\") i .R4'",
+    "  IntOp $R5 $R4 & 0x400",
+    "  IntCmp $R5 0 goat2_tree_plain",
     '  RMDir "$R0\\$R2"',
-    '  IfFileExists "$R0\\$R2\\*.*" 0 goat2_tree_file',
+    '  Delete "$R0\\$R2"',
+    "  Goto goat2_tree_next",
+    "goat2_tree_plain:",
+    // FILE_ATTRIBUTE_DIRECTORY: a plain folder is opened; anything else is a file.
+    "  IntOp $R5 $R4 & 0x10",
+    "  IntCmp $R5 0 goat2_tree_file",
     "  Push $R0",
     '  StrCpy $R0 "$R0\\$R2"',
     "  Call goat2_remove_tree",
@@ -275,6 +306,7 @@ export function buildWindowsNsisScript(params: {
     "goat2_tree_done:",
     "  FindClose $R1",
     '  RMDir "$R0"',
+    "goat2_tree_end:",
     "  Pop $R2",
     "  Pop $R1",
     "FunctionEnd",

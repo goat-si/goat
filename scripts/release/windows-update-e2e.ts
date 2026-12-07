@@ -34,7 +34,7 @@ import {
   collectWindowsUninstallInventory,
   WINDOWS_UPDATE_FOLDER_MARKER,
   WINDOWS_UPDATE_FOLDER_MARKER_TEXT,
-} from "./package-platform-release.ts";
+} from "./windows-nsis-script.ts";
 
 const APP = "GOAT 2 Probe (E2E)";
 const IDENTITY: WindowsInstallIdentity = { appName: APP, exeName: APP + ".exe", regKey: "GOAT2UpdateProbe" };

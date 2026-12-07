@@ -8,15 +8,17 @@ import {
   buildWindowsNsisScript,
   WINDOWS_UPDATE_FOLDER_MARKER as MARKER,
   WINDOWS_UPDATE_FOLDER_MARKER_TEXT as MARKER_TEXT,
-} from "./package-platform-release.ts";
+} from "./windows-nsis-script.ts";
 
 // Runs the Install and Uninstall sections buildWindowsNsisScript emits against a model of the user's disk and
 // registry, the way the desktop updater runs the setup: "setup.exe /S" after GOAT quit. The model follows NSIS and
 // Windows where it matters here: Rename fails when the target exists, the source is missing, a file inside is in use,
 // or the installer's working folder is inside it; File sets the error flag when it cannot write; message boxes take
 // their /SD answer in silent mode; FindFirst lists "." and ".." first; a path through a link (junction or symbolic
-// link) reaches the folder it points to, RMDir on the link removes only the link, and DeleteFile on it fails; StrCmp
-// ignores case and StrCmpS does not; FileRead at the end of a file sets the error flag and an empty string. An
+// link) reaches the folder it points to, RMDir on the link removes only the link (or fails, e.g. denied by its ACL),
+// and DeleteFile on it fails; GetFileAttributesW (System::Call) reports a link with FILE_ATTRIBUTE_REPARSE_POINT and
+// returns -1 for a path it cannot read; StrCmp ignores case and StrCmpS does not; FileRead at the end of a file sets
+// the error flag and an empty string. An
 // uninstaller started with _?=<folder> runs in place on that folder and cannot delete itself; the one of a version
 // already shipped deletes its files, the uninstall entry and the shortcut unconditionally.
 
@@ -62,6 +64,10 @@ interface Faults {
   readonly locked?: readonly string[];
   /** The installer process is killed after this many Delete lines. */
   readonly killAfterDeletes?: number;
+  /** Links (full paths) whose RMDir fails: the link stays. */
+  readonly linkRemovalFails?: readonly string[];
+  /** Paths whose attributes cannot be read (GetFileAttributesW returns -1). */
+  readonly unreadableAttributes?: readonly string[];
 }
 
 const KILLED = "killed";
@@ -131,8 +137,8 @@ function listDir(disk: Disk, path: string): string[] | undefined {
     for (const file of found.files) if (file.startsWith(prefix)) names.add(file.slice(prefix.length).split("\\")[0] as string);
   }
   for (const link of disk.links.keys()) {
-    const cut = link.lastIndexOf("\\");
-    if (link.slice(0, cut) === real) names.add(link.slice(cut + 1));
+    // A link anywhere below makes its first folder (or the link itself) an entry here.
+    if (link.startsWith(real + "\\")) names.add(link.slice(real.length + 1).split("\\")[0] as string);
   }
   return [".", "..", ...[...names].sort()];
 }
@@ -303,7 +309,11 @@ function run(
         case "RMDir": {
           assert.notEqual(args[0], "/r", "never RMDir /r: it follows junctions");
           const dir = args[0] as string;
-          if (disk.links.delete(dir)) break;
+          if (disk.links.has(dir)) {
+            if ((faults.linkRemovalFails ?? []).includes(dir)) errors = true;
+            else disk.links.delete(dir);
+            break;
+          }
           const found = locate(disk, dir);
           if (found === undefined || (listDir(disk, dir)?.length ?? 0) > 2) {
             errors = true;
@@ -393,6 +403,35 @@ function run(
         }
         case "FindClose":
           break;
+        case "System::Call": {
+          const match = /^System::Call 'kernel32::GetFileAttributesW\(w "(.+)"\) i \.(R\d)'$/u.exec(line);
+          assert.ok(match, "only GetFileAttributesW is modelled: " + line);
+          const path = expand(match[1] as string);
+          let attributes = -1;
+          if ((faults.unreadableAttributes ?? []).includes(path)) attributes = -1;
+          else if (disk.links.has(path)) attributes = 0x400 | 0x10;
+          else if (isDir(disk, path)) attributes = 0x10;
+          else {
+            const found = locate(disk, path);
+            if (found !== undefined && found.files.has(found.rel)) attributes = 0x20;
+          }
+          setVar("$" + match[2], String(attributes));
+          break;
+        }
+        case "IntOp": {
+          const [, a, operator, b] = args as [string, string, string, string];
+          assert.equal(operator, "&", "only IntOp & is modelled");
+          setVar(raw[0] as string, String(Number(a) & Number(b)));
+          break;
+        }
+        case "IntCmp": {
+          const [a, b, equal, less = "0", more = "0"] = args as [string, string, string, string?, string?];
+          const x = Number(a);
+          const y = Number(b);
+          assert.ok(Number.isFinite(x) && Number.isFinite(y), "IntCmp on a non-number: " + line);
+          pc = target(x === y ? equal : x < y ? less : more, pc);
+          break;
+        }
         case "Push":
           stack.push(args[0] as string);
           break;
@@ -570,6 +609,34 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
     assertUpdated(disk, [PHOTOS]);
     assert.deepEqual(sorted(disk.folders.get(PHOTOS)), ["holiday.jpg", MARKER].sort());
+  });
+
+  it("never follows a link inside a marked folder that cannot be removed; the folder stays marked", () => {
+    const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, ...STALE_FILES], undefined, MARKER_TEXT]]);
+    addPhotos(disk);
+    const link = OLD_DIR + "\\resources\\engine-helper\\cache";
+    disk.links.set(link, PHOTOS);
+    assert.equal(run(disk, "Install", DEFAULT_DIR, { linkRemovalFails: [link] }), 6, "the leftover stays in the way");
+    assert.deepEqual(sorted(disk.folders.get(PHOTOS)), ["holiday.jpg"], "nothing the link points to is deleted");
+    assert.ok(disk.links.has(link));
+    assert.equal(markerText(disk, OLD_DIR), MARKER_TEXT, "the folder stays marked for a later run");
+    assertOldInstallKept(disk);
+  });
+
+  it("never follows a leftover that is itself a link when the link cannot be removed", () => {
+    const disk = installedDisk();
+    addPhotos(disk, ["holiday.jpg", MARKER]);
+    textsOf(disk, disk.folders.get(PHOTOS) as Set<string>).set(MARKER, MARKER_TEXT);
+    disk.links.set(OLD_DIR, PHOTOS);
+    assert.equal(run(disk, "Install", DEFAULT_DIR, { linkRemovalFails: [OLD_DIR] }), 6);
+    assert.deepEqual(sorted(disk.folders.get(PHOTOS)), ["holiday.jpg", MARKER].sort());
+  });
+
+  it("never opens a folder whose attributes cannot be read", () => {
+    const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, ...STALE_FILES], undefined, MARKER_TEXT]]);
+    assert.equal(run(disk, "Install", DEFAULT_DIR, { unreadableAttributes: [OLD_DIR + "\\resources"] }), 6);
+    assert.deepEqual(sorted(disk.folders.get(OLD_DIR)), [MARKER, ...STALE_FILES].sort());
+    assert.equal(markerText(disk, OLD_DIR), MARKER_TEXT);
   });
 
   it("never touches a folder beside the install whose marker file holds other text, and stops (exit 6)", () => {

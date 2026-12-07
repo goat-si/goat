@@ -25,9 +25,11 @@ Baseline `6a58c05b5` (origin/goat2, 2026-12-07).
 ## Decisions
 - The marker holds text (`goat2-update-folder/1`) and is compared case-sensitively (StrCmpS); an empty marker
   (first swap installer, or a run stopped before the text was written) also counts as ours. Any other text: not ours.
-- A marked folder is removed whole by `goat2_remove_tree` (NSIS function): every entry first gets a plain `RMDir`,
-  which removes a link or an empty folder as it is; only a real folder still there is opened. The marker is deleted
-  last; anything left (a file in use) gets the marker written again, so the next run removes it.
+- A marked folder is removed whole by `goat2_remove_tree` (NSIS function): every path is asked for its attributes
+  (`GetFileAttributesW` through the bundled System plugin); a reparse point, or a path whose attributes cannot be read,
+  is only removed as a link (RMDir/Delete) and never opened, even when that removal fails (review R1 P1: inferring
+  "real folder" from a failed RMDir would follow an undeletable junction). The marker is deleted only after a scan
+  finds nothing else left; if the folder still exists afterwards, the marker is written again (review R1 P2).
 - The old version's uninstaller is no longer run on the folder beside the install (it deleted the marker and the
   uninstall entry); the uninstall section keeps its owner check for downgrades to older installers.
 - Desktop: before quitting, refuse with `updateWindowsLeftover` (folder path) when a folder beside the install exists
@@ -41,6 +43,11 @@ Baseline `6a58c05b5` (origin/goat2, 2026-12-07).
 | `goat2_fix_4262_win_update_leftover` | #4262 lane | NSIS script, helper, desktop state, Settings and Update dialog | in progress (2026-12-07) |
 
 ## Verification Proofs
+- Review R1 (gpt-6.1-terra xhigh, on `98cac3359`): CHANGES, P1 junction followed when its RMDir fails, P2 marker
+  deleted before a failing RMDir. Both fixed; the 3 new model tests fail on `98cac3359` and pass after.
+- Windows run 1 on `98cac3359` (scratch probe install): did not reach PASS 0; the harness imported
+  package-platform-release.ts, which needs `@electron/fuses` (no node_modules in the scratch checkout). The harness and
+  the model test now import `windows-nsis-script.ts` (node built-ins only). Desktop updater tests there: 20/20 pass.
 - `node --test scripts/release/windows-nsis-update.test.ts`: new model (marker text, links, locked files, kills); the
   #4262 cases fail on the baseline script (9 of 20 red) and pass with the change.
 - Desktop unit tests (`windowsUpdateInstaller.test.ts`, `DesktopUpdates.test.ts`) and web screen tests
