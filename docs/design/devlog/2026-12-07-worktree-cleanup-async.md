@@ -196,3 +196,11 @@ Proof (Mac mini, kache, base `b8d59b7c54`):
 - Proof: `cargo test -p goat2-host-worktree storage` 4, `-p goat2-host-ws storage_cleanup_feed` 1,
   `-p goat2-host-core removal_tests::` 32, `-p goat2-contracts` all, clippy (6 crates) clean; web unit 40,
   browser worktreeCleanup 7, `tsc -p apps/web` clean, ratchets pass, discipline 0.
+
+### S1 load proof (A6, S1 tests)
+
+Mac mini (10 cores, not juns-MacBook-Pro), head `43ca38fea8`: `~/.cache/goat2/scratch/wc/load.sh` ran the five cleanup
+timing tests (`removal_tests::five_confirms`, `background_confirms`, `a_confirm_after_the_gate`, `a_tick_during`,
+`a_run_aborted`) 50 times (2 parallel copies x 25, `RUST_TEST_THREADS=4`) with a `yes` busy loop on every core:
+50/50 passed (load average 26 at the end); every busy loop reaped (`pgrep -l -x yes` 0). terra narrow recheck of R2:
+APPROVE at `43ca38fea8`.
