@@ -14,6 +14,7 @@ export interface FleetSettingsMainProps {
   readonly onOpenDevices: () => void;
   readonly onOpenMachineSettings: (machineId?: string, subpage?: MachinesSubpage) => void;
   readonly onNewThreadMachine: (machine: MachineRef) => void;
+  readonly onOpenThread?: ((threadKey: string) => void) | undefined;
 }
 
 export function FleetSettingsMain({
@@ -23,6 +24,7 @@ export function FleetSettingsMain({
   onOpenDevices,
   onOpenMachineSettings,
   onNewThreadMachine,
+  onOpenThread,
 }: FleetSettingsMainProps) {
   return (
     <FleetWorkspaceContent
@@ -38,6 +40,7 @@ export function FleetSettingsMain({
       onOpenDevices={onOpenDevices}
       onOpenMachineSettings={onOpenMachineSettings}
       onNewThreadMachine={onNewThreadMachine}
+      onOpenThread={onOpenThread}
       showDevicesTab={false}
       dataSettingsPage="fleet"
     />

@@ -14,6 +14,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
   type PointerEvent,
 } from "react";
 
@@ -427,6 +428,10 @@ export const FleetGraph = memo(function FleetGraph(props: {
   readonly currentMachineId: string | null;
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (machineId: string) => void;
+  /** Clears the active machine filter (center GOAT hub click or background canvas click). */
+  readonly onClearSelection?: (() => void) | undefined;
+  /** Accessible / tooltip label for clicking the center hub while a machine is selected. */
+  readonly centerResetLabel?: string | undefined;
   /** How hard each machine is working, by machine id; absent draws every node normal. */
   readonly heat?: ReadonlyMap<string, FleetMachineHeat>;
   /** Connection attempts that have run long: their edges stop moving and say so. */
@@ -435,8 +440,16 @@ export const FleetGraph = memo(function FleetGraph(props: {
   readonly fillHeight?: boolean;
 }) {
   const gt = useGT();
-  const { snapshot, connections, currentMachineId, selectedMachineId, onSelectMachine, heat } =
-    props;
+  const {
+    snapshot,
+    connections,
+    currentMachineId,
+    selectedMachineId,
+    onSelectMachine,
+    onClearSelection,
+    heat,
+  } = props;
+  const resetLabel = props.centerResetLabel ?? gt("Show all machines");
   const slow = props.slowMachineIds;
   const fillHeight = props.fillHeight === true;
   const { wrapperRef, containerWidth, containerHeight, width, height, layout } = useFleetLayout(
@@ -444,6 +457,9 @@ export const FleetGraph = memo(function FleetGraph(props: {
     fillHeight,
   );
   const svgRef = useRef<SVGSVGElement>(null);
+  const [hovered, setHovered] = useState<
+    { readonly kind: "machine"; readonly id: string } | { readonly kind: "hub" } | null
+  >(null);
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const paint = useHeatPaint();
   const haloBase = "fleet-halo-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -498,7 +514,10 @@ export const FleetGraph = memo(function FleetGraph(props: {
       });
 
   const nodeHandlers = (key: string, onClick?: () => void) => ({
-    onPointerDown: (event: PointerEvent<SVGGElement>) => press(key, event),
+    onPointerDown: (event: PointerEvent<SVGGElement>) => {
+      setHovered(null);
+      press(key, event);
+    },
     onPointerMove: move,
     onPointerUp: (event: PointerEvent<SVGGElement>) => {
       if (release(event)) onClick?.();
@@ -507,6 +526,93 @@ export const FleetGraph = memo(function FleetGraph(props: {
       release(event);
     },
   });
+
+  const hoveredMachineTooltip = (() => {
+    if (layout === null || hovered === null) return null;
+    if (hovered.kind === "hub") {
+      if (selectedMachineId === null) return null;
+      return (
+        <div
+          role="tooltip"
+          data-fleet-node-tooltip="hub"
+          className="pointer-events-none absolute z-10 whitespace-nowrap rounded-lg border border-border bg-popover px-2.5 py-1 text-xs font-medium text-popover-foreground shadow-md"
+          style={{
+            left: layout.center.x,
+            top: Math.max(12, layout.center.y - 36),
+            transform: "translate(-50%, -100%)",
+          }}
+        >
+          {resetLabel}
+        </div>
+      );
+    }
+    const entry = placedById.get(hovered.id);
+    const machine = machinesById.get(hovered.id);
+    if (entry === undefined || machine === undefined) return null;
+    const connection = connections.get(machine.id) ?? UNKNOWN_FLEET_CONNECTION;
+    const machineHeat = heat?.get(machine.id) ?? NO_FLEET_HEAT;
+    const isSlow = slow?.has(machine.id) === true;
+    const isCurrent = currentMachineId === machine.id;
+    const statusLine =
+      connection.state === "unknown"
+        ? null
+        : (isSlow ? gt("Still connecting") : gt(connection.label)) +
+          (connection.reason === null
+            ? ""
+            : ": " +
+              (machine.boat?.status === "stopped" ? gt(connection.reason) : connection.reason));
+    const lines = [
+      isCurrent ? gt("This machine") : null,
+      machine.boat === null ? null : gt("Boat machine"),
+      statusLine,
+      fleetMachineWork(machine, gt, ", "),
+      formatFleetHeatSummary(machineHeat, gt),
+    ].filter((part): part is string => part !== null && part !== "");
+
+    const rightStart = entry.at.x + MACHINE_RADIUS + 12;
+    const leftEnd = entry.at.x - MACHINE_RADIUS - 12;
+    const spaceRight = width - rightStart;
+    const spaceLeft = leftEnd;
+    const placeLeft = spaceLeft > spaceRight;
+    const anchorX = placeLeft ? Math.max(8, leftEnd) : Math.min(width - 8, rightStart);
+    const availableWidth = placeLeft ? anchorX - 8 : width - anchorX - 8;
+    const anchorY = Math.min(Math.max(entry.at.y, 44), Math.max(44, height - 44));
+
+    return (
+      <div
+        role="tooltip"
+        data-fleet-node-tooltip={machine.id}
+        className="pointer-events-none absolute z-10 rounded-lg border border-border bg-popover px-2.5 py-1.5 text-xs leading-snug text-popover-foreground shadow-md"
+        style={{
+          left: anchorX,
+          top: anchorY,
+          maxWidth: Math.min(230, Math.max(132, availableWidth)),
+          transform: placeLeft ? "translate(-100%, -50%)" : "translate(0, -50%)",
+        }}
+      >
+        <div className="truncate font-medium text-popover-foreground">{machine.label}</div>
+        {lines.map((lineText, idx) => (
+          <div key={idx} className="truncate text-muted-foreground tabular-nums">
+            {lineText}
+          </div>
+        ))}
+      </div>
+    );
+  })();
+
+  const handleSvgClick = (event: MouseEvent<SVGSVGElement>) => {
+    if (selectedMachineId === null || onClearSelection === undefined) return;
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      target.closest(
+        "[data-fleet-machine-node], [data-fleet-agent-node], [data-fleet-aggregate-node], [data-fleet-hub]",
+      ) !== null
+    ) {
+      return;
+    }
+    onClearSelection();
+  };
 
   const graphStyle =
     containerWidth > 0 && (width > containerWidth || (fillHeight && containerHeight > 0))
@@ -526,6 +632,8 @@ export const FleetGraph = memo(function FleetGraph(props: {
           <svg
             ref={svgRef}
             viewBox={"0 0 " + width + " " + height}
+            onClick={handleSvgClick}
+            onPointerLeave={() => setHovered(null)}
             className={
               fillHeight
                 ? "relative block h-full w-full select-none"
@@ -642,8 +750,10 @@ export const FleetGraph = memo(function FleetGraph(props: {
                 return (
                   <g
                     key={agent.key}
+                    data-fleet-agent-node={agent.key}
                     transform={"translate(" + agent.at.x + " " + agent.at.y + ")"}
                     className="cursor-grab touch-none active:cursor-grabbing"
+                    onClick={(event) => event.stopPropagation()}
                     {...nodeHandlers(agent.key)}
                   >
                     <title>{label + " · " + fleetMachineWork(work, gt, ", ")}</title>
@@ -720,6 +830,15 @@ export const FleetGraph = memo(function FleetGraph(props: {
                   reduced={reduced}
                   labelChars={layout.labelChars}
                   onSelect={onSelectMachine}
+                  onHoverChange={(active) =>
+                    setHovered((prev) =>
+                      active
+                        ? { kind: "machine", id: entry.layout.id! }
+                        : prev?.kind === "machine" && prev.id === entry.layout.id
+                          ? null
+                          : prev,
+                    )
+                  }
                   handlers={nodeHandlers(machineKey(entry.layout.id), () =>
                     onSelectMachine(entry.layout.id!),
                   )}
@@ -727,7 +846,42 @@ export const FleetGraph = memo(function FleetGraph(props: {
               ),
             )}
 
-            <g transform={"translate(" + layout.center.x + " " + layout.center.y + ")"}>
+            <g
+              data-fleet-hub=""
+              role={onClearSelection ? "button" : undefined}
+              tabIndex={onClearSelection ? 0 : undefined}
+              aria-label={selectedMachineId !== null ? resetLabel : "GOAT"}
+              className={cn(
+                "fleet-node outline-none",
+                selectedMachineId !== null && onClearSelection ? "cursor-pointer" : "cursor-default",
+              )}
+              transform={"translate(" + layout.center.x + " " + layout.center.y + ")"}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (selectedMachineId !== null) {
+                  setHovered(null);
+                  onClearSelection?.();
+                }
+              }}
+              onKeyDown={(event) => {
+                if (selectedMachineId === null || !onClearSelection) return;
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                setHovered(null);
+                onClearSelection();
+              }}
+              onPointerEnter={() => {
+                if (selectedMachineId !== null && onClearSelection) setHovered({ kind: "hub" });
+              }}
+              onPointerLeave={() =>
+                setHovered((prev) => (prev?.kind === "hub" ? null : prev))
+              }
+              onFocus={() => {
+                if (selectedMachineId !== null && onClearSelection) setHovered({ kind: "hub" });
+              }}
+              onBlur={() => setHovered((prev) => (prev?.kind === "hub" ? null : prev))}
+            >
               {live > 0 && !reduced ? (
                 <circle r={36} className="fleet-breathe" fill={"url(#" + primaryHalo + ")"} />
               ) : null}
@@ -737,7 +891,15 @@ export const FleetGraph = memo(function FleetGraph(props: {
                 className={cn("stroke-primary/50", !reduced && "fleet-spin")}
                 strokeDasharray="3 7"
               />
-              <circle r={22} className="fill-primary" />
+              {selectedMachineId !== null && hovered?.kind === "hub" ? (
+                <circle
+                  r={26}
+                  fill="none"
+                  className="stroke-primary/40"
+                  strokeWidth={2}
+                />
+              ) : null}
+              <circle r={22} className="fleet-node-ring fill-primary" />
               <GoatWordmark
                 x={-12}
                 y={-12}
@@ -749,6 +911,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
               />
             </g>
           </svg>
+          {hoveredMachineTooltip}
         </>
       )}
     </div>
@@ -819,10 +982,22 @@ function MachineNode(props: {
   readonly reduced: boolean;
   readonly labelChars: FleetLayout["labelChars"];
   readonly onSelect: (machineId: string) => void;
+  readonly onHoverChange: (active: boolean) => void;
   readonly handlers: NodeHandlers;
 }) {
   const gt = useGT();
-  const { at, machine, connection, heat, current, selected, reduced, onSelect, handlers } = props;
+  const {
+    at,
+    machine,
+    connection,
+    heat,
+    current,
+    selected,
+    reduced,
+    onSelect,
+    onHoverChange,
+    handlers,
+  } = props;
   const busy = machine.running + machine.attention;
   const { quiet } = fleetConnectionVisual(connection.state);
   const heated = heat.tier === "normal" ? null : heat.tier;
@@ -863,13 +1038,18 @@ function MachineNode(props: {
       tabIndex={0}
       aria-pressed={selected}
       aria-label={[machine.label, ...spoken].join(", ")}
+      data-fleet-machine-node={machine.id}
       data-heat={heat.tier}
       className="fleet-node cursor-grab touch-none outline-none active:cursor-grabbing"
+      onClick={(event) => event.stopPropagation()}
       onKeyDown={onKeyDown}
+      onPointerEnter={() => onHoverChange(true)}
+      onPointerLeave={() => onHoverChange(false)}
+      onFocus={() => onHoverChange(true)}
+      onBlur={() => onHoverChange(false)}
       transform={"translate(" + at.x + " " + at.y + ")"}
       {...handlers}
     >
-      <title>{[machine.label, ...description, summary].join("\n")}</title>
       {busy > 0 && !reduced && !glowing ? (
         <circle
           r={MACHINE_RADIUS + 8}
@@ -974,8 +1154,10 @@ function AggregateNode(props: {
   const work = props.node.aggregate!;
   return (
     <g
+      data-fleet-aggregate-node=""
       transform={"translate(" + props.at.x + " " + props.at.y + ")"}
       className="cursor-grab touch-none active:cursor-grabbing"
+      onClick={(event) => event.stopPropagation()}
       {...props.handlers}
     >
       <title>

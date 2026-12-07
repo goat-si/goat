@@ -1618,6 +1618,10 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onSelectMachine: (machineId: string | null) => void;
   /** A machine row's "Settings…": Settings › Machines on that machine. */
   readonly onOpenSettings: (machineId: string) => void;
+  /** Opens a live session thread from the selected machine's sessions panel. */
+  readonly onOpenThread?: ((threadKey: string) => void) | undefined;
+  /** Live thread cards from the host store. */
+  readonly cards?: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>> | undefined;
   readonly onNewThread?: ((machineId: string) => void) | undefined;
   /** Optional host cordon toggle callback. */
   readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
