@@ -2,4 +2,4 @@
 import type { PullRequestActivityActor } from "./PullRequestActivityActor.ts";
 import type { PullRequestReaction } from "./PullRequestReaction.ts";
 
-export type PullRequestThreadComment = { id: string, author: PullRequestActivityActor | null, body: string, createdAt: string, editedAt?: string | null, url: string | null, reviewUrl?: string | null, reactions?: Array<PullRequestReaction>, canEdit?: boolean, };
+export type PullRequestThreadComment = { id: string, author: PullRequestActivityActor | null, body: string, createdAt: string, editedAt?: string | null, url: string | null, reviewUrl?: string | null, reactions?: Array<PullRequestReaction>, canEdit?: boolean, diffHunk?: string, originalStartLine?: number, originalLine?: number, };

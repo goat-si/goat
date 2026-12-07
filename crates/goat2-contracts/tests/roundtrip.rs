@@ -1832,3 +1832,22 @@ fn goal_control_frame_and_result_roundtrip_and_reject_unknown() {
     assert_eq!(decode("host_frame", cleared.clone()).unwrap(), cleared);
     assert!(validator("host_frame").is_valid(&cleared));
 }
+
+#[test]
+fn review_comment_optional_hunk_roundtrip_and_older_payload() {
+    let base = serde_json::json!({"id":"c","author":null,"body":"suggestion","createdAt":"2026-01-01T00:00:00Z","url":null});
+    let old: goat2_contracts::PullRequestThreadComment =
+        serde_json::from_value(base.clone()).unwrap();
+    assert_eq!(serde_json::to_value(old).unwrap(), base);
+    let mut with_hunk = base;
+    with_hunk["diffHunk"] = serde_json::json!("@@ -1 +1 @@\n-old\n+new");
+    with_hunk["originalStartLine"] = serde_json::json!(1);
+    with_hunk["originalLine"] = serde_json::json!(1);
+    let parsed: goat2_contracts::PullRequestThreadComment =
+        serde_json::from_value(with_hunk.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), with_hunk);
+    with_hunk["originalLine"] = serde_json::json!(0);
+    assert!(
+        serde_json::from_value::<goat2_contracts::PullRequestThreadComment>(with_hunk).is_err()
+    );
+}

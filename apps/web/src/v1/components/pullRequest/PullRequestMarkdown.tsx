@@ -190,6 +190,7 @@ export function PullRequestMarkdown({
   className,
   onTaskListChange,
   suggestions = false,
+  suggestionBefore,
 }: {
   text: string;
   cwd: string;
@@ -200,6 +201,7 @@ export function PullRequestMarkdown({
   /** `markerOffset` is into `text`. Checkboxes stay read-only without it. */
   onTaskListChange?: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
   suggestions?: boolean;
+  suggestionBefore?: string | undefined;
 }) {
   const t = useWebT();
   const blocks = suggestions ? fromMarkdown(text).children.filter((node) => node.type === "code" && node.lang === "suggestion" && node.position?.start.offset !== undefined && node.position.end.offset !== undefined) : [];
@@ -213,7 +215,7 @@ export function PullRequestMarkdown({
       const start = block.position.start.offset, end = block.position.end.offset;
       const preceding = text.slice(offset, start), precedingOffset = offset;
       offset = end;
-      return [<PullRequestMarkdown key={`text-${start}`} text={preceding} cwd={cwd} environmentId={environmentId} threadRef={threadRef} lineBreaks={lineBreaks} onTaskListChange={onTaskListChange ? (value) => onTaskListChange({ ...value, markerOffset: value.markerOffset + precedingOffset }) : undefined} />, <div key={`suggestion-${start}`} data-suggestion className="overflow-hidden rounded-md border border-border text-xs"><div className="bg-muted px-3 py-2 text-muted-foreground">{t("pullRequestPanel.suggestedChange")}</div><pre className="overflow-x-auto bg-diff-addition/10 px-3 py-2 font-mono text-diff-addition-foreground"><code>{block.value}</code></pre></div>];
+      return [<PullRequestMarkdown key={`text-${start}`} text={preceding} cwd={cwd} environmentId={environmentId} threadRef={threadRef} lineBreaks={lineBreaks} onTaskListChange={onTaskListChange ? (value) => onTaskListChange({ ...value, markerOffset: value.markerOffset + precedingOffset }) : undefined} />, <div key={`suggestion-${start}`} data-suggestion className="overflow-hidden rounded-md border border-border text-xs"><div className="bg-muted px-3 py-2 text-muted-foreground">{t("pullRequestPanel.suggestedChange")}</div>{suggestionBefore !== undefined && blocks.length === 1 ? <pre data-suggestion-before className="overflow-x-auto bg-diff-deletion/10 px-3 py-2 font-mono text-diff-deletion"><code>{suggestionBefore}</code></pre> : null}<pre className="overflow-x-auto bg-diff-addition/10 px-3 py-2 font-mono text-diff-addition-foreground"><code>{block.value}</code></pre></div>];
     });
     return <div className={cn("space-y-3", className)}>{parts}<PullRequestMarkdown text={text.slice(offset)} cwd={cwd} environmentId={environmentId} threadRef={threadRef} lineBreaks={lineBreaks} onTaskListChange={onTaskListChange ? (value) => onTaskListChange({ ...value, markerOffset: value.markerOffset + offset }) : undefined} /></div>;
   }

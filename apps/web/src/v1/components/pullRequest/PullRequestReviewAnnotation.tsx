@@ -9,6 +9,7 @@ import { PullRequestDiscussionContext } from "./PullRequestDiscussionContext";
 import { PullRequestEditButton } from "./PullRequestEditButton";
 import { PullRequestMarkdownTextarea } from "./PullRequestMarkdownTextarea";
 import { PullRequestMarkdown } from "./PullRequestMarkdown";
+import { suggestionOriginal } from "../../seam/goat2/forge/suggestionOriginal";
 import { PullRequestReactionBar } from "./PullRequestReactions";
 import { PullRequestMoreReplies } from "./PullRequestMoreReplies";
 
@@ -62,7 +63,7 @@ export function ReviewThreadCard({ thread, cwd }: { thread: PullRequestReviewThr
                     </div>
                   ) : (
                     <div className="mt-1 flex items-start gap-1">
-                      <PullRequestMarkdown className="min-w-0 flex-1 text-sm" text={comment.body} cwd={cwd} environmentId={GOAT2_ENVIRONMENT_ID} />
+                      <PullRequestMarkdown className="min-w-0 flex-1 text-sm" text={comment.body} cwd={cwd} environmentId={GOAT2_ENVIRONMENT_ID} suggestions suggestionBefore={suggestionOriginal(source, thread.side === "right")} />
                       {controls?.canEdit(comment) ? <PullRequestEditButton aria-label="Edit comment" onClick={() => { setEditingId(comment.id); setLocalDraft(comment.body); }} /> : null}
                     </div>
                   )}

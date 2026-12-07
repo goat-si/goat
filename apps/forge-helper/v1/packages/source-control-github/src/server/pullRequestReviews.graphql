@@ -27,6 +27,9 @@ fragment Reactions on Reactable {
 }
 
 fragment ThreadComment on PullRequestReviewComment {
+  diffHunk
+  originalStartLine
+  originalLine
   id
   author {
     __typename

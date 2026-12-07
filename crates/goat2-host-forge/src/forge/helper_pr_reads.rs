@@ -196,6 +196,13 @@ mod tests {
     fn helper_results_reject_unknown_fields_and_invalid_ids() {
         let good = json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]});
         assert!(decode(&PrReadParams::Timeline, good.clone()).is_ok());
+        let mut comment = json!({"id":"c","author":null,"body":"x","createdAt":"2026-01-01T00:00:00Z","url":null,"diffHunk":"@@ -1 +1 @@\n-old\n+new","originalStartLine":1,"originalLine":1});
+        let mut timeline = good.clone();
+        timeline["reviewThreads"] = json!([{"id":"t","path":"a","line":1,"side":"right","isResolved":false,"isOutdated":true,"comments":[comment.clone()]}]);
+        assert!(decode(&PrReadParams::Timeline, timeline.clone()).is_ok());
+        comment["originalLine"] = json!(0);
+        timeline["reviewThreads"][0]["comments"][0] = comment;
+        assert!(decode(&PrReadParams::Timeline, timeline).is_err());
         let mut bad = good;
         bad["extra"] = json!(true);
         assert!(decode(&PrReadParams::Timeline, bad).is_err());

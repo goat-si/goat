@@ -103,6 +103,9 @@
         "createdAt": {
           "type": "string"
         },
+        "diffHunk": {
+          "type": "string"
+        },
         "editedAt": {
           "type": [
             "string",
@@ -112,6 +115,18 @@
         "id": {
           "minLength": 1,
           "type": "string"
+        },
+        "originalLine": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "originalStartLine": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
         },
         "reactions": {
           "items": {

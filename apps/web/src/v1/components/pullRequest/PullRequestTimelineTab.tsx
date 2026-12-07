@@ -8,6 +8,8 @@ import { cn } from "../../lib/utils";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PullRequestMarkdown } from "./PullRequestMarkdown";
+import { suggestionOriginal } from "../../seam/goat2/forge/suggestionOriginal";
+import type { PullRequestThreadComment } from "@goat/contracts";
 import { RelativeTime } from "../RelativeTime";
 import { GOAT2_ENVIRONMENT_ID } from "../../seam/goat2/environment";
 import { safeHttpUrl } from "../../seam/goat2/safeHttpUrl";
@@ -20,6 +22,8 @@ import { PullRequestDiscussionContext } from "./PullRequestDiscussionContext";
 import { Button } from "../ui/button";
 import { useWebT } from "~/seam/goat2/forge/webI18n";
 import { buildPullRequestTimeline, groupPullRequestTimelineConversations, isPullRequestVerdictStale, newestPullRequestCommitAt, pullRequestReviewOutcome, type PullRequestTimelineEvent, type PullRequestTimelineRow, type PullRequestTimelineThread, type PullRequestReviewOutcome, type TimelineSummary } from "./pullRequestDetail.logic";
+
+type PullRequestCommentWithHunk = PullRequestThreadComment;
 
 const REVIEW_OUTCOME_PRESENTATION = {
   approved: {
@@ -160,8 +164,8 @@ function PullRequestMetaLine({
   );
 }
 
-function TimelineBody({ body, markdown, cwd, suggestions = false }: { body: string; markdown: boolean; cwd: string; suggestions?: boolean }) {
-  return <div className="mt-3">{markdown ? <PullRequestMarkdown text={body} cwd={cwd} environmentId={GOAT2_ENVIRONMENT_ID} threadRef={null} suggestions={suggestions} /> : <p className="whitespace-pre-wrap text-xs text-muted-foreground">{body}</p>}</div>;
+function TimelineBody({ body, markdown, cwd, suggestions = false, suggestionBefore }: { body: string; markdown: boolean; cwd: string; suggestions?: boolean; suggestionBefore?: string | undefined }) {
+  return <div className="mt-3">{markdown ? <PullRequestMarkdown text={body} cwd={cwd} environmentId={GOAT2_ENVIRONMENT_ID} threadRef={null} suggestions={suggestions} suggestionBefore={suggestionBefore} /> : <p className="whitespace-pre-wrap text-xs text-muted-foreground">{body}</p>}</div>;
 }
 function ActorName({ actor }: { actor: PullRequestActor | null }) {
   return <span className="font-semibold text-foreground">{actor?.login ?? "ghost"}</span>;
@@ -253,7 +257,7 @@ export function ReadOnlyReactions({ reactions }: { reactions: ReadonlyArray<Pull
 }
 
 function PullRequestDiffStat({ additions, deletions, className }: { additions: number; deletions: number; className?: string }) { return <span className={cn("inline-flex items-baseline gap-1 tabular-nums", className)}><span className="text-diff-addition-foreground">+{additions}</span><span className="text-diff-deletion">-{deletions}</span></span>; }
-function ConversationCard({ event, cwd, showPath = true, reply = false, reviewThread = false }: { event: PullRequestTimelineEvent; cwd: string; showPath?: boolean; reply?: boolean; reviewThread?: boolean }) {
+function ConversationCard({ event, cwd, showPath = true, reply = false, reviewThread = false, suggestionRight = false }: { event: PullRequestTimelineEvent; cwd: string; showPath?: boolean; reply?: boolean; reviewThread?: boolean; suggestionRight?: boolean }) {
   const controls = useContext(PullRequestDiscussionContext);
   const t = useWebT();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -298,7 +302,7 @@ function ConversationCard({ event, cwd, showPath = true, reply = false, reviewTh
         </div>
       </div>
       {editing && comment && controls ? <div className="space-y-2 px-2 pb-2"><PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label="Edit comment" value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(draftKey, value); }} /><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { controls.setDraft(draftKey, null); setEditing(false); }}>Cancel</Button><Button size="xs" variant="outline" aria-label="Save comment" disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) setEditing(false); }); }}>Save</Button></div></div> : event.body ? (
-        <div className="px-2 pb-2"><TimelineBody body={event.body} markdown={event.markdown} cwd={cwd} suggestions={reviewThread} /></div>
+        <div className="px-2 pb-2"><TimelineBody body={event.body} markdown={event.markdown} cwd={cwd} suggestions={reviewThread} suggestionBefore={comment ? suggestionOriginal(comment as PullRequestCommentWithHunk, suggestionRight) : undefined} /></div>
       ) : null}
     </article>
   );
@@ -447,6 +451,7 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
             cwd={cwd}
             showPath={false}
             reviewThread
+            suggestionRight={thread.side === "right"}
           />
           {thread.replies.length > 0 ? (
             <div className="ml-2 space-y-1 border-l border-border/60 pl-3">
@@ -458,6 +463,7 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
                   showPath={false}
                   reply
                   reviewThread
+                  suggestionRight={thread.side === "right"}
                                   />
               ))}
             </div>

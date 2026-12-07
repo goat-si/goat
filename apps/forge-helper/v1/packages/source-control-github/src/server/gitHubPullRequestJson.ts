@@ -1268,6 +1268,9 @@ export function toReviewDismissalsPage(result: ReviewDismissals.Result): {
 function toThreadComment(comment: ThreadComment, viewer: string | null): PullRequestThreadComment {
   const reviewUrl = trimmed(comment.pullRequestReview?.url);
   return {
+    ...(comment.diffHunk ? { diffHunk: comment.diffHunk } : {}),
+    ...(comment.originalStartLine !== null && comment.originalStartLine > 0 ? { originalStartLine: comment.originalStartLine } : {}),
+    ...(comment.originalLine !== null && comment.originalLine > 0 ? { originalLine: comment.originalLine } : {}),
     id: comment.id,
     author: toActor(comment.author),
     body: comment.body,

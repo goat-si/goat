@@ -242,6 +242,30 @@ pub struct PullRequestThreadComment {
     #[schemars(with = "bool")]
     #[ts(optional)]
     pub can_edit: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub diff_hunk: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "NonZeroU32")]
+    #[ts(optional)]
+    pub original_start_line: Option<NonZeroU32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "NonZeroU32")]
+    #[ts(optional)]
+    pub original_line: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]

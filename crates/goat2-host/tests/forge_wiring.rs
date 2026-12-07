@@ -158,7 +158,7 @@ impl ForgeBackend for MockForgeBackend {
             PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
             PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: Some("fixture log".into()), detail: None }),
             PrReadParams::WorkflowRuns { .. } => ForgeRead::WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns { runs: vec![], jobs: vec![], truncated: false }),
-            PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]})).unwrap()),
+            PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[{"id":"thread","path":"a","line":2,"side":"right","isResolved":false,"isOutdated":true,"comments":[{"id":"comment","author":null,"body":"suggestion","createdAt":"2026-01-01T00:00:00Z","url":null,"diffHunk":"@@ -1 +1 @@\n-old\n+new\n","originalStartLine":2,"originalLine":2}]}],"commits":[]})).unwrap()),
             PrReadParams::ViewedFiles => ForgeRead::ViewedFiles(serde_json::from_value(json!({"files":[{"path":"a","state":"dismissed"}],"truncated":true})).unwrap()),
             PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None }),
             PrReadParams::Contents { .. } => ForgeRead::DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult { old_contents: "old".into(), new_contents: "new".into() }),
@@ -2665,6 +2665,12 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
         let response = recv_until(&mut ws, |v| v["reqId"] == kind).await;
         assert_eq!(response["ok"], true, "{response}");
         assert!(response["value"].get(field).is_some(), "{response}");
+        if kind == "pull_request_timeline" {
+            let comment = &response["value"][field]["reviewThreads"][0]["comments"][0];
+            assert_eq!(comment["originalStartLine"], 2);
+            assert_eq!(comment["originalLine"], 2);
+            assert!(comment["diffHunk"].as_str().unwrap().contains("+new"));
+        }
         if kind == "pull_request_viewed_files" {
             assert_eq!(response["value"][field]["files"][0]["state"], "dismissed");
             assert_eq!(response["value"][field]["truncated"], true);
