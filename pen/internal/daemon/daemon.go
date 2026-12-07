@@ -126,6 +126,11 @@ type Options struct {
 	// DirectAddrs are IP addresses this node also publishes in its addrs record with the direct listener's port, beside
 	// its Tailscale addresses: a fixed LAN address, or loopback in tests. Only stable addresses belong here.
 	DirectAddrs []string
+	// DirectLAN is the address op direct.set opens when DirectListen names none (":<port>", private peers only).
+	DirectLAN string
+	// LANAdviceWindow bounds how long the node waits for a relay uplink before it advises keeping connections on this
+	// network on (docs/design/pen-lan-off.md rule 5); 0 means defaultLANAdviceWindow.
+	LANAdviceWindow time.Duration
 	// InterfaceAddrs, when set, replaces this machine's interface addresses where the addrs record looks for Tailscale
 	// ones (tests).
 	InterfaceAddrs func() []IfaceAddr
@@ -204,6 +209,8 @@ type Daemon struct {
 
 	mdnsMu sync.Mutex
 	mdns   *mdnsState
+	// lanAdvice is this run's migration advice ("off" or "lan"; "" while undecided), under mu (lanadvice.go).
+	lanAdvice string
 
 	// addrsMu orders addrs checks; addrsSigned is the list last signed and its mesh (addrs.go).
 	addrsMu     sync.Mutex
@@ -554,7 +561,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.spawn(func() { d.serveControl(ctx, ln) })
 	d.spawn(func() { d.acceptLoop(ctx) })
 	d.startDirect(ctx)
-	d.startMDNS(ctx)
+	d.startupMDNS(ctx)
+	d.spawn(func() { d.lanAdviceLoop(ctx) })
 	d.spawn(func() { d.addrsLoop(ctx) })
 	if d.opt.SyncEvery > 0 {
 		d.spawn(func() { d.everyJittered(ctx, d.opt.SyncEvery, func() { d.pushPeriodic(ctx) }) })

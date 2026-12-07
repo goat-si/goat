@@ -353,3 +353,48 @@ func TestDaemonMDNSRefreshOnMeshSwitch(t *testing.T) {
 		return len(peers) == 1 && peers[0].NodeID == a.d.NodeID() && peers[0].MeshID == wantMeshID
 	})
 }
+func mdnsRunning(d *Daemon) bool {
+	d.mdnsMu.Lock()
+	defer d.mdnsMu.Unlock()
+	return d.mdns != nil
+}
+
+// Without direct.set mDNS runs as before, even with no listener; once direct.set is used it follows the listener.
+func TestMDNSFollowsTheListenerOnlyAfterDirectSet(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	bus := mdns.NewMemoryBus()
+	addrs := []netip.Addr{netip.MustParseAddr("192.168.50.20")}
+
+	legacy := shortDir(t)
+	if _, err := mesh.Found(legacy, identity(t, legacy, rs.URL, "l"), "l", 1); err != nil {
+		t.Fatal(err)
+	}
+	l := startMDNSNode(t, ctx, rs, legacy, bus, "node-l", addrs, "")
+	if !mdnsRunning(l.d) {
+		t.Fatal("a node with no listener and no direct.set stopped running mDNS")
+	}
+
+	st := shortDir(t)
+	if _, err := mesh.Found(st, identity(t, st, rs.URL, "a"), "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startMDNSNode(t, ctx, rs, st, bus, "node-a", addrs, "127.0.0.1:0")
+	if !mdnsRunning(a.d) {
+		t.Fatal("mDNS did not start with the listener")
+	}
+	if _, err := a.d.do(ctx, Request{Op: "direct.set", LAN: false}); err != nil {
+		t.Fatal(err)
+	}
+	if mdnsRunning(a.d) {
+		t.Fatal("mDNS still runs after direct.set off")
+	}
+	if _, err := a.d.do(ctx, Request{Op: "direct.set", LAN: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !mdnsRunning(a.d) || a.d.DirectAddr() == "" {
+		t.Fatalf("after direct.set lan: mDNS %v, listener %q", mdnsRunning(a.d), a.d.DirectAddr())
+	}
+}

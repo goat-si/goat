@@ -297,7 +297,7 @@ func TestStatusNamesTheBoundInviteFeatures(t *testing.T) {
 	if err := cl.Next(&raw); err != nil {
 		t.Fatal(err)
 	}
-	const suffix = `,"features":["invite.subject/1","invite.cancel/1","invite.mint/1","invite.status/1"]}`
+	const suffix = `,"features":["invite.subject/1","invite.cancel/1","invite.mint/1","invite.status/1","direct.set/1"]}`
 	var s Status
 	if err := json.Unmarshal(raw, &s); err != nil {
 		t.Fatal(err)
