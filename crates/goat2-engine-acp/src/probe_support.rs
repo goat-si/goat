@@ -171,15 +171,25 @@ pub async fn spawn_and_collect(
 ) -> Result<Option<CommandResult>, CliError> {
     // A bare name is resolved against the child's own PATH first: with a cleared environment std
     // would fork+exec instead of posix_spawn (crate::process module docs).
-    let resolved =
-        crate::process::resolve_program(program, env.get("PATH").map(std::ffi::OsStr::new), cwd)
-            .map_err(CliError::Spawn)?;
-    // No Node inspector in the child, in its argv or its environment (goat2_engine_api::node_inspector).
+    // On Windows an npm shim is followed to what it runs (crate::process::resolve_launch).
+    let (resolved, lead_args) = crate::process::resolve_launch(
+        program,
+        env_get(env, "PATH").map(std::ffi::OsStr::new),
+        env_get(env, "PATHEXT").map(std::ffi::OsStr::new),
+        cwd,
+    )
+    .map_err(CliError::Spawn)?;
+    // No Node inspector in the child, in its argv or its environment (goat2_engine_api::node_inspector);
+    // the arguments after a followed shim's script are judged as the configured program's.
     let env_set: Vec<(std::ffi::OsString, std::ffi::OsString)> =
         env.iter().map(|(k, v)| (k.into(), v.into())).collect();
     let argv: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
     let (argv, _) = goat2_engine_api::node_inspector::strip_inspector_args(
-        resolved.as_os_str(),
+        if lead_args.is_empty() {
+            resolved.as_os_str()
+        } else {
+            program.as_os_str()
+        },
         &argv,
         &env_set,
         false,
@@ -188,6 +198,7 @@ pub async fn spawn_and_collect(
     let mut command = tokio::process::Command::new(resolved);
     goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     command
+        .args(lead_args)
         .args(argv)
         .env_clear()
         .envs(env)
@@ -397,9 +408,19 @@ fn path_separator() -> char {
 
 /// `env[name]`; on Windows, where variable names have no case (PC1's block holds `Path`), the
 /// first key equal to it ignoring ASCII case.
-fn env_get<'a>(env: &'a BTreeMap<String, String>, name: &str) -> Option<&'a String> {
+/// A variable of a child environment: on Windows whatever the case of its name (fuck-powershell
+/// `env-path-vs-PATH-casing`: Windows reports the inherited PATH as `Path`).
+pub(crate) fn env_get<'a>(env: &'a BTreeMap<String, String>, name: &str) -> Option<&'a String> {
+    env_get_for(env, name, cfg!(windows))
+}
+
+fn env_get_for<'a>(
+    env: &'a BTreeMap<String, String>,
+    name: &str,
+    windows: bool,
+) -> Option<&'a String> {
     env.get(name).or_else(|| {
-        cfg!(windows)
+        windows
             .then(|| {
                 env.iter()
                     .find(|(k, _)| k.eq_ignore_ascii_case(name))
@@ -861,6 +882,26 @@ pub fn bounded_opaque_value(value: &str, maximum: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// fuck-powershell env-path-vs-PATH-casing: Windows reports the inherited PATH as `Path`; a probe
+    /// must still search it (an exact key wins; elsewhere names keep their case).
+    #[test]
+    fn windows_env_names_match_whatever_their_case() {
+        let env = BTreeMap::from([("Path".to_owned(), r"C:\npm".to_owned())]);
+        assert_eq!(
+            env_get_for(&env, "PATH", true).map(String::as_str),
+            Some(r"C:\npm")
+        );
+        assert_eq!(env_get_for(&env, "PATH", false), None);
+        let both = BTreeMap::from([
+            ("PATH".to_owned(), "exact".to_owned()),
+            ("Path".to_owned(), "other".to_owned()),
+        ]);
+        assert_eq!(
+            env_get_for(&both, "PATH", true).map(String::as_str),
+            Some("exact")
+        );
+    }
 
     #[test]
     fn timeout_override_only_extends() {

@@ -457,12 +457,17 @@ async fn run_official_grok_login_with_timeout(
     flow: &crate::sign_in::FlowHandle,
     timeout: Duration,
 ) -> Result<(), String> {
-    let resolved =
-        crate::process::resolve_program(program, env.get("PATH").map(std::ffi::OsStr::new), None)
-            .map_err(|_| "Grok CLI (`grok`) was not found on PATH.".to_owned())?;
+    let (resolved, lead_args) = crate::process::resolve_launch(
+        program,
+        crate::probe::support::env_get(env, "PATH").map(std::ffi::OsStr::new),
+        crate::probe::support::env_get(env, "PATHEXT").map(std::ffi::OsStr::new),
+        None,
+    )
+    .map_err(|_| "Grok CLI (`grok`) was not found on PATH.".to_owned())?;
     let mut cmd = tokio::process::Command::new(resolved);
     goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
-    cmd.arg("login")
+    cmd.args(lead_args)
+        .arg("login")
         .env_clear()
         .envs(env)
         .stdin(std::process::Stdio::null())

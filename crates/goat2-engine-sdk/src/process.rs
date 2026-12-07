@@ -22,6 +22,9 @@ use goat2_engine_api::spawn_guard::ProcessTree;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+#[path = "windows_shim.rs"]
+mod windows_shim;
+
 /// How to start a child.
 #[derive(Debug, Clone)]
 pub struct Launch {
@@ -61,19 +64,58 @@ impl Launch {
     /// The `PATH` the child will see: `env_set`'s, else the inherited one unless it is removed
     /// (None: no `PATH`, which `execvp` searches as `/usr/bin:/bin`).
     fn child_path(&self) -> Option<OsString> {
-        if let Some((_, value)) = self.env_set.iter().rev().find(|(name, _)| name == "PATH") {
+        self.child_var("PATH")
+    }
+
+    /// The value of `name` the child will see (see [Self::child_var_with]).
+    fn child_var(&self, name: &str) -> Option<OsString> {
+        self.child_var_with(name, cfg!(windows), |name| std::env::var_os(name))
+    }
+
+    /// The value of `name` the child will see: `env_set`'s last, else the inherited one
+    /// unless it is removed. On Windows names match whatever their case, as the child's environment
+    /// block does (fuck-powershell `env-path-vs-PATH-casing`): a provider setting `Path`, or
+    /// removing `Path`, decides the `PATH` std hands the child, so the program is looked up there.
+    fn child_var_with(
+        &self,
+        name: &str,
+        windows: bool,
+        inherited: impl Fn(&str) -> Option<OsString>,
+    ) -> Option<OsString> {
+        let same = |other: &std::ffi::OsStr| {
+            if windows {
+                other.to_str().is_some_and(|o| o.eq_ignore_ascii_case(name))
+            } else {
+                other == name
+            }
+        };
+        if let Some((_, value)) = self.env_set.iter().rev().find(|(set, _)| same(set)) {
             return Some(value.clone());
         }
-        let removed = self.env_remove.iter().any(|name| name == "PATH")
+        let removed = self.env_remove.iter().any(|removed| same(removed))
             || self
                 .env_remove_prefixes
                 .iter()
-                .any(|prefix| "PATH".starts_with(prefix.as_str()));
-        if removed {
-            None
-        } else {
-            std::env::var_os("PATH")
+                .any(|prefix| name.starts_with(prefix.as_str()));
+        if removed { None } else { inherited(name) }
+    }
+
+    /// The program std is handed and the arguments that go before `args`. On Windows a bare name or
+    /// a full shim path that is an npm cmd-shim runs what the shim runs (its native `.exe`, or
+    /// `node.exe` with its script), never through `cmd.exe` ([windows_shim]); everything else is
+    /// [resolve_program]'s.
+    fn program_and_lead_args(&self) -> io::Result<(PathBuf, Vec<OsString>)> {
+        let child_path = self.child_path();
+        #[cfg(windows)]
+        if let Some(found) = windows_shim::resolve_on_host(
+            &self.program,
+            child_path.as_deref(),
+            self.child_var("PATHEXT").as_deref(),
+        ) {
+            return Ok(found.into_parts());
         }
+        let program = resolve_program(&self.program, child_path.as_deref(), self.cwd.as_deref())?;
+        Ok((program, Vec::new()))
     }
 
     /// The host's own agent identity and runtime wiring must not leak into an SDK child.
@@ -246,12 +288,9 @@ impl ChildProcess {
     /// Start the child with piped stdio in a new process group, `nice` lower than the host.
     pub fn spawn(launch: &Launch) -> io::Result<Self> {
         goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;
-        let program = resolve_program(
-            &launch.program,
-            launch.child_path().as_deref(),
-            launch.cwd.as_deref(),
-        )?;
-        // No Node inspector in a child (goat2_engine_api::node_inspector).
+        let (program, lead_args) = launch.program_and_lead_args()?;
+        // No Node inspector in a child (goat2_engine_api::node_inspector). A followed npm shim's
+        // script goes first, so the caller's arguments stay arguments of the script.
         let (args, _) = goat2_engine_api::node_inspector::strip_inspector_args(
             launch.program.as_os_str(),
             &launch.args,
@@ -262,6 +301,7 @@ impl ChildProcess {
         let mut command = Command::new(&program);
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command
+            .args(&lead_args)
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -644,6 +684,51 @@ mod stderr_tail_tests {
         tail.push(&vec![b'x'; STDERR_TAIL_BYTES - 10]);
         tail.push(b"\nlast line\n");
         assert_eq!(tail.text(), "last line\n");
+    }
+}
+
+#[cfg(test)]
+mod child_env_tests {
+    use std::ffi::OsString;
+
+    use super::Launch;
+
+    fn inherited(name: &str) -> Option<OsString> {
+        (name == "PATH").then(|| OsString::from(r"C:\inherited"))
+    }
+
+    /// fuck-powershell env-path-vs-PATH-casing: on Windows a `Path` set or removed for the child is
+    /// the child's `PATH` (one environment name, whatever its case), so the program is looked up
+    /// where the child will run it. Elsewhere names keep their case.
+    #[test]
+    fn windows_matches_path_whatever_its_case() {
+        let mut set = Launch::new("pi");
+        set.env_set.push(("Path".into(), r"C:\provider".into()));
+        assert_eq!(
+            set.child_var_with("PATH", true, inherited),
+            Some(r"C:\provider".into())
+        );
+        assert_eq!(
+            set.child_var_with("PATH", false, inherited),
+            Some(r"C:\inherited".into())
+        );
+
+        let mut removed = Launch::new("pi");
+        removed.env_remove.push("path".into());
+        assert_eq!(removed.child_var_with("PATH", true, inherited), None);
+        assert_eq!(
+            removed.child_var_with("PATH", false, inherited),
+            Some(r"C:\inherited".into())
+        );
+
+        // The last setting wins, as in the child's environment block.
+        let mut both = Launch::new("pi");
+        both.env_set.push(("PATH".into(), r"C:\first".into()));
+        both.env_set.push(("path".into(), r"C:\last".into()));
+        assert_eq!(
+            both.child_var_with("PATH", true, inherited),
+            Some(r"C:\last".into())
+        );
     }
 }
 

@@ -296,15 +296,24 @@ pub async fn acp_initialize_only(
     params: Value,
 ) -> Result<Value, String> {
     // Resolved against the child's PATH so std keeps posix_spawn (crate::process module docs).
-    let resolved =
-        crate::process::resolve_program(program, env.get("PATH").map(std::ffi::OsStr::new), cwd)
-            .map_err(|e| format!("spawn: {e}"))?;
+    // On Windows an npm shim is followed to what it runs (crate::process::resolve_launch).
+    let (resolved, lead_args) = crate::process::resolve_launch(
+        program,
+        crate::probe::support::env_get(env, "PATH").map(std::ffi::OsStr::new),
+        crate::probe::support::env_get(env, "PATHEXT").map(std::ffi::OsStr::new),
+        cwd,
+    )
+    .map_err(|e| format!("spawn: {e}"))?;
     // No Node inspector in the child, in its argv or its environment (goat2_engine_api::node_inspector).
     let env_set: Vec<(std::ffi::OsString, std::ffi::OsString)> =
         env.iter().map(|(k, v)| (k.into(), v.into())).collect();
     let argv: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
     let (argv, _) = goat2_engine_api::node_inspector::strip_inspector_args(
-        resolved.as_os_str(),
+        if lead_args.is_empty() {
+            resolved.as_os_str()
+        } else {
+            program.as_os_str()
+        },
         &argv,
         &env_set,
         false,
@@ -313,6 +322,7 @@ pub async fn acp_initialize_only(
     let mut command = tokio::process::Command::new(resolved);
     goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     command
+        .args(lead_args)
         .args(argv)
         .env_clear()
         .envs(env)
@@ -788,7 +798,7 @@ async fn probe_grok_binary_drift(
         .or_else(|| probe_env.get("USERPROFILE"))
         .map(PathBuf::from);
     let mut candidates = discover_grok_candidates(
-        probe_env.get("PATH").map(String::as_str),
+        crate::probe::support::env_get(probe_env, "PATH").map(String::as_str),
         user_home.as_deref(),
     );
     if candidates.len() <= 1 {
