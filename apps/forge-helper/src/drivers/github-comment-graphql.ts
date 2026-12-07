@@ -10,7 +10,7 @@ const Scope = GraphQL.query("CommentDeleteScope", {
     selections: [
       { name: "viewer", body: ["{login}"] },
       { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){id}}"] },
-      { name: "node", body: ["(id:$", "id", "){__typename ... on IssueComment { author { login } pullRequest { id } } ... on PullRequestReviewComment { author { login } pullRequest { id } }}"] },
+      { name: "node", body: ["(id:$", "id", "){__typename ... on IssueComment { author { login } issuePullRequest: pullRequest { id } } ... on PullRequestReviewComment { author { login } reviewPullRequest: pullRequest { id } }}"] },
     ], fragments: [],
   },
   variables: { owner: Schema.String, name: Schema.String, number: Schema.Number, id: Schema.String },

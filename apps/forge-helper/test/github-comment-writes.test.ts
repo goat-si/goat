@@ -3,9 +3,11 @@ import { test } from "node:test";
 import { commentDeleteScope, deleteGitHubComment } from "../src/drivers/github-comment-writes.ts";
 
 test("scope binds node kind, PR and the authenticated author's login", () => {
-  const payload = { viewer: { login: "Alice" }, repository: { pullRequest: { id: "PR1" } }, node: { __typename: "IssueComment", author: { login: "alice" }, pullRequest: { id: "PR1" } } };
+  const payload = { viewer: { login: "Alice" }, repository: { pullRequest: { id: "PR1" } }, node: { __typename: "IssueComment", author: { login: "alice" }, issuePullRequest: { id: "PR1" } } };
   assert.deepEqual(commentDeleteScope(payload, "issue-comment"), { belongs: true, authored: true });
   assert.deepEqual(commentDeleteScope(payload, "review-comment"), { belongs: false, authored: true });
+  assert.deepEqual(commentDeleteScope({ ...payload, node: { __typename: "PullRequestReviewComment", author: { login: "alice" }, reviewPullRequest: { id: "PR1" } } }, "review-comment"), { belongs: true, authored: true });
+  assert.deepEqual(commentDeleteScope({ ...payload, node: { __typename: "PullRequestReviewComment", author: { login: "alice" }, issuePullRequest: { id: "PR1" } } }, "review-comment"), { belongs: false, authored: true });
   assert.deepEqual(commentDeleteScope({ ...payload, viewer: { login: "bob" } }, "issue-comment"), { belongs: true, authored: false });
   assert.deepEqual(commentDeleteScope({ ...payload, repository: { pullRequest: { id: "PR2" } } }, "issue-comment"), { belongs: false, authored: true });
   assert.deepEqual(commentDeleteScope({ viewer: null, repository: null, node: null }, "issue-comment"), { belongs: false, authored: false });

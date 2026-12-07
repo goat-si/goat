@@ -8,7 +8,7 @@ export function commentDeleteScope(answer: { viewer: unknown; repository: unknow
   const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const viewer = object(answer.viewer), repository = object(answer.repository), node = object(answer.node);
   const expected = object(repository.pullRequest).id;
-  const actual = object(node.pullRequest).id;
+  const actual = object(kind === "issue-comment" ? node.issuePullRequest : node.reviewPullRequest).id;
   const author = object(node.author).login;
   return {
     belongs: typeof expected === "string" && expected.length > 0 && expected === actual && node.__typename === (kind === "issue-comment" ? "IssueComment" : "PullRequestReviewComment"),

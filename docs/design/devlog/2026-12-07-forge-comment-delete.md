@@ -21,4 +21,12 @@ Observed: `cargo test -p goat2-host-forge` passed 322 tests; `GOAT2_CONTRACTS_BL
 
 `cargo test -p goat2-contracts` passed; the dev target contains zero `.dSYM` bundles.
 
+## Review fix
+Review found that the `pullRequest` selections on issue comments and review comments have
+incompatible nullability. The helper now aliases them separately and reads only the alias for
+the requested comment kind. A new `graphql` dev dependency validates the generated subject,
+scope, and mutation documents against `packages/v1/source-control-github/schema/github.graphql`.
+The schema test failed first with the field-conflict error and passed after the fix; the focused
+scope tests cover both aliases and reject the wrong alias.
+
 NOT RUN: a mutation against a live GitHub repository. GH-10 is a separate stacked change.

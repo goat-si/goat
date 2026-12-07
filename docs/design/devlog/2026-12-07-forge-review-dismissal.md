@@ -13,6 +13,11 @@ Observed: `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generate
 
 `cargo test -p goat2-host-forge -p goat2-contracts` passed, including 323 host-forge tests and the contracts suites.
 
+## Comment-delete review fix merge
+Merged `b3b38e4f06` from the comment-delete branch. The combined fake transport test validates
+all six emitted GraphQL documents, including review scope and dismissal, against the checked-in
+GitHub schema. The combined helper tests passed (19 plus the schema and transport test).
+
 No external code was copied, so no provenance row was added.
 
 NOT RUN: a mutation against a live GitHub repository; independent review (the lead handles review).
