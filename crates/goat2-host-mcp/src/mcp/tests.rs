@@ -653,10 +653,25 @@ impl McpHost for Fake {
         args: goat2_contracts::ScreenRunRequest,
         _screen_capable: bool,
     ) -> SurfaceResult {
+        let return_image = args.code.contains("__test_screenshot_image__");
         self.screen_calls
             .lock()
             .unwrap()
             .push((caller.clone(), args));
+        if return_image {
+            return SurfaceResult::Ok {
+                value: json!({
+                    "status": "completed",
+                    "value": {"imageRef": "shot-1", "pixelWidth": 10, "pixelHeight": 10}
+                }),
+                meta: None,
+                images: vec![crate::screen::app_port::AppImage {
+                    image_ref: "shot-1".into(),
+                    mime_type: "image/jpeg",
+                    bytes: b"JPEGBYTES".to_vec(),
+                }],
+            };
+        }
         let mut error = api::SurfaceError::new(
             ErrorCode::Unavailable,
             "screen_runtime_not_ready",
@@ -6808,4 +6823,39 @@ fn listen_session_tracker_enforces_host_wide_cap_and_releases_on_drop() {
     let counts = tracker.counts.lock().unwrap();
     assert_eq!(counts.total, 0);
     assert!(counts.per_caller.is_empty());
+}
+
+#[tokio::test]
+async fn goat_call_and_goat_screen_run_both_return_inline_image_blocks() {
+    let (url, _host) = serve().await;
+    for (tool_name, arguments) in [
+        (
+            "goat_screen_run",
+            json!({"code": "return __test_screenshot_image__"}),
+        ),
+        (
+            "goat_call",
+            json!({"path": "screen.run", "args": {"code": "return __test_screenshot_image__"}}),
+        ),
+    ] {
+        let resp = rpc(
+            &url,
+            "good",
+            "tools/call",
+            json!({"name": tool_name, "arguments": arguments}),
+        )
+        .await;
+        let content = resp["result"]["content"]
+            .as_array()
+            .expect("content blocks array");
+        assert_eq!(
+            content.len(),
+            2,
+            "{tool_name} must return JSON text + inline image block: {resp}"
+        );
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["mimeType"], "image/jpeg");
+        assert_eq!(content[1]["data"], "SlBFR0JZVEVT");
+    }
 }

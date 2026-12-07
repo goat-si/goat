@@ -223,6 +223,11 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub computer_use_enabled: bool,
+    /// Whether strict computer-use input guards (paste block, chat send confirmation, table-cell
+    /// edit guard) are enforced on this host (default true; persisted in settings.json) (`DF-411`).
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub cua_strict_input_guards: bool,
     /// Whether the agent cursor overlay is shown during screen automation (default true).
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
@@ -412,6 +417,7 @@ impl Default for HostSettings {
             automatic_runtime_updates: true,
             automatic_server_updates: true,
             computer_use_enabled: true,
+            cua_strict_input_guards: true,
             show_agent_cursor: true,
             cursor_name_label: CursorNameLabel::Minimal,
             cursor_window_border: true,
@@ -499,6 +505,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         #[serde(default = "default_true")]
         computer_use_enabled: bool,
         #[serde(default = "default_true")]
+        cua_strict_input_guards: bool,
+        #[serde(default = "default_true")]
         show_agent_cursor: bool,
         #[serde(default)]
         cursor_name_label: CursorNameLabel,
@@ -556,6 +564,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         automatic_runtime_updates: f.automatic_runtime_updates,
         automatic_server_updates: f.automatic_server_updates,
         computer_use_enabled: f.computer_use_enabled,
+        cua_strict_input_guards: f.cua_strict_input_guards,
         show_agent_cursor: f.show_agent_cursor,
         cursor_name_label: f.cursor_name_label,
         cursor_window_border: f.cursor_window_border,

@@ -371,6 +371,15 @@ pub fn need_for(tool: &str, args: &Value, app: Option<&str>) -> AppNeed {
             window_id,
             app: app.map(str::to_owned),
         },
+        // macOS windowless `invoke_menu` (C2, goat-cu #356) omits `window_id` and targets the
+        // app's `AXMenuBar` by `pid` without taking a desktop-wide foreground lease.
+        (Some(pid), None) if tool == "invoke_menu" && exact.get("window_id").is_none() => {
+            AppNeed::App {
+                pid,
+                window_id: 0,
+                app: app.map(str::to_owned),
+            }
+        }
         _ => AppNeed::Every,
     }
 }

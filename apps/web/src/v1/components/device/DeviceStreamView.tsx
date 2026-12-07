@@ -101,6 +101,8 @@ export function DeviceStreamView(props: {
   readonly axOverlay?: boolean;
   /** Lets a parent read this view's own stream state, such as its screen size. */
   readonly viewId?: string;
+  /** Called when pressing Escape yields/releases live device control capture (`PD-204`). */
+  readonly onYieldControl?: () => void;
 }) {
   const t = useWebT();
   const [resettingStream, setResettingStream] = useState(false);
@@ -197,7 +199,9 @@ export function DeviceStreamView(props: {
 
   // Fit the frame in both dimensions; pinned CSS height plus a width clamp distorts aspect-ratio.
   const [host, setHost] = useState({ width: 0, height: 0 });
+  const hostContainerRef = useRef<HTMLDivElement | null>(null);
   const hostRef = (element: HTMLDivElement | null) => {
+    hostContainerRef.current = element;
     if (!element) return;
     const update = () => {
       const rect = element.getBoundingClientRect();
@@ -320,6 +324,29 @@ export function DeviceStreamView(props: {
     event.nativeEvent.keyCode === 229 ||
     event.key === "Process";
 
+  const isBareEscape = (event: React.KeyboardEvent) =>
+    event.key === "Escape" &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey;
+
+  const yieldControlCapture = () => {
+    const pointer = activePointer.current;
+    activePointer.current = null;
+    if (pointer) client?.sendTouch("cancel", pointer.x, pointer.y);
+    const gesture = wheelGestureRef.current;
+    if (gesture) {
+      wheelGestureRef.current = null;
+      if (gesture.timer !== null) clearTimeout(gesture.timer);
+      client?.sendTouch("cancel", gesture.curX, gesture.curY);
+    }
+    cancelPhoneInput();
+    imeInputRef.current?.blur();
+    hostContainerRef.current?.blur();
+    props.onYieldControl?.();
+  };
+
   const endPointer = (event: React.PointerEvent<HTMLElement>) => {
     const pointer = activePointer.current;
     if (pointer?.id !== event.pointerId) return;
@@ -435,6 +462,11 @@ export function DeviceStreamView(props: {
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return;
           if (isImeKeyEvent(event)) return;
+          if (isBareEscape(event)) {
+            event.preventDefault();
+            yieldControlCapture();
+            return;
+          }
           if (event.metaKey && !["r", "R"].includes(event.key)) return;
           // Let browser paste chords fire the paste event.
           if (
@@ -455,6 +487,7 @@ export function DeviceStreamView(props: {
         onKeyUp={(event) => {
           if (event.target !== event.currentTarget) return;
           if (isImeKeyEvent(event)) return;
+          if (isBareEscape(event)) return;
           client?.sendKey(event.nativeEvent, "up");
         }}
       >
@@ -493,6 +526,11 @@ export function DeviceStreamView(props: {
           }}
           onKeyDown={(event) => {
             if (isImeKeyEvent(event)) return;
+            if (isBareEscape(event)) {
+              event.preventDefault();
+              yieldControlCapture();
+              return;
+            }
             if (event.metaKey && !["r", "R"].includes(event.key)) return;
             if (
               (event.ctrlKey && (event.key === "v" || event.key === "V")) ||
@@ -514,6 +552,7 @@ export function DeviceStreamView(props: {
           }}
           onKeyUp={(event) => {
             if (isImeKeyEvent(event)) return;
+            if (isBareEscape(event)) return;
             client?.sendKey(event.nativeEvent, "up");
           }}
         />
