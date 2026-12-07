@@ -35,6 +35,27 @@ async fn wait_turn(fake: &FakeEngine, tid: &ThreadId) {
     }
 }
 
+/// Ends the running turn of `tid` and waits (bounded) until its host has settled that run. Input
+/// that reaches the thread before then is steered into the turn that already ended: the fake
+/// engine accepts every steer, so no new turn would start (a real engine refuses it and the host
+/// queues the input). Under load that window is wide enough to fail a test.
+async fn finish_and_settle(host: &Host, fake: &FakeEngine, tid: &ThreadId, answer: &str) {
+    assert!(fake.finish_turn(tid, answer), "no turn running on {tid}");
+    let start = Instant::now();
+    while host
+        .store()
+        .card(tid)
+        .is_some_and(|card| card.active_run_id.is_some())
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for the run of {tid} to settle"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll until the run settles (10 s deadline above)
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 fn launch_args(host: Option<&str>, key: &str) -> ThreadLaunchArgs {
     ThreadLaunchArgs {
         capabilities: None,
@@ -149,7 +170,7 @@ async fn child_case(remote: bool) {
     let child_id = ThreadId::new(child["childThreadId"].as_str().unwrap().to_owned());
     wait_turn(&lane.fake, &child_id).await;
 
-    assert!(lane.fake.finish_turn(&s.lane_id, "Waiting on my worker"));
+    finish_and_settle(&lane.host, &lane.fake, &s.lane_id, "Waiting on my worker").await;
     assert!(lane.fake.finish_turn(&child_id, "Worker result"));
     wait_turn(&lane.fake, &s.lane_id).await;
     assert!(lane.fake.finish_turn(&s.lane_id, "Lane finished for real"));
@@ -196,7 +217,13 @@ async fn report_case(remote: bool) {
         t.contains("> Lane landed abc123")
     })
     .await;
-    assert!(lane.fake.finish_turn(&s.lane_id, "Goodbye after reporting"));
+    finish_and_settle(
+        &lane.host,
+        &lane.fake,
+        &s.lane_id,
+        "Goodbye after reporting",
+    )
+    .await;
 
     unwrap_ok(
         s.peer_a
@@ -352,7 +379,13 @@ impl OptOut {
 async fn opted_out_failure_case(remote: bool, opt: OptOut, key: &str) {
     let s = Setup::with(remote, key, |a| opt.apply(a)).await;
     let lane = s.lane_peer();
-    assert!(lane.fake.finish_turn(&s.lane_id, "First turn done quietly"));
+    finish_and_settle(
+        &lane.host,
+        &lane.fake,
+        &s.lane_id,
+        "First turn done quietly",
+    )
+    .await;
     unwrap_ok(
         s.peer_a
             .host
@@ -536,11 +569,13 @@ async fn a_lane_waiting_on_its_remote_worker_wakes_its_launcher_once() {
     let worker_id = ThreadId::new(task["threadId"].as_str().unwrap().to_owned());
     wait_turn(&s.peer_b.fake, &worker_id).await;
 
-    assert!(
-        s.peer_a
-            .fake
-            .finish_turn(&s.lane_id, "Waiting on the reviewer")
-    );
+    finish_and_settle(
+        &s.peer_a.host,
+        &s.peer_a.fake,
+        &s.lane_id,
+        "Waiting on the reviewer",
+    )
+    .await;
     assert!(s.peer_b.fake.finish_turn(&worker_id, "Review: approve"));
     wait_turn(&s.peer_a.fake, &s.lane_id).await;
     assert!(
