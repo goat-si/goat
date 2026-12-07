@@ -477,6 +477,7 @@ func (c *Client) after(d time.Duration) <-chan time.Time {
 
 // Wait polls at the start's interval (adding 5 s after a slow_down, as RFC 8628 says) until the
 // person finishes the sign-in, and checks the assertion names id's keys under the returned key.
+// ctx bounds the waiting, never a poll already sent: see pollOnce.
 func (c *Client) Wait(ctx context.Context, id *ident.Identity, s Start) (*Token, error) {
 	interval := time.Duration(s.Interval) * time.Second
 	for {
@@ -485,7 +486,10 @@ func (c *Client) Wait(ctx context.Context, id *ident.Identity, s Start) (*Token,
 			return nil, ctx.Err()
 		case <-c.after(interval):
 		}
-		tok, slow, err := c.Poll(ctx, id, s.DeviceCode)
+		if err := ctx.Err(); err != nil {
+			return nil, err // the wait ended as the timer fired: send no poll that could redeem the code unread
+		}
+		tok, slow, err := c.pollOnce(ctx, id, s.DeviceCode)
 		if err != nil {
 			return nil, err
 		}
@@ -501,6 +505,24 @@ func (c *Client) Wait(ctx context.Context, id *ident.Identity, s Start) (*Token,
 		}
 		return tok, nil
 	}
+}
+
+// pollAnswerTimeout bounds one poll whose wait deadline passed while it was out.
+const pollAnswerTimeout = 30 * time.Second
+
+// pollOnce is Poll whose answer is read even when ctx's deadline passes meanwhile: the service redeems the code
+// when the poll reaches it and answers 410 to every later poll, so dropping that answer loses the sign-in (#4131).
+// Only a cancel of ctx (the caller is going away) aborts the request; pollAnswerTimeout bounds it otherwise.
+func (c *Client) pollOnce(ctx context.Context, id *ident.Identity, deviceCode string) (*Token, bool, error) {
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pollAnswerTimeout)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			cancel()
+		}
+	})
+	defer stop()
+	return c.Poll(pctx, id, deviceCode)
 }
 
 // Keys lists the service's current login keys.
