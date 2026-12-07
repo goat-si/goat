@@ -1,0 +1,64 @@
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { V1Boundary } from "../../V1Boundary";
+import { PrTemplatePicker, type PrTemplateChoice } from "./PrTemplatePicker";
+import type { HostClient } from "../../../../host/client";
+import { HostProvider } from "../../../../host/HostProvider";
+import { V1GitActionsControl } from "./V1GitActionsControl";
+import { installForgePort, type ForgeGitActionInput } from "./forgePort";
+import { createTestForgePort } from "./forgeUi.fixtures";
+
+let cleanup = () => {};
+afterEach(() => { cleanup(); installForgePort(null); });
+
+it("loads choices for the base and returns the selected committed body", async () => {
+  const load = vi.fn(async ({ baseBranch }: { baseBranch?: string }) => [
+    { path: `.github/PULL_REQUEST_TEMPLATE/${baseBranch}.md`, body: `body for ${baseBranch}` },
+    { path: ".github/pull_request_template.md", body: "default" },
+  ]);
+  let selected: PrTemplateChoice | null = null;
+  function Example() {
+    const [base, setBase] = useState("main");
+    const [value, setValue] = useState("");
+    return <><button onClick={() => { setBase("release"); setValue(""); }}>Change base</button>
+      <PrTemplatePicker base={base} cwd="/repo" threadId="t1" load={load} value={value} onChange={(choice) => { selected = choice; setValue(choice?.path ?? ""); }} />
+    </>;
+  }
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<V1Boundary><Example /></V1Boundary>);
+  await expect.element(page.getByRole("option", { name: ".github/PULL_REQUEST_TEMPLATE/main.md" })).toBeInTheDocument();
+  await page.getByRole("combobox", { name: "Pull request template" }).selectOptions(".github/PULL_REQUEST_TEMPLATE/main.md");
+  expect(selected).toEqual({ path: ".github/PULL_REQUEST_TEMPLATE/main.md", body: "body for main" });
+  await page.getByRole("button", { name: "Change base" }).click();
+  await expect.element(page.getByRole("option", { name: ".github/PULL_REQUEST_TEMPLATE/release.md" })).toBeInTheDocument();
+  expect(load).toHaveBeenCalledWith({ cwd: "/repo", threadId: "t1", baseBranch: "release" });
+});
+
+it.each([true, false])("seeds the %s generation mode create action", async (generation) => {
+  const sent: ForgeGitActionInput[] = [];
+  const base = createTestForgePort({ enabled: true, onGitAction: (action) => sent.push(action) });
+  installForgePort({ ...base, supportsPrTemplates: () => true, getPrTemplates: async () => [
+    { path: ".github/PULL_REQUEST_TEMPLATE/bug.md", body: "## Bug details" },
+    { path: ".github/PULL_REQUEST_TEMPLATE/feature.md", body: "## Feature" },
+  ] });
+  const client = {
+    setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }),
+    watchHostStatus: (callback: (status: { gitTextGeneration: boolean }) => void) => { callback({ gitTextGeneration: generation }); return () => {}; },
+  } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" /></V1Boundary></HostProvider>);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Create PR" }).click();
+  await expect.element(page.getByRole("option", { name: ".github/PULL_REQUEST_TEMPLATE/bug.md" })).toBeInTheDocument();
+  await page.getByRole("combobox", { name: "Pull request template" }).selectOptions(".github/PULL_REQUEST_TEMPLATE/bug.md");
+  await expect.element(page.getByRole("textbox", { name: "Pull request description" })).toHaveValue("## Bug details");
+  if (!generation) await page.getByRole("textbox", { name: "Pull request title" }).fill("Fix the bug");
+  await page.getByRole("button", { name: "Create PR", exact: true }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]?.prTemplatePath).toBe(".github/PULL_REQUEST_TEMPLATE/bug.md");
+  expect(sent[0]?.prBody).toBe(generation ? undefined : "## Bug details");
+});

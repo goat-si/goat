@@ -16,6 +16,7 @@ import { webT } from "../../../../i18n/index";
 import { useSyncExternalStore } from "react";
 import { readFreshLru, writeLru, type CacheEntry } from "./forgeCache.ts";
 import { createPrActionsPort, type PrActionsPort, type PrActionMethod, type PrActionScope } from "./forgePrActionsPort.ts";
+import type { PrTemplateChoice } from "./PrTemplatePicker.tsx";
 import type {
   ForgeProviderStatus,
   GitActionProgressEvent,
@@ -79,7 +80,7 @@ export const PR_MERGED_DETAIL_CACHE_TTL_MS = 10 * 60_000;
 export const PR_CHECKS_CACHE_TTL_MS = 15_000;
 
 export type ForgeGitStatusInput = Omit<CommandBody<"git_status">, "type">;
-export type ForgeGitActionInput = Omit<CommandBody<"git_run_action">, "type">;
+export type ForgeGitActionInput = Omit<CommandBody<"git_run_action">, "type"> & { readonly prTemplatePath?: string };
 export type ForgeThreadPrInput = Omit<CommandBody<"thread_pull_request">, "type">;
 export type ForgePullRequestGetInput = Omit<CommandBody<"pull_request_get">, "type">;
 
@@ -145,6 +146,8 @@ export interface ForgePort extends PrActionsPort {
   isEnabled(): boolean;
   supportsGitPull?(): boolean;
   supportsPrBaseSelection?(): boolean;
+  supportsPrTemplates?(): boolean;
+  getPrTemplates?(input: { cwd: string; baseBranch?: string; threadId?: string }): Promise<ReadonlyArray<PrTemplateChoice>>;
   /** Subscribe to capability changes or cache invalidations (git action / `pull_request_changed`). */
   subscribe(listener: () => void): () => void;
   /** Monotonic version counter bumped on capability changes and PR updates. */
@@ -573,6 +576,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     },
     supportsGitPull: () => gitPullSupported,
     supportsPrBaseSelection: () => prWriteMethods.has("git_create_pr_base"),
+    supportsPrTemplates: () => prWriteMethods.has("git_create_pr_templates"),
     async pullGit(input) {
       if (!enabled || !gitPullSupported) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
