@@ -1,0 +1,566 @@
+//! bind_app.
+
+use super::*;
+
+impl CuaAppEngine {
+    /// Resolves the window the cell named against the driver's own lists; the dispatcher mints
+    /// the targetRef from the binding answered here.
+    pub(super) async fn bind(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        args: &Value,
+    ) -> Result<AppReply, AppError> {
+        let string = |k: &str| {
+            args.get(k)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let mut bundle_id = string("bundle_id").or_else(|| string("bundleId"));
+        let name = string("name");
+        let raw_bundle_arg = args.get("bundle_id").or_else(|| args.get("bundleId"));
+        let raw_window_arg = args.get("window_id").or_else(|| args.get("windowId"));
+        let requested_windowless = raw_window_arg.and_then(Value::as_u64) == Some(0);
+        let mut requested = raw_window_arg.and_then(Value::as_u64).filter(|w| *w > 0);
+        if let Some(raw_mention) = args.get("mentionId").or_else(|| args.get("mention_id")) {
+            let Some(mention_id) = raw_mention.as_str().filter(|s| {
+                !s.is_empty() && !s.trim().is_empty() && !s.chars().any(char::is_control)
+            }) else {
+                return Err(not_sent(
+                    "invalid_argument",
+                    "mentionId must be a non-empty string without control characters.",
+                    "Pass a mentionId from the turn's @app or @window context.",
+                ));
+            };
+            if let Some(win_hint) = ctx.binding_hints.window_by_mention_id(mention_id) {
+                if let Some(raw_bundle) = raw_bundle_arg
+                    && raw_bundle.as_str() != Some(win_hint.app_bundle_id.as_str())
+                {
+                    return Err(not_sent(
+                        "invalid_argument",
+                        "bundleId does not match the server-provided window mention.",
+                        "Pass either mentionId or its matching bundleId.",
+                    ));
+                }
+                let hint_window_id = win_hint
+                    .window_id
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|w| *w > 0)
+                    .ok_or_else(|| {
+                        not_sent(
+                            "invalid_argument",
+                            "The server-provided window mention has an invalid windowId.",
+                            "Pass windowId from screen.discover().",
+                        )
+                    })?;
+                if let Some(raw_win) = raw_window_arg {
+                    let matches_u64 = raw_win.as_u64() == Some(hint_window_id);
+                    let matches_str = raw_win.as_str() == Some(win_hint.window_id.as_str());
+                    if !matches_u64 && !matches_str {
+                        return Err(not_sent(
+                            "invalid_argument",
+                            "windowId does not match the server-provided window mention.",
+                            "Pass either mentionId or its matching windowId.",
+                        ));
+                    }
+                }
+                bundle_id = Some(win_hint.app_bundle_id.clone());
+                requested = Some(hint_window_id);
+            } else if let Some(app_hint) = ctx.binding_hints.app_by_mention_id(mention_id) {
+                if let Some(raw_bundle) = raw_bundle_arg
+                    && raw_bundle.as_str() != Some(app_hint.app_bundle_id.as_str())
+                {
+                    return Err(not_sent(
+                        "invalid_argument",
+                        "bundleId does not match the server-provided app mention.",
+                        "Pass either mentionId or its matching bundleId.",
+                    ));
+                }
+                bundle_id = Some(app_hint.app_bundle_id.clone());
+            } else {
+                return Err(not_sent(
+                    "unsupported",
+                    "The current turn has no matching server-provided app or window mention.",
+                    "Pass a mentionId from the turn's @app/@window context or use screen.discover().",
+                ));
+            }
+        }
+        let requested = match requested {
+            Some(wid) => wid,
+            None if requested_windowless => {
+                if !cfg!(target_os = "macos") {
+                    return Err(not_sent(
+                        "target_missing",
+                        "This app is running with no open window; open a window first.",
+                        "Open a window in the app, then call screen.app(...) again.",
+                    ));
+                }
+                if bundle_id.is_none() && name.is_none() {
+                    return Err(not_sent(
+                        "invalid_argument",
+                        "bind_app with windowId 0 needs bundleId or name.",
+                        "Pass bundleId or name for a windowless macOS app.",
+                    ));
+                }
+                0
+            }
+            None => {
+                return Err(not_sent(
+                    "invalid_argument",
+                    "bind_app needs a windowId.",
+                    "Pass windowId from screen.discover(), with or without a name.",
+                ));
+            }
+        };
+        let mut apps = self
+            .driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline)
+            .await?
+            .call_envelope("list_apps", json!({}), ctx.deadline)
+            .await;
+        let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &apps.envelope);
+        Self::record_driver_call_outcome(inner, &apps.envelope);
+        if is_driver_connection_lost(&apps.envelope)
+            || inner
+                .driver
+                .as_ref()
+                .is_some_and(CuaDriver::is_connection_lost)
+        {
+            self.handle_driver_drop_locked(inner).await;
+        } else if !person_stopped
+            && self
+                .recover_dead_session_locked(inner, &apps.envelope, Some(&ctx.thread), ctx.deadline)
+                .await
+                == SessionRecoveryOutcome::RevivedOnExistingTransport
+            && let Some(live_driver) = inner.driver.as_ref()
+        {
+            apps = live_driver
+                .call_envelope("list_apps", json!({}), ctx.deadline)
+                .await;
+            person_stopped = self.dispatch_embedded_daemon_signals(inner, &apps.envelope);
+            Self::record_driver_call_outcome(inner, &apps.envelope);
+            if is_driver_connection_lost(&apps.envelope)
+                || inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+            {
+                self.handle_driver_drop_locked(inner).await;
+            }
+        }
+        if person_stopped {
+            return Err(Self::emergency_stopped_error());
+        }
+        if let Some(error) = driver_error(&apps.envelope, Some("list_apps"), None) {
+            return Err(app_error(&error));
+        }
+        let listed = driver_value(&apps.envelope)
+            .and_then(|v| v.get("apps"))
+            .cloned();
+        // The driver reads an app's windows only once the manifest admits it, so the app is
+        // approved (and admitted) before its own windows are listed. Its bundle id is the cell's,
+        // or the one list_apps gives the named app (preferring a running row when binding
+        // windowless so a stale non-running row with a different bundle id cannot shadow it).
+        let app_bundle = bundle_id.clone().or_else(|| {
+            let rows = listed.as_ref()?.as_array()?;
+            let extract = |app: &Value| {
+                app.get("bundle_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        app.get("executable")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                    })
+                    .map(str::to_owned)
+            };
+            let matches_name = |app: &&Value| {
+                name.is_some() && app.get("name").and_then(Value::as_str) == name.as_deref()
+            };
+            let preferred = if requested == 0 {
+                rows.iter().find(|app| {
+                    matches_name(app)
+                        && app
+                            .get("pid")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|p| p > 0)
+                        && app.get("running") != Some(&Value::Bool(false))
+                })
+            } else {
+                None
+            };
+            preferred
+                .or_else(|| rows.iter().find(matches_name))
+                .and_then(extract)
+        });
+        if let Some(app) = &app_bundle {
+            self.approved(inner, ctx, app).await?;
+        }
+        let driver = self
+            .driver_for_thread(
+                inner,
+                app_bundle.as_deref(),
+                Some(&ctx.thread),
+                ctx.deadline,
+            )
+            .await?;
+        let pids: BTreeSet<u64> = listed
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|app| match &bundle_id {
+                Some(b) => {
+                    app.get("bundle_id").and_then(Value::as_str) == Some(b.as_str())
+                        || app.get("executable").and_then(Value::as_str) == Some(b.as_str())
+                }
+                None => {
+                    name.is_some() && app.get("name").and_then(Value::as_str) == name.as_deref()
+                }
+            })
+            .filter_map(|app| app.get("pid").and_then(Value::as_u64))
+            .collect();
+        if bundle_id.is_some() && listed.as_ref().is_some_and(Value::is_array) && pids.is_empty() {
+            return Err(app_error(&fail("target_missing", "")));
+        }
+        if requested == 0 {
+            let matching_rows: Vec<&Value> = listed
+                .as_ref()
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|app| {
+                    let live = app
+                        .get("pid")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|p| p > 0)
+                        && app.get("running") != Some(&Value::Bool(false));
+                    if !live {
+                        return false;
+                    }
+                    match &bundle_id {
+                        Some(b) => {
+                            app.get("bundle_id").and_then(Value::as_str) == Some(b.as_str())
+                                || app.get("executable").and_then(Value::as_str) == Some(b.as_str())
+                        }
+                        None => {
+                            name.is_some()
+                                && app.get("name").and_then(Value::as_str) == name.as_deref()
+                        }
+                    }
+                })
+                .collect();
+            let live_pids: BTreeSet<u64> = matching_rows
+                .iter()
+                .filter_map(|app| app.get("pid").and_then(Value::as_u64))
+                .collect();
+            if live_pids.is_empty() {
+                return Err(app_error(&fail("target_missing", "")));
+            }
+            if live_pids.len() > 1 {
+                return Err(not_sent(
+                    "target_ambiguous",
+                    "Multiple processes match this app without a windowId.",
+                    "Pass windowId from screen.discover().",
+                ));
+            }
+            let pid = *live_pids.iter().next().expect("single live pid");
+            let app_row = matching_rows.first().copied();
+            let row_bundle = app_row
+                .and_then(|r| {
+                    r.get("bundle_id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            r.get("executable")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                        })
+                })
+                .map(str::to_owned)
+                .or(bundle_id.clone());
+            let app_id = row_bundle
+                .clone()
+                .or(name.clone())
+                .unwrap_or_else(|| format!("pid {pid}"));
+            if self.live_control_state.is_thread_pid_or_app_controlled(
+                &ctx.thread,
+                u32::try_from(pid).ok(),
+                Some(&app_id),
+            ) {
+                return Err(not_sent(
+                    "user_in_control",
+                    "The person is currently controlling this app from live view.",
+                    "Wait until the person gives back control, then observe and continue.",
+                ));
+            }
+            if app_bundle.as_deref() != Some(app_id.as_str()) {
+                self.approved(inner, ctx, &app_id).await?;
+            }
+            if row_bundle != app_bundle {
+                let _ = self
+                    .driver_for_thread(
+                        inner,
+                        row_bundle.as_deref(),
+                        Some(&ctx.thread),
+                        ctx.deadline,
+                    )
+                    .await?;
+            }
+            let app_name = app_row
+                .and_then(|r| r.get("name").and_then(Value::as_str))
+                .map(str::to_owned)
+                .or_else(|| name.clone());
+            inner.bindings.insert(
+                (ctx.thread.clone(), pid, 0),
+                (app_id.clone(), row_bundle.clone()),
+            );
+            self.activity_handle().touch_session(&ctx.thread);
+            let mut value = Map::new();
+            value.insert("pid".into(), json!(pid));
+            value.insert("windowId".into(), json!(0));
+            value.insert("hasWindow".into(), json!(false));
+            value.insert("binding".into(), json!({"pid": pid, "windowId": 0}));
+            if let Some(bundle) = row_bundle {
+                value.insert("bundle_id".into(), json!(bundle));
+            }
+            if let Some(app_name) = app_name {
+                value.insert("name".into(), json!(app_name));
+            }
+            return Ok(AppReply {
+                value: Value::Object(value),
+                effect: Effect::NotSent,
+                image: None,
+            });
+        }
+        let only_pid = (listed.as_ref().is_some_and(Value::is_array) && pids.len() == 1)
+            .then(|| *pids.iter().next().expect("one"));
+        let filter = match (only_pid, &bundle_id) {
+            (Some(pid), _) => Some(json!({"pid": pid})),
+            (None, Some(b)) if !listed.as_ref().is_some_and(Value::is_array) => {
+                Some(json!({"app": b}))
+            }
+            _ => None,
+        };
+        let mut bundle_filtered =
+            cfg!(target_os = "macos") && filter.as_ref().is_some_and(|f| f.get("app").is_some());
+        let mut windows = driver
+            .call_envelope(
+                "list_windows",
+                filter.clone().unwrap_or_else(|| json!({})),
+                ctx.deadline,
+            )
+            .await;
+        let mut person_stopped =
+            self.dispatch_embedded_daemon_signals_for_driver(driver, &windows.envelope);
+        let mut absence_unproven = false;
+        let has_window = |reply: &EnvelopeReply| {
+            driver_value(&reply.envelope)
+                .and_then(|v| v.get("windows"))
+                .and_then(Value::as_array)
+                .is_some_and(|w| {
+                    w.iter()
+                        .any(|w| w.get("window_id") == Some(&json!(requested)))
+                })
+        };
+        if !person_stopped
+            && filter.is_some()
+            && driver_value(&windows.envelope)
+                .and_then(|v| v.get("windows"))
+                .is_some_and(Value::is_array)
+            && !has_window(&windows)
+        {
+            absence_unproven = !listing_proves_absent(driver_value(&windows.envelope), requested);
+            windows = driver
+                .call_envelope("list_windows", json!({}), ctx.deadline)
+                .await;
+            person_stopped =
+                self.dispatch_embedded_daemon_signals_for_driver(driver, &windows.envelope);
+            bundle_filtered = false;
+        }
+        if is_driver_connection_lost(&windows.envelope)
+            || inner
+                .driver
+                .as_ref()
+                .is_some_and(CuaDriver::is_connection_lost)
+        {
+            self.handle_driver_drop_locked(inner).await;
+        } else if !person_stopped
+            && self
+                .recover_dead_session_locked(
+                    inner,
+                    &windows.envelope,
+                    Some(&ctx.thread),
+                    ctx.deadline,
+                )
+                .await
+                == SessionRecoveryOutcome::RevivedOnExistingTransport
+            && let Some(live_driver) = inner.driver.as_ref()
+        {
+            windows = live_driver
+                .call_envelope(
+                    "list_windows",
+                    if bundle_filtered {
+                        filter.clone().unwrap_or_else(|| json!({}))
+                    } else {
+                        json!({})
+                    },
+                    ctx.deadline,
+                )
+                .await;
+            person_stopped = self.dispatch_embedded_daemon_signals(inner, &windows.envelope);
+            if is_driver_connection_lost(&windows.envelope)
+                || inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+            {
+                self.handle_driver_drop_locked(inner).await;
+            }
+        }
+        Self::record_driver_call_outcome(inner, &windows.envelope);
+        if person_stopped {
+            return Err(Self::emergency_stopped_error());
+        }
+        if let Some(error) = driver_error(&windows.envelope, Some("list_windows"), None) {
+            return Err(app_error(&error));
+        }
+        let listed_windows = driver_value(&windows.envelope)
+            .and_then(|v| v.get("windows"))
+            .filter(|w| w.is_array());
+        let Some(listed_windows) = listed_windows else {
+            return Err(not_sent(
+                "downstream_failure",
+                "The window list came back incomplete, so nothing was bound.",
+                "Try again.",
+            ));
+        };
+        let matched = match_bind_window(
+            listed.as_ref(),
+            Some(listed_windows),
+            bundle_id.as_deref(),
+            name.as_deref(),
+            requested,
+            bundle_filtered,
+        );
+        let (pid, app_row, value) = match matched {
+            Ok(found) => found,
+            Err(error)
+                if error.detail.as_deref() == Some("window_gone")
+                    && (absence_unproven
+                        || !listing_proves_absent(driver_value(&windows.envelope), requested)) =>
+            {
+                return Err(not_sent(
+                    "downstream_failure",
+                    "The driver's window list may be incomplete, so nothing was bound.",
+                    "Try again.",
+                ));
+            }
+            Err(error) => return Err(app_error(&error)),
+        };
+        let row_bundle = app_row
+            .as_ref()
+            .and_then(|r| {
+                r.get("bundle_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        r.get("executable")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                    })
+            })
+            .map(str::to_owned)
+            .or(bundle_id.clone());
+        let app_id = row_bundle
+            .clone()
+            .or(name.clone())
+            .unwrap_or_else(|| format!("pid {pid}"));
+        if self.live_control_state.is_thread_pid_or_app_controlled(
+            &ctx.thread,
+            u32::try_from(pid).ok(),
+            Some(&app_id),
+        ) {
+            return Err(not_sent(
+                "user_in_control",
+                "The person is currently controlling this app from live view.",
+                "Wait until the person gives back control, then observe and continue.",
+            ));
+        }
+        if app_bundle.is_none() {
+            self.approved(inner, ctx, &app_id).await?;
+        }
+        let app_name = app_row
+            .as_ref()
+            .and_then(|r| r.get("name").and_then(Value::as_str))
+            .map(str::to_owned)
+            .or_else(|| name.clone());
+        let window_title = value
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        inner.bindings.insert(
+            (ctx.thread.clone(), pid, requested),
+            (app_id.clone(), row_bundle.clone()),
+        );
+        if let Some(parsed_windows) = parse_window_list(driver_value(&windows.envelope), pid, None)
+        {
+            inner.bound_windows_cache.insert(
+                (ctx.thread.clone(), pid),
+                (ctx.cell_id.clone(), parsed_windows.clone()),
+            );
+            let tracker = inner.cell_tracker_mut(&ctx.thread, &ctx.cell_id);
+            tracker.record_hints(pid, Some(&parsed_windows));
+            tracker.record_before(pid, Some(&parsed_windows));
+            for b in inner
+                .bound
+                .iter_mut()
+                .filter(|((t, _), b)| t == &ctx.thread && b.pid == pid)
+                .map(|(_, b)| b)
+            {
+                b.bound_windows = Some(parsed_windows.clone());
+                b.bound_in_cell_id = Some(ctx.cell_id.clone());
+            }
+        }
+        if let Ok(pid32) = u32::try_from(pid) {
+            self.record_live_target(crate::cua::live_frames::LiveTargetInfo {
+                thread_id: ctx.thread.clone(),
+                pid: pid32,
+                window_id: requested,
+                app_id: app_id.clone(),
+                bundle_id: row_bundle,
+                app_name,
+                window_title,
+                updated_at_ms: now_ms(),
+            });
+        }
+        self.activity_handle().touch_session(&ctx.thread);
+        self.bind_overlay_target(ctx, requested, pid, &app_id, None);
+        if let Some(driver) = inner.driver.as_ref() {
+            let label = self.overlay_cursor_label(&ctx.thread, &app_id);
+            self.show_overlay_for_with_point(
+                driver,
+                Some(&ctx.thread),
+                Some(ctx.run_id.as_str()),
+                requested,
+                pid,
+                &app_id,
+                "thinking",
+                None,
+                None,
+                Some(&label),
+            );
+        }
+        let mut value = match value {
+            Value::Object(map) => map,
+            other => Map::from_iter([("window".to_owned(), other)]),
+        };
+        value.insert("binding".into(), json!({"pid": pid, "windowId": requested}));
+        Ok(AppReply {
+            value: Value::Object(value),
+            effect: Effect::NotSent,
+            image: None,
+        })
+    }
+}

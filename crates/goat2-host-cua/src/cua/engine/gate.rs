@@ -1,0 +1,581 @@
+//! Screen pause, the per-call gate, the input monitor and sending input to the driver.
+
+use super::*;
+
+impl CuaAppEngine {
+    /// The host-wide screen pause (poison-tolerant: a panicked holder leaves a usable state).
+    pub(super) fn pause(&self) -> std::sync::MutexGuard<'_, ScreenPause> {
+        self.pause.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// While the host-wide pause holds, every app call (reads such as list_windows included) is
+    /// refused screen_paused at once, nothing sent, and the thread's run gets one person-only
+    /// "Paused, you used the screen" request; the person's Resume lifts the pause for every
+    /// thread, and then this call goes on. v1 ComputerUseLeaseProxy.ts denies every method with
+    /// waiting_for_human while paused, never letting it reach the driver.
+    pub(super) async fn hold_while_paused(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+    ) -> Result<(), AppError> {
+        let Some(at) = self.pause().paused_at() else {
+            return Ok(());
+        };
+        inner.resume_cards.retain(|(card_at, _, _)| *card_at == at);
+        let mut cards = inner.resume_cards.clone();
+        if !cards
+            .iter()
+            .any(|(_, t, r)| t == &ctx.thread && r == &ctx.run_id)
+        {
+            cards.push((at, ctx.thread.clone(), ctx.run_id.clone()));
+        }
+        for (_, thread, run) in &cards {
+            if self.desk.resumed(thread, run, at).await {
+                self.pause().resume(now_ms());
+                inner.resume_cards.clear();
+                self.live_frames_signal.bump();
+                self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+                return Ok(());
+            }
+        }
+        if self
+            .desk
+            .ask_resume(&ctx.thread, &ctx.run_id, at)
+            .await
+            .is_ok()
+            && !inner
+                .resume_cards
+                .iter()
+                .any(|(_, t, r)| t == &ctx.thread && r == &ctx.run_id)
+        {
+            inner
+                .resume_cards
+                .push((at, ctx.thread.clone(), ctx.run_id.clone()));
+        }
+        self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+        self.pause_all_cursors(CursorHideReason::HumanInput);
+        let mut bridge = self
+            .overlay_bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        bridge.clear_active_for_suppression();
+        if let Some(driver) = inner.driver.as_ref() {
+            driver.send_overlay(json!({"op": "hide", "reason": "human_input"}));
+        }
+        drop(bridge);
+        Err(Self::screen_paused_error())
+    }
+
+    /// The gate before any app input: while the pause holds, the call is refused (see
+    /// [CuaAppEngine::hold_while_paused]). Then
+    /// another thread's lease refuses app_busy. An admitted input opens the judging window and
+    /// starts the human-input monitor.
+    pub(super) async fn gate(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        need: &AppNeed,
+        now: i64,
+    ) -> Result<(), AppError> {
+        if self.is_emergency_stopped() {
+            return Err(Self::emergency_stopped_error());
+        }
+        if inner.unconfirmed_stop_fence && *need != AppNeed::None {
+            self.pause_all_cursors(CursorHideReason::Ended);
+            self.overlay_bridge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear_active_for_suppression();
+            hide_active_overlay_with_reason(&self.active_kill, "stop_unconfirmed");
+            return Err(Self::driver_stop_unconfirmed_error());
+        }
+        let paused = Self::screen_paused_error;
+        self.hold_while_paused(inner, ctx).await?;
+        let mut verdict = {
+            let pause = self.pause();
+            admit(&pause, &inner.leases, &ctx.thread, need, now)
+        };
+        // A lease whose holder has no active run any more is released, its open spans end,
+        // and the call is judged again.
+        let mut released_stale_lease = false;
+        while let Err(Refusal::Busy(busy)) = &verdict {
+            if self.desk.run_active(&busy.holder).await {
+                break;
+            }
+            let holder = busy.holder.clone();
+            inner.leases.release_thread(&holder);
+            released_stale_lease = true;
+            self.pause().owner_ended(holder.as_str(), now_ms());
+            self.hide_thread_cursors(&holder, CursorHideReason::Ended);
+            self.activity_handle().clear_thread(&holder);
+            verdict = {
+                let pause = self.pause();
+                admit(&pause, &inner.leases, &ctx.thread, need, now)
+            };
+        }
+        if released_stale_lease {
+            self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+        }
+        match verdict {
+            Ok(()) => {}
+            Err(Refusal::EmergencyStopped) => {
+                self.pause_all_cursors(CursorHideReason::Ended);
+                return Err(Self::emergency_stopped_error());
+            }
+            Err(Refusal::Paused) => {
+                let paused_at = self.pause().paused_at();
+                if let Some(at) = paused_at {
+                    inner.resume_cards.retain(|(card_at, _, _)| *card_at == at);
+                    if self
+                        .desk
+                        .ask_resume(&ctx.thread, &ctx.run_id, at)
+                        .await
+                        .is_ok()
+                        && !inner
+                            .resume_cards
+                            .iter()
+                            .any(|(_, t, r)| t == &ctx.thread && r == &ctx.run_id)
+                    {
+                        inner
+                            .resume_cards
+                            .push((at, ctx.thread.clone(), ctx.run_id.clone()));
+                    }
+                }
+                self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+                self.pause_all_cursors(CursorHideReason::HumanInput);
+                {
+                    let mut bridge = self
+                        .overlay_bridge
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    bridge.clear_active_for_suppression();
+                    if let Some(driver) = inner.driver.as_ref() {
+                        driver.send_overlay(json!({"op": "hide", "reason": "human_input"}));
+                    }
+                }
+                return Err(paused());
+            }
+            Err(Refusal::Busy(_)) => {
+                return Err(if *need == AppNeed::Every {
+                    not_sent(
+                        "app_busy",
+                        "Another conversation is using the screen.",
+                        "Wait for it to finish, then call again.",
+                    )
+                } else {
+                    not_sent(
+                        "app_busy",
+                        "Another conversation is using this app.",
+                        "Wait for it to finish, or work in another app.",
+                    )
+                });
+            }
+            Err(Refusal::Invalid) => {
+                return Err(not_sent(
+                    "invalid_target",
+                    "The input's target is not valid.",
+                    "Observe the window again and use its current references.",
+                ));
+            }
+        }
+        self.activity_handle()
+            .touch_lease(&ctx.thread, now.saturating_add(APP_LEASE_IDLE_MS));
+        self.ensure_input_monitor_locked(inner, false);
+        Ok(())
+    }
+
+    pub(super) fn ensure_input_monitor_locked(&self, inner: &mut Inner, for_live_control: bool) {
+        // Avoid spawning a redundant host-side polling InputMonitor when the active helper already
+        // streams native `humanInput` events over fd 3 (`DF-705`).
+        if inner
+            .driver
+            .as_ref()
+            .is_some_and(CuaDriver::helper_owns_overlay)
+        {
+            inner.monitor = None;
+            return;
+        }
+        if (ORDINARY_INPUT_PAUSES || for_live_control) && inner.monitor.is_none() {
+            let (pause, active) = (self.pause.clone(), self.active_until.clone());
+            let cursor_phases = self.cursor_phases.clone();
+            let active_cursor_targets = self.active_cursor_targets.clone();
+            let active_kill = self.active_kill.clone();
+            let overlay_bridge = self.overlay_bridge.clone();
+            let live_control_state = self.live_control_state.clone();
+            inner.monitor = crate::cua::human_input::InputMonitor::start(move |at, kind| {
+                // Keep `ORDINARY_INPUT_PAUSES == false` semantics intact when no desktop live-view
+                // takeover lease is held, while ALWAYS enforcing local human priority during takeover.
+                if !ORDINARY_INPUT_PAUSES && !live_control_state.has_any_lease() {
+                    return;
+                }
+                if record_monitored_human_input(
+                    &pause,
+                    &cursor_phases,
+                    &active_cursor_targets,
+                    &active,
+                    &live_control_state,
+                    MonitoredHumanEvent {
+                        now: now_ms(),
+                        at,
+                        kind,
+                    },
+                ) {
+                    let mut bridge = overlay_bridge.lock().unwrap_or_else(|e| e.into_inner());
+                    bridge.clear_active_for_suppression();
+                    hide_active_overlay_with_reason(&active_kill, "human_input");
+                }
+            });
+            if inner.monitor.is_none() {
+                tracing::warn!(target: "goat2_host::cua", "human-input monitor did not start");
+            }
+        }
+    }
+
+    // discipline-allow: suppression-reason moved unchanged from cua/engine.rs
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_input_raw(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        key: &(ThreadId, String),
+        tool: &'static str,
+        forwarded: Value,
+        app: &str,
+        window_point: Option<(f64, f64)>,
+    ) -> Result<Value, AppError> {
+        let need = need_for(tool, &forwarded, Some(app));
+        let now = now_ms();
+        self.gate(inner, ctx, &need, now).await?;
+        self.activity_handle().touch_session(&ctx.thread);
+        inner.leases.record_use(&ctx.thread, &need, now);
+        self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+        if self.is_emergency_stopped() {
+            return Err(Self::emergency_stopped_error());
+        }
+        if self.pause().is_paused() {
+            self.pause_all_cursors(CursorHideReason::HumanInput);
+            return Err(Self::screen_paused_error());
+        }
+        if inner.driver.is_none() {
+            return Err(Self::driver_unavailable_error());
+        }
+        let _overlay_tool_guard = inner.bound.get(key).map(|b| {
+            let target_id = self.bind_overlay_target(ctx, b.window_id, b.pid, app, Some(b));
+            self.overlay_bridge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_target_tool(&ctx.thread, &target_id, Some(tool));
+            OverlayToolGuard {
+                bridge: self.overlay_bridge.clone(),
+                thread: ctx.thread.clone(),
+                target_id,
+            }
+        });
+        // If `call()` deferred cursor tracking while the screen was paused and `gate()` just
+        // resumed via human hand-back, start tracking now; if `call()` already tracked this
+        // call key, `ScreenCursorPhases::track` returns an inert guard.
+        let _resumed_cursor_guard = match (
+            self.cursor_phases(),
+            Self::app_cursor_target(ctx, inner.bound.get(key)),
+        ) {
+            (Some(phases), Some(target)) => {
+                self.remember_cursor_target(&target);
+                Some(phases.track(
+                    &target,
+                    CallKey::Text(format!("{}\u{0}{}", ctx.cell_id, ctx.call_id)),
+                ))
+            }
+            _ => None,
+        };
+        if let Some(map) = forwarded.as_object() {
+            let bound_ref = inner.bound.get(key);
+            self.emit_cua_pointer(ctx, tool, map, window_point, bound_ref);
+        }
+        let hub_wired = self
+            .overlay_hub_wired
+            .load(std::sync::atomic::Ordering::Acquire);
+        let fallback_last_point = if !hub_wired {
+            let prior_point = _overlay_tool_guard.as_ref().and_then(|g| {
+                self.overlay_bridge
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .active_point_for(&ctx.thread, &g.target_id)
+            });
+            forwarded.as_object().and_then(|map| {
+                cua_action_points(tool, map, window_point, inner.bound.get(key), prior_point)
+                    .into_iter()
+                    .last()
+                    .map(|(pt, _)| pt)
+            })
+        } else {
+            None
+        };
+        let fallback_cursor_label = if !hub_wired {
+            Some(self.overlay_cursor_label(&ctx.thread, app))
+        } else {
+            None
+        };
+        let owner = ctx.thread.as_str().to_owned();
+        let call_key = format!("{}:{}", ctx.cell_id, ctx.call_id);
+        let kinds = crate::cua::input_log::input_kinds(tool, &forwarded);
+        self.pause()
+            .agent_input_started(&owner, &call_key, now, &kinds);
+        // Ends the call's span however the call ends: answered, or its future dropped (Stop,
+        // the cell's deadline), so an open span never covers a person's input afterwards.
+        let span = CallSpan {
+            pause: self.pause.clone(),
+            owner,
+            call: call_key,
+        };
+        if let Some(pid) = inner.bound.get(key).map(|b| b.pid) {
+            for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
+                bound.browser_surface.clear();
+            }
+        }
+        let overlay_target = inner.bound.get_mut(key).and_then(|bound| {
+            // Points stay stale from a restart; an input makes them stale otherwise.
+            bound
+                .points_stale
+                .get_or_insert(crate::cua::desktop::target_points::PointsStale::Input);
+            bound.needs_settle_before_capture = true;
+            bound.input_driven_at = None;
+            (bound.window_id > 0).then_some((bound.pid, bound.window_id))
+        });
+        let Some(driver) = inner.driver.as_ref() else {
+            return Err(Self::driver_unavailable_error());
+        };
+        if let Some((pid, window_id)) = overlay_target
+            && let Ok(pid32) = u32::try_from(pid)
+        {
+            self.promote_live_target(&ctx.thread, pid32, window_id);
+        }
+        let mut acting_guard = if !hub_wired && let Some((pid, window_id)) = overlay_target {
+            let active_phase = if tool == "move_cursor" {
+                "moving"
+            } else {
+                "acting"
+            };
+            self.show_overlay_for_with_point(
+                driver,
+                Some(&ctx.thread),
+                Some(ctx.run_id.as_str()),
+                window_id,
+                pid,
+                app,
+                active_phase,
+                Some(tool),
+                fallback_last_point,
+                fallback_cursor_label.as_deref(),
+            );
+            self.build_overlay_show_command_with_point(
+                window_id,
+                pid,
+                app,
+                "resting",
+                None,
+                fallback_last_point,
+                fallback_cursor_label.as_deref(),
+            )
+            .map(|resting_command| OverlayActingGuard {
+                armed: true,
+                active_kill: self.active_kill.clone(),
+                pause: self.pause.clone(),
+                session_locked: self.session_locked.clone(),
+                capture_cancel_dirty: self.capture_cancel_dirty.clone(),
+                unconfirmed_stop_fenced: self.unconfirmed_stop_fenced.clone(),
+                secure_input: self.secure_input_probe(),
+                resting_command,
+            })
+        } else {
+            None
+        };
+        let session = host_cursor_session_for_generation(inner.generation);
+        let forwarded = with_cursor_session_for(forwarded, &session);
+        if let Some(map) = forwarded.as_object() {
+            self.emit_daemon_pointer_cursor(
+                driver,
+                ctx,
+                tool,
+                map,
+                window_point,
+                inner.bound.get(key),
+                None,
+            )
+            .await;
+        }
+        let rpc_deadline =
+            self.capped_input_rpc_deadline(tokio::time::Instant::now(), ctx.deadline, &forwarded);
+        let mut reply = driver
+            .call_envelope(tool, forwarded.clone(), rpc_deadline)
+            .await;
+        drop(span);
+        let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
+        Self::record_driver_call_outcome_for_tool(inner, Some(tool), &reply.envelope);
+        let mut driver_dropped = false;
+        if is_driver_connection_lost(&reply.envelope)
+            || inner
+                .driver
+                .as_ref()
+                .is_some_and(CuaDriver::is_connection_lost)
+        {
+            driver_dropped = true;
+            if let Some(guard) = acting_guard.as_mut() {
+                guard.disarm();
+            }
+            self.handle_driver_drop_locked(inner).await;
+        } else if !person_stopped && is_session_dead_envelope(&reply.envelope) {
+            let outcome = self
+                .recover_dead_session_locked(
+                    inner,
+                    &reply.envelope,
+                    Some(&ctx.thread),
+                    ctx.deadline,
+                )
+                .await;
+            match outcome {
+                SessionRecoveryOutcome::RevivedOnExistingTransport => {
+                    if !driver_outcome_safety(Some(tool), &reply.envelope, Some(&forwarded))
+                        .possible_commit
+                        && let Some(live_driver) = inner.driver.as_ref()
+                    {
+                        let retry_deadline = self.capped_input_rpc_deadline(
+                            tokio::time::Instant::now(),
+                            ctx.deadline,
+                            &forwarded,
+                        );
+                        reply = live_driver
+                            .call_envelope(tool, forwarded.clone(), retry_deadline)
+                            .await;
+                        person_stopped =
+                            self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
+                        Self::record_driver_call_outcome_for_tool(
+                            inner,
+                            Some(tool),
+                            &reply.envelope,
+                        );
+                        if is_driver_connection_lost(&reply.envelope)
+                            || inner
+                                .driver
+                                .as_ref()
+                                .is_some_and(CuaDriver::is_connection_lost)
+                        {
+                            driver_dropped = true;
+                            if let Some(guard) = acting_guard.as_mut() {
+                                guard.disarm();
+                            }
+                            self.handle_driver_drop_locked(inner).await;
+                        }
+                    }
+                }
+                SessionRecoveryOutcome::RecycledDriver => {
+                    driver_dropped = true;
+                    if let Some(guard) = acting_guard.as_mut() {
+                        guard.disarm();
+                    }
+                }
+                SessionRecoveryOutcome::DeferredRecycleInFlight
+                | SessionRecoveryOutcome::NotSessionDead => {}
+            }
+        }
+        if person_stopped && driver_error(&reply.envelope, Some(tool), Some(&forwarded)).is_none() {
+            if let Some(guard) = acting_guard.as_mut() {
+                guard.disarm();
+            }
+            drop(_resumed_cursor_guard);
+            return Err(AppError::new(
+                "stopped_by_person",
+                "A person stopped computer use.",
+                Effect::Unknown,
+            ));
+        }
+        if !driver_dropped {
+            if let Some(guard) = acting_guard.as_mut() {
+                guard.disarm();
+            }
+            if let Some((pid, window_id)) = overlay_target
+                && let Some(live_driver) = inner.driver.as_ref()
+            {
+                let suppression = self.current_overlay_suppression();
+                if suppression.is_none() {
+                    if let Some(map) = forwarded.as_object() {
+                        self.emit_daemon_pointer_cursor(
+                            live_driver,
+                            ctx,
+                            tool,
+                            map,
+                            window_point,
+                            inner.bound.get(key),
+                            Some(false),
+                        )
+                        .await;
+                    }
+                    if !hub_wired {
+                        self.show_overlay_for_with_point(
+                            live_driver,
+                            Some(&ctx.thread),
+                            Some(ctx.run_id.as_str()),
+                            window_id,
+                            pid,
+                            app,
+                            "resting",
+                            None,
+                            fallback_last_point,
+                            fallback_cursor_label.as_deref(),
+                        );
+                    }
+                } else {
+                    self.flush_daemon_cursor_forgets(live_driver).await;
+                    if self.is_session_locked() {
+                        live_driver.send_overlay(json!({"op": "hide", "reason": "screen_locked"}));
+                    } else if !self.is_emergency_stopped() && self.pause().is_paused() {
+                        live_driver.send_overlay(json!({"op": "hide", "reason": "human_input"}));
+                    } else if let Some(sup) = suppression
+                        .filter(|sup| !matches!(sup, OverlaySuppression::EmergencyStopped))
+                    {
+                        live_driver
+                            .send_overlay(json!({"op": "hide", "reason": sup.hide_reason()}));
+                    } else {
+                        live_driver.send_overlay(json!({"op": "hide"}));
+                    }
+                }
+            }
+        }
+        if let Some(bound) = inner.bound.get_mut(key) {
+            bound.input_driven_at = Some(now_ms());
+        }
+        drop(_resumed_cursor_guard);
+        Ok(reply.envelope)
+    }
+
+    /// Dispatches one input through the gates. Tier 1 Hard-Block refusals (and any error where
+    /// input may have started) return `Err(AppError)`; Tier 2 Pass-Through operational/unknown
+    /// pre-dispatch refusals return non-fatal `Ok(InputDispatch::PassThroughRefusal(AppReply))`.
+    // discipline-allow: suppression-reason moved unchanged from cua/engine.rs
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_input(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        key: &(ThreadId, String),
+        tool: &'static str,
+        forwarded: Value,
+        app: &str,
+        window_point: Option<(f64, f64)>,
+    ) -> Result<InputDispatch, AppError> {
+        let envelope = self
+            .send_input_raw(inner, ctx, key, tool, forwarded.clone(), app, window_point)
+            .await?;
+        if let Some(mut error) = driver_error(&envelope, Some(tool), Some(&forwarded)) {
+            if can_pass_through_refusal(tool, &envelope, &forwarded, &error) {
+                return Ok(InputDispatch::PassThroughRefusal(refused_app_reply(
+                    &envelope, &error,
+                )));
+            }
+            if driver_outcome_safety(Some(tool), &envelope, Some(&forwarded)).possible_commit {
+                error.effect_started = true;
+            }
+            return Err(app_error(&error));
+        }
+        Ok(InputDispatch::Envelope(envelope))
+    }
+}
