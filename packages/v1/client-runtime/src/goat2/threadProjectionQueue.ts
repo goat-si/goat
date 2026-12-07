@@ -1,17 +1,20 @@
-// The phone's adapter over the shared queue fold (@goat2/client queueTracker / queueFold): its input drafts carry
-// Effect DateTime timestamps and v1 attachments, so the drafts, the factory and the time parsing stay here.
+// The phone's adapter over the shared queue fold (@goat2/client queueTracker / queueFold, a port of the host's
+// crates/goat2-thread-store/src/fold.rs that the web folds through too): its input drafts carry Effect DateTime
+// timestamps and v1 attachments, so the drafts, the factory and the time parsing stay here.
 import type { ChatAttachment } from "@goat/contracts";
 import {
   applyQueueFoldLine,
   applyQueueTrackerLine as applySharedQueueTrackerLine,
   collectPendingQueuedInputIds,
+  createQueueReplay,
   createQueueTracker,
   emptyFold,
+  pendingQueuedInputs,
   resolveCaughtUpFoldSeq,
   seedQueueTrackerFromFold as seedSharedQueueTrackerFromFold,
   type QueueTracker,
 } from "@goat2/client";
-import { isKnownTurnItem, type Fold, type LogLine, type QueuedInput } from "@goat2/contracts-rs";
+import type { Fold, LogLine, QueuedInput } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
 
 export { collectPendingQueuedInputIds, emptyFold, resolveCaughtUpFoldSeq };
@@ -68,25 +71,28 @@ export function seedQueueTrackerFromFold(
   seedSharedQueueTrackerFromFold(tracker, fold, inputs, at, seq, factory, parseFoldTime);
 }
 
+/**
+ * Folds one line into the tracker and its drafts. The run in progress and the open resend requests come from the
+ * tracker's own fold (as in fold.rs); the two caller arguments for them are kept for the projection's call site.
+ */
 export function applyQueueTrackerLine(
   tracker: Goat2QueueTracker,
   line: LogLine,
   inputs: Map<string, Goat2InputDraft>,
-  currentRunId: string | null,
-  hasPendingRequest: (requestId: string) => boolean,
+  _currentRunId: string | null,
+  _hasPendingRequest: (requestId: string) => boolean,
   at: DateTime.Utc,
   factory: Goat2QueueInputFactory,
 ): void {
-  applySharedQueueTrackerLine(tracker, line, inputs, currentRunId, hasPendingRequest, at, factory, parseFoldTime);
+  applySharedQueueTrackerLine(tracker, line, inputs, at, factory, parseFoldTime);
 }
 
 /**
- * Computes the current waiting queued input IDs in host `pending` order for a GOAT 2 thread state
- * (used by `threadMethod.ts` to keep `recordGoat2ThreadQueue` in sync for `reorder_queued`).
+ * The host's pending queue for a GOAT 2 thread state, in host order (actor.rs pending_in: queued inputs not carried
+ * by the active run), used by `threadMethod.ts` to keep `recordGoat2ThreadQueue` in sync for `reorder_queued`.
  *
- * Intentionally keeps `isChildWake: false` here: the host's `queue_policy.rs` requires
- * `reorder_queued` payloads to keep child-completion wake IDs at their exact indices in `pending`,
- * so `computeReorderedQueue` needs them present in their host slots.
+ * It keeps every pending input the host validates a reorder against: admitted starts and child-completion wakes too
+ * (the host's `queue_policy.rs` requires `reorder_queued` payloads to keep child wakes at their exact indices).
  */
 export function deriveGoat2PendingQueueIds(state: {
   readonly checkpointFold: Fold | null;
@@ -94,105 +100,9 @@ export function deriveGoat2PendingQueueIds(state: {
   readonly cursor?: { readonly seq: number } | null | undefined;
   readonly lines: ReadonlyArray<LogLine>;
 }): Array<string> {
-  const caughtUpFoldSeq = resolveCaughtUpFoldSeq(state);
-  const tracker = createGoat2QueueTracker();
-  const inputs = new Map<string, Goat2InputDraft>();
-  const pendingRequests = new Set<string>();
-  const coveredUserInputIds = new Set<string>();
-  const epoch = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
-  const factory: Goat2QueueInputFactory = {
-    fromQueuedInput: (q, at, seq) => ({
-      seq,
-      inputId: q.inputId,
-      clientRequestId: "",
-      text: q.text,
-      at,
-      fromKind: q.source.kind,
-      isChildWake: false,
-      createdBy: q.createdBy ?? "user",
-      creationSource: q.creationSource ?? "web",
-      attachments: [],
-      cancelled: false,
-      held: false,
-      runId: null,
-      readAt: null,
-    }),
-    fromAcceptedLine: (line, at) => ({
-      seq: line.seq,
-      inputId: line.inputId,
-      clientRequestId: line.clientRequestId,
-      text: line.text,
-      at,
-      fromKind: line.from.kind,
-      isChildWake: false,
-      createdBy: line.createdBy ?? "user",
-      creationSource: line.creationSource ?? "web",
-      attachments: [],
-      cancelled: false,
-      held: false,
-      runId: null,
-      readAt: null,
-    }),
-  };
-
-  let currentRunId: string | null = null;
-  let caughtUpFoldApplied = false;
-  const applyCaughtUpFold = () => {
-    if (caughtUpFoldApplied || state.checkpointFold === null) return;
-    caughtUpFoldApplied = true;
-    currentRunId = state.checkpointFold.activeRunId;
-    pendingRequests.clear();
-    for (const req of state.checkpointFold.openRequests) pendingRequests.add(req.requestId);
-    seedQueueTrackerFromFold(
-      tracker,
-      state.checkpointFold,
-      inputs,
-      epoch,
-      caughtUpFoldSeq ?? 0,
-      factory,
-    );
-  };
-
-  for (const line of state.lines) {
-    if (caughtUpFoldSeq !== null && !caughtUpFoldApplied && line.seq > caughtUpFoldSeq) {
-      applyCaughtUpFold();
-    }
-    if (line.type === "checkpoint") {
-      currentRunId = line.fold.activeRunId;
-      pendingRequests.clear();
-      for (const req of line.fold.openRequests) pendingRequests.add(req.requestId);
-    } else if (line.type === "request.opened") {
-      pendingRequests.add(line.requestId);
-    } else if (line.type === "request.resolved") {
-      pendingRequests.delete(line.requestId);
-    } else if (
-      line.type === "item.completed" &&
-      isKnownTurnItem(line.item) &&
-      line.item.type === "user_message"
-    ) {
-      coveredUserInputIds.add(line.item.messageId);
-      coveredUserInputIds.add(line.item.id);
-    }
-
-    const prevRunId = currentRunId;
-    if (line.type === "run.started") currentRunId = line.runId;
-    applyQueueTrackerLine(
-      tracker,
-      line,
-      inputs,
-      line.type === "run.finished" ? prevRunId : currentRunId,
-      (requestId) => pendingRequests.has(requestId),
-      epoch,
-      factory,
-    );
-    if (line.type === "run.finished" && currentRunId === line.runId) currentRunId = null;
-  }
-
-  if (caughtUpFoldSeq !== null && !caughtUpFoldApplied) {
-    applyCaughtUpFold();
-  }
-
-  return collectPendingQueuedInputIds(tracker, inputs, coveredUserInputIds);
+  const replay = createQueueReplay(state);
+  for (const line of state.lines) replay.apply(line);
+  return pendingQueuedInputs(replay.finish().fold).map((q) => q.inputId);
 }
 
 /** Updates a retained `Fold` when an older line is evicted by the in-memory line cap. */

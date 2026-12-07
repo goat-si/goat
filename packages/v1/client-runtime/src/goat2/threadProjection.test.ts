@@ -1490,9 +1490,12 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     });
   });
 
-  it("keeps an admitted start waiting behind a running turn queued until its own run starts (interrupt during a run)", () => {
-    // actor.rs admits_start: while run-a runs, the first interrupt is admitted (startsRun) but its
-    // run starts only after run-a stops, so the phone must not show it as sent yet.
+  it("draws an admitted start as the next run's start, never a queue row, also behind a running turn (interrupt during a run)", () => {
+    // actor.rs admits_start: while run-a runs, the first interrupt is admitted (startsRun) and heads the next run.
+    // Web and phone draw every input in the fold's startingInputIds as that start (owner decision 2026-12-07, devlog
+    // 2026-12-08-goat2-client-s4-queue-unify: one queue on both clients, from fold.rs); the phone used to keep one
+    // admitted behind a run as a queued_turn until its run.started. The host's pending queue (the reorder payload)
+    // still holds it.
     const accepted = makeLine(4, {
       type: "input.accepted",
       inputId: "in-int",
@@ -1512,17 +1515,17 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
       accepted,
     ]);
     const waiting = projectGoat2Thread(state);
-    expect(waiting.turnItems.find((i) => i.id === "in-int")).toMatchObject({ status: "pending", inputIntent: "queued_turn" });
-    expect(waiting.runs.filter((r) => r.status === "queued").map((r) => r.id)).toEqual(["in-int"]);
+    expect(waiting.turnItems.find((i) => i.id === "in-int")).toMatchObject({ status: "completed", inputIntent: "turn_start" });
+    expect(waiting.runs.filter((r) => r.status === "queued")).toEqual([]);
     expect(deriveGoat2PendingQueueIds(state)).toEqual(["in-int"]);
 
-    // run-a has ended but the host has not started in-int's run yet (permit, process start):
-    // it is still waiting.
+    // run-a has ended but the host has not started in-int's run yet (permit, process start): still the next start.
     state = applyThreadEvents(state, "t-int", [
       makeLine(5, { type: "run.finished", runId: "run-a", outcome: "interrupted", v: 1, seq: 5, at: AT2 }),
     ]);
     const between = projectGoat2Thread(state);
-    expect(between.turnItems.find((i) => i.id === "in-int")).toMatchObject({ status: "pending", inputIntent: "queued_turn" });
+    expect(between.turnItems.find((i) => i.id === "in-int")).toMatchObject({ status: "completed", inputIntent: "turn_start" });
+    expect(between.runs.filter((r) => r.status === "queued")).toEqual([]);
     expect(deriveGoat2PendingQueueIds(state)).toEqual(["in-int"]);
 
     state = applyThreadEvents(state, "t-int", [
@@ -1536,7 +1539,7 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     });
     expect(started.runs.filter((r) => r.status === "queued")).toEqual([]);
 
-    // The same wait restored from a checkpoint (reconnect / paged tail) is queued too.
+    // The same start restored from a checkpoint (reconnect / paged tail) is drawn the same way.
     const cp = applyThreadEvents(emptyThreadState("t-int-cp"), "t-int-cp", [
       makeLine(10, {
         type: "checkpoint",
@@ -1562,10 +1565,10 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
         at: AT,
       }),
     ]);
-    expect(projectGoat2Thread(cp).turnItems.find((i) => i.id === "in-int")).toMatchObject({ status: "pending", inputIntent: "queued_turn" });
+    expect(projectGoat2Thread(cp).turnItems.find((i) => i.id === "in-int")).toMatchObject({ status: "completed", inputIntent: "turn_start" });
     expect(deriveGoat2PendingQueueIds(cp)).toEqual(["in-int"]);
 
-    // The checkpoint written when run-a ends (no active run, in-int still starting) keeps it waiting.
+    // The checkpoint written when run-a ends (no active run, in-int still starting) too.
     const cpAfter = applyThreadEvents(emptyThreadState("t-int-cp2"), "t-int-cp2", [
       makeLine(20, {
         type: "checkpoint",
@@ -1589,14 +1592,15 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
         at: AT2,
       }),
     ]);
-    expect(projectGoat2Thread(cpAfter).turnItems.find((i) => i.id === "in-int")).toMatchObject({ status: "pending", inputIntent: "queued_turn" });
+    expect(projectGoat2Thread(cpAfter).turnItems.find((i) => i.id === "in-int")).toMatchObject({ status: "completed", inputIntent: "turn_start" });
     expect(deriveGoat2PendingQueueIds(cpAfter)).toEqual(["in-int"]);
   });
 
   it("never marks an admitted start as a Stop-held queue, live or replayed from a checkpoint (backlog P1 composer banners)", () => {
     // log.rs input.accepted.startsRun: the host admits a start only with no Stop hold. Between the interrupted run's
-    // run.finished and the new run.started the start still waits (pending queued_turn), but it is not held: the phone
-    // must not offer Resume (use-thread-composer-state.ts queueHeld) for a thread that is about to start.
+    // run.finished and the new run.started the start is the next run's start, never a queue row, so it can never be
+    // a held queue: the phone must not offer Resume (use-thread-composer-state.ts queueHeld) for a thread that is
+    // about to start.
     const queuedRun = (projection: ReturnType<typeof projectGoat2Thread>, id: string) =>
       projection.runs.find((r) => r.id === id && r.status === "queued");
     let state = applyThreadEvents(emptyThreadState("t-hold"), "t-hold", [
@@ -1605,9 +1609,8 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
       makeLine(3, { type: "input.accepted", inputId: "in-int", from: { kind: "user" }, mode: "interrupt", text: "stop and do this instead", clientRequestId: "cr-int", startsRun: true, v: 1, seq: 3, at: AT2 }),
       makeLine(4, { type: "run.finished", runId: "run-a", outcome: "interrupted", v: 1, seq: 4, at: AT2 }),
     ]);
-    const live = queuedRun(projectGoat2Thread(state), "in-int");
-    expect(live).toBeDefined();
-    expect(live?.queueHeld).toBeUndefined();
+    const liveProjection = projectGoat2Thread(state);
+    expect(queuedRun(liveProjection, "in-int")).toBeUndefined();
 
     const replayed = applyThreadEvents(emptyThreadState("t-hold-cp"), "t-hold-cp", [
       makeLine(10, {
@@ -1634,7 +1637,7 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
       }),
     ]);
     const fromCheckpoint = projectGoat2Thread(replayed);
-    expect(queuedRun(fromCheckpoint, "in-int")?.queueHeld).toBeUndefined();
+    expect(queuedRun(fromCheckpoint, "in-int")).toBeUndefined();
     // An ordinary queued input with no run and no admitted start keeps the held marker it has today.
     expect(queuedRun(fromCheckpoint, "in-later")?.queueHeld).toBe(true);
 
