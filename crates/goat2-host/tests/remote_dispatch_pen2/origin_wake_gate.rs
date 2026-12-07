@@ -30,6 +30,7 @@ async fn wait_turn(fake: &FakeEngine, tid: &ThreadId) {
             start.elapsed() < Duration::from_secs(10),
             "timed out waiting for a turn on {tid}"
         );
+        // discipline-allow: test-fixed-sleep bounded poll until the turn starts (10 s deadline above)
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
