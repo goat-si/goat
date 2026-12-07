@@ -35,5 +35,14 @@ artifacts were regenerated successfully. Template path discovery now propagates 
 failed Git reads instead of returning a partial list. After those fixes the focused template suite
 passed nine tests and the focused public-contract suite passed six.
 
-NOT RUN: full touched-crate suites, ratchets and clippy. The helper
-test is not applicable because this slice reads local Git and does not change the forge helper.
+NOT RUN: full host-mesh, host-ports, host-ws and host-core test suites. The helper test is not
+applicable because this slice reads local Git and does not change the forge helper.
+
+On the rebased stack, the full forge suite passed 398 tests on rerun after one watcher timeout;
+the full contracts suite passed after the traversal fix; forge wiring passed 70 tests; and
+`cargo check -p goat2-host --tests` and clippy for the touched crates passed. The required
+`src/host/fakeHost` unit gate passed 29 tests. The two picker browser files passed nine tests.
+`pnpm -r typecheck` and `cargo fmt --check` passed.
+The ratchet initially found the Git actions control over 1,000 lines; extracting dialog submission
+made it pass. Existing forge UI and port unit tests then exposed an old-host quick-action regression;
+after restoring the old-host behavior, both unit files passed 37 tests.

@@ -5,6 +5,7 @@ import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 import { GitCommitTextFields, useGitTextGeneration } from "./GitCommitTextFields";
 import { PrBasePicker } from "./PrBasePicker";
 import { PrTemplatePicker, type PrTemplateChoice } from "./PrTemplatePicker";
+import { buildGitDialogSubmission, type GitActionInput, type PendingDefaultBranchAction } from "./gitDialogSubmission";
 import { PublishRepositoryDialog } from "../../../components/PublishRepositoryDialog";
 import { useOpenLink } from "../../../browser/useOpenLink";
 // GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
@@ -76,7 +77,6 @@ import {
 import {
   buildGitActionMenuItems,
   changeRequestShortLabel,
-  type PendingDefaultBranchAction,
   getGitMenuActionDisabledReason,
   type GitActionMenuItem,
   type GitDialogAction,
@@ -405,18 +405,7 @@ function LocalGitActionsControl({
     setExcludedFiles(new Set());
     setIsEditingFiles(false);
   };
-  async function executeGitAction(input: {
-    readonly action: GitStackedAction;
-    readonly commitMessage?: string;
-    readonly featureBranch?: boolean;
-    readonly filePaths?: ReadonlyArray<string>;
-    readonly prDraft?: boolean;
-    readonly prTitle?: string;
-    readonly prBody?: string;
-    readonly prBaseBranch?: string;
-    readonly prTemplatePath?: string;
-    readonly skipDefaultBranchPrompt?: boolean;
-  }) {
+  async function executeGitAction(input: GitActionInput) {
     if (!gitCwd || actionBusy.current || draftWriteBlocked) return;
     const actionBranch = gitStatus?.refName ?? null;
     const includesCommit =
@@ -504,7 +493,7 @@ function LocalGitActionsControl({
     if (!gitCwd || quickAction.disabled || draftWriteBlocked) return;
     if (quickAction.kind === "run_pull") return handlePull();
     if (quickAction.kind === "run_action" && quickAction.action) {
-      const canChoosePr = !isRemoteScope && port.supportsPrBaseSelection?.() === true;
+      const canChoosePr = !isRemoteScope && (port.supportsPrBaseSelection?.() === true || port.supportsPrTemplates?.() === true);
       if (quickAction.action === "create_pr" && (!gitTextGeneration || canChoosePr)) { setActiveDialog("create_pr"); return; }
       if ((!gitTextGeneration && (quickAction.action === "commit" || quickAction.action === "commit_push" || quickAction.action === "commit_push_pr")) || (quickAction.action === "commit_push_pr" && canChoosePr)) {
         setDialogCommitAction(quickAction.action);
@@ -520,53 +509,15 @@ function LocalGitActionsControl({
     setActiveDialog(item.dialogAction);
   }
   function handleDialogSubmit(featureBranch: boolean) {
-    if (activeDialog === "commit") {
-      if (!gitTextGeneration && !commitMessage.trim()) return;
-      if (!gitTextGeneration && dialogCommitAction === "commit_push_pr" && !prTitle.trim()) return;
-      const filePaths = !allSelected ? selectedFiles.map((file) => file.path) : undefined;
-      const message = commitMessage;
-      const title = prTitle;
-      const base = prBaseBranch;
-      const template = !scopeMachine && port.supportsPrTemplates?.() ? prTemplate : null;
-      const body = prBody;
-      const sendBody = prBodyEdited || Boolean(body.trim() && (!template || !gitTextGeneration || title.trim()));
-      const action = dialogCommitAction;
-      resetDialogState();
-      void executeGitAction({
-        action,
-        ...(message.trim() ? { commitMessage: message } : {}),
-        ...(action === "commit_push_pr" && title.trim() ? { prTitle: title } : {}),
-        ...(action === "commit_push_pr" && base ? { prBaseBranch: base } : {}),
-        ...(action === "commit_push_pr" && template ? { prTemplatePath: template.path } : {}),
-        ...(action === "commit_push_pr" && sendBody ? { prBody: body } : {}),
-        ...(featureBranch ? { featureBranch: true } : {}),
-        ...(filePaths ? { filePaths } : {}),
-      });
-      return;
-    }
-    if (activeDialog === "push") {
-      resetDialogState();
-      void executeGitAction({ action: "push" });
-      return;
-    }
-    if (activeDialog === "create_pr") {
-      if (!gitTextGeneration && !prTitle.trim()) return;
-      const prDraft = isDraftPr;
-      const title = prTitle;
-      const body = prBody;
-      const base = prBaseBranch;
-      const template = !scopeMachine && port.supportsPrTemplates?.() ? prTemplate : null;
-      const sendBody = prBodyEdited || Boolean(body.trim() && (!template || !gitTextGeneration || title.trim()));
-      resetDialogState();
-      void executeGitAction({
-        action: "create_pr",
-        ...(prDraft ? { prDraft: true } : {}),
-        ...(title.trim() ? { prTitle: title } : {}),
-        ...(sendBody ? { prBody: body } : {}),
-        ...(base ? { prBaseBranch: base } : {}),
-        ...(template ? { prTemplatePath: template.path } : {}),
-      });
-    }
+    const submission = buildGitDialogSubmission({
+      dialog: activeDialog, commitAction: dialogCommitAction, generation: gitTextGeneration,
+      message: commitMessage, title: prTitle, body: prBody, bodyEdited: prBodyEdited,
+      base: prBaseBranch, template: !isRemoteScope && port.supportsPrTemplates?.() ? prTemplate : null,
+      draft: isDraftPr, featureBranch, filePaths: !allSelected ? selectedFiles.map((file) => file.path) : undefined,
+    });
+    if (!submission) return;
+    resetDialogState();
+    void executeGitAction(submission);
   }
   const changeBase = (base: string) => {
     setPrBaseBranch(base);
