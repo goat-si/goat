@@ -5819,6 +5819,8 @@
   "rightPanel.muteTitle": "{title} 음소거",
   "rightPanel.unmuteTitle": "{title} 음소거 해제",
   "rightPanel.closeTitle": "{title} 닫기",
+  "rightPanel.audioPlaying": "오디오 재생 중",
+  "rightPanel.audioMuted": "음소거됨",
   "rightPanel.newAnswer": "새 답변",
   "rightPanel.deviceHost": "기기 호스트",
   "rightPanel.pullRequest": "풀 리퀘스트",

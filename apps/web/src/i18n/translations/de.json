@@ -5819,6 +5819,8 @@
   "rightPanel.muteTitle": "{title} stummschalten",
   "rightPanel.unmuteTitle": "Stummschaltung von {title} aufheben",
   "rightPanel.closeTitle": "{title} schließen",
+  "rightPanel.audioPlaying": "Audiowiedergabe läuft",
+  "rightPanel.audioMuted": "Stummgeschaltet",
   "rightPanel.newAnswer": "Neue Antwort",
   "rightPanel.deviceHost": "Gerätehost",
   "rightPanel.pullRequest": "Pull Request",
