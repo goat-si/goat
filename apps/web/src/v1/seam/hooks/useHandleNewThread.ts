@@ -21,10 +21,12 @@ const handleNewThread: NewThreadHandler = async (projectRef) => {
     // and its latest open thread is one of that machine's cards.
     const remote = projectRef.environmentId !== GOAT2_ENVIRONMENT_ID ? projectRef.environmentId : null;
     if (!alias.created && port !== null) {
-      const cards = remote === null ? port.cards() : Object.fromEntries(Object.entries(port.cards()).filter(([, card]) => card.machine?.nodeId === remote));
-      const latest = latestOpenThreadOf(cards, alias.project.id);
-      if (latest !== null) {
-        port.openThread(latest.id);
+      // Cards are held by their key: a remote card's key names its machine (threadKey), and that key is what opens it.
+      const entries = Object.entries(port.cards()).filter(([, card]) => (remote === null ? !card.machine : card.machine?.nodeId === remote));
+      const latest = latestOpenThreadOf(Object.fromEntries(entries), alias.project.id);
+      const latestKey = latest === null ? undefined : entries.find(([, card]) => card === latest)?.[0];
+      if (latestKey !== undefined) {
+        port.openThread(latestKey);
         return;
       }
     }

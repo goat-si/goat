@@ -8769,9 +8769,11 @@ pub(crate) async fn ui_remote_projects(
             };
         }
         if mutating {
+            // The UI keeps this request's key and sends it again when the person adds the same folder again, so the
+            // owner replays what it did instead of adding twice.
             let mut error = crate::api::command_error(
                 crate::api::Reason::UnknownOutcome,
-                "The remote machine may have added this project; retry with the same request key",
+                format!("{label} may have added this project; add it again to check"),
             );
             error.retryable = true;
             error
