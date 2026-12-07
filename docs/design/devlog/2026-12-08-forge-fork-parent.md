@@ -34,3 +34,11 @@ transport test remain outstanding.
 The helper transport test now verifies the credential-fenced `repository.parent` frame contains
 no fabricated PR number, and the decoder rejects wrong, malformed and self-referential parent
 identities. `cargo test -p goat2-host-forge repository_parent_` passed both focused tests.
+
+On this code, workspace typecheck, v1-lift, formatting, the fake-host and forge-port unit
+checks (51 tests), and the base-picker browser suite (nine tests) passed. Ratchets first rejected
+the Korean fork wording; after using the established term, `pnpm check:ratchets` passed.
+The target peer's options handshake test passed. A temporary Vite demo fixture captured
+`gh34-fork-parent.png`; the underlying demo emitted ResizeObserver and duplicate-key console
+warnings. The fixture files were removed after capture. Clippy and the complete Rust suites are
+still in progress.
