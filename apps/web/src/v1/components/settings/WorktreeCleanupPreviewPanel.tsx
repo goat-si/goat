@@ -35,6 +35,8 @@ export function WorktreeCleanupPreviewPanel({
   const running = useAtomValue(
     serverEnvironment.worktreeCleanupConfirming({ environmentId, input: { previewId: preview.id } }),
   );
+  // Lane WC: the host's progress for the run, when it reports one.
+  const progress = useAtomValue(serverEnvironment.worktreeCleanupRun({ environmentId, input: {} }));
   return (
     <SettingsGroup>
       <SettingsRow
@@ -50,7 +52,12 @@ export function WorktreeCleanupPreviewPanel({
               "A snapshot of any uncommitted changes is saved first, and you can restore a worktree from its thread.",
             )}{" "}
             {running
-              ? webT("settings.storage.cleanupRunningDetail")
+              ? progress && progress.total > 0
+                ? webT("settings.storage.cleanupProgress", {
+                    checked: Math.min(progress.checked, progress.total),
+                    total: progress.total,
+                  })
+                : webT("settings.storage.cleanupRunningDetail")
               : preview.activatesAt
                 ? gt("Cleanup starts {time}.", { time: relativeStart(preview.activatesAt, locale) })
                 : gt("Cleanup starts when you confirm.")}

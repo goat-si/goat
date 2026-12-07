@@ -4755,6 +4755,7 @@
   "settings.storage.cleanupRunnerUnavailable": "O executor de limpeza e o histórico ainda não estão disponíveis neste host.",
   "settings.storage.cleanupRunning": "Limpando…",
   "settings.storage.cleanupRunningDetail": "Limpando agora. Em uma máquina ocupada isso pode levar alguns minutos; você pode sair desta página.",
+  "settings.storage.cleanupProgress": "Limpando: {checked} de {total} worktrees verificados. Você pode sair desta página.",
   "settings.storage.worktreeLocationUnavailable": "O local dos worktrees ainda não está disponível neste host.",
   "settings.storage.diskUsageRemote": "O uso de disco é informado diretamente em {environment}.",
   "settings.storage.freeSpaceUnavailable": "A informação de espaço livre em disco ainda não está disponível neste host.",

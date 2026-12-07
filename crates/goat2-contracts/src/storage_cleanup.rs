@@ -451,6 +451,7 @@ mod tests {
 crate::open_enum! { pub enum StorageCleanupKind { Worktree => "worktree", BrowserArtifacts => "browser-artifacts", Logs => "logs", } }
 crate::open_enum! { pub enum StorageCleanupOutcome { Removed => "removed", Kept => "kept", Failed => "failed", } }
 crate::open_enum! { pub enum StorageCleanupTrigger { Automatic => "automatic", Manual => "manual", } }
+crate::open_enum! { pub enum StorageCleanupRunState { Running => "running", Finished => "finished", } }
 crate::open_enum! { pub enum ThreadWorkspaceState { Present => "present", Cleaned => "cleaned", Missing => "missing", None => "none", } }
 crate::open_enum! { pub enum WorkspaceRestoredFrom { Present => "present", Snapshot => "snapshot", Branch => "branch", RemoteBranch => "remote-branch", Base => "base", Fresh => "fresh", } }
 crate::open_enum! { pub enum WorkspaceSetupScript { Started => "started", None => "none", Failed => "failed", } }
@@ -487,6 +488,7 @@ macro_rules! bounded_text {
     };
 }
 bounded_text!(CleanupPreviewId, 1, 256);
+bounded_text!(CleanupRunId, 1, 256);
 bounded_text!(CleanupText, 0, 1024);
 bounded_text!(CleanupPath, 0, 4096);
 
@@ -751,6 +753,72 @@ pub struct StorageCleanupReport {
     #[ts(optional)]
     #[schemars(with = "WorktreeCleanupPreview")]
     pub worktree_preview: Option<WorktreeCleanupPreview>,
+    /// The run that made this report (lane WC); absent from older hosts.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_present"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "CleanupRunId")]
+    pub run_id: Option<CleanupRunId>,
+}
+
+/// One cleanup run on this host (lane WC, PRD worktree-cleanup-async R1-R3). `run_storage_cleanup`
+/// and a preview "confirm" answer with the run they started or joined; the `storage_cleanup_run`
+/// frame follows it from `running` to `finished` (progress at most about twice a second). A run
+/// can make more than one pass (a confirm that arrived while a pass ran gets one more pass under the
+/// same id); each pass publishes its report, and `checked`, `total` and `counts` describe the
+/// current pass. `counts` of a finished run equal its last report's counts. `error` is set when the
+/// run ended without a report (its last pass failed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageCleanupRun {
+    pub run_id: CleanupRunId,
+    /// This run's number on this host since it started (1, 2, ...). Runs never overlap, so a run
+    /// with a higher number started after this one ended.
+    #[serde(with = "count")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub number: u64,
+    #[serde(deserialize_with = "read_open")]
+    pub state: StorageCleanupRunState,
+    #[serde(with = "trigger_value")]
+    #[ts(as = "StorageCleanupTrigger")]
+    #[schemars(with = "StorageCleanupTrigger", length(max = 1024))]
+    pub trigger: StorageCleanupTrigger,
+    #[serde(with = "checked_time")]
+    #[ts(as = "crate::IsoDateTime")]
+    #[schemars(with = "crate::IsoDateTime")]
+    pub started_at: crate::IsoDateTime,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_present"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::IsoDateTime")]
+    pub finished_at: Option<crate::IsoDateTime>,
+    /// Worktrees of the current pass with a final outcome so far.
+    #[serde(with = "count")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub checked: u64,
+    /// Worktrees the current pass looks at; 0 until its scan finished.
+    #[serde(with = "count")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub total: u64,
+    /// Removed, kept and failed so far in the current pass.
+    pub counts: StorageCleanupCounts,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_present"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "CleanupText")]
+    pub error: Option<CleanupText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

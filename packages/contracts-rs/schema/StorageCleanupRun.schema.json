@@ -1,0 +1,133 @@
+{
+  "$defs": {
+    "CleanupRunId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "CleanupText": {
+      "maxLength": 1024,
+      "minLength": 0,
+      "type": "string"
+    },
+    "IsoDateTime": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "StorageCleanupCounts": {
+      "properties": {
+        "failed": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kept": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "removed",
+        "kept",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "StorageCleanupRunState": {
+      "anyOf": [
+        {
+          "enum": [
+            "running",
+            "finished"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "StorageCleanupTrigger": {
+      "anyOf": [
+        {
+          "enum": [
+            "automatic",
+            "manual"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One cleanup run on this host (lane WC, PRD worktree-cleanup-async R1-R3). `run_storage_cleanup`\nand a preview \"confirm\" answer with the run they started or joined; the `storage_cleanup_run`\nframe follows it from `running` to `finished` (progress at most about twice a second). A run\ncan make more than one pass (a confirm that arrived while a pass ran gets one more pass under the\nsame id); each pass publishes its report, and `checked`, `total` and `counts` describe the\ncurrent pass. `counts` of a finished run equal its last report's counts. `error` is set when the\nrun ended without a report (its last pass failed).",
+  "properties": {
+    "checked": {
+      "description": "Worktrees of the current pass with a final outcome so far.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "counts": {
+      "$ref": "#/$defs/StorageCleanupCounts",
+      "description": "Removed, kept and failed so far in the current pass."
+    },
+    "error": {
+      "$ref": "#/$defs/CleanupText"
+    },
+    "finishedAt": {
+      "$ref": "#/$defs/IsoDateTime"
+    },
+    "number": {
+      "description": "This run's number on this host since it started (1, 2, ...). Runs never overlap, so a run\nwith a higher number started after this one ended.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "runId": {
+      "$ref": "#/$defs/CleanupRunId"
+    },
+    "startedAt": {
+      "$ref": "#/$defs/IsoDateTime"
+    },
+    "state": {
+      "$ref": "#/$defs/StorageCleanupRunState"
+    },
+    "total": {
+      "description": "Worktrees the current pass looks at; 0 until its scan finished.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "trigger": {
+      "$ref": "#/$defs/StorageCleanupTrigger"
+    }
+  },
+  "required": [
+    "runId",
+    "number",
+    "state",
+    "trigger",
+    "startedAt",
+    "checked",
+    "total",
+    "counts"
+  ],
+  "title": "StorageCleanupRun",
+  "type": "object"
+}

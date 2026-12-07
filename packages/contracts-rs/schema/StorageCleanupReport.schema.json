@@ -10,6 +10,11 @@
       "minLength": 1,
       "type": "string"
     },
+    "CleanupRunId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
     "CleanupText": {
       "maxLength": 1024,
       "minLength": 0,
@@ -261,6 +266,10 @@
       "maximum": 9007199254740991,
       "minimum": 0,
       "type": "integer"
+    },
+    "runId": {
+      "$ref": "#/$defs/CleanupRunId",
+      "description": "The run that made this report (lane WC); absent from older hosts."
     },
     "startedAt": {
       "$ref": "#/$defs/IsoDateTime"
