@@ -65,6 +65,29 @@ Terra (gpt-6.1-terra xhigh) round 1 on the first design: REQUEST_CHANGES. Dispos
 | P2 desktop scope | stated as host updater only |
 | key rotation | not supported yet: documented in RELEASE.md section 6, R4-PQ-2 |
 
+Terra round 2 on `8259adcb6c0` (implementation): REQUEST_CHANGES. Disposition:
+
+| Finding | Change |
+|---|---|
+| P1 dispatch of an older commit runs that commit's publisher without the guard | `scripts/release/mldsa65-publish-guard.ts`, run in `publish` from `github.workflow_sha` (sparse checkout `trusted-policy/`) right before publishing |
+| P1 key continuity: a release under a new key strands hosts pinned to the old one | the gate requires the candidate to verify under the workflow commit's key and the newest published release of the channel to verify under the same key; a channel that shipped the signature cannot turn it off |
+| P2 the file/constant agreement is only a unit test | fix forward (R4-PQ-2): check each packaged goat2-host's embedded key in the platform verifier |
+| P2 SHA256SUMS/.sig/feed/latest downloaded under the 2 GiB cap | each now has its own curl cap (1 MiB / 64 KiB / feed bound / 1 KiB) besides the post-checks |
+| P2 rotation, desktop scope | unchanged: documented, R4-PQ-2 |
+
+Residual: a `goat2-v*` tag push runs the workflow file of the tagged commit; tag creation is admin-only (tag ruleset), so an
+old-commit tag is an admin action, not a dispatch input.
+
 ## Check (C)
 
-(commands and results recorded below)
+| Command | Result |
+|---|---|
+| `cargo test -p goat2-host-service` | 403 passed, 0 failed, 1 ignored |
+| mutation: drop `pq::verify_sums` in `verify_signed_sums_once` | 2 tests fail (corrupt/foreign sig, download); restored |
+| `cargo clippy -p goat2-host-service -p goat2-host-cli --tests -- -D warnings` | clean |
+| `cargo check -p goat2-host --tests` | clean |
+| `node --test scripts/release/mldsa65.test.ts scripts/release/publish-release.test.ts scripts/release/verify-release-artifacts.test.ts` | all pass |
+| `cd apps/desktop && node --test 'src/updates/*.test.ts'` | 175 passed (desktop unchanged) |
+| `pnpm check:ratchets`, `node scripts/check-discipline.ts` | pass, 0 findings |
+
+NOT RUN: `cargo test --workspace`, a real release workflow run (needs the owner's key and secret), Windows/macOS host tests.

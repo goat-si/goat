@@ -116,3 +116,33 @@ export async function writeMldsa65SumsSignature(dir: string, sha256SumsText: str
   }
   return path;
 }
+
+/**
+ * Publish-time ML-DSA-65 continuity (R4-PQ-1), run from the workflow's own commit (never the candidate's scripts):
+ * once the protected branch carries the key, every release must be signed with it, and the newest published release
+ * of the channel must verify under the same key, so neither an older commit nor a changed key can strand hosts that
+ * pinned it. Rotation needs a dedicated transition (R4-PQ-2) and is refused here.
+ */
+export function checkMldsa65PublishContinuity(input: {
+  readonly trustedPublicKeyPem: string | undefined;
+  readonly candidate: { readonly sums: Uint8Array; readonly signature: string | undefined };
+  readonly previous: { readonly tag: string; readonly sums: Uint8Array; readonly signature: string | undefined } | undefined;
+}): void {
+  const { trustedPublicKeyPem: key, candidate, previous } = input;
+  if (key === undefined) {
+    if (previous?.signature !== undefined) {
+      throw new Error(`${previous.tag} carries ${SHA256SUMS_MLDSA65_SIG_FILE} but this workflow commit has no ML-DSA-65 release key: refusing to turn ML-DSA-65 off.`);
+    }
+    return;
+  }
+  const pem = normalizeMlDsa65PublicKeyPem(key);
+  if (candidate.signature === undefined) {
+    throw new Error(`Missing ${SHA256SUMS_MLDSA65_SIG_FILE}: hosts built with the ML-DSA-65 release key refuse releases without it.`);
+  }
+  if (!verifyMlDsa65Base64(candidate.sums, candidate.signature, pem)) {
+    throw new Error(`${SHA256SUMS_MLDSA65_SIG_FILE} does not verify under the protected ML-DSA-65 release key.`);
+  }
+  if (previous?.signature !== undefined && !verifyMlDsa65Base64(previous.sums, previous.signature, pem)) {
+    throw new Error(`The ML-DSA-65 release key changed since ${previous.tag}: hosts that installed it would refuse this release (key rotation is not supported yet).`);
+  }
+}

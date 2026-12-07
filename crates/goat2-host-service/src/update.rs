@@ -1312,7 +1312,7 @@ fn download_from_host_feed(
     let (key, asset) = release_source::host_platform().ok_or("unsupported platform")?;
     let stage = download_stage(versions)?;
     let feed_path = stage.root.join("host-feed.json");
-    fetch(feed_url, &feed_path)?;
+    fetch_capped(feed_url, &feed_path, release_source::MAX_HOST_FEED_BYTES)?;
     let feed_bytes = read_regular_bounded(
         &feed_path,
         release_source::MAX_HOST_FEED_BYTES,
@@ -1329,13 +1329,13 @@ fn download_from_host_feed(
     let archive = stage.root.join(&file_name);
     fetch(&archive_url, &archive)?;
     let sums = stage.root.join("SHA256SUMS");
-    fetch(&release.sums_url, &sums)?;
+    fetch_capped(&release.sums_url, &sums, MAX_SUMS_BYTES)?;
     if fs::metadata(&sums).map_err(|e| e.to_string())?.len() > 1048576 {
         return Err("release checksums are too large".into());
     }
     let sig_url = validate_release_base_url(&format!("{}.sig", release.sums_url))?;
     let sig = stage.root.join("SHA256SUMS.sig");
-    fetch(&sig_url, &sig)?;
+    fetch_capped(&sig_url, &sig, MAX_SIGNATURE_BYTES)?;
     let sig_len = fs::metadata(&sig).map_err(|e| e.to_string())?.len();
     if sig_len == 0 || sig_len > MAX_SIGNATURE_BYTES {
         return Err("release signature is empty or too large".into());
@@ -1421,9 +1421,10 @@ fn download(
     let stage = download_stage(versions)?;
     let version = if options.version == "latest" {
         let path = stage.root.join("latest");
-        fetch(
+        fetch_capped(
             &url.join("latest").map_err(|_| "invalid release URL")?,
             &path,
+            1024,
         )?;
         if fs::metadata(&path).map_err(|e| e.to_string())?.len() > 1024 {
             return Err("release version is too large".into());
@@ -1459,21 +1460,23 @@ fn download(
         &archive,
     )?;
     let sums = stage.root.join("SHA256SUMS");
-    fetch(
+    fetch_capped(
         &download_base
             .join(&format!("{version}/SHA256SUMS"))
             .map_err(|_| "invalid release URL")?,
         &sums,
+        MAX_SUMS_BYTES,
     )?;
     if fs::metadata(&sums).map_err(|e| e.to_string())?.len() > 1048576 {
         return Err("release checksums are too large".into());
     }
     let sig = stage.root.join("SHA256SUMS.sig");
-    fetch(
+    fetch_capped(
         &download_base
             .join(&format!("{version}/SHA256SUMS.sig"))
             .map_err(|_| "invalid release URL")?,
         &sig,
+        MAX_SIGNATURE_BYTES,
     )?;
     let sig_len = fs::metadata(&sig).map_err(|e| e.to_string())?.len();
     if sig_len == 0 || sig_len > MAX_SIGNATURE_BYTES {

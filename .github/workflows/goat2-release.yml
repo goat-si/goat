@@ -1652,6 +1652,31 @@ jobs:
           owner: goat-si
           repositories: goat2-releases
 
+      # R4-PQ-1: the ML-DSA-65 continuity gate runs from THIS workflow's commit, never the candidate's scripts, so a
+      # dispatch that builds an older commit (without the key or the gate) cannot strand hosts that require ML-DSA-65.
+      - name: Checkout this workflow's release policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: trusted-policy
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            crates/goat2-host-service/src/update
+
+      - name: ML-DSA-65 continuity gate
+        shell: bash
+        env:
+          GOAT_RELEASES_TOKEN: ${{ steps.app_token.outputs.token }}
+        run: |
+          set -euo pipefail
+          guard_args=(trusted-policy/scripts/release/mldsa65-publish-guard.ts --repo goat-si/goat2-releases --dir release --channel "$CHANNEL" --tag "$TAG")
+          key=trusted-policy/crates/goat2-host-service/src/update/release-mldsa65-public-key.pem
+          if [ -f "$key" ]; then
+            guard_args+=(--trusted-key-file "$key")
+          fi
+          node "${guard_args[@]}"
+
       - name: Publish release and sync feeds
         id: publish
         shell: bash

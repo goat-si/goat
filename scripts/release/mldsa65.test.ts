@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   DEFAULT_MLDSA65_SIGNING_KEY_ENV, MAX_MLDSA65_SIG_FILE_BYTES, SHA256SUMS_MLDSA65_SIG_FILE,
-  resolveMldsa65Signing, signMlDsa65Base64, verifyMlDsa65Base64, writeMldsa65SumsSignature,
+  checkMldsa65PublishContinuity, resolveMldsa65Signing, signMlDsa65Base64, verifyMlDsa65Base64, writeMldsa65SumsSignature,
 } from "./mldsa65.ts";
+import { runMldsa65PublishGuard } from "./mldsa65-publish-guard.ts";
 import * as publish from "./publish-release.ts";
 
 const pair = (type: "ml-dsa-65" | "ed25519") => {
@@ -88,5 +89,54 @@ describe("ML-DSA-65 SHA256SUMS signing (R4-PQ-1)", () => {
   it("keeps publish-release.ts's copies of the file name and size bound equal", () => {
     assert.equal(publish.SHA256SUMS_MLDSA65_SIG_FILE, SHA256SUMS_MLDSA65_SIG_FILE);
     assert.equal(publish.MAX_MLDSA65_SIG_FILE_BYTES, MAX_MLDSA65_SIG_FILE_BYTES);
+  });
+});
+
+describe("ML-DSA-65 publish continuity gate (R4-PQ-1)", () => {
+  const A = pair("ml-dsa-65");
+  const B = pair("ml-dsa-65");
+  const sums = Buffer.from("b".repeat(64) + "  goat2-host-linux-x64.tar.gz\n");
+  const oldSums = Buffer.from("c".repeat(64) + "  goat2-host-linux-x64.tar.gz\n");
+  const signed = (data: Buffer, priv: string) => signMlDsa65Base64(data, priv) + "\n";
+
+  it("requires the protected key on every release and refuses a changed key or turning it off", () => {
+    const prevA = { tag: "goat2-v0.1.0-nightly.20261210.1", sums: oldSums, signature: signed(oldSums, A.priv) };
+    const prevB = { ...prevA, signature: signed(oldSums, B.priv) };
+    const ok = (trusted: string | undefined, signature: string | undefined, previous: typeof prevA | undefined) =>
+      checkMldsa65PublishContinuity({ trustedPublicKeyPem: trusted, candidate: { sums, signature }, previous });
+    ok(A.pub, signed(sums, A.priv), prevA);
+    ok(A.pub, signed(sums, A.priv), undefined); // first signed release
+    ok(A.pub, signed(sums, A.priv), { ...prevA, signature: undefined }); // activation after Ed25519-only nightlies
+    ok(undefined, undefined, { ...prevA, signature: undefined }); // the transition, before the key exists
+    assert.throws(() => ok(A.pub, undefined, prevA), /Missing SHA256SUMS\.mldsa65\.sig/u); // an older commit's build
+    assert.throws(() => ok(A.pub, undefined, undefined), /Missing SHA256SUMS\.mldsa65\.sig/u);
+    assert.throws(() => ok(A.pub, signed(sums, B.priv), prevA), /does not verify under the protected/u); // key B release
+    assert.throws(() => ok(A.pub, signed(oldSums, A.priv), prevA), /does not verify/u); // another release's signature
+    assert.throws(() => ok(A.pub, "not base64!", prevA), /does not verify/u);
+    assert.throws(() => ok(B.pub, signed(sums, B.priv), prevA), /key changed since goat2-v0\.1\.0-nightly\.20261210\.1/u);
+    assert.throws(() => ok(A.pub, signed(sums, A.priv), prevB), /key changed/u);
+    assert.throws(() => ok(undefined, undefined, prevA), /refusing to turn ML-DSA-65 off/u);
+  });
+
+  it("stops a dispatch of a pre-ML-DSA commit after activation, reading the previous release from GitHub", async () => {
+    await withDir(async (dir) => {
+      await writeFile(join(dir, "SHA256SUMS"), sums);
+      const assets = new Map<number, Uint8Array>([[70, oldSums], [71, Buffer.from(signed(oldSums, A.priv))]]);
+      const client = {
+        listReleases: async () => [
+          { id: 7, tag_name: "goat2-v0.1.0-nightly.20261210.1", draft: false, prerelease: true, name: "GOAT 2 Nightly 0.1.0-nightly.20261210.1 (abc)" },
+          { id: 8, tag_name: "goat2-v0.1.0-nightly.20261211.1", draft: true, prerelease: true, name: "draft" },
+        ],
+        listAssets: async (id: number) =>
+          id === 7 ? [{ id: 70, name: "SHA256SUMS", size: oldSums.length }, { id: 71, name: SHA256SUMS_MLDSA65_SIG_FILE, size: 4413 }] : [],
+        downloadAsset: async (id: number) => assets.get(id) ?? new Uint8Array(),
+      } as unknown as publish.GitHubReleasesClient;
+      const run = () => runMldsa65PublishGuard({ client, dir, channel: "nightly", tag: "goat2-v0.1.0-nightly.20261211.1", trustedPublicKeyPem: A.pub });
+      await assert.rejects(run, /Missing SHA256SUMS\.mldsa65\.sig/u);
+      await writeFile(join(dir, SHA256SUMS_MLDSA65_SIG_FILE), signed(sums, B.priv));
+      await assert.rejects(run, /does not verify under the protected/u);
+      await writeFile(join(dir, SHA256SUMS_MLDSA65_SIG_FILE), signed(sums, A.priv));
+      await run();
+    });
   });
 });
