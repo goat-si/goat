@@ -107,3 +107,5 @@ all 71 tests, including selected template creation. The target-peer options hand
 `cargo test -p goat2-host --test remote_ui_thread_start remote_options_return_peer_projects_and_enabled_providers`
 passed. The focused host-ports peer-frame guard test and a repeated exact host `--tests` check
 remain queued while the one-minute load is above 16.
+The peer-frame guard test passed, as did `cargo check -p goat2-host-core -p goat2-host --tests`
+on the rebased code. Full host-core and host-mesh suites remain NOT RUN for the reasons above.
