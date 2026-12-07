@@ -1,5 +1,6 @@
 //! The Linux display environment the driver inherits: systemd user-session hydration and the Wayland opt-in.
 
+#[cfg(target_os = "linux")]
 use super::*;
 
 /// Allowlisted Linux display/session/a11y variables hydrated from `systemctl --user
