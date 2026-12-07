@@ -1,0 +1,22 @@
+{
+  "modelChip.deferred.cancel": "取消",
+  "modelChip.deferred.cancelAria": "取消切换到 {model} 的待处理操作",
+  "modelChip.deferred.notice": "下一轮将切换到 {model}",
+  "modelChip.deferred.switchNow": "立即切换",
+  "modelChip.deferred.switchNowAria": "中断当前轮次并立即切换到 {model}",
+  "modelChip.effort.fast": "快速",
+  "modelChip.effort.fastMode": "快速模式",
+  "modelChip.effort.high": "高",
+  "modelChip.effort.low": "低",
+  "modelChip.effort.medium": "中",
+  "modelChip.effort.minimal": "极低",
+  "modelChip.effort.normal": "标准",
+  "modelChip.effort.pending": "正在应用模型更改…",
+  "modelChip.effort.reasoning": "推理强度",
+  "modelChip.effort.serviceTier": "服务层级",
+  "modelChip.effort.standard": "标准",
+  "modelChip.effort.ultrafast": "极速",
+  "modelChip.effort.xhigh": "超高",
+  "modelChip.error.changeFailed": "无法更改模型。",
+  "modelChip.remoteLocked": "此线程在 {machine} 上运行。请在那台设备上更改其模型。"
+}

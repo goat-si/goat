@@ -1,0 +1,7 @@
+{
+  "botChat.askedPrefix": "질문: {summary}",
+  "botChat.cancelEditing": "편집 취소",
+  "botChat.stopTurnFailed": "Codex 턴을 중지하지 못했어요.",
+  "botChat.turnLostThread": "해당 Codex 턴이 더 이상 이 스레드를 제어하지 않아요.",
+  "botChat.waitingState": "대기 중"
+}

@@ -1,0 +1,16 @@
+{
+  "routines.sidebar.allRoutines": "Все рутины",
+  "routines.sidebar.aria": "Навигация по рутинам",
+  "routines.sidebar.clearSearch": "Очистить поиск",
+  "routines.sidebar.emptyTitle": "Рутин пока нет",
+  "routines.sidebar.filteredEmptyTitle": "Подходящих рутин нет",
+  "routines.sidebar.listAria": "Список рутин",
+  "routines.sidebar.listHeading": "Рутины",
+  "routines.sidebar.loadingLabel": "Загрузка рутин…",
+  "routines.sidebar.newRoutineAria": "Новая рутина",
+  "routines.sidebar.searchAria": "Поиск рутин",
+  "routines.sidebar.searchPlaceholder": "Поиск",
+  "routines.sidebar.stateOff": "ВЫКЛ",
+  "routines.sidebar.stateOn": "ВКЛ",
+  "routines.sidebar.statusHeading": "Статус"
+}

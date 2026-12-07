@@ -1,0 +1,22 @@
+{
+  "settings.archived.archivedAt": "보관 시각: {time}",
+  "settings.archived.cancel": "취소",
+  "settings.archived.cancelDeleteAria": "{title} 삭제 취소",
+  "settings.archived.confirmDeleteAria": "{title} 영구 삭제 확인",
+  "settings.archived.delete": "삭제",
+  "settings.archived.deleteAria": "{title} 삭제",
+  "settings.archived.deletePermanently": "영구 삭제",
+  "settings.archived.deleting": "삭제하는 중…",
+  "settings.archived.emptyDescription": "스레드를 보관하면 여기에 표시돼요.",
+  "settings.archived.emptyTitle": "보관된 스레드가 없어요",
+  "settings.archived.errorDelete": "스레드를 삭제하지 못했어요: {reason}",
+  "settings.archived.errorGeneric": "오류가 생겼어요.",
+  "settings.archived.errorLoadDeleted": "최근 삭제한 스레드를 불러오지 못했어요: {reason}",
+  "settings.archived.errorPurgeDeleted": "스레드를 영구 삭제하지 못했어요: {reason}",
+  "settings.archived.errorRestoreDeleted": "스레드를 복원하지 못했어요: {reason}",
+  "settings.archived.errorUnarchive": "스레드 보관을 해제하지 못했어요: {reason}",
+  "settings.archived.noProject": "프로젝트 없음",
+  "settings.archived.title": "보관된 스레드",
+  "settings.archived.unarchive": "보관 해제",
+  "settings.archived.unarchiveAria": "{title} 보관 해제"
+}

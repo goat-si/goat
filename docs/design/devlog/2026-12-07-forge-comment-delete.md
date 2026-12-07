@@ -29,4 +29,12 @@ scope, and mutation documents against `packages/v1/source-control-github/schema/
 The schema test failed first with the field-conflict error and passed after the fix; the focused
 scope tests cover both aliases and reject the wrong alias.
 
+## Integration base update
+Merged `origin/goat2` at `b2456a140dbf795bd76be19c178782620aff1e30` without rebasing.
+The nine delete strings moved into the new per-language `pullRequestPanel.json` catalogs;
+the demo host combines comment deletion with the landed viewed-files capability. The timeline
+uses a translation bridge and its adapted v1 hash was updated. A demo-host test checks that
+both capabilities and viewed-file reads remain available together. The initial ratchet run
+identified unsorted catalogs; canonical sorting fixed it.
+
 NOT RUN: a mutation against a live GitHub repository. GH-10 is a separate stacked change.

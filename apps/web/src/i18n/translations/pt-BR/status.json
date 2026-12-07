@@ -1,0 +1,20 @@
+{
+  "status.action.retry": "Tentar novamente",
+  "status.action.switchModel": "Trocar modelo",
+  "status.fenced.detail": "Esta conversa parou de gravar. Reinicie o GOAT para continuar.",
+  "status.fenced.label": "Conversa interrompida",
+  "status.hostDisconnected.detail": "A conexão com o host do GOAT foi perdida. Reconectando automaticamente. As mensagens não enviadas ficam aqui em segurança.",
+  "status.hostDisconnected.label": "Host desconectado",
+  "status.offline.detail": "Sem conexão com o host do GOAT. As mensagens que você enviar aguardam aqui até a conexão ser restabelecida.",
+  "status.offline.label": "Offline",
+  "status.pressureHold.label": "Execução aguardando em {machine}",
+  "status.pressureHold.thisMachine": "esta máquina",
+  "status.rateLimit.fallbackDetail": "O provedor do modelo informou um limite de taxa ou de uso.",
+  "status.rateLimit.label": "Limite de taxa",
+  "status.reconnecting.detail": "Restabelecendo a conexão com o host do GOAT…",
+  "status.reconnecting.label": "Reconectando",
+  "status.usageLimit.defaultProvider": "Uso do provedor",
+  "status.usageLimit.detail": "{label} esgotado. Troque de modelo ou aguarde a redefinição.",
+  "status.usageLimit.detailWithReset": "{label} esgotado. Redefine {resetTime}. Troque de modelo ou aguarde a redefinição.",
+  "status.usageLimit.label": "Limite de uso atingido"
+}

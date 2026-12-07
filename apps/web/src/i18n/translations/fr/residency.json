@@ -1,0 +1,11 @@
+{
+  "residency.firstCloseDismiss": "Masquer",
+  "residency.firstCloseNotice": "GOAT reste actif dans la barre des menus · Modifier dans les paramètres",
+  "residency.firstCloseSettingsAction": "Paramètres",
+  "residency.quitBody": "Laissez GOAT actif en arrière-plan pour que les exécutions en cours se terminent, ou quittez maintenant.",
+  "residency.quitConfirm": "Quitter",
+  "residency.quitKeepBackground": "Garder actif en arrière-plan",
+  "residency.quitTitleMany": "{count} exécutions vont s’arrêter",
+  "residency.quitTitleOne": "1 exécution va s’arrêter",
+  "residency.quitTitleUnknown": "Des exécutions actives peuvent s’arrêter"
+}

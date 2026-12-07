@@ -1,0 +1,12 @@
+{
+  "settings.group.advanced": "Options avancées",
+  "settings.group.agents": "Agents",
+  "settings.group.app": "Application",
+  "settings.group.automation": "Automatisation",
+  "settings.group.data": "Données",
+  "settings.group.general": "Général",
+  "settings.group.machines": "Machines",
+  "settings.group.securityAccess": "Sécurité et accès",
+  "settings.group.system": "Système",
+  "settings.group.workspace": "Espace de travail"
+}

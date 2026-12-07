@@ -452,6 +452,31 @@
   white-space: nowrap;
   user-select: none;
 }
+/* On v1's meta line the receipt stands in for the time (same moment): one line, "Read · 8:52 PM" then the copy
+   button. The line stays visible for the receipt; its buttons still appear on hover or focus, as v1 shows them. */
+[data-bot-polish] [data-bot-read-meta] {
+  opacity: 1;
+}
+[data-bot-polish] [data-bot-read-meta] [data-bot-slot="read-receipt"] {
+  margin-top: 0;
+  width: auto;
+}
+[data-bot-polish] [data-bot-read-time] {
+  display: none;
+}
+[data-bot-polish] [data-bot-read-meta] > * > :not([data-bot-slot]) {
+  opacity: 0;
+  transition: opacity 200ms;
+}
+[data-bot-polish] .group:hover [data-bot-read-meta] > * > *,
+[data-bot-polish] [data-bot-read-meta]:focus-within > * > * {
+  opacity: 1;
+}
+@media (pointer: coarse) {
+  [data-bot-polish] [data-bot-read-meta] > * > * {
+    opacity: 1;
+  }
+}
 
 /* Bare, borderless Grok Bot live status row (IMG_3222): `• • •  생각 중 / 작업 중 / 마무리하는 중` */
 .bot-live-status-wrap {

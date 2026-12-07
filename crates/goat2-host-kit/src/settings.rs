@@ -198,6 +198,22 @@ mod tests {
     use goat2_contracts::GoatBotAlerts;
 
     #[test]
+    fn github_account_choices_survive_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path());
+        store
+            .update(|s| {
+                s.github_account_choices
+                    .insert("github.com".into(), "bob".into());
+            })
+            .unwrap();
+        assert_eq!(
+            SettingsStore::open(dir.path()).get().github_account_choices["github.com"],
+            "bob"
+        );
+    }
+
+    #[test]
     fn defaults_without_a_file_and_an_update_survives_reopening() {
         let dir = tempfile::tempdir().unwrap();
         let store = SettingsStore::open(dir.path());

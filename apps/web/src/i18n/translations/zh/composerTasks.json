@@ -1,0 +1,10 @@
+{
+  "composerTasks.countOne": "{completed}/{total} 项任务",
+  "composerTasks.countOther": "{completed}/{total} 项任务",
+  "composerTasks.hideAria": "隐藏任务：{count}。当前：{current}",
+  "composerTasks.panelAria": "任务清单，{count}",
+  "composerTasks.showAria": "显示任务：{count}。当前：{current}",
+  "composerTasks.status.completed": "已完成",
+  "composerTasks.status.in_progress": "进行中",
+  "composerTasks.status.pending": "待处理"
+}

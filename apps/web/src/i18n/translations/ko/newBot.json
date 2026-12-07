@@ -1,0 +1,10 @@
+{
+  "newBot.create": "봇 만들기",
+  "newBot.createFailed": "호스트에서 봇을 만들지 못했어요.",
+  "newBot.creating": "만드는 중…",
+  "newBot.moreOptions": "추가 옵션",
+  "newBot.namePlaceholder": "리서치, 받은 편지함 도우미…",
+  "newBot.purpose": "하는 일",
+  "newBot.purposePlaceholder": "선택 사항: 하는 일을 한 줄로 입력하세요",
+  "newBot.upload": "업로드"
+}

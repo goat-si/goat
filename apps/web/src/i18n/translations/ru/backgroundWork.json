@@ -1,0 +1,8 @@
+{
+  "backgroundWork.command": "Команда",
+  "backgroundWork.details": "Подробности",
+  "backgroundWork.running": "В работе",
+  "backgroundWork.started": "Запущено {time}",
+  "backgroundWork.title": "Фоновая работа",
+  "backgroundWork.waiting": "Ожидание"
+}

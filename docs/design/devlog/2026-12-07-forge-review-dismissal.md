@@ -18,6 +18,12 @@ Merged `b3b38e4f06` from the comment-delete branch. The combined fake transport 
 all six emitted GraphQL documents, including review scope and dismissal, against the checked-in
 GitHub schema. The combined helper tests passed (19 plus the schema and transport test).
 
+## Integration base update
+Merged comment-delete tip `66cdf44bc586078f59d83e098309874ed69b69bb`, which includes
+`origin/goat2` at `b2456a140dbf795bd76be19c178782620aff1e30`. The dismissal strings now live
+in the split language catalogs, and demo capabilities retain deletion, dismissal and viewed-file
+support together. The v1 timeline adaptation hash was updated for the combined UI.
+
 No external code was copied, so no provenance row was added.
 
 NOT RUN: a mutation against a live GitHub repository; independent review (the lead handles review).
