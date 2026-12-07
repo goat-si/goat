@@ -29,6 +29,7 @@
   "pulls.filter.draftHide": "Скрыть черновики",
   "pulls.filter.draftOnly": "Только черновики",
   "pulls.filter.host": "Хост",
+  "pulls.filter.label": "Метка",
   "pulls.filter.project": "Проект",
   "pulls.filter.review": "Статус ревью",
   "pulls.filter.reviewApproved": "Одобрено",

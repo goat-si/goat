@@ -9157,6 +9157,10 @@
           "pattern": "^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$",
           "type": "string"
         },
+        "checks": {
+          "pattern": "^(passing|failing)$",
+          "type": "string"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -9180,6 +9184,11 @@
         },
         "involvement": {
           "$ref": "#/$defs/PullRequestInvolvement"
+        },
+        "label": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
         },
         "limit": {
           "format": "uint8",
@@ -9205,6 +9214,10 @@
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
+          "type": "string"
+        },
+        "review": {
+          "pattern": "^(approved|changes-requested|review-required|none)$",
           "type": "string"
         },
         "state": {

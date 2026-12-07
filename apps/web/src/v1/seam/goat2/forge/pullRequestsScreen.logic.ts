@@ -52,6 +52,7 @@ export interface PullRequestScreenFilters {
   readonly draft: PullRequestDraftFilter;
   readonly review: PullRequestReviewFilter;
   readonly checks: PullRequestChecksFilter;
+  readonly label: string;
   readonly density: PullRequestRowDensity;
 }
 
@@ -96,6 +97,17 @@ export function serverListFilterArgs(
   };
 }
 
+/** Advanced search arguments are optional and never sent to an older host. */
+export function serverAdvancedListFilterArgs(filters: Pick<PullRequestScreenFilters, "review" | "checks" | "label">, supported: boolean): { review?: string; checks?: string; label?: string } {
+  if (!supported) return {};
+  const label = filters.label.trim();
+  return {
+    ...(filters.review === "all" ? {} : { review: filters.review }),
+    ...(filters.checks === "passing" || filters.checks === "failing" ? { checks: filters.checks } : {}),
+    ...(label.length > 0 && label.length <= 100 && !/["\\\x00-\x1f\x7f]/u.test(label) ? { label } : {}),
+  };
+}
+
 export const DEFAULT_PULL_REQUEST_FILTERS: PullRequestScreenFilters = {
   state: "open",
   involvement: "all",
@@ -107,6 +119,7 @@ export const DEFAULT_PULL_REQUEST_FILTERS: PullRequestScreenFilters = {
   draft: "all",
   review: "all",
   checks: "all",
+  label: "",
   density: "detailed",
 };
 
@@ -160,6 +173,7 @@ export function readPullRequestScreenFilters(storage?: FilterStorage): PullReque
     draft: pickValue(stored.draft, DRAFT_VALUES, d.draft),
     review: pickValue(stored.review, REVIEW_VALUES, d.review),
     checks: pickValue(stored.checks, CHECKS_VALUES, d.checks),
+    label: pickText(stored.label),
     density: pickValue(stored.density, DENSITY_VALUES, d.density),
   };
 }
@@ -365,7 +379,8 @@ export function hasSecondaryFilters(filters: PullRequestScreenFilters): boolean 
     filters.author !== "" ||
     filters.draft !== "all" ||
     filters.review !== "all" ||
-    filters.checks !== "all"
+    filters.checks !== "all" ||
+    filters.label !== ""
   );
 }
 
@@ -423,6 +438,7 @@ export function filterPullRequests(
       }
     }
     if (filters.checks !== "all" && summary.checksState !== filters.checks) return false;
+    if (filters.label && !entry.labels?.some((label) => label.name.toLowerCase() === filters.label.trim().toLowerCase())) return false;
     return matchesPullRequestQuery(entry, filters.query);
   });
 }

@@ -45,7 +45,7 @@ import {
   partitionPullRequestsByInvolvement,
   PULL_REQUEST_LIST_PAGE_LIMIT,
   readPullRequestScreenFilters,
-  serverListFilterArgs,
+  serverListFilterArgs, serverAdvancedListFilterArgs,
   sortPullRequests,
   writePullRequestScreenFilters,
   type ListedPullRequest,
@@ -436,6 +436,7 @@ export function V1PullRequestsScreen({
           limit: PULL_REQUEST_LIST_PAGE_LIMIT,
           ...(submittedQuery ? { query: submittedQuery } : {}),
           ...serverListFilterArgs(filters, port.supportsPullRequestListFilters?.() === true),
+          ...serverAdvancedListFilterArgs(filters, port.supportsPullRequestAdvancedListFilters?.() === true),
         };
         const result = await listPullRequests({ ...base, involvement: filters.involvement });
         const partitions = wantInvolvementGroups
@@ -558,7 +559,7 @@ export function V1PullRequestsScreen({
     filters.state,
     filters.involvement,
     filters.author,
-    filters.draft,
+    filters.draft, filters.review, filters.checks, filters.label,
     submittedQuery,
     refreshTick,
     version,
@@ -590,6 +591,7 @@ export function V1PullRequestsScreen({
             limit: PULL_REQUEST_LIST_PAGE_LIMIT,
             ...(submittedQuery ? { query: submittedQuery } : {}),
             ...serverListFilterArgs(filters, port.supportsPullRequestListFilters?.() === true),
+          ...serverAdvancedListFilterArgs(filters, port.supportsPullRequestAdvancedListFilters?.() === true),
             ...(page.nextCursor ? { cursor: page.nextCursor } : {}),
           });
           return { page, result };

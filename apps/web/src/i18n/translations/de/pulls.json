@@ -29,6 +29,7 @@
   "pulls.filter.draftHide": "Entwürfe ausblenden",
   "pulls.filter.draftOnly": "Nur Entwürfe",
   "pulls.filter.host": "Host",
+  "pulls.filter.label": "Label",
   "pulls.filter.project": "Projekt",
   "pulls.filter.review": "Review-Status",
   "pulls.filter.reviewApproved": "Genehmigt",

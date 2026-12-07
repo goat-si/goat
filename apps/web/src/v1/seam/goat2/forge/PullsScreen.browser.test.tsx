@@ -107,9 +107,9 @@ describe("PullsScreen (Chromium browser)", () => {
     await page.viewport(1440, 900);
     let labelReads = 0;
     let supportsFilters = false;
-    const requests: Array<{ author?: string; draft?: boolean }> = [];
+    const requests: Array<{ author?: string; draft?: boolean; review?: string; checks?: string; label?: string }> = [];
     const base = makeBrowserForgePort();
-    installForgePort({ ...base, supportsPullRequestListFilters: () => supportsFilters,
+    installForgePort({ ...base, supportsPullRequestListFilters: () => supportsFilters, supportsPullRequestAdvancedListFilters: () => supportsFilters,
       listPullRequests: async (input) => { requests.push(input); return base.listPullRequests!(input); },
       listPullRequestLabels: async () => { labelReads++; return []; } });
     const world = demoWorld();
@@ -198,10 +198,15 @@ describe("PullsScreen (Chromium browser)", () => {
       await page.getByRole("option", { name: "@jun" }).click();
       await page.getByRole("combobox", { name: "Draft status" }).click();
       await page.getByRole("option", { name: "Hide drafts" }).click();
-      expect(requests.every((request) => request.author === undefined && request.draft === undefined)).toBe(true);
+      await page.getByRole("combobox", { name: "Review status" }).click();
+      await page.getByRole("option", { name: "Approved" }).click();
+      await page.getByRole("combobox", { name: "Checks" }).click();
+      await page.getByRole("option", { name: "Passing" }).click();
+      await page.getByRole("textbox", { name: "Label" }).fill("needs review");
+      expect(requests.every((request) => request.author === undefined && request.draft === undefined && request.review === undefined && request.checks === undefined && request.label === undefined)).toBe(true);
       supportsFilters = true;
       await page.getByRole("button", { name: "Refresh pull requests" }).click();
-      await expect.poll(() => requests.some((request) => request.author === "jun" && request.draft === false)).toBe(true);
+      await expect.poll(() => requests.some((request) => request.author === "jun" && request.draft === false && request.review === "approved" && request.checks === "passing" && request.label === "needs review")).toBe(true);
     } finally {
       root.unmount();
       client.close();

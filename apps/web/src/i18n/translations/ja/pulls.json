@@ -29,6 +29,7 @@
   "pulls.filter.draftHide": "ドラフトを非表示",
   "pulls.filter.draftOnly": "ドラフトのみ",
   "pulls.filter.host": "ホスト",
+  "pulls.filter.label": "ラベル",
   "pulls.filter.project": "プロジェクト",
   "pulls.filter.review": "レビューの状態",
   "pulls.filter.reviewApproved": "承認済み",

@@ -373,6 +373,11 @@ export function V1PullRequestsToolbar({
                 }))}
               />
 
+              <label className="grid gap-1">
+                <span>{webT("pulls.filter.label")}</span>
+                <Input aria-label={webT("pulls.filter.label")} value={filters.label} maxLength={100} onChange={(event) => onUpdateFilters({ label: event.target.value })} />
+              </label>
+
               {secondaryFilterActive ? (
                 <Button
                   size="xs"
@@ -386,6 +391,7 @@ export function V1PullRequestsToolbar({
                       draft: "all",
                       review: "all",
                       checks: "all",
+                      label: "",
                     })
                   }
                 >

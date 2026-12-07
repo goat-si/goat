@@ -4724,3 +4724,8 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 |---|---|---|
 | apps/web/src/v1/components/pullRequest/PullRequestCodeTab.tsx; apps/web/src/v1/seam/goat2/forge/localViewedFiles.ts | goat-si/goat @ 98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84: apps/web/src/components/pullRequest/PullRequestCodeTab.tsx:606-625; apps/web/src/components/pullRequest/pullRequestDiff.logic.ts | Adapt the viewed range and fold behavior to bounded device-local persistence for providers without a viewed API. |
 | apps/web/src/v1/components/pullRequest/PullRequestMarkdown.tsx; PullRequestReviewAnnotation.tsx; PullRequestTimelineTab.tsx | goat-si/goat @ 916b5ccc1b2: apps/web/src/components/pullRequest/PullRequestMarkdown.tsx; PullRequestReviewAnnotation.tsx; PullRequestTimelineTab.tsx | Extend the lifted review comment surfaces with suggestion before/after rendering; hunk parsing and GitHub field transport are new GOAT 2 code. |
+## GitHub repository list filters (GH-21)
+
+| GOAT 2 path | Source path:lines @ pinned SHA | Treatment |
+|---|---|---|
+| `apps/forge-helper/src/drivers/github.ts`, `apps/forge-helper/v1/packages/source-control-github/src/server/GitHubPullRequestApi.ts` | T3 Code `packages/source-control-github/src/server/GitHubPullRequestApi.ts:941-983` @ `1516df5c74da` | Adapted existing review, status and label qualifiers for the repository list; GOAT validates label input and binds filters to the cursor. |

@@ -29,6 +29,7 @@
   "pulls.filter.draftHide": "초안 숨기기",
   "pulls.filter.draftOnly": "초안만 보기",
   "pulls.filter.host": "호스트",
+  "pulls.filter.label": "레이블",
   "pulls.filter.project": "프로젝트",
   "pulls.filter.review": "리뷰 상태",
   "pulls.filter.reviewApproved": "승인됨",

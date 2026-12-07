@@ -29,6 +29,7 @@
   "pulls.filter.draftHide": "Ocultar borradores",
   "pulls.filter.draftOnly": "Solo borradores",
   "pulls.filter.host": "Host",
+  "pulls.filter.label": "Etiqueta",
   "pulls.filter.project": "Proyecto",
   "pulls.filter.review": "Estado de revisión",
   "pulls.filter.reviewApproved": "Aprobadas",

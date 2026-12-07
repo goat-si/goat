@@ -54,6 +54,21 @@ test("repository list refuses cursors from other author and draft scopes", async
   await h.server.close();
 });
 
+test("repository list rejects unsafe labels and mismatched advanced filter cursors", async () => {
+  const page = { scopeId: "scope", host: summary.host, repository: summary.repository, items: [], truncated: false, continues: false };
+  const h = harness({ makeDriver: () => ({ getPullRequest: async () => summary, listPullRequests: async () => page }) });
+  h.request(1, "initialize", init); await h.waitFor(1);
+  const input = { cwd: key.cwd, host: key.host, repository: key.repository, state: "all" as const, involvement: "all" as const, limit: 20, scopeId: "scope", review: "approved" as const, checks: "passing" as const, label: "needs review" };
+  const cursor = { updatedBefore: "2026-01-01T00:00:00Z", delivered: 1, scopeHash: listScopeHash(input) };
+  h.request(2, "pr.list", { ...input, label: "other", cursor });
+  assert.equal(((await h.waitFor(2)).error as { code: string }).code, "bad_request");
+  h.request(3, "pr.list", { ...input, label: 'bug" is:open' });
+  assert.equal(((await h.waitFor(3)).error as { code: string }).code, "bad_request");
+  h.request(4, "pr.list", { ...input, label: "a".repeat(101) });
+  assert.equal(((await h.waitFor(4)).error as { code: string }).code, "bad_request");
+  await h.server.close();
+});
+
 test("repository list trims the final encoded frame and advances only over delivered rows", async () => {
   const updatedAt = "2026-11-29T00:00:00Z";
   const items = [7, 8].map((number) => ({ ...summary, number, updatedAt, title: '한"'.repeat(140_000) }));

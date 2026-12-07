@@ -29,6 +29,7 @@
   "pulls.filter.draftHide": "Hide drafts",
   "pulls.filter.draftOnly": "Drafts only",
   "pulls.filter.host": "Host",
+  "pulls.filter.label": "Label",
   "pulls.filter.project": "Project",
   "pulls.filter.review": "Review status",
   "pulls.filter.reviewApproved": "Approved",

@@ -29,6 +29,7 @@
   "pulls.filter.draftHide": "隐藏草稿",
   "pulls.filter.draftOnly": "仅草稿",
   "pulls.filter.host": "主机",
+  "pulls.filter.label": "标签",
   "pulls.filter.project": "项目",
   "pulls.filter.review": "审查状态",
   "pulls.filter.reviewApproved": "已批准",

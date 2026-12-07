@@ -29,6 +29,7 @@
   "pulls.filter.draftHide": "Ocultar rascunhos",
   "pulls.filter.draftOnly": "Somente rascunhos",
   "pulls.filter.host": "Host",
+  "pulls.filter.label": "Etiqueta",
   "pulls.filter.project": "Projeto",
   "pulls.filter.review": "Status da revisão",
   "pulls.filter.reviewApproved": "Aprovados",
