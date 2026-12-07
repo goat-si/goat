@@ -48,6 +48,7 @@ import { usePrDiscussion } from "./usePrDiscussion.ts";
 import { usePrReview } from "./usePrReview.ts";
 import { usePrPeople } from "./usePrPeople.ts";
 import { usePrCheckout } from "./usePrCheckout.ts";
+import { useViewedFiles } from "./useViewedFiles.ts";
 import type { PrActionMethod } from "./forgePrActionsPort.ts";
 import type { ForgePort } from "./forgePort.ts";
 import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox, PrRerunFailedChecks } from "./V1PullRequestActions.tsx";
@@ -244,6 +245,8 @@ export function V1PullRequestDetailSurface({
   const checksPresentation = checksState ? pullRequestChecksStatePresentation(checksState) : null;
   const effectiveTab: PullRequestDetailTab = detailTab === "guide" ? "summary" : detailTab;
   const capabilities = prActions.permissions?.capabilities, viewer = prActions.permissions?.viewerPermissions;
+  const viewedEnabled = visible && !!cwd && capabilities?.viewedFiles === "host" && port.supportsPrMethod?.("pull_request_viewed_files") === true;
+  const viewed = useViewedFiles(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey, prActions.permissions?.accountId, viewedEnabled, version, refreshTick);
   const provider = summary ? sourceControlClients.findByChangeRequestUrl(summary.url)?.kind : undefined;
   const markdownDefinition = summary ? sourceControlClients.findByChangeRequestUrl(summary.url) : undefined;
   const markdownContext = { remarkPlugins: pullRequestMarkdownPlugins(markdownDefinition && summary ? { provider: markdownDefinition.kind, url: summary.url } : null), lineBreaks: markdownDefinition?.hardLineBreaks ?? false, threadRef: null, repository: reference.repository };
@@ -421,7 +424,7 @@ export function V1PullRequestDetailSurface({
 
       {/* Tab Body */}
       {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && port.supportsPullRequestDiff?.() && port.getPullRequestDiff ? (
-        <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} viewedEnabled={capabilities?.viewedFiles === "host" && port.supportsPrMethod?.("pull_request_viewed_files") === true} /></Suspense></PullRequestMarkdownContext>
+        <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} viewedEnabled={viewedEnabled} viewedState={viewed} /></Suspense></PullRequestMarkdownContext>
       ) : <ScrollArea className="min-h-0 flex-1">
         <div className="min-w-0 space-y-4 p-3 text-sm">
           {error ? (

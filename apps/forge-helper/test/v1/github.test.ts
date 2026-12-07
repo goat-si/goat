@@ -107,6 +107,44 @@ test("viewed read rejects missing connections and missing continuation cursors",
     } finally { await h.runtime.dispose(); }
   }
 });
+test("GitHub viewed write checks the PR file and sends one mutation", async () => {
+  let mutationCount = 0;
+  const h = harness((request) => {
+    if (request.query.includes("PullRequestFilesViewed")) return { body: { data: { repository: { pullRequest: { files: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ path: "src/a.ts", viewerViewedState: "UNVIEWED" }] } } } } } };
+    if (request.query.includes("PullRequestNodeId")) return { body: { data: { repository: { pullRequest: { id: "PR_fixture" } } } } };
+    if (request.query.includes("SetFileViewed")) { mutationCount++; return { body: { data: { markFileAsViewed: mutationCount === 1 ? { clientMutationId: null } : null, unmarkFileAsViewed: mutationCount === 1 ? null : { clientMutationId: null } } } }; }
+    throw new Error("unexpected request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await adapter.writePullRequest!("pr.set_file_viewed", key, { path: "src/a.ts", viewed: true }, credential("fixture-token"), signal());
+    assert.equal(h.requests.filter((request) => request.query.includes("SetFileViewed")).length, 1);
+    const mutation = h.requests.find((request) => request.query.includes("SetFileViewed"));
+    assert.match(mutation?.query ?? "", /markFileAsViewed/);
+    assert.match(mutation?.query ?? "", /unmarkFileAsViewed/);
+    assert.deepEqual(mutation?.variables, { _0_pullRequestId: "PR_fixture", _0_path: "src/a.ts", _0_viewed: true });
+    await assert.rejects(adapter.writePullRequest!("pr.set_file_viewed", key, { path: "other", viewed: true }, credential("fixture-token"), signal()));
+    assert.equal(h.requests.filter((request) => request.query.includes("SetFileViewed")).length, 1);
+    await adapter.writePullRequest!("pr.set_file_viewed", key, { path: "src/a.ts", viewed: false }, credential("fixture-token"), signal());
+    assert.equal(h.requests.filter((request) => request.query.includes("SetFileViewed")).length, 2);
+    assert.deepEqual(h.requests.filter((request) => request.query.includes("SetFileViewed"))[1]?.variables, { _0_pullRequestId: "PR_fixture", _0_path: "src/a.ts", _0_viewed: false });
+    assert.equal(h.noReplay.filter(Boolean).length, 2);
+  } finally { await h.runtime.dispose(); }
+});
+test("viewed write refuses a path beyond the five-page bound without a mutation", async () => {
+  let page = 0;
+  const h = harness((request) => {
+    if (!request.query.includes("PullRequestFilesViewed")) throw new Error("mutation must not be sent");
+    page++;
+    return { body: { data: { repository: { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: `page-${page}` }, nodes: [{ path: `src/${page}.ts`, viewerViewedState: "UNVIEWED" }] } } } } } };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await assert.rejects(adapter.writePullRequest!("pr.set_file_viewed", key, { path: "src/6.ts", viewed: true }, credential("fixture-token"), signal()));
+    assert.equal(page, 5);
+    assert.equal(h.requests.some((request) => request.query.includes("SetFileViewed")), false);
+  } finally { await h.runtime.dispose(); }
+});
 test("GitHub viewed read pages with the admitted credential and reports the bounded tail", async () => {
   let page = 0;
   const h = harness((request) => {
@@ -161,7 +199,7 @@ test("GitHub routing identity is read with the admitted credential", async () =>
   } finally { await h.runtime.dispose(); }
 });
 
-type Incoming = { url: string; authorization: string | undefined; query: string; method: string };
+type Incoming = { url: string; authorization: string | undefined; query: string; method: string; variables?: unknown };
 type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | "hang";
 function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const requests: Incoming[] = [];
@@ -172,9 +210,9 @@ function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const onStart = new Promise<void>((resolve) => { started = resolve; });
   const client = HttpClient.make((request, url) => {
     const body = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
-    let query = "";
-    if (body) { const parsed = JSON.parse(body); query = parsed.query ?? ""; }
-    const incoming = { url: url.href, authorization: request.headers.authorization, query, method: request.method };
+    let query = "", variables: unknown;
+    if (body) { const parsed = JSON.parse(body); query = parsed.query ?? ""; variables = parsed.variables; }
+    const incoming = { url: url.href, authorization: request.headers.authorization, query, method: request.method, variables };
     requests.push(incoming);
     const reply = answer(incoming);
     if (reply === "hang") {
