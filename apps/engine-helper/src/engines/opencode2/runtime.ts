@@ -106,10 +106,17 @@ async function launchOwned(
       child.once("exit", ended);
       child.once("error", ended);
     });
+    const stderrStream = child.stderr;
+    const stderrEnded = stderrStream
+      ? new Promise<void>((resolve) => {
+          stderrStream.once("end", resolve);
+          stderrStream.once("close", resolve);
+        })
+      : Promise.resolve();
     const collectStderr = (chunk: Buffer) => {
       stderrBuf = (stderrBuf + chunk.toString("utf8")).slice(-4096);
     };
-    child.stderr?.on("data", collectStderr);
+    stderrStream?.on("data", collectStderr);
     const close = async () => {
       closing = true;
       if (exited) return;
@@ -119,33 +126,48 @@ async function launchOwned(
       clearTimeout(timer);
     };
     try {
-      const listeningUrl = await new Promise<string>((resolve, reject) => {
+      await new Promise<void>((resolve, reject) => {
         let output = "";
         const cleanup = () => { child.stdout?.off("data", read); signal.removeEventListener("abort", abort); };
         const abort = () => { cleanup(); reject(new Error("cancelled")); };
         const read = (chunk: Buffer) => {
           output = (output + chunk.toString()).slice(-16_384);
-          const match = /opencode server listening[^\n]*\bon\s+(https?:\/\/[^\s]+)/i.exec(output);
-          if (match?.[1]) { cleanup(); resolve(match[1]); }
+          const match = /opencode server listening[^\r\n]*\bon\s+(https?:\/\/[^\s]+)(?=\r?\n)/i.exec(output);
+          if (match?.[1]) {
+            const parsed = URL.parse(match[1]);
+            if (parsed && parsed.protocol === "http:" && parsed.hostname === "127.0.0.1" && parsed.port === String(port)) {
+              cleanup();
+              resolve();
+            }
+          }
         };
         child.stdout?.on("data", read);
         signal.addEventListener("abort", abort, { once: true });
         void exitedPromise.then(() => { cleanup(); reject(new Error("exit")); });
         if (signal.aborted) abort();
       });
-      child.stderr?.off("data", collectStderr);
-      child.stderr?.resume();
+      stderrStream?.off("data", collectStderr);
+      stderrStream?.resume();
       child.stdout?.resume();
-      const parsed = URL.parse(listeningUrl);
-      const url = parsed && parsed.protocol === "http:" && parsed.hostname === "127.0.0.1"
-        ? `${parsed.protocol}//${parsed.host}`
-        : `http://127.0.0.1:${port}`;
-      return { url, close, onExit(callback) { exitCallback = callback; if (exited && !closing) callback(); } };
+      return { url: `http://127.0.0.1:${port}`, close, onExit(callback) { exitCallback = callback; if (exited && !closing) callback(); } };
     } catch (error) {
-      child.stderr?.off("data", collectStderr);
       await close();
-      if (attempt + 1 < maxAttempts && !signal.aborted && error instanceof Error && error.message === "exit" && ADDR_IN_USE_PATTERN.test(stderrBuf)) {
-        continue;
+      if (attempt + 1 < maxAttempts && !signal.aborted && error instanceof Error && error.message === "exit") {
+        let drainTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          stderrEnded,
+          new Promise<void>((resolve) => {
+            drainTimer = setTimeout(resolve, 200);
+            drainTimer.unref?.();
+          }),
+        ]);
+        if (drainTimer) clearTimeout(drainTimer);
+        stderrStream?.off("data", collectStderr);
+        if (ADDR_IN_USE_PATTERN.test(stderrBuf)) {
+          continue;
+        }
+      } else {
+        stderrStream?.off("data", collectStderr);
       }
       throw error;
     }

@@ -123,10 +123,17 @@ export async function startServer(
     let onExit: (() => void) | undefined;
     child.on("exit", () => { exited = true; if (!closing) onExit?.(); });
     child.on("error", () => { if (!closing) onExit?.(); });
+    const stderrStream = child.stderr;
+    const stderrEnded = stderrStream
+      ? new Promise<void>((resolve) => {
+          stderrStream.once("end", resolve);
+          stderrStream.once("close", resolve);
+        })
+      : Promise.resolve();
     const collectStderr = (chunk: Buffer) => {
       stderrBuf = (stderrBuf + chunk.toString("utf8")).slice(-4096);
     };
-    child.stderr?.on("data", collectStderr);
+    stderrStream?.on("data", collectStderr);
     try {
       const url = await new Promise<string>((resolve, reject) => {
         let buffer = "";
@@ -140,15 +147,15 @@ export async function startServer(
         };
         const read = (chunk: Buffer) => {
           buffer = (buffer + chunk.toString()).slice(-16_384);
-          const match = /opencode server listening[^\n]*\bon\s+(https?:\/\/[^\s]+)/.exec(buffer);
+          const match = /opencode server listening[^\r\n]*\bon\s+(https?:\/\/[^\s]+)(?=\r?\n)/.exec(buffer);
           if (match?.[1]) done(undefined, match[1]);
         };
         const failed = () => done(new Error("spawn"));
         const ended = () => done(new Error("exit"));
         child.stdout?.on("data", read); child.once("error", failed); child.once("exit", ended);
       });
-      child.stderr?.off("data", collectStderr);
-      child.stderr?.resume();
+      stderrStream?.off("data", collectStderr);
+      stderrStream?.resume();
       child.stdout?.resume();
       return {
         url, password, external: false,
@@ -169,10 +176,23 @@ export async function startServer(
       };
     } catch (error) {
       closing = true;
-      child.stderr?.off("data", collectStderr);
       if (!exited) terminateChildProcessTree(child, true);
-      if (attempt + 1 < maxAttempts && error instanceof Error && error.message === "exit" && ADDR_IN_USE_PATTERN.test(stderrBuf)) {
-        continue;
+      if (attempt + 1 < maxAttempts && error instanceof Error && error.message === "exit") {
+        let drainTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          stderrEnded,
+          new Promise<void>((resolve) => {
+            drainTimer = setTimeout(resolve, 200);
+            drainTimer.unref?.();
+          }),
+        ]);
+        if (drainTimer) clearTimeout(drainTimer);
+        stderrStream?.off("data", collectStderr);
+        if (ADDR_IN_USE_PATTERN.test(stderrBuf)) {
+          continue;
+        }
+      } else {
+        stderrStream?.off("data", collectStderr);
       }
       throw new HelperError("start_failed", "OpenCode server could not start");
     }

@@ -54,10 +54,9 @@ export function mergePlatformEnv(
   overrides?: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
-  const merged: NodeJS.ProcessEnv = { ...base };
-  if (!overrides) return merged;
-  if (platform === "win32") {
-    for (const key of Object.keys(overrides)) {
+  const merged: NodeJS.ProcessEnv = {};
+  const setKey = (key: string, value: string | undefined) => {
+    if (platform === "win32") {
       const upper = key.toUpperCase();
       for (const existing of Object.keys(merged)) {
         if (existing !== key && existing.toUpperCase() === upper) {
@@ -65,8 +64,16 @@ export function mergePlatformEnv(
         }
       }
     }
+    merged[key] = value;
+  };
+  for (const [key, value] of Object.entries(base)) {
+    setKey(key, value);
   }
-  Object.assign(merged, overrides);
+  if (overrides) {
+    for (const [key, value] of Object.entries(overrides)) {
+      setKey(key, value);
+    }
+  }
   return merged;
 }
 
@@ -195,7 +202,15 @@ export function resolveOpenCodeLaunch(
     return { command, args };
   }
   const exts = parseWindowsPathExt(env);
-  const resolved = resolveOnAbsoluteWindowsPath(command, env, fs, exts) ?? command;
+  const resolved = resolveOnAbsoluteWindowsPath(command, env, fs, exts);
+  if (resolved === null) {
+    const pathApi = nodePath.win32;
+    const isBare = !pathApi.isAbsolute(command) && !command.includes("/") && !command.includes("\\");
+    if (isBare) {
+      throw Object.assign(new Error(`spawn ${command} ENOENT`), { code: "ENOENT" });
+    }
+    return { command, args };
+  }
   const lower = resolved.toLowerCase();
   if (!lower.endsWith(".cmd") && !lower.endsWith(".bat")) {
     return { command: resolved, args };

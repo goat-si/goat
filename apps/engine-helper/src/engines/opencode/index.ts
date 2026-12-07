@@ -119,13 +119,13 @@ export async function probeOpenCode1(
         usageOutcome = await dependencies.readGoUsage({
           providerInstanceId: params.instanceId ?? "opencode",
           checkedAt,
-          environment: { ...process.env, ...params.launch?.env },
+          environment: mergePlatformEnv(process.env, params.launch?.env),
         });
       } else if (!usingFakeSdk && !extUrl) {
         usageOutcome = await readOpenCodeGoUsageLimits({
           providerInstanceId: params.instanceId ?? "opencode",
           checkedAt,
-          environment: { ...process.env, ...params.launch?.env },
+          environment: mergePlatformEnv(process.env, params.launch?.env),
         });
       }
       return {
@@ -170,7 +170,7 @@ async function generation(
       ...(target?.serverPassword ? { serverPassword: target.serverPassword } : {}),
     });
   }
-  const environment = { ...process.env, ...launch?.env };
+  const environment = mergePlatformEnv(process.env, launch?.env);
   const fake2 = environment.GOAT2_ENGINE_HELPER_SDK_OPENCODE2;
   if (fake2?.trim()) return { generation: "v2", version: environment.GOAT2_ENGINE_HELPER_FAKE_OPENCODE2_VERSION || "2.0.28" };
   if (fakeSdkPath("opencode", environment)) return { generation: "v1", version: "1.15.13" };
@@ -193,7 +193,7 @@ export const opencodeEngine: EngineModule = {
     try {
       const selected = await generation(params.cwd, params.launch, params);
       if (selected.generation === "v2") {
-        const fake = !extUrl ? ({ ...process.env, ...params.launch?.env }).GOAT2_ENGINE_HELPER_SDK_OPENCODE2 : undefined;
+        const fake = !extUrl ? mergePlatformEnv(process.env, params.launch?.env).GOAT2_ENGINE_HELPER_SDK_OPENCODE2 : undefined;
         let clock = 0;
         return await probeOpenCode2(params, host, { select: async () => selected, startedAt: fake?.trim() ? 0 : startedAt, ...(fake?.trim() ? { now: () => clock, sleep: async (milliseconds: number) => { clock += milliseconds; } } : {}) });
       }

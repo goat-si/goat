@@ -1,7 +1,7 @@
 // Adapted from v1 versionProbe.ts:24-180 and driver.ts:175-230, commit 916b5ccc1b2.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { resolveOpenCodeLaunch } from "../opencode/windowsBinary.ts";
+import { mergePlatformEnv, resolveOpenCodeLaunch } from "../opencode/windowsBinary.ts";
 
 export interface ProbedOpenCode { readonly generation: "v1" | "v2"; readonly version: string }
 const run = promisify(execFile);
@@ -76,10 +76,13 @@ async function readBoundedText(response: Response, maxBytes: number, controller:
 export async function selectOpenCodeRuntime(options: { binary?: string; args?: ReadonlyArray<string>; cwd?: string; environment?: NodeJS.ProcessEnv; serverUrl?: string; serverPassword?: string }): Promise<ProbedOpenCode> {
   if (!options.serverUrl?.trim()) {
     try {
-      const resolved = resolveOpenCodeLaunch(options.binary ?? "opencode", [...(options.args ?? []), "--version"], options.environment ?? process.env);
+      const probeEnv = options.environment
+        ? mergePlatformEnv({}, options.environment)
+        : mergePlatformEnv(process.env);
+      const resolved = resolveOpenCodeLaunch(options.binary ?? "opencode", [...(options.args ?? []), "--version"], probeEnv);
       const result = await run(resolved.command, [...resolved.args], {
         cwd: options.cwd,
-        env: options.environment,
+        env: probeEnv,
         timeout: 10_000,
         maxBuffer: 64 * 1024,
         windowsHide: true,

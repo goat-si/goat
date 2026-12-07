@@ -98,7 +98,41 @@ test("resolveOpenCodeLaunch unwraps native .exe wrapper shims and wraps generic 
   );
 });
 
-test("mergePlatformEnv deduplicates case-insensitive Windows PATH keys", () => {
+test("resolveOpenCodeLaunch fails closed with ENOENT for unresolved bare commands instead of falling back to CWD or relative PATH", () => {
+  const relativePathFs = fakeWinFs({
+    ".\\opencode.exe": "MZ-relative-hijack",
+    "bin\\opencode.cmd": "@ECHO off\r\n",
+  });
+  assert.throws(
+    () =>
+      resolveOpenCodeLaunch(
+        "opencode",
+        ["--version"],
+        { Path: ".;bin", PATHEXT: ".EXE;.CMD" },
+        "win32",
+        relativePathFs,
+      ),
+    (err: unknown) => (err as NodeJS.ErrnoException)?.code === "ENOENT",
+  );
+
+  const cwdOnlyFs = fakeWinFs({
+    "opencode.exe": "MZ-cwd-hijack",
+    ".\\opencode.exe": "MZ-cwd-hijack",
+  });
+  assert.throws(
+    () =>
+      resolveOpenCodeLaunch(
+        "opencode",
+        ["--version"],
+        { PATH: "C:\\EmptyBin", PATHEXT: ".EXE;.CMD" },
+        "win32",
+        cwdOnlyFs,
+      ),
+    (err: unknown) => (err as NodeJS.ErrnoException)?.code === "ENOENT",
+  );
+});
+
+test("mergePlatformEnv deduplicates case-insensitive Windows PATH keys and lets override PATH win selection", () => {
   const merged = mergePlatformEnv(
     { Path: "C:\\Old", SystemRoot: "C:\\Windows" },
     { PATH: "C:\\New" },
@@ -107,6 +141,18 @@ test("mergePlatformEnv deduplicates case-insensitive Windows PATH keys", () => {
   assert.equal(merged.PATH, "C:\\New");
   assert.equal(merged.Path, undefined);
   assert.equal(merged.SystemRoot, "C:\\Windows");
+
+  // Deduplicates colliding keys already present in a single environment object too.
+  const deduped = mergePlatformEnv({}, { Path: "C:\\Old", PATH: "C:\\New" }, "win32");
+  assert.equal(deduped.PATH, "C:\\New");
+  assert.equal(deduped.Path, undefined);
+
+  const fs = fakeWinFs({
+    "C:\\Old\\opencode.exe": "MZ-v1",
+    "C:\\New\\opencode.exe": "MZ-v2",
+  });
+  const selected = resolveOpenCodeLaunch("opencode", ["--version"], merged, "win32", fs);
+  assert.equal(selected.command, "C:\\New\\opencode.exe");
 });
 
 test("startOpenCode2Runtime retries with a fresh port when initial bind fails with EADDRINUSE (reserve-port-then-bind-race)", async () => {

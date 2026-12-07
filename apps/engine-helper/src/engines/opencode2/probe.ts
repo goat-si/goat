@@ -331,7 +331,7 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
             usageOutcome = await (dependencies.readGoUsage ?? readOpenCodeGoUsageLimits)({
               providerInstanceId,
               checkedAt,
-              environment: { ...process.env, ...params.launch?.env },
+              environment: mergePlatformEnv(process.env, params.launch?.env),
               timeoutMs: Math.min(OPENCODE_USAGE_TIMEOUT_MS, fallbackRemaining),
             });
           }
@@ -340,7 +340,7 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
         usageOutcome = await dependencies.readGoUsage({
           providerInstanceId,
           checkedAt,
-          environment: { ...process.env, ...params.launch?.env },
+          environment: mergePlatformEnv(process.env, params.launch?.env),
           timeoutMs: Math.min(OPENCODE_USAGE_TIMEOUT_MS, usageRemaining),
         });
       }
