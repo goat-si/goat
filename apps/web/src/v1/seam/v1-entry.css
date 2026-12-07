@@ -226,7 +226,7 @@
    its content needed the room). One alignment axis: every rich block starts on the prose column's left edge.
    - Visuals, charts, html-render pages and Mermaid diagrams keep their column width (their own w-full / max-width 100%);
      a diagram wider than that scales down or scrolls in its own frame and keeps its expand action.
-   - Tables follow Codex desktop (.TableFrame / .TableViewport): columns size to their content (cells still cap at 22rem
+   - Tables: columns size to their content (cells still cap at 22rem
      and wrap past it), the table is never narrower than the column, and only a table wider than the column scrolls,
      inside its frame. In a thread timeline that frame may also use the right gutter: it grows past the column's right
      edge by at most half the pane's spare width (the room the centred lane leaves on its right), so its left edge and
