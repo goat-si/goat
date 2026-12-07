@@ -1,13 +1,7 @@
 // Full-screen Pull Requests inbox and split detail reader for GOAT 2's `/pull-requests` route (`mode: "pulls"`).
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Project, PullRequestCheck, PullRequestDetail, PullRequestDetailTab } from "@goat2/contracts-rs";
-import {
-  LayersIcon,
-  MaximizeIcon,
-  MinimizeIcon,
-  PlusIcon,
-  XIcon,
-} from "../../../components/solar";
+import { LayersIcon, MaximizeIcon, MinimizeIcon, PlusIcon, XIcon } from "../../../components/solar";
 import { isCommandPaletteOpen, openCommandPalette } from "../../../commandPaletteBus";
 import { PullRequestGlyph } from "../../../components/pullRequest/pullRequestIcons";
 import { WorkspacePageContainer } from "../../../components/WorkspacePageContainer";
@@ -51,6 +45,7 @@ import {
   partitionPullRequestsByInvolvement,
   PULL_REQUEST_LIST_PAGE_LIMIT,
   readPullRequestScreenFilters,
+  serverListFilterArgs,
   sortPullRequests,
   writePullRequestScreenFilters,
   type ListedPullRequest,
@@ -440,8 +435,7 @@ export function V1PullRequestsScreen({
           state: filters.state,
           limit: PULL_REQUEST_LIST_PAGE_LIMIT,
           ...(submittedQuery ? { query: submittedQuery } : {}),
-          ...(port.supportsPullRequestListFilters?.() && /^(?=.{1,39}$)[a-z\d]+(?:-[a-z\d]+)*$/i.test(filters.author.trim()) ? { author: filters.author.trim() } : {}),
-          ...(port.supportsPullRequestListFilters?.() && filters.draft !== "all" ? { draft: filters.draft === "only" } : {}),
+          ...serverListFilterArgs(filters, port.supportsPullRequestListFilters?.() === true),
         };
         const result = await listPullRequests({ ...base, involvement: filters.involvement });
         const partitions = wantInvolvementGroups
@@ -595,8 +589,7 @@ export function V1PullRequestsScreen({
             involvement: page.involvement,
             limit: PULL_REQUEST_LIST_PAGE_LIMIT,
             ...(submittedQuery ? { query: submittedQuery } : {}),
-            ...(port.supportsPullRequestListFilters?.() && /^(?=.{1,39}$)[a-z\d]+(?:-[a-z\d]+)*$/i.test(filters.author.trim()) ? { author: filters.author.trim() } : {}),
-            ...(port.supportsPullRequestListFilters?.() && filters.draft !== "all" ? { draft: filters.draft === "only" } : {}),
+            ...serverListFilterArgs(filters, port.supportsPullRequestListFilters?.() === true),
             ...(page.nextCursor ? { cursor: page.nextCursor } : {}),
           });
           return { page, result };
