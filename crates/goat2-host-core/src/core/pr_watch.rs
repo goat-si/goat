@@ -13,7 +13,7 @@ use super::{
 use crate::api::Reason;
 use crate::core::commands::Refused;
 use crate::forge::protocol::{PullRequestActivity, PullRequestRemark};
-pub(crate) use batch::{BUSY, HELD, flush_soon};
+pub(crate) use batch::{BUSY, HELD, SPLIT, flush_soon, is_block};
 use goat2_contracts::{
     AgentSurfaceErrorCode, CommandError, PullRequestCheck, PullRequestCheckStatus,
     PullRequestChecksState, PullRequestDetail, PullRequestMergeability, PullRequestRef,

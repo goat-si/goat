@@ -17,6 +17,24 @@ use std::collections::HashSet;
 pub(crate) const HELD: &str = "pull request watch updates wait until the turn ends";
 /// The actor's refusal while another task holds the watch lock (it never waits for it).
 pub(crate) const BUSY: &str = "pull request watch is busy";
+/// The actor's refusal of a block of several PRs while a person holds the thread's queue: there
+/// each update queues alone, under its own id, so unwatching a PR cancels exactly its update.
+pub(crate) const SPLIT: &str = "pull request watch updates queue one by one while held";
+
+/// Whether a watch input carries the updates of several PRs.
+pub(crate) fn is_block(id: &str) -> bool {
+    id.starts_with("pr-watch:") && id.contains(":batch_")
+}
+
+/// What one send did.
+enum Sent {
+    /// Nothing more to send now (sent, held, or nothing waited).
+    Done,
+    /// The thread wants the updates one by one.
+    Split,
+    /// One update went alone and others still wait.
+    More,
+}
 
 /// Sends the thread's pending updates soon, from outside its actor (the actor calls this when it
 /// is idle again after it held one).
@@ -217,15 +235,26 @@ pub(super) async fn flush(host: &Host, thread: &ThreadId) -> Result<(), String> 
     let Some(mut flushing) = Flushing::claim(host, thread) else {
         return Ok(());
     };
+    let mut split = false;
+    let mut rounds = 0;
     loop {
-        flush_once(host, thread).await?;
+        rounds += 1;
+        match flush_once(host, thread, split).await? {
+            Sent::Split if !split => {
+                split = true;
+                continue;
+            }
+            Sent::More if rounds < 64 => continue,
+            _ => {}
+        }
         if !flushing.again() {
             return Ok(());
         }
     }
 }
 
-async fn flush_once(host: &Host, thread: &ThreadId) -> Result<(), String> {
+/// Sends the waiting updates as one input, or with `split` the oldest alone under its own id.
+async fn flush_once(host: &Host, thread: &ThreadId, split: bool) -> Result<Sent, String> {
     let (id, text) = {
         let _lock = host.inner.pr_watch_lock.lock().await;
         let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
@@ -233,7 +262,7 @@ async fn flush_once(host: &Host, thread: &ThreadId) -> Result<(), String> {
             .iter()
             .any(|w| &w.thread_id == thread && w.pending.is_some())
         {
-            return Ok(());
+            return Ok(Sent::Done);
         }
         // Replay: an input the thread took before a crash is recorded, never sent again.
         let taken = accepted(host, thread).await?;
@@ -244,6 +273,9 @@ async fn flush_once(host: &Host, thread: &ThreadId) -> Result<(), String> {
             .filter_map(|w| w.pending.as_mut())
             .collect();
         waiting.sort_by_key(|p| p.since_ms);
+        if split {
+            waiting.truncate(1);
+        }
         let next = match waiting.as_slice() {
             [] => None,
             [only] => Some(only.id.clone()),
@@ -254,7 +286,7 @@ async fn flush_once(host: &Host, thread: &ThreadId) -> Result<(), String> {
                 } else {
                     "progress"
                 },
-                crate::util::new_id("wake")
+                crate::util::new_id("batch")
             )),
         };
         let text = compose(&waiting.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
@@ -272,7 +304,7 @@ async fn flush_once(host: &Host, thread: &ThreadId) -> Result<(), String> {
         }
         match next {
             Some(id) => (id, text),
-            None => return Ok(()),
+            None => return Ok(Sent::Done),
         }
     };
     // The lock is briefly busy when a sweep and a flush meet: send the same input again (the
@@ -294,7 +326,7 @@ async fn flush_once(host: &Host, thread: &ThreadId) -> Result<(), String> {
         // Refused because the turn runs: not taken, so the updates wait again and a newer read
         // may replace them. Any other failure keeps the id: the thread may have taken the input
         // with its answer lost, and the next flush finds it in the log before sending anything.
-        Err(message) if message == HELD => {
+        Err(message) if message == HELD || message == SPLIT => {
             let mut changed = false;
             for w in watches.iter_mut().filter(|w| &w.thread_id == thread) {
                 if let Some(p) = w.pending.as_mut()
@@ -317,13 +349,21 @@ async fn flush_once(host: &Host, thread: &ThreadId) -> Result<(), String> {
         .filter(|w| &w.thread_id == thread)
         .map(|w| w.generation.clone())
         .collect();
+    let more = watches
+        .iter()
+        .any(|w| &w.thread_id == thread && w.pending.is_some());
     drop(_lock);
     match sent {
         Ok(()) => {
             after_record(host, thread, ended).await;
-            Ok(())
+            Ok(if split && more {
+                Sent::More
+            } else {
+                Sent::Done
+            })
         }
-        Err(message) if message == HELD => Ok(()),
+        Err(message) if message == HELD => Ok(Sent::Done),
+        Err(message) if message == SPLIT => Ok(Sent::Split),
         Err(message) => {
             // The thread became Done or archived: its watches end without a word.
             if !eligible(host.inner.store.card(thread).as_ref()) {
@@ -332,7 +372,7 @@ async fn flush_once(host: &Host, thread: &ThreadId) -> Result<(), String> {
                         .await
                         .map_err(|e| e.to_string())?;
                 }
-                return Ok(());
+                return Ok(Sent::Done);
             }
             Err(message)
         }

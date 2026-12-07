@@ -524,6 +524,17 @@ impl Actor {
                                 crate::core::pr_watch::HELD,
                             ))
                         }
+                        // A held queue keeps one row per PR (unwatching one cancels just it).
+                        Ok(None)
+                            if automatic
+                                && self.held
+                                && crate::core::pr_watch::is_block(&input.client_request_id) =>
+                        {
+                            Err(Refusal::new(
+                                Reason::NotAvailable,
+                                crate::core::pr_watch::SPLIT,
+                            ))
+                        }
                         Ok(None) => self.accept_with(input, Vec::new(), automatic).await,
                         Err(error) => Err(error),
                     };

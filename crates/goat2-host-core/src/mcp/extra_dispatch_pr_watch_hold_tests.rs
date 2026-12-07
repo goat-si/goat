@@ -493,3 +493,71 @@ async fn a_failed_activity_read_keeps_the_comments_of_a_waiting_update() {
     );
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_held_queue_takes_watch_updates_one_by_one_and_unwatch_cancels_just_one() {
+    use goat2_contracts::InputChanged;
+    let prs = Prs::default();
+    prs.add(7);
+    prs.add(8);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let cwd = dir.path().display().to_string();
+    let (tid, caller) =
+        start_thread_with_mode(&host, &codex, "watch-held", &cwd, RuntimeMode::FullAccess).await;
+    watch(&host, &caller, 7).await;
+    watch(&host, &caller, 8).await;
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    // A provider sign-out holds the queue with no run and keeps the watches.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    assert!(host.send(&tid, crate::core::actor::Msg::StopForProviderLogout(tx)));
+    assert!(rx.await.unwrap());
+    prs.edit(7, |detail, _| detail.checks = Some(vec![check("failure")]));
+    prs.edit(8, |detail, _| detail.checks = Some(vec![check("success")]));
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    let inputs = watch_inputs(&host, &tid);
+    assert_eq!(inputs.len(), 2, "one queued row per PR: {inputs:?}");
+    assert!(
+        inputs
+            .iter()
+            .all(|(id, _)| !crate::core::pr_watch::is_block(id))
+    );
+    assert_eq!(queued_system_rows(&host, &tid), 2);
+    let parsed = parse_pr_url(&url(7)).unwrap();
+    let pr7 = goat2_contracts::PullRequestRef {
+        host: parsed.host,
+        repository: parsed.repository,
+        number: parsed.number,
+    };
+    assert!(
+        crate::core::pr_watch::unregister_ui(&host, &tid, &pr7)
+            .await
+            .unwrap()
+    );
+    let queued: Vec<String> = host
+        .store()
+        .fold(&tid)
+        .unwrap()
+        .queued_inputs
+        .iter()
+        .map(|q| q.text.clone())
+        .collect();
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert!(queued[0].contains("pull request #8"));
+    let cancelled = host
+        .store()
+        .read_after(&tid, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|line| {
+            matches!(
+                &line.event,
+                LogEvent::InputChanged(InputChanged {
+                    cancelled: Some(true),
+                    ..
+                })
+            )
+        })
+        .count();
+    assert_eq!(cancelled, 1);
+    host.shutdown().await;
+}
