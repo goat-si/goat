@@ -167,6 +167,7 @@ impl Env for NoPath<'_> {
 ///
 /// Refused (the caller keeps the bundled `hc`) when the data dir is on an external volume: a
 /// program there that is its own responsible process waits in dyld on that volume's privacy check.
+#[cfg(unix)]
 pub fn stable_hc(bundled: &Path, data_dir: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
     let data = std::fs::canonicalize(data_dir)
@@ -184,10 +185,11 @@ pub fn stable_hc(bundled: &Path, data_dir: &Path) -> Result<PathBuf, String> {
     if same_content(bundled, &target).map_err(|e| format!("compare {}: {e}", bundled.display()))? {
         return Ok(target);
     }
-    // Copies a crashed earlier run left (only this data dir's host writes here).
+    // Copies a crashed earlier run left: only names this function makes (`.hc.` and a simple
+    // uuid), in the folder only this data dir's host writes.
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().starts_with(".hc.") {
+            if is_staged_hc(&entry.file_name().to_string_lossy()) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -223,12 +225,25 @@ fn on_boot_volume(path: &Path) -> bool {
     matches!((std::fs::metadata(path), boot), (Ok(a), Ok(b)) if a.dev() == b.dev())
 }
 
+/// `.hc.<32 lowercase hex>`: a copy [stable_hc] staged and did not move into place.
+#[cfg(unix)]
+fn is_staged_hc(name: &str) -> bool {
+    name.strip_prefix(".hc.").is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
 /// Whether `program` is the stable copy [stable_hc] makes for `data_dir`.
+#[cfg(unix)]
 pub fn is_stable_hc(program: &Path, data_dir: &Path) -> bool {
     std::fs::canonicalize(data_dir).is_ok_and(|data| program == data.join(STABLE_HC_DIR).join("hc"))
 }
 
 /// Whether `b` exists as a regular file with exactly `a`'s bytes.
+#[cfg(unix)]
 fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
     use std::io::Read;
     let b_meta = match std::fs::symlink_metadata(b) {
@@ -345,15 +360,23 @@ mod tests {
 
         // New bytes: moved over the old path in one rename; nothing staged is left behind.
         std::fs::write(&bundled, b"hc build two").unwrap();
-        std::fs::write(canonical.join("bin").join(".hc.leftover"), b"x").unwrap();
+        std::fs::write(
+            canonical
+                .join("bin")
+                .join(".hc.0123456789abcdef0123456789abcdef"),
+            b"x",
+        )
+        .unwrap();
+        std::fs::write(canonical.join("bin").join(".hc.notes"), b"kept").unwrap();
         assert_eq!(stable_hc(&bundled, &data).unwrap(), stable);
         assert_eq!(std::fs::read(&stable).unwrap(), b"hc build two");
         assert_ne!(std::fs::metadata(&stable).unwrap().ino(), inode);
-        let names: Vec<_> = std::fs::read_dir(canonical.join("bin"))
+        let mut names: Vec<_> = std::fs::read_dir(canonical.join("bin"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(names, ["hc"]);
+        names.sort();
+        assert_eq!(names, [".hc.notes", "hc"]);
 
         // A data dir that cannot be read keeps the bundled hc (the caller falls back).
         assert!(stable_hc(&bundled, &dir.path().join("missing")).is_err());

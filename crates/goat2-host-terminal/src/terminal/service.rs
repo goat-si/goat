@@ -693,18 +693,7 @@ impl TerminalService {
         if !self.stable_hc {
             return program.to_path_buf();
         }
-        let (bundled, data_dir) = (program.to_path_buf(), self.config.data_dir.clone());
-        match tokio::task::spawn_blocking(move || paths::stable_hc(&bundled, &data_dir)).await {
-            Ok(Ok(stable)) => stable,
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "herdr-core starts from the bundled hc");
-                program.to_path_buf()
-            }
-            Err(error) => {
-                tracing::warn!(%error, "herdr-core starts from the bundled hc");
-                program.to_path_buf()
-            }
-        }
+        stable_program(program, &self.config.data_dir).await
     }
 
     async fn client(&self) -> Result<HcClient, HcError> {
@@ -2371,6 +2360,25 @@ async fn connect_after_start(socket: &Path) -> Result<HcClient, HcError> {
             Err(e) => return Err(e),
         }
     }
+}
+
+/// The data dir's stable copy of `program` (paths::stable_hc); `program` when it cannot be made.
+#[cfg(unix)]
+async fn stable_program(program: &Path, data_dir: &Path) -> PathBuf {
+    let (bundled, data) = (program.to_path_buf(), data_dir.to_path_buf());
+    let error = match tokio::task::spawn_blocking(move || paths::stable_hc(&bundled, &data)).await {
+        Ok(Ok(stable)) => return stable,
+        Ok(Err(error)) => error,
+        Err(error) => error.to_string(),
+    };
+    tracing::warn!(%error, "herdr-core starts from the bundled hc");
+    program.to_path_buf()
+}
+
+/// No stable copy off Unix (no TCC): `program` as it is.
+#[cfg(not(unix))]
+async fn stable_program(program: &Path, _data_dir: &Path) -> PathBuf {
+    program.to_path_buf()
 }
 
 /// Starts this machine's core with `hc server start` (it loads the login environment itself).

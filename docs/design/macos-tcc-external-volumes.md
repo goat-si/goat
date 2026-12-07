@@ -48,8 +48,13 @@ On the lane Mac the live core was still the one a nightly.20261205.6 host starte
    bytes change with almost every update while its designated requirement (`dev.herdr.core`, team U9ATA49N28) stays.
    When the host is about to start a core (none answers on the socket), it copies its bundled `hc` there if the
    bytes differ, checks the copy and moves it over the old file with one rename, then starts the core from it
-   (`TerminalService::program_to_start`, `paths::stable_hc`). R1 keeps the grant across the refresh. Refreshing only
-   while no core runs means nothing executes the file being replaced (R6); a core that runs keeps its file. One host
+   (`TerminalService::program_to_start`, `paths::stable_hc`). R1 keeps the grant across the refresh. Nothing starts
+   from the file while it is replaced: only this data dir's host starts a core from it, and it does so after the
+   rename returns, so R6 cannot hit a start. A core that answers is never refreshed under. A holder (or a core that
+   stopped answering but still runs) keeps running the old file, which the rename leaves intact and TCC keeps allowing
+   (R3, measured under a running holder); the residual is a surviving holder whose own code starts `hc` from that
+   path within about 0.3 s of the rename. Leftover staged copies are removed only by their own name pattern
+   (`.hc.<32 hex>`). One host
    owns a data dir, and each channel has its own data dir, so two hosts never write the same copy; two channels may
    start the shared default core from their own copies, and hc's own core lock lets one of them win. The data dir must
    be on the startup disk (same device as `/System/Volumes/Data`, whatever symlinks lead there): a program that is
