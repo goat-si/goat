@@ -48,6 +48,12 @@ Disposition: fixed (PR, squash), open (fix in progress), report (product decisio
 | R12 | S4 | Thread topbar at 390, Dark | A stray divider glyph after the logo when the breadcrumb is hidden | Orphan separator | topbar breadcrumb | open: not yet traced |
 | R13 | S2 | Bot home at 768 with the sidebar and the right inspector both open | The chat column shrinks to about 350 px: bot names vanish beside "Needs you", the background banner loses its label, "Submit answer" overlaps the composer icons | Three panes inline at the DESIGN.md pre-ship width | bot home layout (`bot-home/`, App shell split) | report: at 768 the inspector should overlay or the sidebar collapse; layout policy decision |
 | R14 | S3 | Right-panel tabs, keyboard and screen reader | Mute / unmute a playing tab has no keyboard or screen-reader path (close has Delete) | WCAG 2.1.1 for that one action; same in GOAT 1 | `seam/components/RightPanelTab.tsx` (audio button) | report: a keyboard shortcut or a menu item for mute |
+| D1 | S2 | Windows (Devin sweep, nightly 20261207.2) | "Run context: This Mac", "Usage (⌘U)", "Toggle main sidebar (⌘B)" | Mac wording on Windows | `seam/goat2/environment.ts:6`, catalogs `nav.usageShortcut`, `sidebar.topBar.toggleMainSidebarTooltip`, `nav.searchCommands` | #4152 (open) |
+| D1b | S3 | Windows and Linux | 34 catalog strings in 9 languages (onboarding, providers, storage, quit dialog, "Not found on this Mac") and 6 code strings (`host/phones.ts:17`, `seam/goat2/timeline/hostItems.ts:171,212`, `timeline/commandOutput.ts:98`, `threads/remoteReadSync.ts:117`, `DeviceSetup.tsx:136`) still say "this Mac" | Mac wording off macOS | `apps/web/src/i18n/translations/*.json` and the files listed | report: copy decision (platform-specific wording or a neutral "this computer"), then one slice |
+| D2 | S2 | Windows terminal (Devin) | The prompt reads `PS Microsoft.PowerShell.Core\FileSystem::\\?\C:\probe\proj>` | A `\\?\` verbatim path reaches the shell's cwd | host-side path canonicalization (not UI) | report: host / lane W |
+| D3 | S2 | macOS Settings > permissions (Devin) | After "Don't Allow", Notifications shows "Granted" | The page reads the renderer's `Notification.permission` (Electron's session handler), not macOS authorization | `settings/PermissionsPage.tsx:167`, `NotificationSettingsScreen.tsx:294` | owned by lane MF (agreed 2026-12-07): needs the main process to read UNUserNotificationCenter over IPC |
+| D4 | S3 | First run (Devin) | New threads start in Full access and no first-run screen says so | Full access is the decided default (docs/DECISIONS.md); only the explanation is missing | onboarding / welcome copy | report: add one line to first-run copy |
+| D5 | S3 | First-run sign-in (Devin) | "GitHub sign-in is not enabled on this server yet" | Auth server configuration | auth server | report |
 
 ## Decisions
 - Lead model renders and triages; terra audits per surface (read-only) and implements disjoint fix slices; each PR
@@ -95,5 +101,5 @@ real Korean IME); mobile (out of scope, Phase 2); full CI.
 ## Open Gaps
 1. #4149 (R3 first part): land after its light check.
 2. R10, R12: trace and fix if UI-only.
-3. R1, R2, R3 rest, R4-R9, R11, R13, R14: coordinator decisions.
+3. R1, R2, R3 rest, R4-R9, R11, R13, R14, D2, D4, D5: coordinator decisions; D3 is lane MF's; D1b needs a copy decision first.
 4. Aside research: blocked until the OpenCodex client integration for Aside is enabled on the Home.
