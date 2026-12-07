@@ -240,3 +240,28 @@ fn only_npms_cmd_shim_line_names_the_package_it_starts() {
         assert_eq!(npm_cmd_shim_target(foreign), None, "{foreign}");
     }
 }
+
+/// A hand-edited PATH with an unmatched quote hides nothing after it: Windows' own process search
+/// does not read quotes, but std's split_paths took the rest of PATH as one quoted entry
+/// (fuck-powershell path-unmatched-quote-swallows, docs/design/windows-landmine-audit.md WA-7).
+#[cfg(windows)]
+#[test]
+fn path_hits_survive_an_unmatched_quote() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(b.join("codex.exe"), "").unwrap();
+    let path = format!(
+        "{};\"{};{}",
+        a.display(),
+        dir.path().join("broken").display(),
+        b.display()
+    );
+    let exts = path_extensions(Some(OsStr::new(".EXE;.CMD")));
+    assert_eq!(
+        path_hits("codex", OsStr::new(&path), &exts),
+        [b.join("codex.exe")]
+    );
+}

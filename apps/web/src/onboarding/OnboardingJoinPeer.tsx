@@ -30,8 +30,17 @@ export interface DiscoveredPeer {
   readonly addressHint?: string | undefined;
 }
 
+export interface UnreachablePeer {
+  readonly id: string;
+  readonly name: string;
+  readonly windows: boolean;
+}
+
 export interface OnboardingJoinPeerProps {
   readonly peers: ReadonlyArray<DiscoveredPeer>;
+  /** Computers on the tailnet whose GOAT does not answer yet (docs/design/pen-lan-off.md rule 4): its person opens Add
+   * a machine there, then Refresh (onRescan); Windows ones never take a code join. */
+  readonly unreachable?: ReadonlyArray<UnreachablePeer> | undefined;
   readonly scanning?: boolean | undefined;
   readonly connectingPeerId?: string | null | undefined;
   readonly stepCurrent?: number | undefined;
@@ -50,6 +59,7 @@ export interface OnboardingJoinPeerProps {
 
 export function OnboardingJoinPeer({
   peers,
+  unreachable = [],
   scanning = false,
   connectingPeerId = null,
   stepCurrent,
@@ -69,7 +79,7 @@ export function OnboardingJoinPeer({
   const lanPeers = peers.filter((peer) => peer.source === "lan");
   const accountPeers = peers.filter((peer) => peer.source === "account");
   const tailnetPeers = peers.filter((peer) => peer.source === "tailnet");
-  const isEmpty = !scanning && peers.length === 0;
+  const isEmpty = !scanning && peers.length === 0 && unreachable.length === 0;
   const showManualForm = Boolean(onSubmitInviteCode) && (manualOpen || isEmpty);
   const isConnecting = connectingPeerId !== null;
   const trimmedCode = inviteCode.trim();
@@ -320,6 +330,48 @@ export function OnboardingJoinPeer({
           {renderPeerGroup("tailnet", webT("onboarding.j2.tailnetSection"), tailnetPeers)}
           {renderPeerGroup("lan", webT("onboarding.j2.lanSection"), lanPeers)}
           {renderPeerGroup("account", webT("onboarding.j2.accountSection"), accountPeers)}
+          {unreachable.length > 0 ? (
+            <div data-peer-group="unreachable" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <h2 style={{ margin: 0, fontSize: 12, lineHeight: "16px", fontWeight: 600, color: "var(--goat2-muted)" }}>
+                {webT("onboarding.j2.unreachableSection")}
+              </h2>
+              <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
+                {unreachable.map((peer) => (
+                  <li
+                    key={peer.id}
+                    data-peer-unreachable={peer.id}
+                    style={{
+                      boxSizing: "border-box",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 3,
+                      padding: "11px 12px",
+                      borderRadius: 10,
+                      border: "1px solid var(--goat2-border)",
+                      backgroundColor: "var(--goat2-surface-subtle)",
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: 13.5,
+                        lineHeight: "18px",
+                        fontWeight: 550,
+                        color: "var(--goat2-ink)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {peer.name}
+                    </span>
+                    <span style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
+                      {peer.windows ? webT("onboarding.j2.windowsHint") : webT("onboarding.j2.unreachableHint")}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
       )}
 

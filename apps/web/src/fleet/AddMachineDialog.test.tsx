@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import { AddMachineDialog, type AddMachinePort } from "./AddMachineDialog.tsx";
+import { AddMachineDialog, LAN_LEASE_RENEW_MS, type AddMachinePort } from "./AddMachineDialog.tsx";
 
 const FP = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
 const TOKEN = "0123456789abcdef0123456789abcdef";
@@ -148,5 +148,77 @@ describe("Add a machine › hosts saved in GOAT", () => {
     await flush();
     expect(forget).toHaveBeenCalledWith("goat2-devbox-1a2b3c4d");
     expect(container.querySelector("[data-add-machine-saved]")).toBeNull();
+  });
+});
+describe("Add a machine › connections on this network (pen-lan-off rule 4 B)", () => {
+  it("takes a lease when it opens, renews it every minute and ends it when it closes", async () => {
+    vi.useFakeTimers();
+    try {
+      const lease = vi.fn(async (_id: string, release: boolean) => ({ ok: true as const, value: { enabled: !release, leased: !release } }));
+      const { container, unmount } = mount({
+        listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+        connect: async () => ({ ok: false, message: "unused" }),
+        lease,
+      });
+      await flush();
+      expect(lease).toHaveBeenCalledTimes(1);
+      const [id, release] = lease.mock.calls[0]!;
+      expect(id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+      expect(release).toBe(false);
+      expect(container.querySelector("[data-add-machine-lan-lease]")?.textContent).toContain("join this one with a code");
+      await act(async () => {
+        vi.advanceTimersByTime(LAN_LEASE_RENEW_MS);
+      });
+      expect(lease).toHaveBeenCalledTimes(2);
+      expect(lease.mock.calls[1]).toEqual([id, false]);
+      unmount();
+      await flush();
+      expect(lease.mock.calls.at(-1)).toEqual([id, true]);
+      await act(async () => {
+        vi.advanceTimersByTime(3 * LAN_LEASE_RENEW_MS);
+      });
+      expect(lease).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends the lease only after a take still in flight when the dialog closes (slice 2b review r1)", async () => {
+    let answerTake: (() => void) | null = null;
+    const order: string[] = [];
+    const lease = vi.fn((_id: string, release: boolean) => {
+      order.push(release ? "release sent" : "take sent");
+      if (release) return Promise.resolve({ ok: true as const, value: { enabled: false } });
+      return new Promise<{ ok: true; value: { enabled: boolean; leased: boolean } }>((resolve) => {
+        answerTake = () => {
+          order.push("take answered");
+          resolve({ ok: true, value: { enabled: true, leased: true } });
+        };
+      });
+    });
+    const { unmount } = mount({
+      listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+      connect: async () => ({ ok: false, message: "unused" }),
+      lease,
+    });
+    await flush();
+    unmount();
+    await flush();
+    expect(order).toEqual(["take sent"]);
+    answerTake!();
+    await flush();
+    await flush();
+    expect(order).toEqual(["take sent", "take answered", "release sent"]);
+  });
+
+
+  it("says nothing about it where the host takes no lease (Windows, an older host)", async () => {
+    const { container } = mount({
+      listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+      connect: async () => ({ ok: false, message: "unused" }),
+      lease: async () => ({ ok: false, message: "relay only" }),
+    });
+    await flush();
+    expect(container.querySelector("[data-add-machine-lan-lease]")).toBeNull();
   });
 });

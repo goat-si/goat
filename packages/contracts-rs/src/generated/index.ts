@@ -931,6 +931,7 @@ export type * from "./SubagentCapabilities.ts";
 export type * from "./SubagentOrigin.ts";
 export type * from "./SubagentStep.ts";
 export type * from "./SubagentStepKind.ts";
+export type * from "./TailnetOs.ts";
 export type * from "./TailnetPeer.ts";
 export type * from "./TailnetPeerList.ts";
 export type * from "./TailscaleState.ts";

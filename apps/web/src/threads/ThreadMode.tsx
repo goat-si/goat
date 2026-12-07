@@ -22,7 +22,8 @@ import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_IN
 import { useClient, useHostSelector, useMachineInterest, useMachineOpenState, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { keyMachine, resolveLauncherOwnerKey, resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyNodeId, threadKeyParts } from "../host/threadIdentity.ts";
 import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, firstHealthyProviderSelection, stopParentBackgroundWork, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useLastUsedModelSelection, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, writePersistedLastUsedModel } from "@v1/surfaces";
-import { composerStopButtonProps, usePersistentComposerStop } from "./usePersistentComposerStop.ts";
+import { usePersistentComposerStop } from "./usePersistentComposerStop.ts";
+import { ComposerPrimaryActionButton } from "../composer/ComposerPrimaryActionButton.tsx";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
 import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
@@ -1791,28 +1792,6 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     followUpBehavior,
     macPlatform,
   });
-  const send = (
-    <button
-      type="button"
-      data-send=""
-      aria-label={sendLabels.ariaLabel}
-      aria-disabled={!canSend}
-      onClick={(e) => void submit({ alternateModifier: e.metaKey || e.ctrlKey })}
-      onKeyDown={(e) => {
-        if (e.key !== "Enter" && e.key !== " ") return;
-        if (isImeComposingEvent(e)) {
-          e.preventDefault();
-          return;
-        }
-        e.preventDefault();
-        void submit({ alternateModifier: e.metaKey || e.ctrlKey });
-      }}
-      className="cursor-pointer transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      style={{ alignItems: "center", backgroundColor: canSend ? "var(--goat2-ink, #0D0D0D)" : "var(--goat2-primary-disabled, #0D0D0D33)", border: "none", borderRadius: 9999, display: "flex", height: 28, justifyContent: "center", padding: 0, width: 28, flexShrink: 0 }}
-    >
-      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-    </button>
-  );
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => {
     const cards = client.getSnapshot().state.cards;
@@ -1956,13 +1935,20 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     browserAnnotations.length > 0 ||
     uploads.attachments.length > 0;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
-  const primaryRunningAction =
-    hasRunningDraft && !stopRequested
-      ? send
-      : <P.ComposerStop button={composerStopButtonProps(effectiveStopButton)} />;
-  const sendButton = runningPrimary && card
-    ? (toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{primaryRunningAction}</div> : primaryRunningAction)
-    : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
+  const showStop = Boolean(runningPrimary && card && (!hasRunningDraft || stopRequested));
+  const primaryActionButton = (
+    <ComposerPrimaryActionButton
+      mode={showStop ? "stop" : "send"}
+      canSend={canSend}
+      sendAriaLabel={sendLabels.ariaLabel}
+      sendTitle={sendLabels.title}
+      onSend={(opts) => void submit(opts)}
+      stop={effectiveStopButton}
+    />
+  );
+  const sendButton = toMain
+    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{primaryActionButton}</div>
+    : primaryActionButton;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
       {!card && startPending && <div role="status" style={{ padding: "8px 16px" }}>{webT("thread.starting", undefined, locale)}</div>}

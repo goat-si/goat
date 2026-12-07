@@ -41,6 +41,8 @@ for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       await page.goto("/?fake=1");
       await page.getByRole("button", { name: /Computers,.*Open Machines settings/ }).click();
+      // Under ~900 px Settings drills down (UX audit R4/R10): the machine list comes first, then the picked machine.
+      if (width < 900) await page.locator('[data-settings-page="machines"]').getByRole("button", { name: /This device/ }).click();
       const badge = page.locator('[data-settings-page="machines"] [data-planned-tag="machines-connect"]');
       await expect(badge).toBeVisible();
       await expect(badge).toHaveText(/\S/);

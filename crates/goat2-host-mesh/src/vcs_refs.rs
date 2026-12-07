@@ -390,6 +390,11 @@ fn repository_paths(cwd: &Path) -> Result<Option<RepositoryPaths>, ListRefsError
     } else {
         normalize(&physical_cwd.join(reported))
     };
+    // `physical_cwd` is canonical, so on Windows it is verbatim (`\\?\C:\...`), and git for Windows
+    // exits 128 "not a git repository" on a verbatim `--git-dir` (PC1, 2026-12-07). Every git
+    // argument gets the plain form when it names the same folder
+    // (docs/design/windows-landmine-audit.md WA-6).
+    let git_common_dir = goat2_engine_api::verbatim::plain_path(&git_common_dir).into_owned();
     let top = git(
         cwd,
         &["rev-parse", "--show-toplevel"],

@@ -2,7 +2,7 @@
 // virtualized Machines table; plus the Machines sidebar beside it. Data flows through fleetAdapter.ts in one pass over
 // machines using host-maintained counters.
 import { useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import type { FleetSnapshot as Goat2FleetSnapshot } from "@goat2/contracts-rs";
+import type { FleetSnapshot as Goat2FleetSnapshot, ThreadCard } from "@goat2/contracts-rs";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { fleetUpdateProbe, type FleetProbeSnapshot } from "../../../../host/fleetUpdateProbe.ts";
@@ -22,6 +22,7 @@ import {
   reconcileHostControls,
   type PendingHostControlOverrides,
 } from "./fleetHelpers";
+import { FleetMachineSessionsPanel } from "./FleetMachineSessionsPanel";
 import { FleetMachinesTable } from "./FleetMachinesTable";
 import { FleetRaftRecoveryBanner } from "./FleetRaftRecoveryBanner";
 import { FleetSummaryStrip } from "./FleetSummaryStrip";
@@ -208,6 +209,10 @@ export interface FleetScreenProps {
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (machineId: string | null) => void;
   readonly onOpenSettings: (machineId: string) => void;
+  /** Opens a live session thread from the selected machine's sessions panel. */
+  readonly onOpenThread?: ((threadKey: string) => void) | undefined;
+  /** Live thread cards from the host store (falls back to optional HostProvider when omitted). */
+  readonly cards?: Readonly<Record<string, ThreadCard>> | undefined;
   readonly onNewThread?: ((machineId: string) => void) | undefined;
   /** Optional host cordon toggle callback (new runs paused on this host). */
   readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
@@ -239,8 +244,19 @@ export interface FleetScreenProps {
 }
 
 const NO_SUBSCRIBE = () => () => {};
+const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = Object.freeze({});
 const NO_PROBE: FleetProbeSnapshot = { answer: null, latest: null, settled: null, checking: false, stopped: false, capability: "unknown", displayedCount: null };
 const noProbe = () => NO_PROBE;
+const emptyCards = () => EMPTY_CARDS;
+
+function useOptionalHostCards(enabled: boolean): Readonly<Record<string, ThreadCard>> {
+  const client = useOptionalHostClient();
+  return useSyncExternalStore(
+    enabled && client ? client.subscribe : NO_SUBSCRIBE,
+    () => (enabled && client ? client.getSnapshot().state.cards : EMPTY_CARDS),
+    emptyCards,
+  );
+}
 
 /** The shared fleet update check, started when Fleet shows (a host that cannot answer it leaves versions as reported). */
 function useSharedFleetUpdateCheck(enabled: boolean): FleetUpdateCheckResult | null {
@@ -282,6 +298,8 @@ export function FleetScreen(props: FleetScreenProps) {
   const webT = useWebT();
   const live = props.live && props.unavailable === null;
   const view = useGoat2FleetView(props.snapshot, props.live, props.unavailable !== null);
+  const hostCards = useOptionalHostCards(props.cards === undefined);
+  const cards = props.cards ?? hostCards;
   const sharedCheck = useSharedFleetUpdateCheck(props.updateCheck === undefined);
   const updateCheck = props.updateCheck === undefined ? sharedCheck : props.updateCheck;
   const versions =
@@ -544,6 +562,24 @@ export function FleetScreen(props: FleetScreenProps) {
               onOpenSettings={props.onOpenSettings}
               onNewThread={props.onNewThread}
             />
+            {(() => {
+              const selectedMachine =
+                props.selectedMachineId === null
+                  ? undefined
+                  : view.snapshot.machines.find((machine) => machine.id === props.selectedMachineId);
+              return selectedMachine === undefined ? null : (
+                <FleetMachineSessionsPanel
+                  view={view}
+                  machine={selectedMachine}
+                  live={live}
+                  cards={cards}
+                  dotOf={dotOf}
+                  onOpenThread={props.onOpenThread}
+                  onOpenSettings={props.onOpenSettings}
+                  onClearSelection={() => props.onSelectMachine(null)}
+                />
+              );
+            })()}
             <FleetMachinesTable
               view={view}
               live={live}
@@ -553,6 +589,7 @@ export function FleetScreen(props: FleetScreenProps) {
               statusNotice={statusNotice}
               statusNoticeIsError={statusNoticeIsError}
               onSelect={toggle}
+              onClearSelection={() => props.onSelectMachine(null)}
               onOpenSettings={props.onOpenSettings}
               onToggleCordon={cordonHandler}
               onToggleDrain={drainHandler}

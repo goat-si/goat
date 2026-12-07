@@ -27,7 +27,7 @@ export function PanelTabCloseButton({
       type="button"
       className={cn(
         "cursor-pointer group/close relative flex shrink-0 items-center justify-center hover:bg-muted",
-        size === "lg" ? "size-5 rounded-md [&_svg]:size-3.5" : "size-4 rounded-sm",
+        size === "lg" ? "size-5 rounded-md [&_svg]:size-3.5" : "size-6 rounded-sm",
       )}
       aria-label={label}
       tabIndex={tabIndex}

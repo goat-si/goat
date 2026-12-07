@@ -937,3 +937,80 @@ select:not([aria-hidden="true"]):not([hidden]):disabled,
   opacity: 0.52;
   cursor: not-allowed;
 }
+
+/* Settings list/detail pages (Providers, Machines): UX audit R4 / R10, SettingsListDetail.tsx. Under ~900 px the page
+   drills down: the list fills the width until a row is picked, then the detail does, under a Back control. Under
+   ~520 px of detail each label sits above its value. !important: the pages style these elements inline. */
+[data-settings-list-detail] {
+  container: settings-list-detail / inline-size;
+}
+
+[data-settings-ld-detail] {
+  container: settings-detail / inline-size;
+}
+
+[data-settings-ld-back-bar] {
+  display: none;
+}
+
+[data-settings-ld-back] {
+  align-items: center;
+  background: none;
+  border: none;
+  border-radius: 8px;
+  color: var(--goat2-ink);
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  gap: 4px;
+  height: 32px;
+  line-height: 18px;
+  margin-inline-start: -6px;
+  padding-inline: 2px 10px;
+}
+
+[data-settings-ld-back]:hover {
+  background-color: var(--surface-row-hover);
+}
+
+[data-settings-ld-back]:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
+}
+
+@container settings-list-detail (max-width: 899.98px) {
+  [data-settings-ld-list] {
+    border-right: none !important;
+    flex: 1 1 0% !important;
+    width: auto !important;
+  }
+  [data-settings-detail-open="true"] > [data-settings-ld-list],
+  [data-settings-detail-open="false"] > [data-settings-ld-detail] {
+    display: none !important;
+  }
+  [data-settings-ld-back-bar] {
+    display: flex;
+  }
+}
+
+@container settings-list-detail (max-width: 519.98px) {
+  [data-settings-ld-pad] {
+    padding-inline: 16px !important;
+  }
+}
+
+@container settings-detail (max-width: 519.98px) {
+  [data-settings-field] {
+    align-items: flex-start !important;
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  [data-settings-field-label] {
+    width: 100% !important;
+  }
+  [data-settings-field-value] {
+    flex: 1 1 12rem !important;
+  }
+}

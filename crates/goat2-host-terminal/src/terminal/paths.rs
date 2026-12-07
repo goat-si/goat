@@ -124,7 +124,7 @@ fn hc_program_for(env: &dyn Env, exe: Option<&Path>, windows: bool) -> Option<Pa
         &["hc", "herdr-core"]
     };
     for name in path_names {
-        for dir in std::env::split_paths(&path) {
+        for dir in goat2_engine_api::path_env::executable_folders(&path) {
             let candidate = dir.join(name);
             if candidate.is_file() {
                 return Some(candidate);

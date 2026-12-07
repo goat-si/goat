@@ -3852,18 +3852,23 @@ async fn host_status(
 ) {
     let mut providers = host.watch_providers();
     let mut settings = host.watch_settings();
+    let mut lan = host.watch_lan_connections();
     let mut providers_open = true;
     let mut last: Option<(
         crate::api::HostStatusValue,
         Option<goat2_contracts::DevImportStatus>,
+        Option<goat2_contracts::LanConnectionsStatus>,
     )> = None;
     loop {
         rx.borrow_and_update();
         if let Some(value) = host.host_status() {
             let dev_import = host.dev_import_status();
-            let current = (value, dev_import);
+            // Connections on this network change on their own watch (lease, Pen's report): part of the compared value,
+            // so that wake sends (slice 2b review r1).
+            let lan_connections = host.lan_connections_status();
+            let current = (value, dev_import, lan_connections);
             if last.as_ref() != Some(&current) {
-                let (value, dev_import) = &current;
+                let (value, dev_import, lan_connections) = &current;
                 send(
                     &tx,
                     HostFrame::HostStatus {
@@ -3917,7 +3922,7 @@ async fn host_status(
                             std::env::consts::OS,
                         ),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
-                        lan_connections: host.lan_connections_status(),
+                        lan_connections: lan_connections.clone(),
                         // C5-47: true when this host runs the real computer-use engine.
                         computer_use_apps: host.serves_computer_use_apps(),
                         // G37: true when this host answers zero-prompt list_desktop_apps.
@@ -4011,6 +4016,7 @@ async fn host_status(
             change = rx.changed() => if change.is_err() { return; },
             change = providers.changed(), if providers_open => if change.is_err() { providers_open = false; },
             change = async { match &mut settings { Some(s) => s.changed().await, None => std::future::pending().await } } => if change.is_err() { settings = None; },
+            change = async { match &mut lan { Some(l) => l.changed().await, None => std::future::pending().await } } => if change.is_err() { lan = None; },
         }
     }
 }
@@ -7504,6 +7510,9 @@ mod tests {
         host_status_tick: tokio::sync::watch::Sender<u64>,
         /// What [WsHost::read_refreshed_since] answers from: (thread, newest cardSeq at the mark).
         read_refreshed: std::sync::Mutex<Vec<(ThreadId, u64)>>,
+        /// What [WsHost::lan_connections_status] answers, and the watch that wakes host_status on its changes.
+        lan_connections: std::sync::Mutex<Option<goat2_contracts::LanConnectionsStatus>>,
+        lan_tick: tokio::sync::watch::Sender<u64>,
     }
     /// The start of the large answers the fake host gives, so a test can tell content in a log.
     const ANSWER_MARK: &str = "ANSWER-CONTENT-";
@@ -7650,6 +7659,12 @@ mod tests {
                 .is_some()
                 .then(|| self.host_status_tick.subscribe())
         }
+        fn lan_connections_status(&self) -> Option<goat2_contracts::LanConnectionsStatus> {
+            self.lan_connections.lock().unwrap().clone()
+        }
+        fn watch_lan_connections(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+            Some(self.lan_tick.subscribe())
+        }
         fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
             self.fleet_snapshot.lock().unwrap().clone()
         }
@@ -7782,6 +7797,53 @@ mod tests {
             bot_work_kind: None,
         }
     }
+    // pen-lan-off slice 2b review r1: a change of connections on this network alone (a lease, Pen's report) sends a
+    // new host_status; it is part of the value the loop compares.
+    #[tokio::test]
+    async fn host_status_sends_a_lan_connections_change_on_its_own_watch() {
+        let (_dir, host, url) = setup().await;
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/host_frame/host_status.json"
+        ))
+        .unwrap();
+        *host.test_host_status.lock().unwrap() = Some(crate::api::HostStatusValue {
+            pressure: serde_json::from_value(fixture["pressure"].clone()).unwrap(),
+            disk: serde_json::from_value(fixture["disk"].clone()).unwrap(),
+            admission: serde_json::from_value(fixture["admission"].clone()).unwrap(),
+            screen_relay_ready: false,
+            provider_routes: Vec::new(),
+            git_text_generation: false,
+            folders_not_responding: Vec::new(),
+        });
+        let lan = |leased: bool| goat2_contracts::LanConnectionsStatus {
+            enabled: leased,
+            setting: Some(false),
+            leased,
+            reason: None,
+            relay_only: false,
+            direct: Some("off".into()),
+            direct_error: None,
+        };
+        *host.lan_connections.lock().unwrap() = Some(lan(false));
+        *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+            machines: Vec::new(),
+            alerts: Vec::new(),
+            relay: None,
+        }));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type": "subscribe_host_status", "subId": "s"}),
+        )
+        .await;
+        let first = read_until(&mut ws, |f| f["type"] == "host_status").await;
+        assert_eq!(first["lanConnections"]["enabled"], false, "{first}");
+        *host.lan_connections.lock().unwrap() = Some(lan(true));
+        host.lan_tick.send_modify(|n| *n += 1);
+        let next = read_until(&mut ws, |f| f["type"] == "host_status").await;
+        assert_eq!(next["lanConnections"]["leased"], true, "{next}");
+    }
+
     #[tokio::test]
     async fn host_status_announces_stall_stop_only_when_the_handler_serves_it() {
         let (_dir, host, url) = setup().await;
@@ -7877,6 +7939,8 @@ mod tests {
             fleet_snapshot: std::sync::Mutex::new(None),
             fleet_usage: std::sync::Mutex::new(None),
             host_status_tick: tokio::sync::watch::channel(0).0,
+            lan_connections: std::sync::Mutex::new(None),
+            lan_tick: tokio::sync::watch::channel(0).0,
             screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
                 crate::screen::relay::new_credential(),
             )),
@@ -11819,6 +11883,8 @@ mod tests {
             fleet_snapshot: std::sync::Mutex::new(None),
             fleet_usage: std::sync::Mutex::new(None),
             host_status_tick: tokio::sync::watch::channel(0).0,
+            lan_connections: std::sync::Mutex::new(None),
+            lan_tick: tokio::sync::watch::channel(0).0,
             screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
                 crate::screen::relay::new_credential(),
             )),

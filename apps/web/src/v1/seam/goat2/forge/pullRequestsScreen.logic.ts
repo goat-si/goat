@@ -55,6 +55,32 @@ export interface PullRequestScreenFilters {
   readonly density: PullRequestRowDensity;
 }
 
+export interface PullRequestExternalFilterPatch {
+  readonly query?: string | undefined;
+  readonly projectId?: string | undefined;
+  readonly state?: PullRequestListState | undefined;
+  readonly involvement?: PullRequestInvolvement | undefined;
+  readonly draft?: PullRequestDraftFilter | undefined;
+  readonly review?: PullRequestReviewFilter | undefined;
+  readonly checks?: PullRequestChecksFilter | undefined;
+}
+
+export function mergeExternalPullRequestFilters(
+  current: PullRequestScreenFilters,
+  patch: PullRequestExternalFilterPatch,
+): PullRequestScreenFilters {
+  return {
+    ...current,
+    ...(patch.query !== undefined ? { query: patch.query } : {}),
+    ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
+    ...(patch.state !== undefined ? { state: patch.state } : {}),
+    ...(patch.involvement !== undefined ? { involvement: patch.involvement } : {}),
+    ...(patch.draft !== undefined ? { draft: patch.draft } : {}),
+    ...(patch.review !== undefined ? { review: patch.review } : {}),
+    ...(patch.checks !== undefined ? { checks: patch.checks } : {}),
+  };
+}
+
 export const DEFAULT_PULL_REQUEST_FILTERS: PullRequestScreenFilters = {
   state: "open",
   involvement: "all",

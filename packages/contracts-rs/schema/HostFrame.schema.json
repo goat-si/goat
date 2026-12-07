@@ -2317,6 +2317,10 @@
           "description": "With `keybindings`: the file that holds them on this machine (`<dataDir>/keybindings.json`),\nshown in Settings > Shortcuts. Absent-only; null is invalid.",
           "type": "string"
         },
+        "lanConnections": {
+          "$ref": "#/$defs/LanConnectionsStatus",
+          "description": "Result of `lan_lease`: connections on this network after the lease changed."
+        },
         "listRefs": {
           "anyOf": [
             {
@@ -8254,8 +8258,12 @@
           "description": "Pen listens on this network now (the setting, or an open Add a machine dialog).",
           "type": "boolean"
         },
+        "leased": {
+          "description": "True while an Add a machine dialog holds connections open (rule 4 B), whatever the setting says.",
+          "type": "boolean"
+        },
         "reason": {
-          "description": "Why the first start kept it on: `relayless` when this machine has no usable relay and other machines or\nphones reach it directly. Absent otherwise.",
+          "description": "Why it matters that the setting is on: `relayless` while this machine has no usable relay and other machines\nor phones reach it directly, so turning it off would disconnect them. Absent otherwise.",
           "type": [
             "string",
             "null"
@@ -8264,6 +8272,13 @@
         "relayOnly": {
           "description": "True on Windows: relay only, the switch cannot turn on (rule 3).",
           "type": "boolean"
+        },
+        "setting": {
+          "description": "The person's setting (`HostSettings.lanConnections`); absent until the first start after the update decides it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
@@ -21059,6 +21074,16 @@
         }
       ]
     },
+    "TailnetOs": {
+      "description": "A tailnet device's operating system, as Tailscale reports it (\"OS\"); phones and anything else are `other`.\nCode join reads it (docs/design/pen-lan-off.md rule 4): a computer that does not answer yet may answer once its\nperson opens Add a machine, except on Windows, which never takes a code join.",
+      "enum": [
+        "macos",
+        "linux",
+        "windows",
+        "other"
+      ],
+      "type": "string"
+    },
     "TailnetPeer": {
       "additionalProperties": false,
       "description": "One online tailnet device that is not a member of this fleet.",
@@ -21080,6 +21105,17 @@
           "minLength": 1,
           "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
           "type": "string"
+        },
+        "os": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TailnetOs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its operating system when Tailscale reports one (absent from hosts before pen-lan-off slice 2b)."
         }
       },
       "required": [

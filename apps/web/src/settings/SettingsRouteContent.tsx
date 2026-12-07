@@ -326,6 +326,13 @@ export function SettingsRouteContent({
             setUi({ mode: "threads", threadId: null });
             if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
           }}
+          onOpenThread={(threadId) => {
+            const bot = rows.find((r) => r.threadId === threadId);
+            const card = cards[threadId];
+            const botId = bot?.botId ?? (card?.kind === "bot" ? card.botId : null);
+            setUi(botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId });
+            if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
+          }}
         />
       );
       break;
@@ -352,6 +359,10 @@ export function SettingsRouteContent({
             }));
           }}
           onOpenFleetControlCenter={() => navigateSettings(SETTINGS_FLEET_PATH)}
+          onShowList={() => {
+            setSettingsHash("");
+            setUi((s) => ({ settingsSearch: withPreservedScope(s.settingsSearch, {}) }));
+          }}
         />
       );
       break;

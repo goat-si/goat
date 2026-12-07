@@ -215,6 +215,7 @@ export interface FleetMachinesTableProps {
   readonly statusNotice: string | null;
   readonly statusNoticeIsError?: boolean | undefined;
   readonly onSelect: (id: string) => void;
+  readonly onClearSelection?: (() => void) | undefined;
   readonly onOpenSettings: (machineId: string) => void;
   readonly onToggleCordon?: ((machineId: string) => void) | undefined;
   readonly onToggleDrain?: ((machineId: string) => void) | undefined;
@@ -231,13 +232,21 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
   const allMachines = view.snapshot.machines;
   const showFilters = allMachines.length > FLEET_VIRTUALIZE_THRESHOLD;
   const ordered = fleetTableOrder(allMachines, view.currentMachineId);
-  const filteredMachines = showFilters
+  const hasExplicitFilter = showFilters && (query.trim() !== "" || statusFilter !== "all");
+  const selectedRow =
+    props.selected === null || hasExplicitFilter
+      ? undefined
+      : ordered.find((machine) => machine.id === props.selected);
+  const scopedToSelected = selectedRow !== undefined && allMachines.length > 1;
+  const filteredMachines = hasExplicitFilter
     ? ordered.filter(
         (machine) =>
           machineMatchesQuery(machine.label, machine.id, query) &&
           machineMatchesStatusFilter(view, machine.id, live, statusFilter),
       )
-    : ordered;
+    : scopedToSelected
+      ? [selectedRow]
+      : ordered;
 
   const renderRow = (machine: FleetMachine) => {
     const sample = view.samples.get(machine.id);
@@ -403,7 +412,40 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
     >
       <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, flexWrap: "wrap", gap: 8, justifyContent: "space-between" }}>
         <div style={text(13, 18, INK, 600)}>{webT("fleet.table.heading")}</div>
-        <div style={text(12, 17, FAINT)}>{webT("fleet.table.subtitle")}</div>
+        {scopedToSelected ? (
+          <div
+            data-fleet-table-scoped=""
+            style={{ alignItems: "center", display: "inline-flex", gap: 8, ...text(12, 17, MUTED) }}
+          >
+            <span style={{ fontVariantNumeric: "tabular-nums" }}>
+              {webT("fleet.table.showingScoped", { total: allMachines.length })}
+            </span>
+            {props.onClearSelection ? (
+              <>
+                <span aria-hidden style={{ color: FAINT }}>·</span>
+                <button
+                  type="button"
+                  data-fleet-table-show-all=""
+                  onClick={props.onClearSelection}
+                  className="bg-transparent transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    borderRadius: 4,
+                    cursor: "pointer",
+                    paddingBlock: 1,
+                    paddingInline: 2,
+                    ...text(12, 17, INK, 500),
+                  }}
+                >
+                  {webT("fleet.graph.showAll")}
+                </button>
+              </>
+            ) : null}
+          </div>
+        ) : (
+          <div style={text(12, 17, FAINT)}>{webT("fleet.table.subtitle")}</div>
+        )}
       </div>
 
       {showFilters ? (

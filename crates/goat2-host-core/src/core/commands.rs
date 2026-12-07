@@ -3337,6 +3337,8 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             | Command::CodeJoinFinish { .. }
             | Command::CodeJoinAnswer { .. }
             // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
+            // lan_lease changes the in-memory switch only (docs/design/pen-lan-off.md rule 4 B).
+            | Command::LanLease { .. }
             | Command::OpencodexSync { .. }
             | Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
@@ -3484,6 +3486,8 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             // A code join is a live session with Pen: a repeat starts or ends that session again, never a replay.
             | Command::CodeJoinStart { .. }
             | Command::CodeJoinFinish { .. }
+            // A lease renewal is a fresh lease each time (rule 4 B), never a replay.
+            | Command::LanLease { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -5041,6 +5045,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CodeJoinStart { .. }
         | Command::CodeJoinFinish { .. }
         | Command::CodeJoinAnswer { .. }
+        | Command::LanLease { .. }
         | Command::TailnetPeersList { .. }
         | Command::IdentityRead { .. }
         | Command::IdentitySet { .. }
@@ -5594,6 +5599,30 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
             }
             Ok(CommandValue {
                 code_join_result: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::LanLease {
+            lease_id, release, ..
+        } => {
+            // docs/design/pen-lan-off.md rule 4 B: an open Add a machine dialog keeps connections on this network open.
+            let lan = &host.inner.lan;
+            if !goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH || lan.is_relay_only() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "This machine does not open connections on this network (relay only).",
+                )
+                .into());
+            }
+            let now = std::time::Instant::now();
+            if release {
+                lan.release(&lease_id);
+            } else {
+                lan.lease(&lease_id, now);
+            }
+            let setting = host.inner.settings.get().lan_connections;
+            Ok(CommandValue {
+                lan_connections: Some(Box::new(lan.status(setting, now))),
                 ..CommandValue::default()
             })
         }
@@ -11714,6 +11743,10 @@ impl WsHost for Host {
         }
         let setting = self.inner.settings.get().lan_connections;
         Some(self.inner.lan.status(setting, std::time::Instant::now()))
+    }
+
+    fn watch_lan_connections(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH.then(|| self.inner.lan.subscribe())
     }
 
     fn current_providers(&self) -> crate::providers::ProviderList {

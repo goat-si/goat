@@ -30,6 +30,7 @@ const FLEET_UI_FILES = [
   "FleetAnalysis.tsx",
   "FleetScreen.tsx",
   "FleetGraphCard.tsx",
+  "FleetMachineSessionsPanel.tsx",
   "FleetMachinesTable.tsx",
   "FleetSummaryStrip.tsx",
   "FleetFilterBar.tsx",

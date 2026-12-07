@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 /// Whether the host drives Pen's switch yet: the split-feature switch (docs/lanes/PART1.md), on with the web half
 /// (Settings › Machines switch, Add a machine lease, code-join discovery). goat2-host pen_lan::LIVE follows it.
-pub const HOST_DRIVES_SWITCH: bool = false;
+pub const HOST_DRIVES_SWITCH: bool = true;
 
 /// How long a lease holds without renewal: a crashed window cannot leave the listener open (rule 4 B).
 pub const LEASE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -89,11 +89,17 @@ impl LanSwitch {
         }
     }
 
-    /// Whether any lease is live at now; expired ones are dropped.
+    /// Whether any lease is live at now; expired ones are dropped, and dropping one wakes subscribers (host_status).
     pub fn lease_active(&self, now: Instant) -> bool {
         let mut inner = self.inner.lock().unwrap();
+        let before = inner.leases.len();
         inner.leases.retain(|_, until| *until > now);
-        !inner.leases.is_empty()
+        let (active, dropped) = (!inner.leases.is_empty(), inner.leases.len() != before);
+        drop(inner);
+        if dropped {
+            self.bump();
+        }
+        active
     }
 
     /// The earliest lease expiry, so the service wakes to drop it.
@@ -142,9 +148,11 @@ impl LanSwitch {
     }
 
     /// The value the host passes in GOAT2_PEN_DIRECT when it starts Pen, given the value the host itself inherited
-    /// (inherited): "off" when the switch wants it off; while undecided, the inherited value when one is set (Pen
-    /// starts as it did before the update until its advice decides) and "lan" otherwise; when on, an inherited custom
-    /// address (an operator's choice) and "lan" otherwise.
+    /// (inherited): "off" when the switch wants it off; while undecided, which only an existing node migrating on its
+    /// first start after the update is (a fresh install is settled off before its first Pen starts, goat2-host
+    /// pen_lan::LanParts::settle_fresh_install), the inherited value when one is set and "lan" otherwise, so a relayless
+    /// fleet or a phone paired directly keeps working until Pen's advice decides (rule 5; slice 2b review r2); when on,
+    /// an inherited custom address (an operator's choice) and "lan" otherwise.
     pub fn spawn_value(
         &self,
         setting: Option<bool>,
@@ -177,10 +185,24 @@ impl LanSwitch {
 
     /// host_status.lanConnections.
     pub fn status(&self, setting: Option<bool>, now: Instant) -> LanConnectionsStatus {
-        let enabled = self.desired(setting, now).unwrap_or(true);
+        let leased = !self.relay_only && self.lease_active(now);
+        let desired = self.desired(setting, now);
         let inner = self.inner.lock().unwrap();
+        // Undecided: what Pen reports (an operator's inherited value may have it listening).
+        let enabled = desired.unwrap_or_else(|| {
+            inner
+                .direct
+                .as_deref()
+                .is_some_and(|d| d != "off" && d != "failed")
+        });
         LanConnectionsStatus {
             enabled,
+            setting: if self.relay_only {
+                Some(false)
+            } else {
+                setting
+            },
+            leased,
             reason: (setting == Some(true)
                 && !self.relay_only
                 && inner.advice.as_deref() == Some("lan"))
@@ -213,7 +235,11 @@ mod tests {
             None,
             "undecided leaves Pen as it started"
         );
-        assert_eq!(s.spawn_value(None, now, None), "lan");
+        assert_eq!(
+            s.spawn_value(None, now, None),
+            "lan",
+            "an existing node migrating keeps listening until the advice decides (slice 2b review r2)"
+        );
         assert_eq!(
             s.spawn_value(None, now, Some("off")),
             "off",

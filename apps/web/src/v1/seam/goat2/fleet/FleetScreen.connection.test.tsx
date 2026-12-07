@@ -159,8 +159,10 @@ describe("Fleet machine connection path", () => {
   it("names the relay under a relayed machine in the graph, as GOAT 1 names its Pen machines (via …)", () => {
     const container = mount(fleet);
     const nodeTexts = (name: string) => {
-      const title = [...container.querySelectorAll("svg title")].find((t) => t.textContent?.startsWith(name + "\n"));
-      return [...(title?.parentElement?.querySelectorAll(":scope > text") ?? [])].map((t) => t.textContent);
+      const node = [...container.querySelectorAll("svg [data-fleet-machine-node]")].find((g) =>
+        g.getAttribute("aria-label")?.startsWith(name + ","),
+      );
+      return [...(node?.querySelectorAll(":scope > text") ?? [])].map((t) => t.textContent);
     };
     expect(nodeTexts("Build Mini")).toContain("via relay");
     expect(nodeTexts("Zed Linux")).not.toContain("via relay");

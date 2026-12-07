@@ -97,7 +97,7 @@ const TAB_DRAG_MODIFIERS = [restrictToHorizontalAxis, restrictToFirstScrollableA
 export type TabAudioState = "none" | "audible" | "muted";
 
 export function tabAudioState(overlay: DesktopPreviewOverlay | null): TabAudioState {
-  if (!overlay?.audible) return "none";
+  if (!overlay || (!overlay.audible && !overlay.audioMuted)) return "none";
   return overlay.audioMuted ? "muted" : "audible";
 }
 
@@ -366,6 +366,7 @@ export function RightPanelTab(
     pending: boolean;
     title: string;
     audio: TabAudioState;
+    canToggleAudio: boolean;
     audioRuntimeTabId: string | null;
     previewUrl: string | null;
     previewCapturedUrl: string | null;
@@ -505,11 +506,11 @@ export function RightPanelTab(
         id={props.tabId}
         aria-label={title}
         aria-selected={props.active}
-        aria-description={props.unread ? t("rightPanel.newAnswer") : undefined}
+        aria-description={[props.unread ? t("rightPanel.newAnswer") : null, audio === "muted" ? t("rightPanel.audioMuted") : audio === "audible" ? t("rightPanel.audioPlaying") : null].filter(Boolean).join(", ") || undefined}
         aria-controls={props.active ? props.panelId : undefined}
         tabIndex={props.active ? 0 : -1}
         data-active-tab={props.active}
-        aria-keyshortcuts="Delete"
+        aria-keyshortcuts={props.canToggleAudio && audioRuntimeTabId ? "Delete Backspace M" : "Delete Backspace"}
         className={cn(
           "flex h-8 min-w-0 flex-1 items-center rounded-(--control-radius) outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           narrow ? "gap-1" : "gap-1.5",

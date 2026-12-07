@@ -34,6 +34,7 @@ import type { GoalControlResult } from "./GoalControlResult.ts";
 import type { HandoffTakeOverResult } from "./HandoffTakeOverResult.ts";
 import type { InputId } from "./InputId.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
+import type { LanConnectionsStatus } from "./LanConnectionsStatus.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
 import type { LiveViewInputAck } from "./LiveViewInputAck.ts";
 import type { MachineIdentity } from "./MachineIdentity.ts";
@@ -457,6 +458,10 @@ codeJoinAnswer?: CodeJoinAnswer,
  * Result of `tailnet_peers_list`.
  */
 tailnetPeers?: TailnetPeerList,
+/**
+ * Result of `lan_lease`: connections on this network after the lease changed.
+ */
+lanConnections?: LanConnectionsStatus,
 /**
  * Result of `ssh_hosts_list`.
  */

@@ -107,12 +107,13 @@ export function resolveDailyShortcut(
   lookup?: DailyShortcutLookup,
 ): DailyShortcutAction | null {
   if (event.defaultPrevented || event.repeat) return null;
-  // Never fire during IME composition (CJK / dead keys).
-  if (isImeComposingEvent(event)) return null;
+  const mac = isMacPlatform(ctx.platform);
+  // Never fire plain/non-command keys during IME composition (CJK / dead keys);
+  // Cmd/Ctrl command chords remain active even when a Korean/CJK syllable is mid-composition.
+  if (!event.metaKey && !event.ctrlKey && isImeComposingEvent(event)) return null;
   if (ctx.inKeybindingCapture) return null;
 
   const key = event.key.toLowerCase();
-  const mac = isMacPlatform(ctx.platform);
   const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 
   // Escape stops the active running turn only when no modifiers, modal/popover, terminal, side-chat, or non-composer input holds it.
@@ -360,7 +361,7 @@ const MODAL_OR_POPOVER_SELECTOR = [
   '[role="dialog"]',
   '[role="alertdialog"]',
   '[role="menu"]',
-  '[role="listbox"]',
+  '[role="listbox"][aria-modal="true"]',
   '[data-slot="popover-popup"]',
   '[data-slot="menu-popup"]',
   '[data-slot="dialog-popup"]',
@@ -368,11 +369,12 @@ const MODAL_OR_POPOVER_SELECTOR = [
   '[data-sidebar-overlay="true"]',
   '[data-right-panel-overlay="true"]',
   "[data-rail-search]",
-  "[data-thread-details-panel]",
+  '[data-thread-details-panel="popover"]',
 ].join(",");
 
 const NON_BLOCKING_OVERLAY_ANCESTOR_SELECTOR = [
   "[hidden]",
+  "[data-closed]",
   '[data-slot="sheet-popup"]',
   '[data-slot="toast-popup"]',
   '[data-slot="toast-viewport"]',

@@ -15,6 +15,7 @@ import { useNativeTitlebarHeight } from "../../../lib/windowControlsOverlay";
 import { v1PortalRoot } from "../../base-ui/portalRoot.ts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
+import { hasBlockingShortcutOverlay } from "../keybindingsStore";
 import type { Goat2FleetView } from "./fleetAdapter";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
@@ -89,9 +90,14 @@ const CONNECTION_LEGEND_KEY: Readonly<Record<string, WebTranslationKey>> = {
   attention: "fleet.graph.connAttention",
 };
 
-function GraphLegendBar(props: { readonly view: Goat2FleetView; readonly hint: string }) {
+function GraphLegendBar(props: {
+  readonly view: Goat2FleetView;
+  readonly hint: string;
+  readonly selectedMachine?: { readonly id: string; readonly label: string } | undefined;
+  readonly onClearSelection?: (() => void) | undefined;
+}) {
   const webT = useWebT();
-  const { view, hint } = props;
+  const { view, hint, selectedMachine, onClearSelection } = props;
   const connectionLegend = fleetConnectionLegend(view.connections.values());
   const legend = (dot: CSSProperties, label: string) => (
     <div key={label} style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6 }}>
@@ -132,7 +138,37 @@ function GraphLegendBar(props: { readonly view: Goat2FleetView; readonly hint: s
           </div>
         );
       })}
-      <div style={{ ...text(12, 16, FAINT), marginLeft: "auto" }}>{hint}</div>
+      {selectedMachine !== undefined && onClearSelection !== undefined ? (
+        <button
+          type="button"
+          data-fleet-graph-filter-chip=""
+          aria-label={webT("fleet.graph.clearFilterAria", { name: selectedMachine.label })}
+          onClick={onClearSelection}
+          className="bg-[var(--goat2-surface,#FFFFFF)] transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          style={{
+            alignItems: "center",
+            border: "none",
+            borderRadius: 999,
+            boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+            boxSizing: "border-box",
+            cursor: "pointer",
+            display: "inline-flex",
+            gap: 6,
+            marginLeft: "auto",
+            paddingBlock: 3,
+            paddingLeft: 10,
+            paddingRight: 8,
+            ...text(12, 16, INK, 500),
+          }}
+        >
+          <span>{webT("fleet.graph.filteredChip", { name: selectedMachine.label })}</span>
+          <span aria-hidden style={{ color: FAINT }}>·</span>
+          <span style={{ color: MUTED }}>{webT("fleet.graph.showAll")}</span>
+          <XIcon className="size-3" aria-hidden="true" />
+        </button>
+      ) : (
+        <div style={{ ...text(12, 16, FAINT), marginLeft: "auto" }}>{hint}</div>
+      )}
     </div>
   );
 }
@@ -150,6 +186,9 @@ export interface FleetGraphCardProps {
   readonly onNewThread?: ((machineId: string) => void) | undefined;
 }
 
+const BLOCKING_OVERLAY_SELECTOR =
+  '[role="dialog"][aria-modal="true"]:not([hidden]):not([data-closed]), [role="menu"]:not([hidden]):not([data-closed])';
+
 export function FleetGraphCard(props: FleetGraphCardProps) {
   const webT = useWebT();
   const { view } = props;
@@ -164,18 +203,31 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
     setFullscreen(false);
   };
 
-  // oxlint-disable-next-line goat/react-effect-budget -- window keyboard listener for fullscreen Escape and F toggle
+  const { selected, onClearSelection } = props;
+
+  // oxlint-disable-next-line goat/react-effect-budget -- window keyboard listener for fullscreen Escape, selection Escape, and F toggle
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isImeComposingEvent(event)) return;
-      if (fullscreen && event.key === "Escape") {
-        const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
-        if (dialogs.length > 0 && dialogs[dialogs.length - 1] !== dialogRef.current) return;
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        restoreFocusRef.current = true;
-        setFullscreen(false);
+      if (event.key === "Escape") {
+        if (fullscreen) {
+          const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+          if (dialogs.length > 0 && dialogs[dialogs.length - 1] !== dialogRef.current) return;
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          restoreFocusRef.current = true;
+          setFullscreen(false);
+          return;
+        }
+        if (selected !== null) {
+          if (isEditableTarget(event.target)) return;
+          if (hasBlockingShortcutOverlay()) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onClearSelection();
+          return;
+        }
         return;
       }
       if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -193,10 +245,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
         setFullscreen(false);
         return;
       }
-      if (
-        document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"], [role="listbox"]') !==
-        null
-      ) {
+      if (document.querySelector(BLOCKING_OVERLAY_SELECTOR) !== null) {
         return;
       }
       event.preventDefault();
@@ -204,7 +253,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [fullscreen]);
+  }, [fullscreen, selected, onClearSelection]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- moves focus into the fullscreen dialog and restores it to the expand trigger on exit
   useEffect(() => {
@@ -421,11 +470,18 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
           currentMachineId={view.currentMachineId}
           selectedMachineId={props.selected}
           onSelectMachine={props.onSelect}
+          onClearSelection={props.onClearSelection}
+          centerResetLabel={webT("fleet.graph.resetHubAria")}
           heat={view.heat}
           fillHeight
         />
       </div>
-      <GraphLegendBar view={view} hint={webT("fleet.graph.hintFullscreen")} />
+      <GraphLegendBar
+        view={view}
+        hint={webT("fleet.graph.hintFullscreen")}
+        selectedMachine={selectedMachine}
+        onClearSelection={props.onClearSelection}
+      />
     </div>
   ) : null;
 
@@ -484,11 +540,18 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
               currentMachineId={view.currentMachineId}
               selectedMachineId={props.selected}
               onSelectMachine={props.onSelect}
+              onClearSelection={props.onClearSelection}
+              centerResetLabel={webT("fleet.graph.resetHubAria")}
               heat={view.heat}
             />
           )}
         </div>
-        <GraphLegendBar view={view} hint={webT("fleet.graph.hintCard")} />
+        <GraphLegendBar
+          view={view}
+          hint={webT("fleet.graph.hintCard")}
+          selectedMachine={selectedMachine}
+          onClearSelection={props.onClearSelection}
+        />
       </section>
       {fullscreenOverlay === null
         ? null

@@ -163,6 +163,7 @@
 }
 .bh-tile-main {
   align-items: center;
+  border: 1px solid transparent;
   border-radius: 12px;
   box-sizing: border-box;
   cursor: pointer;
@@ -170,11 +171,15 @@
   flex-direction: column;
   gap: 5px;
   padding: 6px 2px 5px;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 .bh-tile-main:hover { background: var(--goat2-surface-muted, #F3F3F3); }
-.bh-tile-face { border-radius: 999px; height: 44px; position: relative; width: 44px; }
-.bh-tile-main[data-selected="true"] .bh-tile-face { box-shadow: 0 0 0 2px var(--goat2-sidebar, #F7F7F7), 0 0 0 4px var(--goat2-ink, #0D0D0D); }
+.bh-tile-main[data-selected="true"] {
+  background: var(--goat2-selected-strong, #EFEFF0);
+  border-color: var(--border-bevel-inner, rgb(0 0 0 / 9.2%));
+  border-radius: 12px;
+}
+.bh-tile-face { height: 44px; position: relative; width: 44px; }
 .bh-tile-name {
   color: var(--goat2-muted, #5D5D5D);
   font-size: 12px;

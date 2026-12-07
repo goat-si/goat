@@ -85,6 +85,10 @@
       "max": 0,
       "description": "Production Rust syncing a read-only File::open handle (a folder) outside cfg(unix): ERROR_ACCESS_DENIED on Windows (docs/design/windows-landmine-audit.md WA-1)"
     },
+    "windows-split-paths": {
+      "max": 0,
+      "description": "Production Rust calling std::env::split_paths instead of goat2_engine_api::path_env::split_paths: an unmatched quote hides the rest of PATH on Windows (docs/design/windows-landmine-audit.md WA-7)"
+    },
     "os-side-effect-apis": {
       "max": 0,
       "description": "OS prompt, window, focus, sound, sleep, background-item and non-loopback listen APIs beyond OS_SIDE_EFFECT_ALLOWLIST (docs/design/os-side-effects.md; scripts/lib/os-side-effects.ts)"

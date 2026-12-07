@@ -1,0 +1,151 @@
+// Unit tests for DesktopApplicationMenu accelerators and DevTools-scoped Cmd/Ctrl+W close.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { describe, it, mock } from "node:test";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+
+interface MenuItemLike {
+  readonly label?: string;
+  readonly accelerator?: string;
+  readonly submenu?: ReadonlyArray<MenuItemLike>;
+}
+
+function loadDesktopApplicationMenu() {
+  const path = new URL("./DesktopApplicationMenu.ts", import.meta.url);
+  const source = readFileSync(path, "utf8");
+  const js = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports: Record<string, unknown> = {};
+  const require = createRequire(import.meta.url);
+  const noopText = (id: string) => id;
+  runInNewContext(js, {
+    exports,
+    process,
+    require: (id: string) =>
+      id === "electron"
+        ? { Menu: { setApplicationMenu() {}, buildFromTemplate: (t: unknown) => t }, webContents: { getAllWebContents: () => [] } }
+        : id.includes("desktopText")
+          ? { desktopText: noopText }
+          : require(id),
+  });
+  return exports as {
+    readonly buildApplicationMenuTemplate: (actions: object) => ReadonlyArray<MenuItemLike>;
+    readonly attachDevToolsCloseShortcut: (contents: object, platform?: NodeJS.Platform) => void;
+    readonly isDevToolsCloseChord: (input: object, platform: NodeJS.Platform) => boolean;
+  };
+}
+
+function collectAccelerators(items: ReadonlyArray<MenuItemLike>): string[] {
+  const found: string[] = [];
+  for (const item of items) {
+    if (typeof item.accelerator === "string") found.push(item.accelerator);
+    if (Array.isArray(item.submenu)) found.push(...collectAccelerators(item.submenu));
+  }
+  return found;
+}
+
+describe("DesktopApplicationMenu Cmd/Ctrl+W hygiene", () => {
+  it("never registers a global CmdOrCtrl+W menu accelerator that hijacks renderer tab close", () => {
+    const { buildApplicationMenuTemplate } = loadDesktopApplicationMenu();
+    for (const platform of ["darwin", "linux", "win32"] as const) {
+      const template = buildApplicationMenuTemplate({
+        displayName: "GOAT 2",
+        platform,
+        startHost() {},
+        restartHost() {},
+        zoomMain() {},
+        runMainContentsCommand() {},
+      });
+      const accelerators = collectAccelerators(template);
+      assert.equal(
+        accelerators.some((acc) => /(?:^|\+)W$/i.test(acc)),
+        false,
+        `platform=${platform} must not register a global W menu accelerator, found: ${accelerators.join(", ")}`,
+      );
+    }
+  });
+
+  it("closes DevTools on Cmd/Ctrl+W only when DevTools itself receives before-input-event", () => {
+    const { attachDevToolsCloseShortcut } = loadDesktopApplicationMenu();
+    const handlers: {
+      opened?: () => void;
+      input?: (event: { preventDefault(): void }, input: Record<string, unknown>) => void;
+    } = {};
+    const closeDevTools = mock.fn();
+
+    const contents = {
+      on(event: string, cb: () => void) {
+        if (event === "devtools-opened") handlers.opened = cb;
+      },
+      isDestroyed: () => false,
+      closeDevTools,
+      devToolsWebContents: {
+        on(event: string, cb: (event: { preventDefault(): void }, input: Record<string, unknown>) => void) {
+          if (event === "before-input-event") handlers.input = cb;
+        },
+        isDestroyed: () => false,
+      },
+    };
+
+    attachDevToolsCloseShortcut(contents, "darwin");
+    assert.ok(handlers.opened);
+    handlers.opened();
+    assert.ok(handlers.input);
+
+    // Unrelated key or wrong modifier does not close DevTools.
+    const ignorePrevent = mock.fn();
+    handlers.input({ preventDefault: ignorePrevent }, {
+      type: "keyDown",
+      key: "w",
+      code: "KeyW",
+      meta: false,
+      control: true,
+      alt: false,
+      shift: false,
+    });
+    assert.equal(ignorePrevent.mock.callCount(), 0);
+    assert.equal(closeDevTools.mock.callCount(), 0);
+
+    // Cmd+W (including Korean IME key="Process" with code="KeyW") closes DevTools and prevents default.
+    const prevent = mock.fn();
+    handlers.input({ preventDefault: prevent }, {
+      type: "keyDown",
+      key: "Process",
+      code: "KeyW",
+      meta: true,
+      control: false,
+      alt: false,
+      shift: false,
+    });
+    assert.equal(prevent.mock.callCount(), 1);
+    assert.equal(closeDevTools.mock.callCount(), 1);
+  });
+
+  it("deduplicates DevTools before-input-event listeners across repeated devtools-opened events", () => {
+    const { attachDevToolsCloseShortcut } = loadDesktopApplicationMenu();
+    let opened: (() => void) | undefined;
+    let attachCount = 0;
+    const sharedDevTools = {
+      isDestroyed: () => false,
+      on(event: string) {
+        if (event === "before-input-event") attachCount += 1;
+      },
+    };
+    const contents = {
+      on(event: string, cb: () => void) {
+        if (event === "devtools-opened") opened = cb;
+      },
+      isDestroyed: () => false,
+      closeDevTools() {},
+      devToolsWebContents: sharedDevTools,
+    };
+
+    attachDevToolsCloseShortcut(contents, "darwin");
+    opened?.();
+    opened?.();
+    assert.equal(attachCount, 1);
+  });
+});

@@ -1,5 +1,4 @@
-import { useEffect, useId, useState, type CSSProperties } from "react";
-import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { useId, useState, type CSSProperties } from "react";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import {
@@ -21,13 +20,15 @@ import {
   type RoutinesGlobalSettingsMainProps,
 } from "./routines/RoutinesGlobalSettingsMain.tsx";
 import { RoutineRowCard } from "./routines/RoutineRowCard.tsx";
+import {
+  useRoutinesController,
+  type RoutinesController,
+} from "./routines/useRoutinesController.ts";
 import { SETTINGS_ROUTINES_PATH } from "./SettingsMode.tsx";
 import "./routines/routines.css";
 import {
-  filterRoutines,
   formatRoutineSchedule,
   MIN_ROUTINE_INTERVAL_MS,
-  summarizeRoutines,
   validateTimeOfDay,
   type CreateRoutineInput,
   type RoutineBotOption,
@@ -103,13 +104,6 @@ const METRIC_CARD: CSSProperties = {
 
 const STATUS_FILTERS: readonly RoutineStatusFilter[] = ["all", "active", "paused", "failed"];
 
-type LoadState =
-  | { readonly kind: "loading" }
-  | { readonly kind: "ready"; readonly routines: readonly RoutineEntry[]; readonly timeZone?: string | null }
-  | { readonly kind: "disconnected"; readonly message?: string }
-  | { readonly kind: "unavailable"; readonly message?: string }
-  | { readonly kind: "error"; readonly message?: string };
-
 export interface RoutinesSettingsMainProps {
   readonly store?: RoutinesStorePort;
   readonly onOpenThread?: (threadId: string) => void;
@@ -126,6 +120,10 @@ export interface RoutinesSettingsMainProps {
     readonly onReturn: () => void;
     readonly onDismiss: () => void;
   } | null;
+  /** External controller supplied by RoutinesMode so the Left Sidebar and main floating well stay in sync. */
+  readonly controller?: RoutinesController;
+  /** Suppresses duplicate inline search & filter bars when RoutinesSidebar owns navigation. */
+  readonly sidebarManaged?: boolean;
 }
 
 function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
@@ -174,179 +172,50 @@ function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
   );
 }
 
-export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotThreadId = null, onDraftDone, returnBanner = null }: RoutinesSettingsMainProps = {}) {
+interface RoutinesSettingsViewProps extends Omit<RoutinesSettingsMainProps, "controller"> {
+  readonly controller: RoutinesController;
+}
+
+function RoutinesSettingsView({
+  controller,
+  onOpenThread,
+  bots = [],
+  draftBotThreadId = null,
+  returnBanner = null,
+  sidebarManaged = false,
+}: RoutinesSettingsViewProps) {
   const locale = useWebLocale();
   const webT = useWebT();
   const copy = getRoutinesCopy(locale);
-  const hostClient = useOptionalHostClient();
   const searchId = useId();
-
-  const [loadState, setLoadState] = useState<LoadState>({ kind: "loading" });
-  const [reloadNonce, setReloadNonce] = useState(0);
-  const [statusFilter, setStatusFilter] = useState<RoutineStatusFilter>("all");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [createOpen, setCreateOpen] = useState(draftBotThreadId !== null);
   const [defaultsOpen, setDefaultsOpen] = useState(false);
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  // The draft's bot can resolve after the page mounted (a reload restores Routines before the host's bots load): open
-  // the form then, bound to that bot (the panel is keyed by the draft, so an already open form takes the bot too).
-  const [seenDraft, setSeenDraft] = useState(draftBotThreadId);
-  if (seenDraft !== draftBotThreadId) {
-    setSeenDraft(draftBotThreadId);
-    if (draftBotThreadId !== null) setCreateOpen(true);
-  }
 
-  const closeCreate = () => {
-    setCreateOpen(false);
-    if (draftBotThreadId !== null) onDraftDone?.();
-  };
-
-  const activeStore = store ?? createHostRoutinesStore(hostClient);
-
-  // oxlint-disable-next-line goat/react-effect-budget -- loads scheduled routines from the injected or host store on mount and retry
-  useEffect(() => {
-    let active = true;
-    const resolvedStore = store ?? createHostRoutinesStore(hostClient);
-    setLoadState({ kind: "loading" });
-    void resolvedStore
-      .listRoutines()
-      .then((result) => {
-        if (!active) return;
-        if (result.ok) {
-          setLoadState({
-            kind: "ready",
-            routines: result.routines,
-            ...(result.timeZone ? { timeZone: result.timeZone } : {}),
-          });
-        } else {
-          setLoadState({
-            kind: result.kind,
-            ...(result.message ? { message: result.message } : {}),
-          });
-        }
-      })
-      .catch((error: unknown) => {
-        if (!active) return;
-        const message = error instanceof Error ? error.message : undefined;
-        setLoadState({ kind: "error", ...(message ? { message } : {}) });
-      });
-    return () => {
-      active = false;
-    };
-  }, [store, hostClient, reloadNonce]);
-
-  const handleCreateRoutine = async (
-    input: CreateRoutineInput,
-  ): Promise<RoutinesMutationResult<RoutineEntry>> => {
-    const result = await activeStore.createRoutine(input);
-    if (result.ok) {
-      if (result.routine) {
-        const created = result.routine;
-        setLoadState((prev) =>
-          prev.kind === "ready"
-            ? {
-                ...prev,
-                routines: [created, ...prev.routines.filter((item) => item.id !== created.id)],
-              }
-            : { kind: "ready", routines: [created] },
-        );
-      } else {
-        setReloadNonce((n) => n + 1);
-      }
-      closeCreate();
-      setStatusNotice(copy.statusCreated(input.title));
-    }
-    return result;
-  };
-
-  const handleChangeBot = async (
-    id: string,
-    input: UpdateRoutineInput,
-  ): Promise<RoutinesMutationResult<RoutineEntry>> => {
-    const result = await activeStore.updateRoutine(id, input);
-    if (result.ok) {
-      setLoadState((prev) => {
-        if (prev.kind !== "ready") return prev;
-        return {
-          ...prev,
-          routines: prev.routines.map((item) => {
-            if (item.id !== id) return item;
-            return (
-              result.routine ?? {
-                ...item,
-                ...(input.boundThreadId !== undefined ? { boundThreadId: input.boundThreadId } : {}),
-                ...(input.notificationPolicy ? { notificationPolicy: input.notificationPolicy } : {}),
-              }
-            );
-          }),
-        };
-      });
-    }
-    return result;
-  };
-
-  const handleToggleEnabled = async (
-    id: string,
-    enabled: boolean,
-  ): Promise<RoutinesMutationResult<RoutineEntry>> => {
-    const result = await activeStore.setRoutineEnabled(id, enabled);
-    if (result.ok) {
-      setLoadState((prev) => {
-        if (prev.kind !== "ready") return prev;
-        return {
-          ...prev,
-          routines: prev.routines.map((item) => {
-            if (item.id !== id) return item;
-            return result.routine ?? { ...item, enabled };
-          }),
-        };
-      });
-    }
-    return result;
-  };
-
-  const handleRunNow = async (id: string): Promise<RoutinesMutationResult<RoutineEntry>> => {
-    const result = await activeStore.runRoutineNow(id);
-    if (result.ok) {
-      let startedTitle = id;
-      setLoadState((prev) => {
-        if (prev.kind !== "ready") return prev;
-        return {
-          ...prev,
-          routines: prev.routines.map((item) => {
-            if (item.id !== id) return item;
-            startedTitle = result.routine?.title ?? item.title;
-            return result.routine ?? { ...item, lastRunStatus: "running" };
-          }),
-        };
-      });
-      setStatusNotice(copy.statusRunStarted(startedTitle));
-    }
-    return result;
-  };
-
-  const handleDelete = async (id: string): Promise<RoutinesMutationResult> => {
-    const result = await activeStore.deleteRoutine(id);
-    if (result.ok) {
-      let deletedTitle = id;
-      setLoadState((prev) => {
-        if (prev.kind !== "ready") return prev;
-        const found = prev.routines.find((item) => item.id === id);
-        if (found) deletedTitle = found.title;
-        return {
-          ...prev,
-          routines: prev.routines.filter((item) => item.id !== id),
-        };
-      });
-      setStatusNotice(copy.statusDeleted(deletedTitle));
-    }
-    return result;
-  };
-
-  const routines = loadState.kind === "ready" ? loadState.routines : [];
-  const summary = summarizeRoutines(routines);
-  const filteredRoutines = filterRoutines(routines, statusFilter, searchQuery);
-  const canCreate = loadState.kind === "ready";
+  const {
+    loadState,
+    routines,
+    filteredRoutines,
+    summary,
+    statusFilter,
+    searchQuery,
+    selectedRoutine,
+    createOpen,
+    canCreate,
+    statusNotice,
+    setStatusFilter,
+    setSearchQuery,
+    selectRoutine,
+    openCreate,
+    closeCreate,
+    toggleCreate,
+    clearFilters,
+    retry,
+    setStatusNotice,
+    handleCreateRoutine,
+    handleChangeBot,
+    handleToggleEnabled,
+    handleRunNow,
+    handleDelete,
+  } = controller;
 
   const filterCounts: Readonly<Record<RoutineStatusFilter, number>> = {
     all: summary.total,
@@ -354,6 +223,9 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
     paused: summary.paused,
     failed: summary.failed,
   };
+
+  const showingSingleDetail = sidebarManaged && !createOpen && selectedRoutine !== null;
+  const visibleRoutines = showingSingleDetail ? [selectedRoutine] : filteredRoutines;
 
   return (
     <main data-routines-settings="" aria-label={copy.pageTitle} style={PAGE_SHELL}>
@@ -389,6 +261,7 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
             </button>
           </div>
         ) : null}
+
         <header
           style={{
             display: "flex",
@@ -399,8 +272,28 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
           }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{copy.pageTitle}</h1>
-            <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.pageSubtitle}</p>
+            {showingSingleDetail ? (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  data-routine-btn="secondary"
+                  data-routines-back-to-all=""
+                  onClick={() => selectRoutine(null)}
+                  style={{ ...SECONDARY_BUTTON, display: "inline-flex", alignItems: "center", gap: 5, padding: "4px 9px" }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M19 12H5m6-6-6 6 6 6" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <span>{webT("routines.sidebar.allRoutines")}</span>
+                </button>
+                <h1 style={{ ...text(18, INK, 600), margin: 0 }}>{selectedRoutine.title}</h1>
+              </div>
+            ) : (
+              <>
+                <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{copy.pageTitle}</h1>
+                <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.pageSubtitle}</p>
+              </>
+            )}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
             <button
@@ -412,15 +305,11 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
             >
               {copy.globalDefaultsTitle}
             </button>
-            {canCreate ? (
+            {canCreate && (!sidebarManaged || createOpen) ? (
               <button
                 type="button"
                 data-routine-btn={createOpen ? "secondary" : "primary"}
-                onClick={() => {
-                  setStatusNotice(null);
-                  if (createOpen) closeCreate();
-                  else setCreateOpen(true);
-                }}
+                onClick={toggleCreate}
                 style={createOpen ? SECONDARY_BUTTON : PRIMARY_BUTTON}
               >
                 {createOpen ? copy.closeFormButton : copy.createRoutineButton}
@@ -428,6 +317,7 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
             ) : null}
           </div>
         </header>
+
         {defaultsOpen ? (
           <div data-routines-defaults-sheet="" style={{ border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 12, overflow: "hidden" }}>
             <RoutinesGlobalSettingsMain />
@@ -504,7 +394,7 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
               <button
                 type="button"
                 data-routine-btn="secondary"
-                onClick={() => setReloadNonce((n) => n + 1)}
+                onClick={retry}
                 style={SECONDARY_BUTTON}
               >
                 {copy.retryButton}
@@ -513,7 +403,7 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
           </section>
         ) : (
           <>
-            {routines.length > 0 ? (
+            {routines.length > 0 && !showingSingleDetail ? (
               <section aria-label={copy.summaryTotalLabel} style={SUMMARY_GRID}>
                 <div style={METRIC_CARD}>
                   <span style={text(11, FAINT, 500)}>{copy.summaryActiveLabel}</span>
@@ -551,7 +441,7 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
               </section>
             ) : null}
 
-            {routines.length > 0 ? (
+            {routines.length > 0 && !sidebarManaged ? (
               <section
                 aria-label={copy.statusFilterLabel}
                 style={{
@@ -626,7 +516,7 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
                   <div>
                     <button
                       type="button"
-                      onClick={() => setCreateOpen(true)}
+                      onClick={openCreate}
                       style={PRIMARY_BUTTON}
                     >
                       {copy.createRoutineButton}
@@ -634,7 +524,7 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
                   </div>
                 ) : null}
               </section>
-            ) : filteredRoutines.length === 0 ? (
+            ) : visibleRoutines.length === 0 ? (
               <section style={CARD_STYLE}>
                 <div style={text(14, INK, 600)}>{copy.filteredEmptyTitle}</div>
                 <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>
@@ -644,10 +534,7 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
                   <button
                     type="button"
                     data-routine-btn="secondary"
-                    onClick={() => {
-                      setStatusFilter("all");
-                      setSearchQuery("");
-                    }}
+                    onClick={clearFilters}
                     style={SECONDARY_BUTTON}
                   >
                     {copy.clearFiltersButton}
@@ -655,8 +542,11 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
                 </div>
               </section>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                {filteredRoutines.map((routine) => (
+              <div
+                data-routines-detail-view={showingSingleDetail ? selectedRoutine.id : undefined}
+                style={{ display: "flex", flexDirection: "column", gap: 10 }}
+              >
+                {visibleRoutines.map((routine) => (
                   <RoutineRowCard
                     key={routine.id}
                     routine={routine}
@@ -677,6 +567,23 @@ export function RoutinesSettingsMain({ store, onOpenThread, bots = [], draftBotT
       </div>
     </main>
   );
+}
+
+function StandaloneRoutinesSettingsMain(props: Omit<RoutinesSettingsMainProps, "controller">) {
+  const controller = useRoutinesController({
+    ...(props.store ? { store: props.store } : {}),
+    ...(props.draftBotThreadId !== undefined ? { draftBotThreadId: props.draftBotThreadId } : {}),
+    ...(props.onDraftDone ? { onDraftDone: props.onDraftDone } : {}),
+  });
+  return <RoutinesSettingsView {...props} controller={controller} />;
+}
+
+export function RoutinesSettingsMain(props: RoutinesSettingsMainProps = {}) {
+  if (props.controller) {
+    const { controller, ...rest } = props;
+    return <RoutinesSettingsView {...rest} controller={controller} />;
+  }
+  return <StandaloneRoutinesSettingsMain {...props} />;
 }
 
 export const RoutinesSettingsPage = RoutinesSettingsMain;

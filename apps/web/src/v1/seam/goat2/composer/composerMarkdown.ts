@@ -75,13 +75,12 @@ export function resolveComposerEnterSubmission(input: {
     inMultilineBlock = false,
     isRunning = false,
   } = input;
-  if (event.key !== "Enter") return null;
-  if (event.isComposing || event.keyCode === 229 || event.repeat) return null;
-  if (event.altKey) return null;
+  if (event.key !== "Enter" || event.repeat || event.altKey) return null;
 
   const mod = macPlatform ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   const hasNonPlatformMod = macPlatform ? event.ctrlKey : event.metaKey;
   if (hasNonPlatformMod) return null;
+  if (!mod && (event.isComposing || event.keyCode === 229)) return null;
 
   const requiresMod =
     sendShortcut === "mod-enter" ||
