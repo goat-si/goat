@@ -552,6 +552,13 @@ jobs:
           node --test scripts/check-testkit-links.test.mjs
           node scripts/check-testkit-links.mjs
 
+      # P5-16: the MCP catalog JSON is the one source of the Antigravity, Claude and Pi allowlists (generated regions) and must
+      # match catalog.rs SOURCES and instructions.rs MCP_CATALOG_GROUPS. Node only, so it runs on every PR, drafts included.
+      - name: MCP catalog drift (scripts/mcp-catalog-codegen.ts --check)
+        run: |
+          node --test scripts/lib/mcp-catalog-codegen.test.ts
+          node scripts/mcp-catalog-codegen.ts --check
+
       - name: Reject *.dSYM bundles
         shell: bash
         run: |
