@@ -7,7 +7,7 @@ apps/web/gt.config.json
 apps/web/src/i18n/I18nProvider.tsx
 apps/web/src/i18n/initializeI18n.ts
 apps/web/src/i18n/locales.ts
-apps/web/src/i18n/runtime.ts
+adapted:apps/web/src/i18n/runtime.ts 88dfc11d3d4db3b21086506e5ebc78ddf25d18c24783c9469367226cf67fa617  # GOAT 2: update the system language when the browser reports a language change
 apps/web/src/i18n/GENERALTRANSLATION-ICU-NOTICES
 dir:apps/web/src/i18n/translations
 pkg:@goat/client-runtime/locales
