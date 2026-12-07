@@ -55,6 +55,7 @@ const run = <A>(body: (io: {
   readonly append: (itemId: string, offset: number, text: string, streamKind?: string) => void;
   readonly started: (item: Record<string, unknown>) => void;
   readonly until: (want: ReadonlyArray<string>, done?: (order: string[]) => boolean) => Effect.Effect<string[]>;
+  readonly feedText: () => string;
 }) => Effect.Effect<A>) =>
   Effect.runPromise(
     Effect.scoped(
@@ -85,6 +86,7 @@ const run = <A>(body: (io: {
             host.push({ type: "text_append", subId: sub.subId, threadId: T, itemId, offset, text, ...(streamKind ? { streamKind } : {}) }),
           started: (item) => host.push({ type: "item_started", subId: sub.subId, threadId: T, item }),
           until,
+          feedText: () => (projection === null ? "" : buildThreadFeed(projection.visibleTurnItems).map((entry) => JSON.stringify(entry)).join("\n")),
         });
         yield* Fiber.interrupt(fiber);
         return result;
@@ -100,11 +102,14 @@ describe("phone feed: a steer lands at the bottom and the work after it shows be
         append("m-1", 0, "Answer before the steer");
         expect(yield* until(["Early thought", "Answer before"])).toEqual(["Start the work", "Early thought", "Answer before"]);
 
+        // The host took the steer; its input.steering line comes a durable write later. It shows at once, at the bottom.
         ev({ type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER from the phone", clientRequestId: "c-s" });
-        ev({ type: "input.steering", inputId: "i-s", runId: "run-1" });
         expect(yield* until(["STEER"])).toEqual(["Start the work", "Early thought", "Answer before", "STEER"]);
+        ev({ type: "input.steering", inputId: "i-s", runId: "run-1" });
+        append("rs-2", 0, "Late", "reasoning_text");
+        expect(yield* until(["STEER"], (order) => order.length === 4)).toEqual(["Start the work", "Early thought", "Answer before", "STEER"]);
 
-        append("rs-2", 0, "Late thought", "reasoning_text");
+        append("rs-2", 4, " thought", "reasoning_text");
         expect(yield* until(["Late thought"])).toEqual(["Start the work", "Early thought", "Answer before", "STEER", "Late thought"]);
 
         ev({ type: "input.delivered", inputId: "i-s", runId: "run-1", as: "steer", outcome: "accepted" });
@@ -126,11 +131,14 @@ describe("phone feed: a steer lands at the bottom and the work after it shows be
   });
 
   it("a followup sent while a run goes on starts the next turn below that run", async () => {
-    await run(({ ev, append, until }) =>
+    await run(({ ev, append, until, feedText }) =>
       Effect.gen(function* () {
         append("m-1", 0, "Answer before the steer");
         yield* until(["Answer before"]);
         ev({ type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "followup", text: "STEER as a followup", clientRequestId: "c-s" });
+        // A followup waits for the next turn: the feed leaves it out until that turn starts.
+        append("m-1", 23, " still going");
+        expect(yield* until(["Answer before"], () => feedText().includes("still going"))).toEqual(["Start the work", "Answer before"]);
         ev({ type: "item.completed", runId: "run-1", item: turnItem("m-1", "assistant_message", { messageId: "m-1", text: "Answer before the steer", streaming: false }), engineLocator: null });
         ev({ type: "run.finished", runId: "run-1", outcome: "completed" });
         ev({ type: "run.started", runId: "run-2", inputIds: ["i-s"], generation: 1, engineRef: null });
@@ -147,7 +155,10 @@ describe("phone feed: a steer lands at the bottom and the work after it shows be
         yield* until(["Answer before"]);
         ev({ type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER declined", clientRequestId: "c-s" });
         ev({ type: "input.steering", inputId: "i-s", runId: "run-1" });
+        expect(yield* until(["STEER"])).toEqual(["Start the work", "Answer before", "STEER"]);
         ev({ type: "input.delivered", inputId: "i-s", runId: "run-1", as: "steer", outcome: "declined" });
+        // Declined, it waits for the next turn as a followup: out of this turn.
+        expect(yield* until(["Answer before"], (order) => !order.includes("STEER"))).toEqual(["Start the work", "Answer before"]);
         ev({ type: "item.completed", runId: "run-1", item: turnItem("m-1", "assistant_message", { messageId: "m-1", text: "Answer before the steer", streaming: false }), engineLocator: null });
         ev({ type: "run.finished", runId: "run-1", outcome: "completed" });
         ev({ type: "run.started", runId: "run-2", inputIds: ["i-s"], generation: 1, engineRef: null });

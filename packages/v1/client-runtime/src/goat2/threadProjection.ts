@@ -1416,9 +1416,6 @@ export function projectGoat2Thread(
     inputs,
     coveredUserInputIds,
   ).filter((id) => !runs.has(id));
-  const pendingQueueIds = fenced ? [] : rawPendingQueueIds;
-  const pendingQueueSet = new Set(pendingQueueIds);
-  const droppedQueueSet = fenced ? new Set(rawPendingQueueIds) : null;
 
   const liveCard = options?.liveCard ?? threadCard;
   const snapCard = state.checkpointCard ?? null;
@@ -1431,6 +1428,25 @@ export function projectGoat2Thread(
           ? snapCard
           : liveCard;
   const cardFenced = effectiveCard?.fenced !== undefined && effectiveCard?.fenced !== null;
+  // A steer the host just took into a running run is a queued input until its input.steering line, a durable write
+  // later. It shows as the steer it is from the start, as the web hands it off (host/steerHandoff.ts), never as a hidden
+  // queued row: the feed skips those (threadActivity.ts buildThreadFeed). The host keeps a steer queued only when the run
+  // is stopping or the input is held (those stay queued), or when the engine declined it (input.delivered: a followup).
+  const steerHandoff = new Set<string>();
+  if (!fenced && activeRunId !== null && (activeRun?.status === "running" || activeRun?.status === "waiting") && effectiveCard?.runStop?.runId !== activeRunId) {
+    const steerMode = new Set<string>();
+    const settled = new Set<string>();
+    for (const line of state.lines) {
+      if ((line.type === "input.accepted" || line.type === "input.changed") && line.mode !== undefined) {
+        if (line.mode === "steer") steerMode.add(line.inputId);
+        else steerMode.delete(line.inputId);
+      } else if (line.type === "input.steering" || line.type === "input.delivered") settled.add(line.inputId);
+    }
+    for (const id of rawPendingQueueIds) if (steerMode.has(id) && !settled.has(id)) steerHandoff.add(id);
+  }
+  const pendingQueueIds = fenced ? [] : rawPendingQueueIds.filter((id) => !steerHandoff.has(id));
+  const pendingQueueSet = new Set(pendingQueueIds);
+  const droppedQueueSet = fenced ? new Set(rawPendingQueueIds) : null;
   const isBotThread =
     (typeof meta.botId === "string" && meta.botId.trim().length > 0) ||
     (typeof effectiveCard?.botId === "string" && effectiveCard.botId.trim().length > 0) ||
@@ -1598,7 +1614,8 @@ export function projectGoat2Thread(
     } else {
       const { input } = entry;
       const isPendingQueued = !input.isChildWake && pendingQueueSet.has(input.inputId);
-      const itemRunId = isPendingQueued ? nonBlank(input.inputId, "queued") : input.runId;
+      const handingOff = steerHandoff.has(input.inputId);
+      const itemRunId = isPendingQueued ? nonBlank(input.inputId, "queued") : handingOff ? activeRunId : input.runId;
       const itemId = allocId(input.inputId, itemRunId);
       maxOrdinal += 1;
       if (input.isChildWake) {
@@ -1621,7 +1638,7 @@ export function projectGoat2Thread(
       }
       const inputIntent = isPendingQueued
         ? "queued_turn"
-        : input.deliveredAs === "steer"
+        : input.deliveredAs === "steer" || handingOff
           ? "steer"
           : "turn_start";
       const readAt = isPendingQueued ? null : input.readAt;
