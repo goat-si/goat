@@ -1748,12 +1748,11 @@ fn reject_unrouted_remote_settings(host: &Host, frame: &Command) -> Option<Comma
 /// naming another machine goes to that machine over Pen 2 and never runs here; naming this machine it
 /// runs as if it named none. The UI socket routes the same way before a frame reaches the core
 /// (goat2-host-ws ws/remote_projects.rs); this covers every other caller of the command path.
+type RoutedCommand<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>>;
+
 #[inline(never)]
-#[allow(clippy::type_complexity)]
-fn route_remote_projects<'a>(
-    host: &'a Host,
-    frame: &mut Command,
-) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>>> {
+fn route_remote_projects<'a>(host: &'a Host, frame: &mut Command) -> Option<RoutedCommand<'a>> {
     let machine = goat2_host_peer::remote_projects::projects_machine(frame)?.clone();
     if crate::api::WsHost::this_machine(host).is_some_and(|local| local.node_id == machine.node_id)
     {
