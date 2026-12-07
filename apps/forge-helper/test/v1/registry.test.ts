@@ -52,6 +52,16 @@ test("cancelled status requests are not converted to missing providers", async (
   finally { await driver.dispose(); }
 });
 
+test("assigned and mentions list involvement is GitHub only", async () => {
+  const runtime = { dispose: async () => {} } as unknown as ProviderRuntime;
+  const driver = createV1Driver(parseV1Settings(undefined), { runtime, factories: {} });
+  try {
+    for (const involvement of ["assigned", "mentions"] as const) {
+      await assert.rejects(driver.listPullRequests!({ cwd: "/repo", host: "example.test", repository: "a/b", scopeId: "scope", state: "all", involvement, limit: 20 }, signal, { credential: credential("gitlab") }), errorCode("unavailable"));
+    }
+  } finally { await driver.dispose(); }
+});
+
 test("settings admit only nonsecret provider fields and explicit trusted destinations", () => {
   const seed = { sourceControlHosts: { github: { hosts: { "github.example": { account: "alice", enabled: false } } }, bitbucket: { email: "alice@example.test" } }, trustedHosts: { bitbucket: ["api.example.test:8443"] } };
   const settings = parseV1Settings(seed);
