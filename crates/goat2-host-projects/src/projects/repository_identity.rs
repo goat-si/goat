@@ -783,6 +783,8 @@ pub async fn resolve_main_checkout(
         .await
         .map_err(|_| ResolveFailed)?
         .map_err(|_| ResolveFailed)?;
+    // Plain on Windows (canonicalize-verbatim-path): clients compare it with stored project roots and show it.
+    let root = goat2_engine_api::verbatim::plain_path(&root).into_owned();
     Ok(Some(goat2_contracts::CardCheckout {
         main_root: Some(root.to_str().ok_or(ResolveFailed)?.to_owned()),
     }))
@@ -1017,11 +1019,15 @@ mod checkout_tests {
             ],
         );
         let git_client = Git::default();
-        let root = std::fs::canonicalize(&main)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned();
+        // Plain on Windows (R-FP-8a canonicalize-verbatim-path): no `\\?\` prefix reaches the client.
+        let plain = |path: &Path| {
+            goat2_engine_api::verbatim::plain_path(&std::fs::canonicalize(path).unwrap())
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+        let root = plain(&main);
+        assert!(!root.starts_with(r"\\?\"), "{root}");
         for path in [&main, &linked, &second] {
             assert_eq!(
                 resolve_main_checkout(&git_client, path)
@@ -1077,7 +1083,7 @@ mod checkout_tests {
                 .unwrap()
                 .main_root
                 .as_deref(),
-            std::fs::canonicalize(&bare_worktree).unwrap().to_str()
+            Some(plain(&bare_worktree).as_str())
         );
     }
 

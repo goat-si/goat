@@ -23,6 +23,7 @@ use tokio::sync::watch;
 
 pub mod azure_credentials;
 pub mod checkout_info;
+pub mod child_env;
 pub mod cli_credentials;
 pub mod credentials;
 pub mod git_actions;

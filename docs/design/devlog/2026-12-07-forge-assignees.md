@@ -54,3 +54,9 @@ The `b27d10f4190f65cd68942966a691aba0928bd820` merge retained workflow runs and 
 ## Rebase for PR
 
 Integrated `origin/goat2` at `69b758f1c23f52710b575054d3fd01e4dbb3bbd5`, preserving Actions-run cancellation and existing forge operations. The owner requested a clean branch based directly on that commit.
+
+## Open PR integration
+
+Merged `origin/goat2` at `9dcf43445848201ef7d66aaeab68b451f123865a` into the open assignee PR branch, retaining upstream delete-comment and maintainer-edit support along with assignee behavior. Post-merge verification is in progress.
+
+Observed after merging `9dcf43445848201ef7d66aaeab68b451f123865a`: `cargo check -p goat2-host --tests`, two-crate Clippy with warnings denied, contracts round-trip (43 tests), `cargo fmt --check`, `pnpm -r typecheck`, `pnpm check:ratchets`, 65 focused GitHub helper tests, 19 write tests and 16 browser tests passed. The upstream merge preserved `deleteComment`, `maintainerCanModify` and assignees together.

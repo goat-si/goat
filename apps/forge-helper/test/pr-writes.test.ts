@@ -7,6 +7,14 @@ const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number
 const credential = { provider: "github", origin: "https://example.test", account: null,
   sourceFingerprint: "fixture", value: "fixture-secret" };
 
+test("comment deletion only accepts GitHub and a typed comment without a body", () => {
+  for (const kind of ["delete-issue-comment", "delete-review-comment"]) {
+    assert.deepEqual(parseWriteRequest("pr.update_comment", { ...key, credential, commentId: "abc", kind, body: "" }).input, { commentId: "abc", kind, body: "" });
+    assert.throws(() => parseWriteRequest("pr.update_comment", { ...key, credential: { ...credential, provider: "gitlab" }, commentId: "abc", kind, body: "" }));
+    assert.throws(() => parseWriteRequest("pr.update_comment", { ...key, credential, commentId: "abc", kind, body: "text" }));
+  }
+});
+
 test("viewed mutation reports unknown outcomes and is never retried", async () => {
   const responses: Array<Record<string, unknown>> = [];
   let calls = 0;
@@ -41,13 +49,13 @@ test("capability and candidate replies must have complete typed shapes", () => {
   assert.equal(isWriteResult("pr.capabilities", { capabilities: { diff: true, comment: true, actions: ["merge"], mergeMethods: ["merge"], search: false, review: { inlineComment: true, reply: true, resolve: true, verdicts: ["approve"] }, reviewers: { request: true, listCandidates: true } }, viewerPermissions: { actions: ["merge"], comment: true, resolve: true, verdicts: ["approve"], requestReviewers: true } }), true);
 });
 
-test("assignee and workflow capabilities coexist and require boolean values", () => {
+test("assignee, comment deletion and workflow capabilities coexist and require boolean values", () => {
   const capabilities = { diff: true, comment: true, actions: [], mergeMethods: [], search: false,
     review: { inlineComment: true, reply: true, resolve: true, verdicts: [] },
-    reviewers: { request: true, listCandidates: true }, assignees: true, workflowRuns: true };
+    reviewers: { request: true, listCandidates: true }, assignees: true, deleteComment: true, workflowRuns: true };
   const viewerPermissions = { actions: [], comment: true, resolve: true, verdicts: [], requestReviewers: true, assignees: false };
   assert.equal(isWriteResult("pr.capabilities", { capabilities, viewerPermissions }), true);
-  for (const field of ["assignees", "workflowRuns"] as const) {
+  for (const field of ["assignees", "deleteComment", "workflowRuns"] as const) {
     assert.equal(isWriteResult("pr.capabilities", { capabilities: { ...capabilities, [field]: "true" }, viewerPermissions }), false);
   }
 });

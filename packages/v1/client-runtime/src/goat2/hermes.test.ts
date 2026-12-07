@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { utf8ByteLength } from "./utf8.ts";
+import { utf8ByteLength } from "@goat2/client";
 import { makeGoat2Wire, Goat2WireError } from "./wire.ts";
 import { readPhoneHello } from "./phoneHello.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";

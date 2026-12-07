@@ -2453,6 +2453,7 @@ async fn n7_threadless_remote_list_refs_routes_over_real_ui_ws() {
             create_workspace_root_if_missing: None,
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .unwrap();
@@ -2994,6 +2995,7 @@ async fn peer_linked_pr_read_only_discloses_authorized_thread() {
                     create_workspace_root_if_missing: None,
                     default_model_selection: None,
                     scripts: None,
+                    machine: None,
                 })
                 .await
                 .unwrap()
@@ -3583,6 +3585,8 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
     let detail = ProtoDetail {
         merge_queue_removal: None,
         closing_issues: None,
+        maintainer_can_modify: None,
+        can_edit_maintainer_edits: None,
         summary: PullRequestSummary {
             host: "github.com".into(),
             repository: "owner/repo".into(),
@@ -3771,6 +3775,8 @@ impl goat2_host::forge::ForgeBackend for PrWorktreeBackend {
     ) -> Result<goat2_host::forge::protocol::PullRequestDetail, goat2_host::forge::ForgeBackendError>
     {
         Ok(goat2_host::forge::protocol::PullRequestDetail {
+            maintainer_can_modify: None,
+            can_edit_maintainer_edits: None,
             merge_queue_removal: None,
             closing_issues: None,
             merge_state_status: None,

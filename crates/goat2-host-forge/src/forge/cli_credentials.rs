@@ -35,7 +35,7 @@ const ACCOUNT_CACHE_CAP: usize = 64;
 
 /// Non-secret variables a gh child may see. Token variables are never forwarded; the one token a
 /// child needs is set explicitly.
-const ENV_ALLOWLIST: &[&str] = &[
+pub(super) const ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "HOME",
     "USER",
@@ -59,6 +59,8 @@ const ENV_ALLOWLIST: &[&str] = &[
     // Windows: gh keeps its config under %AppData% and its token in the credential manager.
     "SystemRoot",
     "SYSTEMROOT",
+    "windir",
+    "SystemDrive",
     "APPDATA",
     "LOCALAPPDATA",
     "USERPROFILE",

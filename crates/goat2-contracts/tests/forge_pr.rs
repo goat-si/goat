@@ -23,6 +23,18 @@ fn merge_queue_removal_roundtrip() {
 }
 
 #[test]
+fn maintainer_edit_fields_roundtrip_and_reject_null() {
+    let mut value: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/pull_request_detail/full.json")).unwrap();
+    value["maintainerCanModify"] = json!(false);
+    value["canEditMaintainerEdits"] = json!(true);
+    let detail: goat2_contracts::PullRequestDetail = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(detail).unwrap(), value);
+    value["canEditMaintainerEdits"] = json!(null);
+    assert!(serde_json::from_value::<goat2_contracts::PullRequestDetail>(value).is_err());
+}
+
+#[test]
 fn activity_roundtrip_and_reject_empty_comment_id() {
     let value = json!({"comments":[{"id":"c1","kind":"review","author":null,"body":"ok","createdAt":"2026-12-04T00:00:00Z","url":null,"path":null,"reviewState":"APPROVED"}],"commentCount":1,"commentsTruncated":false,"reviewThreads":[],"commits":[]});
     let parsed: PullRequestActivity = serde_json::from_value(value.clone()).unwrap();

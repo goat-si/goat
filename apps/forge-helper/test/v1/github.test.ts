@@ -178,6 +178,36 @@ test("GitHub routing identity is read with the admitted credential", async () =>
   } finally { await h.runtime.dispose(); }
 });
 
+test("GitHub detail exposes maintainer edit eligibility and current setting", async () => {
+  const h = harness((request) => request.query.includes("PullRequestClosingIssues")
+    ? { body: { data: { repository: { pullRequest: {} } } } }
+    : response(request, "Pull request 7", { state: "OPEN", isCrossRepository: true, viewerDidAuthor: true,
+      maintainerCanModify: false, headRepositoryOwner: { __typename: "User", login: "alice" },
+      headRepository: { nameWithOwner: "alice/web", viewerPermission: "WRITE" }, headRef: { id: "ref-1" } }));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
+    assert.equal(detail.maintainerCanModify, false);
+    assert.equal(detail.canEditMaintainerEdits, true);
+    assert.deepEqual(detail.assignees, [{ login: "alice", name: "Alice", avatarUrl: "https://avatars.example/alice" }]);
+    assert.equal(isDetail(detail), true);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("GitHub maintainer edit eligibility fails closed for non-author, non-fork or closed PRs", async () => {
+  for (const override of [{ viewerDidAuthor: false }, { isCrossRepository: false }, { state: "CLOSED" }, { headRepositoryOwner: { __typename: "Organization", login: "acme" } }, { headRef: null }, { headRepository: null }]) {
+    const h = harness((request) => request.query.includes("PullRequestClosingIssues")
+      ? { body: { data: { repository: { pullRequest: {} } } } }
+      : response(request, "Pull request 7", { state: "OPEN", isCrossRepository: true, viewerDidAuthor: true,
+        maintainerCanModify: true, headRepositoryOwner: { __typename: "User", login: "alice" },
+        headRepository: { nameWithOwner: "alice/web", viewerPermission: "WRITE" }, headRef: { id: "ref-1" }, ...override }));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      assert.equal((await adapter.getPullRequestDetail(key, credential("synthetic"), signal())).canEditMaintainerEdits, false);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
 test("detail reads closing issues separately and tolerates unsupported connections", async () => {
   const issue = { number: 23, title: "Repair cache", state: "OPEN", url: "https://github.com/other/repo/issues/23", repository: { nameWithOwner: "other/repo" } };
   for (const connection of [{ totalCount: 12, nodes: [issue] }, null, undefined, "unsupported"] as const) {
@@ -807,6 +837,7 @@ test("GitHub capabilities carry admitted account and fresh auto-merge metadata",
     assert.equal(result.workflowApprovalsRequired, 0);
     assert.equal((result.capabilities as { assignees: boolean }).assignees, true);
     assert.equal((result.capabilities as { workflowRuns: boolean }).workflowRuns, true);
+    assert.equal((result.capabilities as { deleteComment: boolean }).deleteComment, true);
     assert.equal((result.viewerPermissions as { assignees: boolean }).assignees, true);
     assert.ok((result.capabilities as { actions: string[] }).actions.includes("cancel-workflow-run"));
     const actions = (result.viewerPermissions as { actions: string[] }).actions;

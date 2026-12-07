@@ -870,7 +870,7 @@ fn wire_identity(identity: &CredentialIdentity) -> Value {
     }
     value
 }
-const ALLOWED_ENV_VARS: &[&str] = &[
+pub(super) const ALLOWED_ENV_VARS: &[&str] = &[
     "PATH",
     "HOME",
     "TMPDIR",

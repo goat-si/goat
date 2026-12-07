@@ -9,7 +9,7 @@ import {
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { StorageCleanupReport, StorageCleanupRun } from "./wire.ts";
 import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInventory.ts";
-import type { BotWorkRow, ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
+import type { BotWorkRow, ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError, DirectoryBrowse } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
@@ -93,6 +93,8 @@ export interface FakeWorld {
   remoteRefs?: Record<string, Record<string, FakeRepo>>;
   /** Remote get_machine_new_thread_options by peer nodeId (lane N7). */
   machineOptions?: Record<string, MachineNewThreadOptions>;
+  /** Lane RP: browse_directory with `machine` (that machine's folders by partialPath). */
+  machineBrowse?: Record<string, Record<string, DirectoryBrowse>>;
   /** W4-3 global skills directory shown by rescan_global_skills in demo/tests. */
   globalSkillsDir?: string;
   /** W4-3 initial global skills served by rescan_global_skills / remove_global_skill. */
@@ -607,7 +609,7 @@ export class FakeHost implements Transport {
               ? {
                   pullRequestMethods: [
                     "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_run_action",
-                    ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline"] : []),
+                    ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_update_comment"] : []),
                     ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_viewed_files", "pull_request_set_file_viewed"] : []),
                     ...(this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs ? ["pull_request_diff"] : []),
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
@@ -1691,6 +1693,39 @@ export class FakeHost implements Transport {
 
   private ok(value: CommandValue = {}): Omit<CommandResult, "reqId"> { return { type: "command_result", ok: true, value }; }
 
+  /** Lane RP: what the real host answers before it relays Add project to another machine of the fleet. */
+  private remoteAddProjectRefusal(nodeId: string, name: string): Omit<CommandResult, "reqId"> | null {
+    const options = this.world.machineOptions?.[nodeId];
+    const label = name.trim() || nodeId;
+    if (!options) return { type: "command_result", ok: false, error: { code: "unavailable", reason: "remote_unreachable", message: label + " is offline or unreachable", retryable: true } };
+    if (!options.addProject) return { type: "command_result", ok: false, error: { code: "failed_precondition", reason: "remote_outdated", message: label + " runs an older GOAT 2 that cannot add projects from another machine; update it from Fleet", retryable: false } };
+    return null;
+  }
+
+  /** Lane RP: open_project_folder / create_project on another machine: the project joins that machine's options. */
+  private remoteProjectCommand(frame: Extract<ClientFrame, { type: "create_project" | "open_project_folder" }>, machine: MachineRef, now: string): Omit<CommandResult, "reqId"> {
+    const refused = this.remoteAddProjectRefusal(machine.nodeId, machine.name);
+    const machineOptions = this.world.machineOptions;
+    const options = machineOptions?.[machine.nodeId];
+    if (refused || !machineOptions || !options) return refused ?? this.fail("not_available", "This machine is not in the demo.");
+    const projects = [...options.projects];
+    const home = this.world.machineBrowse?.[machine.nodeId]?.["~/"]?.parentPath;
+    const expand = (root: string) => (root.startsWith("~/") && home ? home + "/" + root.slice(2) : root);
+    const newId = () => { let id: string; do id = "prj-" + machine.nodeId + "-" + ++projectCounter; while (projects.some((p) => p.id === id)); return id; };
+    // That machine's folders are the ones its browse listing knows; open_project_folder of another is the real host's
+    // workspace_root_not_found (the palette then offers Create & Add).
+    const folders = new Set(Object.values(this.world.machineBrowse?.[machine.nodeId] ?? {}).flatMap((l) => [l.parentPath, ...l.entries.map((e) => e.fullPath)]));
+    if (frame.type === "open_project_folder" && !folders.has(expand(frame.workspaceRoot).replace(/\/+$/, ""))) {
+      return { type: "command_result", ok: false, error: { code: "not_found", reason: "workspace_root_not_found", message: "Workspace folder not found.", retryable: false } };
+    }
+    const outcome = frame.type === "create_project"
+      ? createProject(projects, { ...frame, ...(frame.workspaceRoot !== undefined ? { workspaceRoot: expand(frame.workspaceRoot) } : {}) }, now, newId)
+      : openProjectFolder(projects, { ...frame, workspaceRoot: expand(frame.workspaceRoot) }, now, newId);
+    if (!("value" in outcome)) return { type: "command_result", ok: false, error: outcome.error };
+    machineOptions[machine.nodeId] = { ...options, projects };
+    return this.ok(outcome.value);
+  }
+
   /** delete_thread's removal: pending starts and timers of the thread go with it, card subscribers get card_removed. */
   private removeThread(threadId: string) {
     const pending = this.starts.get(threadId);
@@ -1704,6 +1739,7 @@ export class FakeHost implements Transport {
 
   /** C5-15 project commands; a change sends the projects feed again, as goat2-host's projects module does. */
   private projectCommand(frame: Extract<ClientFrame, { type: "create_project" | "update_project" | "delete_project" | "open_project_folder" }>, now: string): Omit<CommandResult, "reqId"> {
+    if ((frame.type === "create_project" || frame.type === "open_project_folder") && frame.machine) return this.remoteProjectCommand(frame, frame.machine, now);
     if (this.world.projectsRefused !== undefined) return this.fail("not_available", "Projects are not available yet.");
     const projects = (this.world.projects ??= []);
     const newId = () => { let id: string; do id = `prj-demo-${++projectCounter}`; while (projects.some((p) => p.id === id)); return id; };
@@ -2137,6 +2173,28 @@ export class FakeHost implements Transport {
         if (!timeline) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
         return this.ok({ pullRequestTimeline: timeline });
       }
+      case "forge_providers":
+        if (this.world.forgePullRequests) return this.ok({ forgeProviders: [] });
+        return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+      case "pull_request_capabilities": {
+        const scene = this.world.forgePullRequests;
+        if (!scene) return this.fail("not_available", "Capabilities are unavailable in this demo.");
+        const timeline = !!scene.timelines?.[frame.pullRequest.number];
+        const viewed = !!scene.viewedFiles?.[frame.pullRequest.number];
+        const assignees = !!scene.assignees;
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: ["cancel-workflow-run"], mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, ...(assignees ? { labels: false, assignees: true } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run"], comment: timeline, resolve: false, verdicts: [], requestReviewers: false, ...(assignees ? { assignees: true } : {}) } } } as unknown as CommandValue);
+      }
+      case "pull_request_update_comment": {
+        const timelines = this.world.forgePullRequests?.timelines;
+        const timeline = timelines?.[frame.pullRequest.number];
+        const { commentId, kind } = frame.input;
+        if (!timelines || !timeline || (kind !== "delete-issue-comment" && kind !== "delete-review-comment")) return this.fail("not_available", "This operation is not available in this demo.");
+        const comment = timeline.comments.find((item) => item.id === commentId && item.canEdit === true && item.kind === (kind === "delete-issue-comment" ? "issue-comment" : "review-comment")) ?? (kind === "delete-review-comment" ? timeline.reviewThreads.flatMap((thread) => thread.comments).find((item) => item.id === commentId && item.canEdit === true) : undefined);
+        if (!comment) return this.fail("not_available", "Comment is not available in this demo.");
+        const reviewThreads = timeline.reviewThreads.map((thread) => ({ ...thread, comments: thread.comments.filter((item) => item.id !== commentId) })).filter((thread) => thread.comments.length > 0);
+        timelines[frame.pullRequest.number] = { ...timeline, reviewThreads, comments: timeline.comments.filter((item) => item.id !== commentId), commentCount: Math.max(0, timeline.commentCount - 1) };
+        return this.ok({});
+      }
       case "pull_request_check_log": {
         if (this.world.forgePullRequests && frame.pullRequest.number === 7704 && frame.checkUrl === "https://github.com/goat-si/goat/actions/runs/91021/job/42") {
           return this.ok({ pullRequestCheckLog: { log: "GitHub returned no log for this job; it concluded failure.\nTest failed\nA snapshot needs updating.\nsrc/PullsScreen.test.tsx:42 failure: Snapshot does not match", detail: null } });
@@ -2168,11 +2226,6 @@ export class FakeHost implements Transport {
         if (!diff) return this.fail("not_available", "Diff is unavailable in this demo.");
         return this.ok({ pullRequestDiff: diff });
       }
-      case "pull_request_capabilities": {
-        if (!demo) return this.fail("not_available", "Capabilities are unavailable in this demo.");
-        const assignees = !!demo.assignees;
-        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!demo.diffs?.[frame.pullRequest.number], comment: false, actions: ["cancel-workflow-run"], mergeMethods: [], search: false, ...(demo.viewedFiles?.[frame.pullRequest.number] ? { viewedFiles: "host" as const } : {}), workflowRuns: true, ...(assignees ? { labels: false, assignees: true } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run"], comment: false, resolve: false, verdicts: [], requestReviewers: false, ...(assignees ? { assignees: true } : {}) } } } as unknown as CommandValue);
-      }
       case "forge_github_app":
         return this.ok({
           forgeGithubApp: {
@@ -2181,13 +2234,9 @@ export class FakeHost implements Transport {
             hosts: [],
           },
         });
-      case "forge_providers":
-        if (this.world.forgePullRequests) return this.ok({ forgeProviders: [] });
-        return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "thread_pull_request":
       case "pull_request_update":
       case "pull_request_comment":
-      case "pull_request_update_comment":
       case "pull_request_submit_review":
       case "pull_request_reply_thread":
       case "pull_request_set_thread_resolution":
@@ -2350,6 +2399,13 @@ export class FakeHost implements Transport {
         this.emitPhones();
         return this.ok();
       case "browse_directory": {
+        if (frame.machine) {
+          const refused = this.remoteAddProjectRefusal(frame.machine.nodeId, frame.machine.name);
+          if (refused) return refused;
+          const listing = this.world.machineBrowse?.[frame.machine.nodeId]?.[frame.partialPath];
+          if (listing) return this.ok({ directoryBrowse: listing });
+          return { type: "command_result", ok: false, error: { code: "not_found", reason: "path_missing", message: "The folder does not exist.", retryable: false } };
+        }
         const error = this.browseErrors[frame.partialPath];
         if (error) return { type: "command_result", ok: false, error };
         const directoryBrowse = this.browseDirectories[frame.partialPath];
