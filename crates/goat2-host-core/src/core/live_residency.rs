@@ -88,6 +88,7 @@ pub struct LiveResidency {
     pub idle_bytes: u64,
 }
 
+#[cfg(test)]
 pub(super) fn residency(live: &HashMap<ThreadId, LiveThread>) -> LiveResidency {
     let mut out = LiveResidency::default();
     for entry in live.values() {
