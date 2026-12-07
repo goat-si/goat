@@ -55,9 +55,11 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::PullRequestSetFileViewed { machine, .. }
         | ClientFrame::PullRequestRequestReviewers { machine, .. }
         | ClientFrame::PullRequestSetLabels { machine, .. }
+        | ClientFrame::PullRequestSetAssignees { machine, .. }
         | ClientFrame::PullRequestCapabilities { machine, .. }
         | ClientFrame::PullRequestReviewerCandidates { machine, .. }
         | ClientFrame::PullRequestLabelCandidates { machine, .. }
+        | ClientFrame::PullRequestAssigneeCandidates { machine, .. }
         | ClientFrame::PullRequestCheckLog { machine, .. }
         | ClientFrame::PullRequestWorkflowRuns { machine, .. }
         | ClientFrame::PullRequestTimeline { machine, .. }
@@ -108,6 +110,7 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PullRequestSetFileViewed { .. }
             | ClientFrame::PullRequestRequestReviewers { .. }
             | ClientFrame::PullRequestSetLabels { .. }
+            | ClientFrame::PullRequestSetAssignees { .. }
             | ClientFrame::GitPull { .. }
             | ClientFrame::GitRunAction { .. }
             | ClientFrame::GitCreateBranch { .. }
@@ -142,12 +145,19 @@ pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PullRequestSetFileViewed { .. }
             | ClientFrame::PullRequestRequestReviewers { .. }
             | ClientFrame::PullRequestSetLabels { .. }
+            | ClientFrame::PullRequestSetAssignees { .. }
     )
 }
 
 #[cfg(test)]
 mod forge_write_tests {
     use super::*;
+    #[test]
+    fn assignee_write_is_an_ambiguous_remote_write() {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"pull_request_set_assignees","reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"org/repo","number":1},"input":{"assignees":["alice"],"assigned":true},"threadId":"t"})).unwrap();
+        assert!(is_mutating_panel_frame(&frame));
+        assert!(is_forge_write_panel_frame(&frame));
+    }
     #[test]
     fn git_pull_is_an_ambiguous_remote_write() {
         let frame: ClientFrame = serde_json::from_value(serde_json::json!({"type":"git_pull","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t"})).unwrap();

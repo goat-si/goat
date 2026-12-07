@@ -4,6 +4,18 @@ use goat2_contracts::{
 use serde_json::json;
 
 #[test]
+fn detail_assignees_are_additive_and_round_trip() {
+    let mut value: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/pull_request_detail/full.json")).unwrap();
+    value["assignees"] = value["reviewers"].clone();
+    let detail: goat2_contracts::PullRequestDetail = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(detail).unwrap(), value);
+    value.as_object_mut().unwrap().remove("assignees");
+    let detail: goat2_contracts::PullRequestDetail = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(detail).unwrap(), value);
+}
+
+#[test]
 fn merge_queue_removal_roundtrip() {
     let value = json!({"summary":{"host":"github.com","repository":"a/b","number":1,"url":"https://github.com/a/b/pull/1","state":"open","title":"x","headBranch":"x","baseBranch":"main","isDraft":false,"updatedAt":null,"syncedAt":"now"},"mergeQueueRemoval":{"id":"event-1","removedAt":"2026-01-01T00:00:00Z","reason":"failed"}});
     let detail: goat2_contracts::PullRequestDetail = serde_json::from_value(value.clone()).unwrap();

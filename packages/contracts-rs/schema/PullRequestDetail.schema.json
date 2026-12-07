@@ -388,6 +388,12 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "assignees": {
+      "items": {
+        "$ref": "#/$defs/PullRequestActor"
+      },
+      "type": "array"
+    },
     "behindBy": {
       "description": "Number of commits the branch is behind its base, when known.",
       "format": "uint32",

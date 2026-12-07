@@ -1456,6 +1456,113 @@ impl ScopedForgeBackend for DetailBackend {
     }
 }
 
+struct ExtendedDetailBackend(DetailBackend);
+
+impl ScopedForgeBackend for ExtendedDetailBackend {
+    fn dispatch(
+        &self,
+        request: &PullRequestRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: &SecretValue,
+    ) -> Result<BoxFuture<'static, Result<PullRequestSummary, ForgeBackendError>>, ForgeBackendError>
+    {
+        self.0.dispatch(request, context, identity, value)
+    }
+
+    fn dispatch_operation(
+        &self,
+        request: &PullRequestRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        let read = self
+            .0
+            .dispatch_operation(request, context, identity, value, fence)?;
+        Ok(async move {
+            let ForgeRead::Detail(detail) = read.await? else {
+                unreachable!()
+            };
+            Ok(ForgeRead::DetailWithAssignees(Box::new(
+                protocol::PullRequestDetailEnvelope {
+                    detail,
+                    assignees: Some(vec![goat2_contracts::PullRequestActor {
+                        login: "octo".into(),
+                        name: None,
+                        avatar_url: None,
+                        is_bot: None,
+                    }]),
+                },
+            )))
+        }
+        .boxed())
+    }
+}
+
+#[tokio::test]
+async fn extended_detail_survives_cached_and_fresh_scoped_reads() {
+    let backend = Arc::new(ExtendedDetailBackend(DetailBackend {
+        calls: AtomicUsize::new(0),
+        merged: true,
+    }));
+    let clock = Arc::new(FakeClock::new());
+    let mut service = ForgeService::with_credentials(backend.clone());
+    service.clock = clock.clone();
+    let source = Arc::new(FixedSnapshot(
+        Mutex::new(
+            CredentialSnapshot::external(metadata("account-a"), SecretValue::new("test-secret"))
+                .unwrap(),
+        ),
+        AtomicUsize::new(0),
+    ));
+    let context = ExecutionContext {
+        execution: "machine".into(),
+        operation: ForgeOperation::PullRequestDetail,
+    };
+    let surface = service
+        .open_scoped_surface(request(), context.clone(), source.clone())
+        .unwrap();
+    let detail = service.read_contract_detail(surface).await.unwrap();
+    assert_eq!(detail.assignees.unwrap()[0].login, "octo");
+    assert_eq!(
+        service.read_detail(surface).await.unwrap().summary.title,
+        "result-1"
+    );
+    clock.advance(599);
+    assert_eq!(
+        service
+            .read_contract_detail(surface)
+            .await
+            .unwrap()
+            .assignees
+            .unwrap()[0]
+            .login,
+        "octo"
+    );
+    assert_eq!(backend.0.calls.load(Ordering::SeqCst), 1);
+    clock.advance(1);
+    assert_eq!(
+        service
+            .read_contract_detail(surface)
+            .await
+            .unwrap()
+            .summary
+            .title,
+        "result-2"
+    );
+    let fresh = service
+        .read_fresh_scoped(request(), context, source)
+        .await
+        .unwrap();
+    assert_eq!(
+        fresh.into_contract_detail().unwrap().assignees.unwrap()[0].login,
+        "octo"
+    );
+    assert_eq!(backend.0.calls.load(Ordering::SeqCst), 3);
+}
+
 #[tokio::test]
 async fn detail_cache_obeys_open_and_merged_ttl_with_account_scopes() {
     for (merged, ttl) in [(false, 60), (true, 600)] {

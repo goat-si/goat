@@ -2033,9 +2033,11 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::PullRequestSetFileViewed { .. }
                                 | ClientFrame::PullRequestRequestReviewers { .. }
                                 | ClientFrame::PullRequestSetLabels { .. }
+                                | ClientFrame::PullRequestSetAssignees { .. }
                                 | ClientFrame::PullRequestCapabilities { .. }
                                 | ClientFrame::PullRequestReviewerCandidates { .. }
                                 | ClientFrame::PullRequestLabelCandidates { .. }
+                                | ClientFrame::PullRequestAssigneeCandidates { .. }
                                 | ClientFrame::PullRequestCheckLog { .. }
                                 | ClientFrame::PullRequestWorkflowRuns { .. }
                                 | ClientFrame::PullRequestTimeline { .. }
@@ -2063,6 +2065,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::PullRequestCapabilities { .. }
                                     | ClientFrame::PullRequestReviewerCandidates { .. }
                                     | ClientFrame::PullRequestLabelCandidates { .. }
+                                    | ClientFrame::PullRequestAssigneeCandidates { .. }
                                     | ClientFrame::PullRequestCheckLog { .. }
                                     | ClientFrame::PullRequestWorkflowRuns { .. }
                                 | ClientFrame::PullRequestTimeline { .. }
@@ -4000,6 +4003,8 @@ async fn host_status(
                                 "pull_request_set_file_viewed",
                                 "pull_request_reviewer_candidates",
                                 "pull_request_request_reviewers",
+                                "pull_request_assignee_candidates",
+                                "pull_request_set_assignees",
                                 "pull_request_label_candidates",
                                 "pull_request_set_labels",
                                 "pull_request_check_log",

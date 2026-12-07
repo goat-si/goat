@@ -1,28 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
-import * as ManagedRuntime from "effect/ManagedRuntime";
-import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientResponse } from "effect/http";
-import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
-import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { coreResponse } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
 import { PullRequestActivity as ActivityQuery, PullRequestCore } from "../../v1/packages/source-control-github/src/server/pullRequestReads.graphql.ts";
 import { toPullRequestActivityPage, toPullRequestCore } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestJson.ts";
 import { completeReviewThreadTails, makeGitHubAdapter, parseCheckRunPage } from "../../src/drivers/github.ts";
 import { createServer } from "../../src/server.ts";
-import { HostRequestContext, makeHost } from "../../src/host/index.ts";
-import type { CredentialSnapshot } from "../../src/protocol.ts";
-import type { ProviderRuntime } from "../../src/drivers/runtime.ts";
+import { isDetail } from "../../src/validation.ts";
+import { credential, harness, key, response, signal } from "./github-harness.ts";
 
-const key = { cwd: "/synthetic", host: "github.com", repository: "acme/web", number: 7 };
-const signal = () => new AbortController().signal;
 test("GitHub activity payload preserves a Bot author without a bot suffix", () => {
   // GitHub's active activity endpoint is GraphQL: __typename carries the same actor type
   // that its REST payload exposes as user.type.
@@ -97,7 +84,6 @@ test("activity tails preserve truncation and reject repeated or incomplete pages
   const truncated = { ...initial, reviewThreadsTruncated: true };
   assert.equal(await completeReviewThreadTails(truncated, async () => { throw Error("must not read"); }), truncated);
 });
-const credential = (value: string, account = "account"): CredentialSnapshot => ({ provider: "github", origin: "https://github.com", account, sourceFingerprint: "stable-fingerprint", value });
 test("viewed read rejects missing connections and missing continuation cursors", async () => {
   for (const repository of [null, { pullRequest: null }, { pullRequest: { files: null } }, { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } }, { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: "  " }, nodes: [] } } }]) {
     const h = harness(() => ({ body: { data: { repository } } }));
@@ -162,13 +148,6 @@ test("GitHub viewed read pages with the admitted credential and reports the boun
     assert.equal(result.files[4]?.state, "viewed");
   } finally { await h.runtime.dispose(); }
 });
-const node = (title = "Pull request 7") => ({
-  number: 7, title, url: "https://github.com/acme/web/pull/7", state: "OPEN", isDraft: false,
-  mergeable: "MERGEABLE", reviewDecision: null, additions: 12, deletions: 3, changedFiles: 2,
-  updatedAt: "2026-07-02T00:00:00Z", mergedAt: null, closedAt: null,
-  headRefName: "feature", baseRefName: "main", author: null, latestReviews: { nodes: [] }, commits: { nodes: [] },
-});
-
 test("GitHub comment write uses one mutation with the admitted credential", async () => {
   const h = harness((request) => {
     if (request.query.includes("PullRequestNodeId")) return { body: { data: { repository: { pullRequest: { id: "PR_fixture" } } } } };
@@ -199,61 +178,6 @@ test("GitHub routing identity is read with the admitted credential", async () =>
   } finally { await h.runtime.dispose(); }
 });
 
-type Incoming = { url: string; authorization: string | undefined; query: string; method: string; variables?: unknown };
-type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | "hang";
-function harness(answer: (request: Incoming) => Reply, missingGh = false) {
-  const requests: Incoming[] = [];
-  const noReplay: boolean[] = [];
-  const processes: string[][] = [];
-  let interrupted = false;
-  let started: (() => void) | undefined;
-  const onStart = new Promise<void>((resolve) => { started = resolve; });
-  const client = HttpClient.make((request, url) => {
-    const body = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
-    let query = "", variables: unknown;
-    if (body) { const parsed = JSON.parse(body); query = parsed.query ?? ""; variables = parsed.variables; }
-    const incoming = { url: url.href, authorization: request.headers.authorization, query, method: request.method, variables };
-    requests.push(incoming);
-    const reply = answer(incoming);
-    if (reply === "hang") {
-      started?.();
-      return Effect.callback((_) => Effect.sync(() => { interrupted = true; }));
-    }
-    return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(JSON.stringify(reply.body ?? {}), {
-      status: reply.status ?? 200, headers: { "content-type": "application/json", ...reply.headers },
-    })));
-  });
-  const baseHost = makeHost({ get: () => ({ sourceControlHosts: {} } as any) });
-  const host = SourceControlHost.of({ ...baseHost, process: { run: (input: any) => {
-    processes.push([input.command, ...input.args]);
-    if (input.command !== "gh") throw new Error("Unexpected process");
-    if (missingGh) return Effect.fail(new Error("gh missing")) as any;
-    if (input.args.join(" ") === "config get http_unix_socket") return Effect.succeed({ stdout: "" } as any);
-    if (input.args.join(" ") === "--version") return Effect.succeed({ stdout: "gh version 2.80.0\n" } as any);
-    throw new Error("Unexpected gh invocation");
-  } } });
-  const layers = Layer.mergeAll(Layer.succeed(SourceControlHost, host), Layer.succeed(HttpClient.HttpClient, client),
-    SourceControlRateLimit.layer, NodeFileSystem.layer, NodeCrypto.layerDigest);
-  const managed = ManagedRuntime.make(layers);
-  const scope = Scope.makeUnsafe();
-  const runtime: ProviderRuntime = {
-    build: (effect) => managed.runPromise(Scope.provide(scope)(effect)),
-    run: (effect, { signal, credential, noWriteReplay }) => {
-      noReplay.push(noWriteReplay === true);
-      return managed.runPromise(Effect.provideService(effect, HostRequestContext, { ...(credential ? { credential } : {}), ...(noWriteReplay ? { noWriteReplay: true } : {}) }), { signal });
-    },
-    dispose: async () => { await managed.runPromise(Scope.close(scope, Exit.void)); await managed.dispose(); },
-  };
-  return { runtime, requests, processes, noReplay, onStart, wasInterrupted: () => interrupted };
-}
-
-const response = (request: Incoming, title = "Pull request 7", extra: Record<string, unknown> = {}): Reply => {
-  assert.equal(request.url, "https://api.github.com/graphql");
-  if (request.query.includes("PullRequestSummary")) return { body: { data: { repository: { pullRequest: node(title) } } } };
-  if (request.query.includes("PullRequestCore")) return { body: coreResponse({ title, state: "CLOSED", headRefOid: "", ...extra }) };
-  throw new Error(`Unexpected request: ${request.query.slice(0, 60)}`);
-};
-
 test("detail reads closing issues separately and tolerates unsupported connections", async () => {
   const issue = { number: 23, title: "Repair cache", state: "OPEN", url: "https://github.com/other/repo/issues/23", repository: { nameWithOwner: "other/repo" } };
   for (const connection of [{ totalCount: 12, nodes: [issue] }, null, undefined, "unsupported"] as const) {
@@ -264,6 +188,8 @@ test("detail reads closing issues separately and tolerates unsupported connectio
       const adapter = await makeGitHubAdapter(h.runtime);
       const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
       assert.deepEqual(detail.closingIssues, connection && connection !== "unsupported" ? { totalCount: 12, issues: [{ number: 23, title: "Repair cache", state: "open", url: issue.url, repository: "other/repo" }] } : undefined);
+      assert.deepEqual(detail.assignees, [{ login: "alice", name: "Alice", avatarUrl: "https://avatars.example/alice" }]);
+      assert.equal(isDetail(detail), true);
       assert.equal(h.requests.filter((r) => r.query.includes("PullRequestClosingIssues")).length, 1);
     } finally { await h.runtime.dispose(); }
   }
@@ -429,8 +355,12 @@ test("real driver normalizes summary and detail, including nullable author and h
     const detail = await adapter.getPullRequestDetail(key, credential("synthetic-one"), signal());
     assert.equal(detail.summary.title, "Pull request 7"); assert.equal(detail.summary.author, undefined);
     assert.equal(detail.headSha, undefined); assert.equal(detail.body, ""); assert.deepEqual(detail.reviewers, []);
+    assert.deepEqual(detail.assignees, [{ login: "alice", name: "Alice", avatarUrl: "https://avatars.example/alice" }]);
     assert.deepEqual(detail.mergeCapabilities, { merge: true, squash: false, rebase: true });
-    assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-one", "Bearer synthetic-one", "Bearer synthetic-one"]);
+    assert.equal(h.requests.length, 4);
+    assert.ok(h.requests.every((r) => r.authorization === "Bearer synthetic-one"));
+    const detailRead = h.requests.find((r) => r.query.includes("PullRequestAssignees"))!;
+    assert.equal(detailRead.query.includes("assignableUsers"), false);
     assert.deepEqual(h.processes, [["gh", "config", "get", "http_unix_socket"]]);
   } finally { await h.runtime.dispose(); }
 });
@@ -442,6 +372,8 @@ test("GitHub detail preserves merge state and the base comparison count", async 
       const detail = await (await makeGitHubAdapter(h.runtime)).getPullRequestDetail(key, credential("fixture"), signal());
       assert.equal(detail.mergeStateStatus, status);
       assert.equal(detail.behindBy, 2);
+      assert.deepEqual(detail.assignees, [{ login: "alice", name: "Alice", avatarUrl: "https://avatars.example/alice" }]);
+      assert.equal(isDetail(detail), true);
       assert.ok(h.requests.some((request) => request.query.includes("mergeStateStatus") && request.query.includes("behindBy")));
     } finally { await h.runtime.dispose(); }
   }
@@ -479,6 +411,7 @@ test("future GitHub merge states survive GraphQL decoding and the detail respons
     const frame = await send(2, "pr.detail", { ...key, credential: credential("fixture") });
     assert.equal(frame.result?.mergeStateStatus, "FUTURE_MERGE_STATE");
     assert.equal(frame.result?.behindBy, 2);
+    assert.deepEqual(frame.result?.assignees, [{ login: "alice", name: "Alice", avatarUrl: "https://avatars.example/alice" }]);
     for (const [id, invalidStatus] of [[3, null], [4, 42]] as const) {
       status = invalidStatus;
       const invalid = await send(id, "pr.detail", { ...key, credential: credential("fixture") });
@@ -709,7 +642,7 @@ test("concurrent detail reads and rotation remain isolated on the same PR", asyn
     assert.equal(a.summary.title, "Bearer synthetic-detail-a"); assert.equal(b.summary.title, "Bearer synthetic-detail-b");
     const rotated = await adapter.getPullRequestDetail(key, credential("synthetic-detail-c", "same"), signal());
     assert.equal(rotated.summary.title, "Bearer synthetic-detail-c");
-    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["Bearer synthetic-detail-a", "Bearer synthetic-detail-a", "Bearer synthetic-detail-b", "Bearer synthetic-detail-b", "Bearer synthetic-detail-c", "Bearer synthetic-detail-c"].sort());
+    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["a", "b", "c"].flatMap((suffix) => Array(3).fill(`Bearer synthetic-detail-${suffix}`)).sort());
   } finally { await h.runtime.dispose(); }
 });
 
@@ -872,6 +805,12 @@ test("GitHub capabilities carry admitted account and fresh auto-merge metadata",
     assert.equal(result.autoMergeEnabled, true);
     assert.equal(result.autoMergeMethod, "squash");
     assert.equal(result.workflowApprovalsRequired, 0);
+    assert.equal((result.capabilities as { assignees: boolean }).assignees, true);
+    assert.equal((result.capabilities as { workflowRuns: boolean }).workflowRuns, true);
+    assert.equal((result.viewerPermissions as { assignees: boolean }).assignees, true);
+    assert.ok((result.capabilities as { actions: string[] }).actions.includes("cancel-workflow-run"));
+    const actions = (result.viewerPermissions as { actions: string[] }).actions;
+    assert.equal(actions.includes("cancel-workflow-run"), actions.includes("approve-workflows"));
     assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-write"));
   } finally { await h.runtime.dispose(); }
 });

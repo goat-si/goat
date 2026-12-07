@@ -3369,6 +3369,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             | Command::PullRequestSetFileViewed { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
+            | Command::PullRequestSetAssignees { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
             | Command::GitPreparePullRequestThread { .. }
@@ -3432,6 +3433,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                 | Command::PullRequestSetFileViewed { .. }
                 | Command::PullRequestRequestReviewers { .. }
                 | Command::PullRequestSetLabels { .. }
+                | Command::PullRequestSetAssignees { .. }
         ),
         unknown_on_drop: remote_control
             || matches!(
@@ -3448,6 +3450,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                     | Command::PullRequestSetFileViewed { .. }
                     | Command::PullRequestRequestReviewers { .. }
                     | Command::PullRequestSetLabels { .. }
+                    | Command::PullRequestSetAssignees { .. }
                     | Command::GitPull { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
@@ -4974,6 +4977,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestSetReaction { .. }
         | Command::PullRequestSetFileViewed { .. }
         | Command::PullRequestRequestReviewers { .. }
+        | Command::PullRequestSetAssignees { .. }
         | Command::PullRequestSetLabels { .. } => 15,
         Command::RemoveGlobalSkill { .. }
         | Command::SubscribeFleet { .. }
@@ -5038,6 +5042,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestCapabilities { .. }
         | Command::PullRequestReviewerCandidates { .. }
         | Command::PullRequestLabelCandidates { .. }
+        | Command::PullRequestAssigneeCandidates { .. }
         | Command::PullRequestCheckLog { .. }
         | Command::PullRequestWorkflowRuns { .. }
         | Command::PullRequestTimeline { .. }

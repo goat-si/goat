@@ -79,6 +79,14 @@ closed_write!(
 );
 closed_write!(closed_pr_set_labels, crate::PullRequestLabelChangeWireInput);
 closed_write!(
+    closed_pr_set_assignees,
+    crate::PullRequestAssigneeChangeWireInput
+);
+closed_write!(
+    closed_pr_assignee_candidates,
+    crate::PullRequestAssigneeCandidatesWireInput
+);
+closed_write!(
     closed_pr_reviewer_candidates,
     crate::PullRequestReviewerCandidatesWireInput
 );

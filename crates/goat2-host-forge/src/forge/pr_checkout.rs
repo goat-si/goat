@@ -12,7 +12,10 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
-use unicode_normalization::UnicodeNormalization;
+
+#[path = "pr_checkout_branch_name.rs"]
+mod branch_name;
+use branch_name::sanitize_branch_fragment;
 
 #[path = "pr_checkout_transaction.rs"]
 mod transaction;
@@ -695,56 +698,6 @@ async fn unrelated_branch_alternative(
     Err(ForgeHostError::Failed(
         "Cannot select a PR branch name.".into(),
     ))
-}
-
-// v1 packages/shared/src/git.ts:27-43 and packages/shared/src/path.ts:118-155.
-fn sanitize_branch_fragment(head: &str) -> String {
-    let folded: String = head
-        .chars()
-        .map(|c| match c {
-            'Ŀ' | 'ŀ' | 'Ł' | 'ł' => "l".to_owned(),
-            'ŉ' => "n".to_owned(),
-            'Đ' | 'đ' | 'Ð' | 'ð' => "d".to_owned(),
-            'ß' | 'ẞ' => "ss".to_owned(),
-            'Ø' | 'ø' => "o".to_owned(),
-            'Æ' | 'æ' => "ae".to_owned(),
-            'Œ' | 'œ' => "oe".to_owned(),
-            'Þ' | 'þ' => "th".to_owned(),
-            'Ħ' | 'ħ' => "h".to_owned(),
-            'ı' => "i".to_owned(),
-            'ĸ' => "q".to_owned(),
-            'Ŋ' | 'ŋ' => "n".to_owned(),
-            'Ŧ' | 'ŧ' => "t".to_owned(),
-            _ => c.to_string(),
-        })
-        .collect();
-    let mut result = String::new();
-    for ch in folded
-        .nfkd()
-        .filter(|c| !('\u{0300}'..='\u{036f}').contains(c))
-        .flat_map(char::to_lowercase)
-    {
-        if matches!(ch, '\'' | '"' | '`') {
-            continue;
-        }
-        let c = if ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '/' | '_' | '-') {
-            ch
-        } else {
-            '-'
-        };
-        if (c == '-' || c == '/') && result.ends_with(c) {
-            continue;
-        }
-        result.push(c);
-    }
-    let trimmed = result.trim_matches(['.', '/', '_', '-']);
-    let capped = &trimmed[..trimmed.len().min(64)];
-    let suffix = capped.trim_end_matches(['.', '/', '_', '-']);
-    if suffix.is_empty() {
-        "update".into()
-    } else {
-        suffix.to_owned()
-    }
 }
 
 async fn checkout_worktree(

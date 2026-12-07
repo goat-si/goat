@@ -641,6 +641,8 @@ impl ScopedForgeBackend for HelperBackend {
                 | "pr.request_reviewers"
                 | "pr.label_candidates"
                 | "pr.set_labels"
+                | "pr.assignee_candidates"
+                | "pr.set_assignees"
         ) {
             return Err(Box::new(ForgeError::BadRequest));
         }
@@ -797,7 +799,13 @@ impl ScopedForgeBackend for HelperBackend {
                         validate_summary(value, &request).map(ForgeRead::Summary)
                     }
                     ForgeOperation::PullRequestDetail => {
-                        validate_detail(value, &request).map(ForgeRead::Detail)
+                        validate_detail(value, &request).map(|detail| {
+                            if detail.assignees.is_some() {
+                                ForgeRead::DetailWithAssignees(Box::new(detail))
+                            } else {
+                                ForgeRead::Detail(detail.detail)
+                            }
+                        })
                     }
                     ForgeOperation::PullRequestActivity => {
                         validate_activity(value).map(ForgeRead::Activity)

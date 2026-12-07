@@ -8,6 +8,9 @@
           },
           "type": "array"
         },
+        "assignees": {
+          "type": "boolean"
+        },
         "checksAlwaysReport": {
           "type": "boolean"
         },
@@ -173,6 +176,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "assignees": {
+          "type": "boolean"
         },
         "comment": {
           "type": "boolean"

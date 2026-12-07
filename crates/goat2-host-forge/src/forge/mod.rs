@@ -270,6 +270,17 @@ pub enum ForgeRead {
     WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns),
     Diff(goat2_contracts::PullRequestDiffResult),
     DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult),
+    DetailWithAssignees(Box<protocol::PullRequestDetailEnvelope>),
+}
+
+impl ForgeRead {
+    fn into_contract_detail(self) -> Result<goat2_contracts::PullRequestDetail, ForgeError> {
+        match self {
+            Self::Detail(detail) => Ok(detail.into()),
+            Self::DetailWithAssignees(detail) => Ok((*detail).into()),
+            _ => Err(ForgeError::Transport),
+        }
+    }
 }
 
 /// Machine/host execution identity selected by the caller; it must distinguish execution contexts
@@ -545,8 +556,17 @@ impl ForgeService {
             .await?
         {
             ForgeRead::Detail(value) => Ok(value),
+            ForgeRead::DetailWithAssignees(value) => Ok(value.detail),
             _ => Err(ForgeError::Transport),
         }
+    }
+    async fn read_contract_detail(
+        &self,
+        id: SurfaceId,
+    ) -> Result<goat2_contracts::PullRequestDetail, ForgeError> {
+        self.read_operation(id, ForgeOperation::PullRequestDetail, false)
+            .await?
+            .into_contract_detail()
     }
     pub async fn read_providers(
         &self,
@@ -1060,6 +1080,10 @@ impl ForgeService {
                             (&context.operation, &result),
                             (ForgeOperation::PullRequestSummary, ForgeRead::Summary(_))
                                 | (ForgeOperation::PullRequestDetail, ForgeRead::Detail(_))
+                                | (
+                                    ForgeOperation::PullRequestDetail,
+                                    ForgeRead::DetailWithAssignees(_)
+                                )
                                 | (ForgeOperation::PullRequestActivity, ForgeRead::Activity(_))
                                 | (ForgeOperation::ProviderStatus, ForgeRead::Providers(_))
                                 | (ForgeOperation::PullRequestList, ForgeRead::List(_))
@@ -1124,6 +1148,11 @@ impl ForgeService {
                         MERGED_DETAIL_TTL
                     }
                     ForgeRead::Detail(value) if value.summary.state == PullRequestState::Merged => {
+                        MERGED_DETAIL_TTL
+                    }
+                    ForgeRead::DetailWithAssignees(value)
+                        if value.detail.summary.state == PullRequestState::Merged =>
+                    {
                         MERGED_DETAIL_TTL
                     }
                     ForgeRead::Providers(_) | ForgeRead::CheckoutInfo(_) => Duration::ZERO,

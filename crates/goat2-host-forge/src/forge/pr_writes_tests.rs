@@ -39,6 +39,42 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
+fn assignee_operations_require_bounded_inputs_and_triage() {
+    assert!(validate_input("pr.assignee_candidates", &json!({"query":"octo"})).is_ok());
+    assert!(
+        validate_input(
+            "pr.set_assignees",
+            &json!({"assignees":["octo"],"assigned":true})
+        )
+        .is_ok()
+    );
+    assert!(validate_input("pr.set_assignees", &json!({"assignees":[],"assigned":true})).is_err());
+    let caps = serde_json::from_value(json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false},"assignees":true})).unwrap();
+    let viewer: PullRequestViewerPermissions = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false,"assignees":false})).unwrap();
+    assert!(
+        authorize(
+            "pr.set_assignees",
+            &json!({"assignees":["octo"],"assigned":true}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_err()
+    );
+    let viewer: PullRequestViewerPermissions = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false,"assignees":true})).unwrap();
+    assert!(
+        authorize(
+            "pr.set_assignees",
+            &json!({"assignees":["octo"],"assigned":true}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_ok()
+    );
+}
+
+#[test]
 fn comment_requires_both_provider_and_viewer_permission() {
     let capability = json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}});
     let viewer = json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false});
@@ -1026,13 +1062,16 @@ impl ScopedForgeBackend for AllWrites {
         _: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if method == "pr.capabilities" {
-            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
+            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"assignees":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"assignees":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
         }
         if method == "pr.routing_identity" {
             return Ok(async { Ok(json!({"accountId":"42","viewer":"fixture"})) }.boxed());
         }
         self.0.lock().unwrap().push(method.to_owned());
-        let candidate = method == "pr.reviewer_candidates" || method == "pr.label_candidates";
+        let candidate = matches!(
+            method,
+            "pr.reviewer_candidates" | "pr.label_candidates" | "pr.assignee_candidates"
+        );
         Ok(async move {
             Ok(if candidate {
                 json!({"candidates":[],"truncated":false})
@@ -1143,7 +1182,17 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
     host.pull_request_label_candidates(cwd.clone(), pr.clone(), json!({}))
         .await
         .unwrap();
-    host.pull_request_set_labels(cwd, pr, json!({"labels":["a"],"applied":true}))
+    host.pull_request_set_labels(
+        cwd.clone(),
+        pr.clone(),
+        json!({"labels":["a"],"applied":true}),
+    )
+    .await
+    .unwrap();
+    host.pull_request_assignee_candidates(cwd.clone(), pr.clone(), json!({}))
+        .await
+        .unwrap();
+    host.pull_request_set_assignees(cwd, pr, json!({"assignees":["a"],"assigned":true}))
         .await
         .unwrap();
     assert_eq!(
@@ -1160,7 +1209,9 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
             "pr.reviewer_candidates",
             "pr.request_reviewers",
             "pr.label_candidates",
-            "pr.set_labels"
+            "pr.set_labels",
+            "pr.assignee_candidates",
+            "pr.set_assignees"
         ]
     );
 }
