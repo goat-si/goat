@@ -17,6 +17,58 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
         }
     }
     .map_err(|_| ForgeError::Transport)?;
+    if let ForgeRead::WorkflowRuns(result) = &decoded {
+        let allows_workflows = matches!(
+            operation,
+            PrReadParams::WorkflowRuns {
+                include_workflows: true,
+                run_id: None
+            }
+        );
+        if let Some(workflows) = &result.workflows {
+            if !allows_workflows
+                || workflows.len() > 30
+                || serde_json::to_vec(workflows).map_or(true, |body| body.len() > 128 * 1024)
+                || workflows.iter().any(|workflow| {
+                    workflow.id == 0
+                        || workflow.id > 9_007_199_254_740_991
+                        || workflow.name.len() > 256
+                        || workflow.inputs.len() > 10
+                        || workflow.inputs.iter().any(|input| {
+                            input.name.is_empty()
+                                || input.name.len() > 100
+                                || !input.name.bytes().enumerate().all(|(i, c)| {
+                                    c.is_ascii_alphabetic()
+                                        || c == b'_'
+                                        || (i > 0 && (c.is_ascii_digit() || c == b'-'))
+                                })
+                                || input.description.len() > 512
+                                || input.description.chars().any(char::is_control)
+                                || match input.kind {
+                                    goat2_contracts::WorkflowDispatchInputKind::Choice => {
+                                        input.options.as_ref().is_none_or(Vec::is_empty)
+                                    }
+                                    _ => input.options.is_some(),
+                                }
+                                || input.default_value.as_ref().is_some_and(|v| {
+                                    v.len() > 1024 || v.chars().any(char::is_control)
+                                })
+                                || input.options.as_ref().is_some_and(|v| {
+                                    v.len() > 50
+                                        || v.iter().any(|option| {
+                                            option.len() > 256
+                                                || option.chars().any(char::is_control)
+                                        })
+                                })
+                        })
+                })
+            {
+                return Err(ForgeError::Transport);
+            }
+        } else if allows_workflows {
+            return Err(ForgeError::Transport);
+        }
+    }
     if let ForgeRead::Timeline(activity) = &decoded {
         let comments = activity
             .review_threads
@@ -61,9 +113,15 @@ fn input_for(
             input["checkUrl"] = json!(check_url);
             "pr.check_log"
         }
-        PrReadParams::WorkflowRuns { run_id } => {
+        PrReadParams::WorkflowRuns {
+            run_id,
+            include_workflows,
+        } => {
             if let Some(id) = run_id {
                 input["runId"] = json!(id);
+            }
+            if *include_workflows {
+                input["includeWorkflows"] = json!(true);
             }
             "pr.workflow_runs"
         }
@@ -191,6 +249,24 @@ pub(super) fn dispatch(
 mod tests {
     use super::*;
     use futures_util::poll;
+    #[test]
+    fn workflow_definitions_are_only_accepted_when_requested_and_bounded() {
+        let requested = PrReadParams::WorkflowRuns {
+            run_id: None,
+            include_workflows: true,
+        };
+        let ordinary = PrReadParams::WorkflowRuns {
+            run_id: None,
+            include_workflows: false,
+        };
+        let result = json!({"runs":[],"jobs":[],"truncated":false,"workflows":[{"id":9,"name":"CI","inputs":[{"name":"target","description":"Target","type":"choice","required":true,"options":["prod"]}]}]});
+        assert!(decode(&requested, result.clone()).is_ok());
+        assert!(decode(&ordinary, result.clone()).is_err());
+        assert!(decode(&requested, json!({"runs":[],"jobs":[],"truncated":false})).is_err());
+        let mut invalid = result;
+        invalid["workflows"][0]["inputs"][0]["name"] = json!("x".repeat(101));
+        assert!(decode(&requested, invalid).is_err());
+    }
     #[test]
     fn viewed_files_helper_response_preserves_dismissed_and_truncation() {
         let request = PullRequestRef {

@@ -4745,3 +4745,10 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 | GOAT 2 path | Source | Treatment |
 |---|---|---|
 | `apps/forge-helper/src/drivers/github-conditional-cache.ts`, `github.ts`, `apps/forge-helper/v1/packages/source-control-github/src/server/GitHubPullRequestApi.ts` | GOAT 1 `packages/source-control-github/src/server/GitHubPullRequestApi.ts:971-1013` @ `98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84`; T3 Code same path `:1371-1412` @ `1516df5c74da` (MIT, Copyright (c) 2026 T3 Tools Inc.) | Adapt the conditional validator and cached body pattern to PR-specific invalidation, bounded bytes and entry count, account and credential isolation, and redirect refusal. Request, quota and backoff policy remain shared. |
+## GitHub workflow dispatch (GH-27)
+
+| GOAT 2 path | Source | Treatment |
+|---|---|---|
+| `apps/forge-helper/src/drivers/github-workflow-dispatch.ts`, `github.ts` | GitHub Actions REST workflow list, contents, branch reference and dispatch endpoints; GOAT 2 `github-cancel-run.ts` at `d5c2eec39a4b0828a91abc107efc15af71a4fbec` | New bounded YAML schema parsing and pinned-head dispatch flow; reuse admitted credential, no-replay transport and fresh action permission path. |
+| `apps/web/src/v1/seam/goat2/forge/WorkflowDispatch.tsx`, `WorkflowRuns.tsx` | GOAT 2 workflow runs panel at `d5c2eec39a4b0828a91abc107efc15af71a4fbec` | New typed input form and confirmation within the existing workflow section. |
+| `crates/goat2-contracts`, `crates/goat2-host-forge`, `crates/goat2-host-ports` | GOAT 2 `pull_request_workflow_runs` and `pull_request_run_action` paths at `d5c2eec39a4b0828a91abc107efc15af71a4fbec` | Append-only opt-in workflow definitions and guarded action on the existing peer-routed frames. |

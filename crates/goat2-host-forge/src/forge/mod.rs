@@ -101,6 +101,7 @@ pub enum PrReadParams {
     },
     WorkflowRuns {
         run_id: Option<u64>,
+        include_workflows: bool,
     },
     Diff {
         cursor: Option<String>,

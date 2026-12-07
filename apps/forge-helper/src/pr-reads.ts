@@ -1,3 +1,4 @@
+import { isDispatchWorkflows } from "./drivers/github-workflow-dispatch.ts";
 // v1 shapes: packages/contracts/src/pullRequest.ts:123-206,242-250,698-764.
 import type { PullRequestActivity, PullRequestDiffResult, PullRequestDiffFileContentsResult } from "@goat2/contracts-rs";
 import { ForgeError, hasOnlyKeys, isObject, type PullRequestKey } from "./protocol.ts";
@@ -30,14 +31,14 @@ export const isContents = (v: unknown): v is PullRequestDiffFileContentsResult =
 export interface ViewedFiles { files: ReadonlyArray<{ path: string; state: "viewed" | "unviewed" | "dismissed" }>; truncated: boolean }
 export const isViewedFiles = (v: unknown): v is ViewedFiles => object(v, ["files", "truncated"]) && bool(v.truncated) && array(v.files, (file) => object(file, ["path", "state"]) && str(file.path) && file.path.length > 0 && file.path.length <= 4096 && ["viewed", "unviewed", "dismissed"].includes(file.state as string));
 export interface CheckLogKey extends PullRequestKey { checkUrl: string }
-export interface WorkflowRunsKey extends PullRequestKey { runId?: number }
-export interface WorkflowRunsResult { runs: import("./drivers/github-workflow-runs.ts").WorkflowRun[]; jobs: import("./drivers/github-workflow-runs.ts").WorkflowJob[]; truncated: boolean }
-export const isWorkflowRuns = (v: unknown): v is WorkflowRunsResult => object(v, ["runs", "jobs", "truncated"]) && bool(v.truncated) && Array.isArray(v.runs) && v.runs.length <= 30 && Array.isArray(v.jobs) && v.jobs.length <= 50 && v.runs.every((x: unknown) => object(x, ["id", "name", "runNumber", "attempt", "status", "conclusion", "event", "startedAt", "updatedAt", "url"]) && safeId(x.id) && str(x.name) && count(x.runNumber) && count(x.attempt) && str(x.status) && nullable(x.conclusion, str) && str(x.event) && nullable(x.startedAt, str) && nullable(x.updatedAt, str) && nullable(x.url, str)) && v.jobs.every((x: unknown) => object(x, ["id", "name", "status", "conclusion", "startedAt", "completedAt"]) && safeId(x.id) && str(x.name) && str(x.status) && nullable(x.conclusion, str) && nullable(x.startedAt, str) && nullable(x.completedAt, str));
+export interface WorkflowRunsKey extends PullRequestKey { runId?: number; includeWorkflows?: boolean }
+export interface WorkflowRunsResult { runs: import("./drivers/github-workflow-runs.ts").WorkflowRun[]; jobs: import("./drivers/github-workflow-runs.ts").WorkflowJob[]; truncated: boolean; workflows?: import("./drivers/github-workflow-dispatch.ts").DispatchWorkflow[] }
+export const isWorkflowRuns = (v: unknown): v is WorkflowRunsResult => object(v, ["runs", "jobs", "truncated", "workflows"]) && optional(v, "workflows", isDispatchWorkflows) && bool(v.truncated) && Array.isArray(v.runs) && v.runs.length <= 30 && Array.isArray(v.jobs) && v.jobs.length <= 50 && v.runs.every((x: unknown) => object(x, ["id", "name", "runNumber", "attempt", "status", "conclusion", "event", "startedAt", "updatedAt", "url"]) && safeId(x.id) && str(x.name) && count(x.runNumber) && count(x.attempt) && str(x.status) && nullable(x.conclusion, str) && str(x.event) && nullable(x.startedAt, str) && nullable(x.updatedAt, str) && nullable(x.url, str)) && v.jobs.every((x: unknown) => object(x, ["id", "name", "status", "conclusion", "startedAt", "completedAt"]) && safeId(x.id) && str(x.name) && str(x.status) && nullable(x.conclusion, str) && nullable(x.startedAt, str) && nullable(x.completedAt, str));
 export const isCheckLog = (v: unknown): v is { log: string | null; detail: string | null } => object(v, ["log", "detail"]) && nullable(v.log, str) && nullable(v.detail, str);
 export interface DiffKey extends PullRequestKey { cursor?: string; commit?: string; path?: string; revision?: { baseSha: string; headSha: string } }
 export interface ContentsKey extends PullRequestKey { commit?: string; changeType: "change" | "rename-pure" | "rename-changed" | "new" | "deleted"; oldPath: string; newPath: string }
 export function parseRead(value: unknown, method: "pr.timeline" | "pr.viewed_files" | "pr.diff" | "pr.diff_file_contents" | "pr.check_log" | "pr.workflow_runs") {
-  const extra = method === "pr.workflow_runs" ? ["runId"] : method === "pr.check_log" ? ["checkUrl"] : method === "pr.diff" ? ["cursor", "commit", "path", "revision"] : method === "pr.diff_file_contents" ? ["commit", "changeType", "oldPath", "newPath"] : [];
+  const extra = method === "pr.workflow_runs" ? ["runId", "includeWorkflows"] : method === "pr.check_log" ? ["checkUrl"] : method === "pr.diff" ? ["cursor", "commit", "path", "revision"] : method === "pr.diff_file_contents" ? ["commit", "changeType", "oldPath", "newPath"] : [];
   if (!object(value, ["cwd", "host", "repository", "number", "credential", "pauses", ...extra])) throw new ForgeError("bad_request");
   const base: RecordValue = {};
   for (const k of ["cwd", "host", "repository", "number", "credential", "pauses"]) if (Object.hasOwn(value, k)) base[k] = value[k];
@@ -46,6 +47,7 @@ export function parseRead(value: unknown, method: "pr.timeline" | "pr.viewed_fil
   if (method === "pr.diff_file_contents" && (!["change", "rename-pure", "rename-changed", "new", "deleted"].includes(value.changeType as string) || !id(value.oldPath) || !id(value.newPath))) throw new ForgeError("bad_request");
   if (method === "pr.check_log" && (!str(value.checkUrl) || value.checkUrl.length > 4096)) throw new ForgeError("bad_request");
   if (method === "pr.workflow_runs" && !optional(value, "runId", (x) => typeof x === "number" && Number.isSafeInteger(x) && x > 0)) throw new ForgeError("bad_request");
+  if (method === "pr.workflow_runs" && (!optional(value, "includeWorkflows", bool) || value.includeWorkflows === true && value.runId !== undefined)) throw new ForgeError("bad_request");
   const options: RecordValue = {};
   for (const k of extra) if (Object.hasOwn(value, k)) options[k] = value[k];
   if (method === "pr.diff") {

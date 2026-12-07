@@ -16,6 +16,7 @@
             "revert",
             "approve-workflows",
             "cancel-workflow-run",
+            "dispatch-workflow",
             "dismiss-review",
             "rerun-all-checks",
             "enqueue-merge-queue",
@@ -128,6 +129,18 @@
     },
     "updateMethod": {
       "$ref": "#/$defs/PullRequestUpdateMethod"
+    },
+    "workflowId": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "workflowInputs": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
     }
   },
   "required": [

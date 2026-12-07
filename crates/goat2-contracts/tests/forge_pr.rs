@@ -147,3 +147,20 @@ fn linked_thread_allows_null_project_id_but_requires_the_field() {
     let missing = json!({"threads":[{"id":"t1","title":"Thread","archivedAt":null}]});
     assert!(serde_json::from_value::<goat2_contracts::PullRequestLinkedThreads>(missing).is_err());
 }
+
+#[test]
+fn workflow_dispatch_fields_are_optional_and_roundtrip() {
+    use goat2_contracts::{PullRequestActionWireInput, PullRequestWorkflowRuns};
+    let old: PullRequestWorkflowRuns =
+        serde_json::from_value(json!({"runs":[],"jobs":[],"truncated":false})).unwrap();
+    assert_eq!(
+        serde_json::to_value(old).unwrap(),
+        json!({"runs":[],"jobs":[],"truncated":false})
+    );
+    let value = json!({"runs":[],"jobs":[],"truncated":false,"workflows":[{"id":7,"name":"CI","inputs":[{"name":"target","description":"Target","type":"choice","required":true,"options":["staging","prod"]}]}]});
+    let parsed: PullRequestWorkflowRuns = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+    let action = json!({"action":"dispatch-workflow","headSha":"abcdef123","workflowId":7,"workflowInputs":{"target":"staging"}});
+    let parsed: PullRequestActionWireInput = serde_json::from_value(action.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), action);
+}

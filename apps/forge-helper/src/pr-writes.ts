@@ -22,7 +22,7 @@ const fields = {
   "pr.capabilities": [],
   "pr.routing_identity": [],
   "pr.merge_hold": [],
-  "pr.run_action": ["action", "headSha", "mergeMethod", "updateMethod", "stackNumber", "expectedStackHeads", "replyWithSummary", "runId", "reviewId", "message"],
+  "pr.run_action": ["action", "headSha", "mergeMethod", "updateMethod", "stackNumber", "expectedStackHeads", "replyWithSummary", "runId", "reviewId", "message", "workflowId", "workflowInputs"],
   "pr.update": ["title", "body", "maintainerCanModify", "baseRefName"],
   "pr.comment": ["body"],
   "pr.update_comment": ["commentId", "kind", "body"],
@@ -135,7 +135,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
   let valid = true;
   switch (method) {
     case "pr.run_action":
-      valid = oneOf(input.action, ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows", "rerun-failed-checks", "cancel-workflow-run", "dismiss-review", "rerun-all-checks", "enqueue-merge-queue", "dequeue-merge-queue"]) &&
+      valid = oneOf(input.action, ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows", "rerun-failed-checks", "cancel-workflow-run", "dismiss-review", "rerun-all-checks", "enqueue-merge-queue", "dequeue-merge-queue", "dispatch-workflow"]) &&
         optional(input, "headSha", nonempty) && optional(input, "mergeMethod", (v) => oneOf(v, ["merge", "squash", "rebase", "fast-forward"])) &&
         optional(input, "updateMethod", (v) => oneOf(v, ["merge", "rebase"])) && optional(input, "stackNumber", positive) &&
         optional(input, "expectedStackHeads", (v) => Array.isArray(v) && v.every((item) => isObject(item) && hasOnlyKeys(item, ["number", "headSha"]) && positive(item.number) && nonempty(item.headSha))) &&
@@ -158,6 +158,11 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
     case "pr.set_milestone": valid = Object.hasOwn(input, "milestone") && (input.milestone === null || (positive(input.milestone) && (input.milestone as number) <= 4294967295)); break;
   }
   if (!valid) throw new ForgeError("bad_request");
+  if (method === "pr.run_action") {
+    if (input.action === "dispatch-workflow") {
+      if (parsed.context.credential.provider !== "github" || !nonempty(input.headSha) || typeof input.workflowId !== "number" || !Number.isSafeInteger(input.workflowId) || input.workflowId <= 0 || !isObject(input.workflowInputs) || Object.keys(input.workflowInputs).length > 10 || !Object.entries(input.workflowInputs).every(([key, value]) => /^[A-Za-z_][A-Za-z0-9_-]{0,99}$/u.test(key) && text(value, 1024)) || Object.keys(input).some((key) => !["action", "headSha", "workflowId", "workflowInputs"].includes(key))) throw new ForgeError("bad_request");
+    } else if (Object.hasOwn(input, "workflowId") || Object.hasOwn(input, "workflowInputs")) throw new ForgeError("bad_request");
+  }
   if (method === "pr.run_action" && (input.action === "cancel-workflow-run" ? !nonempty(input.headSha) || typeof input.runId !== "number" || Object.keys(input).some((key) => !["action", "headSha", "runId"].includes(key)) : Object.hasOwn(input, "runId"))) throw new ForgeError("bad_request");
   // Re-running checks names the head the viewer saw; without it the helper could re-run a newer head.
   if (method === "pr.run_action" && input.action === "rerun-failed-checks" &&
@@ -168,7 +173,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
   if (method === "pr.run_action" && input.action === "rerun-all-checks" && (!nonempty(input.headSha) || Object.keys(input).some((key) => !["action", "headSha"].includes(key)))) throw new ForgeError("bad_request");
   if (method === "pr.run_action" && oneOf(input.action, ["enqueue-merge-queue", "dequeue-merge-queue"]) && (!nonempty(input.headSha) || Object.keys(input).some((key) => !["action", "headSha"].includes(key)))) throw new ForgeError("bad_request");
   if (method === "pr.run_action" && Object.hasOwn(input, "headSha") &&
-      (!oneOf(input.action, ["merge", "enable-auto-merge", "rerun-failed-checks", "cancel-workflow-run", "rerun-all-checks", "enqueue-merge-queue", "dequeue-merge-queue"]) || Object.hasOwn(input, "stackNumber"))) {
+      (!oneOf(input.action, ["merge", "enable-auto-merge", "rerun-failed-checks", "cancel-workflow-run", "rerun-all-checks", "enqueue-merge-queue", "dequeue-merge-queue", "dispatch-workflow"]) || Object.hasOwn(input, "stackNumber"))) {
     throw new ForgeError("write_precondition");
   }
   // v1 PullRequestService.ts:2019 refuses revision-specific reviews outside GitHub.
