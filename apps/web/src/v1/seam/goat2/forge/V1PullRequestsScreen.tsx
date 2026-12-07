@@ -233,7 +233,7 @@ export function V1PullRequestsScreen({
           }
         });
     }
-    if ((!entry.labels || entry.labels.length === 0) && !prefetchedLabelKeysRef.current.has(entry.key)) {
+    if (entry.labels === undefined && !prefetchedLabelKeysRef.current.has(entry.key)) {
       if (port.listPullRequestLabels) {
         if (port.supportsPullRequestLabels && !port.supportsPullRequestLabels()) return;
         prefetchedLabelKeysRef.current.add(entry.key);
