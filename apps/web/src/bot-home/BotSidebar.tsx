@@ -296,8 +296,8 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
       {pinOffer}
       {pinnedCount > 0 ? (
         <div className="bh-pinned-frame">
-          <div role="list" aria-label={copy.pinnedLabel} data-pinned-grid="" data-pinned-count={pinnedCount} {...dropOnTiles()}
-            style={{ display: "grid", gap: 4, gridTemplateColumns: "repeat(" + PINNED_COLUMNS + ", minmax(0, 1fr))", paddingTop: 2,
+          <div role="list" aria-label={copy.pinnedLabel} data-pinned-grid="" data-pinned-columns={PINNED_COLUMNS} data-pinned-count={pinnedCount} {...dropOnTiles()}
+            style={{ display: "flex", flexWrap: "wrap", gap: 4, justifyContent: "center", paddingTop: 2,
               // Expanded, the tiles scroll inside about three rows, so Show less, the roster and the Connect Hub stay reachable.
               ...(pinnedOpen ? { maxHeight: PINNED_EXPANDED_MAX_HEIGHT, overflowY: "auto" as const } : {}) }}>
             {tiles.shown.map(tile)}

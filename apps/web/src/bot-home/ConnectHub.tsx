@@ -88,13 +88,13 @@ export function ConnectHub({ computers, slack, onOpenComputers, onOpenChannels }
             onClick={line.open}
           >
             <HubIcon kind={line.id} />
-            <span style={{ fontWeight: 500 }}>{line.label}</span>
+            <span data-connect-hub-label="" style={{ flexShrink: 0, fontWeight: 500, whiteSpace: "nowrap" }}>{line.label}</span>
             <span
               className="bh-chip"
               data-tone="compact"
               data-chrome-chip="hub-status"
               data-connect-hub-status=""
-              style={{ marginLeft: "auto", minWidth: 0 }}
+              style={{ flexShrink: 1, marginLeft: "auto", minWidth: 0 }}
             >
               <span className="bh-state-dot" data-state={line.status.dot} aria-hidden="true" />
               <span className="bh-chip-text">{line.status.text}</span>

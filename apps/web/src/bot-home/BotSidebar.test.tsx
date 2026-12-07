@@ -129,7 +129,9 @@ describe("pinned grid (A3)", () => {
       const grid = q(view.container, "[data-pinned-grid]")!;
       expect(grid.getAttribute("role")).toBe("list");
       expect(grid.getAttribute("aria-label")).toBe("Pinned bots");
-      expect(grid.style.gridTemplateColumns).toBe("repeat(4, minmax(0px, 1fr))");
+      expect(grid.style.display).toBe("flex");
+      expect(grid.style.flexWrap).toBe("wrap");
+      expect(grid.style.justifyContent).toBe("center");
       expect(qa(grid, "[data-tile]")).toHaveLength(8);
       expect(grid.style.maxHeight).toBe("");
       const toggle = q(view.container, "[data-pinned-toggle]")!;
@@ -154,6 +156,20 @@ describe("pinned grid (A3)", () => {
     try {
       expect(qa(view.container, "[data-pinned-grid] [data-tile]")).toHaveLength(8);
       expect(q(view.container, "[data-pinned-toggle]")).toBeNull();
+    } finally {
+      view.close();
+    }
+  });
+
+  it("horizontally centers partial rows of 1 to 3 pinned bots", () => {
+    const rows = syntheticRows(3);
+    const view = renderSidebar(rows, { ...DEFAULT_UI, pinned: rows.map((r) => r.botId) });
+    try {
+      const grid = q(view.container, "[data-pinned-grid]")!;
+      expect(grid.style.display).toBe("flex");
+      expect(grid.style.flexWrap).toBe("wrap");
+      expect(grid.style.justifyContent).toBe("center");
+      expect(qa(grid, "[data-tile]")).toHaveLength(3);
     } finally {
       view.close();
     }
@@ -221,6 +237,14 @@ describe("Connect Hub and the way back (A1, A4)", () => {
       return line && line.textContent?.includes("Not on this host") ? line : null;
     }, "the Slack status (the demo host has no Slack)");
     expect(channels.textContent).toContain("Channels");
+    for (const lineEl of [computers, channels]) {
+      const label = q(lineEl, "[data-connect-hub-label]")!;
+      expect(label.style.whiteSpace).toBe("nowrap");
+      expect(label.style.flexShrink).toBe("0");
+      const statusChip = q(lineEl, "[data-connect-hub-status]")!;
+      expect(statusChip.style.flexShrink).toBe("1");
+      expect(statusChip.style.minWidth).toBe("0px");
+    }
 
     await click(computers, "Computers");
     expect(store.get().mode).toBe("settings");

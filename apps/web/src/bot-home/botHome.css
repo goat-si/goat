@@ -156,6 +156,11 @@
   padding-bottom: 8px;
 }
 .bh-tile { position: relative; }
+[data-pinned-grid] > .bh-tile {
+  box-sizing: border-box;
+  flex: 0 0 calc((100% - 12px) / 4);
+  min-width: 0;
+}
 .bh-tile-main {
   align-items: center;
   border-radius: 12px;
