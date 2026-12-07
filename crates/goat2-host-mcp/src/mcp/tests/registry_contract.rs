@@ -239,6 +239,10 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                     "attachment.prepare_upload" => Some("upload record"),
                     "origin.report" => Some("origin_report"),
                     "bot.propose" => Some("proposal store"),
+                    // GOAT Artifacts P1-B: the store's request ledger commits each key with its write.
+                    "artifact.create" | "artifact.update" | "artifact.delete" => {
+                        Some("artifact request ledger")
+                    }
                     _ => None,
                 };
                 let reason = e

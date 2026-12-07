@@ -100,6 +100,7 @@ export const createPreviewManager = (
     port,
     store,
     onRecordingInput: (tabId, wc, raw) => recording?.handleGuestInput(tabId, wc, raw),
+    resolvePopup: (tabId) => tabs.getPopup(tabId),
   });
   const screencast = createScreencast({
     port,
@@ -112,6 +113,7 @@ export const createPreviewManager = (
       : {}),
     requireWebContents: (tabId) => tabs.requireWebContents(tabId),
     isClosing: (tabId) => tabs.isClosing(tabId),
+    resolvePopup: (tabId) => tabs.getPopup(tabId),
   });
   const oopifRouter = createOopifRouter();
   const tabs = createTabLife({
@@ -318,8 +320,26 @@ export const createPreviewManager = (
         try {
           return await screencast.captureRedactedPng(tabId, options);
         } catch (error) {
-          if (error instanceof PreviewCaptureRedactionError) return "redaction_refused";
-          if (error instanceof PreviewAutomationDevToolsOpenError || found.wc.isDevToolsOpened()) return "devtools_open";
+          if (error instanceof PreviewCaptureRedactionError) {
+            const devToolsOpened = !found.wc.isDestroyed() && found.wc.isDevToolsOpened();
+            const causeName =
+              error.cause instanceof Error
+                ? error.cause.name
+                : typeof error.cause === "object" &&
+                    error.cause !== null &&
+                    "_tag" in error.cause &&
+                    typeof error.cause._tag === "string"
+                  ? error.cause._tag
+                  : "none";
+            port.log(
+              `Preview automation screenshot redaction refused. tabId=${tabId} reason=${error.reason} cause=${causeName}`,
+            );
+            if (error.reason === "no-control-session" && devToolsOpened) return "devtools_open";
+            return "redaction_refused";
+          }
+          if (error instanceof PreviewAutomationDevToolsOpenError || (!found.wc.isDestroyed() && found.wc.isDevToolsOpened())) {
+            return "devtools_open";
+          }
           if (
             error instanceof PreviewTabNotFoundError ||
             error instanceof PreviewWebContentsNotFoundError ||

@@ -37,4 +37,4 @@ pkg:@goat/client-runtime/pull-request-reviewers
 packages/client-runtime/src/pullRequestReviewers.ts
 adapted:apps/web/src/components/pullRequest/PullRequestReviewerPicker.tsx b386af7cf36de5919fc44181cbb9268a973f7a95108312ec1555bf4cbe5bfde5
 adapted:apps/web/src/components/pullRequest/PullRequestLabelPicker.tsx 09ccdcc52f1d042e0f69ced4cdb1310036140444d226829e216d4c64f2ba6853
-adapted:apps/web/src/components/PullRequestThreadDialog.tsx fc08f649c6168edc490353571e52425f0274af51fb5a9fda8e2a0eb97c0b6fc0
+adapted:apps/web/src/components/PullRequestThreadDialog.tsx 0dad4fb73f700a8c8fb3284bd71b273bf5fbb6e97663f345d446dac3827a6601  # GOAT 2 L6 (#4220): Worktree mode for a remote owner that advertises ui_remote_panels.pr_worktree/1

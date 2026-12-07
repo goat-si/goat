@@ -34,6 +34,8 @@ pub use blob::{
     seal_file_change_patch_text, seal_tool_output, seal_tool_outputs,
 };
 pub use error::{Result, StoreError};
+/// The Windows device-name rule the store applies to new thread folders, for callers naming files.
+pub use fsutil::is_windows_reserved_device_name;
 pub use store::{
     Appended, CardFilter, CardUpdate, CardsRead, Faults, IndexOutcome, LOCK_WAIT, Page, Problem,
     Repaired, Settled, SizedPage, Snapshot, StartupReport, StartupTimings, Store, StoreOptions,

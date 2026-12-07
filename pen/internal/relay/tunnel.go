@@ -349,7 +349,7 @@ func (s *tunnelSock) readLoop() {
 	for {
 		typ, p, err := s.ws.Read(s.ctx)
 		if err != nil {
-			s.fail(&CloseError{Code: statusCode(err)})
+			s.fail(relayRefusal(err))
 			return
 		}
 		s.mu.Lock()

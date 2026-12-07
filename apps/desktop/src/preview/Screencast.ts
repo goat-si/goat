@@ -142,6 +142,9 @@ export const createScreencast = (deps: {
   readonly backgroundThrottling?: BackgroundThrottlingController;
   readonly requireWebContents: (tabId: string) => Electron.WebContents;
   readonly isClosing: (tabId: string) => boolean;
+  readonly resolvePopup?: (
+    tabId: string,
+  ) => { readonly webContents: Electron.WebContents; readonly hidden: boolean } | undefined;
 }) => {
   const { port, store } = deps;
   const throttling =
@@ -158,6 +161,19 @@ export const createScreencast = (deps: {
   const captureLocks = new Map<string, { readonly lock: AsyncLock; users: number }>();
 
   const delay = (ms: number) => new Promise<void>((resolve) => port.setTimeout(resolve, ms));
+  const resolveCurrentGuest = (
+    tabId: string,
+  ): { readonly wc: Electron.WebContents; readonly hidden: boolean; readonly isPopup: boolean } | null => {
+    const tab = store.get().get(tabId);
+    if (tab) {
+      if (tab.webContentsId == null) return null;
+      const wc = port.fromId(tab.webContentsId);
+      return wc && !wc.isDestroyed() ? { wc, hidden: false, isPopup: false } : null;
+    }
+    const popup = deps.resolvePopup?.(tabId);
+    if (!popup || popup.webContents.isDestroyed()) return null;
+    return { wc: popup.webContents, hidden: popup.hidden, isPopup: true };
+  };
   const withSessions = (update: (copy: Map<string, FrameCaptureSession>) => void) => {
     const copy = new Map(sessions);
     update(copy);
@@ -194,14 +210,20 @@ export const createScreencast = (deps: {
     release();
   };
   const setFrameCaptureWebContentsBackgroundThrottling = (wc: Electron.WebContents, enabled: boolean): void => {
-    if (wc.isDestroyed()) return;
+    if (wc.isDestroyed() || typeof wc.setBackgroundThrottling !== "function") return;
     attempt({ operation: "frameCapture.setBackgroundThrottling", webContentsId: wc.id }, () =>
       wc.setBackgroundThrottling(enabled),
     );
   };
-  const restoreFrameCaptureWebContentsBackgroundThrottling = (webContentsIds: ReadonlySet<number>): void => {
+  const restoreFrameCaptureWebContentsBackgroundThrottling = (
+    tabId: string,
+    webContentsIds: ReadonlySet<number>,
+  ): void => {
+    const popupWc = deps.resolvePopup?.(tabId)?.webContents;
     for (const webContentsId of webContentsIds) {
-      const wc = port.fromId(webContentsId);
+      const wc =
+        port.fromId(webContentsId) ??
+        (popupWc && !popupWc.isDestroyed() && popupWc.id === webContentsId ? popupWc : null);
       if (!wc || wc.isDestroyed()) continue;
       try {
         retry(2, () => setFrameCaptureWebContentsBackgroundThrottling(wc, true));
@@ -260,7 +282,7 @@ export const createScreencast = (deps: {
         copy.delete(tabId);
       });
       publishCapturing(tabId, false);
-      restoreFrameCaptureWebContentsBackgroundThrottling(current.unthrottledWebContentsIds);
+      restoreFrameCaptureWebContentsBackgroundThrottling(tabId, current.unthrottledWebContentsIds);
       if (sessions.size === 0) {
         releaseMainWindowUnthrottle();
       }
@@ -273,8 +295,10 @@ export const createScreencast = (deps: {
   const startFrameCapture = (tabId: string, consumer: FrameCaptureConsumer): Promise<void> =>
     sessionsLock.run(() => {
       if (!frameCaptureWindowOpen) throw new PreviewMainWindowClosedError({ tabId });
+      if (deps.isClosing(tabId)) throw new PreviewTabNotFoundError({ tabId });
       const tab = store.get().get(tabId);
-      if (!tab || deps.isClosing(tabId)) throw new PreviewTabNotFoundError({ tabId });
+      const popup = tab ? undefined : deps.resolvePopup?.(tabId);
+      if (!tab && (!popup || popup.webContents.isDestroyed())) throw new PreviewTabNotFoundError({ tabId });
       const wc = deps.requireWebContents(tabId);
       const current = sessions.get(tabId);
       if (current) {
@@ -356,7 +380,8 @@ export const createScreencast = (deps: {
     wc: Electron.WebContents,
   ): Promise<CapturedImage> => {
     const requireCurrentGuest = () => {
-      if (wc.isDestroyed() || store.get().get(tabId)?.webContentsId !== wc.id) {
+      const currentGuest = resolveCurrentGuest(tabId);
+      if (!currentGuest || currentGuest.wc !== wc || wc.isDestroyed()) {
         throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
       }
     };
@@ -421,6 +446,8 @@ export const createScreencast = (deps: {
     readonly cssHeight?: number;
   }> => {
     const wc = deps.requireWebContents(tabId);
+    const target = resolveCurrentGuest(tabId);
+    const isHiddenPopup = target?.hidden === true && target.wc === wc;
     const errorContext = { operation: "captureScreenshot.capturePage", tabId, webContentsId: wc.id };
     const capture = () => capturePageWithRetry(errorContext, tabId, wc);
     const consumer = Symbol("still-image");
@@ -432,6 +459,39 @@ export const createScreencast = (deps: {
       const control = deps.control.get(wc.id);
       // No control session (DevTools open, another debugger): the page cannot be masked, so nothing is taken.
       if (!control) throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "no-control-session" });
+      const captureViaCdp = async (): Promise<CapturedImage> => {
+        let cdpTimer: unknown;
+        const reply = (await new Promise<unknown>((resolve, reject) => {
+          cdpTimer = port.setTimeout(
+            () => reject(new CapturePageTimeoutError(CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS)),
+            CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS,
+          );
+          Promise.resolve()
+            .then(() =>
+              control.debugger.sendCommand("Page.captureScreenshot", {
+                format: "png",
+                fromSurface: true,
+              }),
+            )
+            .then(resolve, reject);
+        }).finally(() => port.clearTimeout(cdpTimer))) as { readonly data?: unknown } | undefined;
+        const currentGuest = resolveCurrentGuest(tabId);
+        if (!currentGuest || currentGuest.wc !== wc || wc.isDestroyed()) {
+          throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
+        }
+        if (typeof reply?.data !== "string" || reply.data.length === 0) {
+          throw new Error("Page.captureScreenshot returned no image data");
+        }
+        const raw = Buffer.from(reply.data, "base64");
+        const dims = readPngDimensions(raw);
+        if (!dims || dims.width <= 0 || dims.height <= 0) {
+          throw new Error("Page.captureScreenshot returned invalid PNG data");
+        }
+        const native = port.imageFromBuffer?.(raw);
+        return native && native.isEmpty?.() !== true
+          ? native
+          : { toPNG: () => raw, getSize: () => ({ width: dims.width, height: dims.height }) };
+      };
       const redaction = await prepareCaptureRedaction({
         debuggee: control.debugger as unknown as RedactionDebuggee,
         tabId,
@@ -440,77 +500,70 @@ export const createScreencast = (deps: {
         ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
       });
       try {
-        const [confirmed] = await Promise.all([
-          confirmPreviewPaint(control.debugger, port),
-          capture().catch((cause: unknown) => {
-            port.log(`Preview screenshot warmup failed. tabId=${tabId} cause=${String(cause)}`);
-          }),
-        ]);
-        if (!confirmed)
-          port.log(`Saving available preview pixels because fresh paint could not be confirmed. tabId=${tabId}`);
-        // Masks are checked again on the painted page, immediately before the pixels are taken.
-        await redaction.verify();
-        try {
-          image = await capture();
-          let empty: boolean;
-          if (image.isEmpty) {
-            empty = image.isEmpty();
-          } else {
-            const png = image.toPNG();
-            empty = png.byteLength === 0;
-            const original = image;
-            image = Object.assign(Object.create(original) as CapturedImage, { toPNG: () => png });
-          }
-          if (empty) {
+        if (isHiddenPopup) {
+          // Hidden managed popups (show: false, paintWhenInitiallyHidden: true) skip wc.capturePage warmup/retries
+          // and capture directly through redacted CDP Page.captureScreenshot while masks stay verified before & after.
+          const confirmed = await confirmPreviewPaint(control.debugger, port);
+          if (!confirmed)
+            port.log(`Saving available preview pixels because fresh paint could not be confirmed. tabId=${tabId}`);
+          await redaction.verify();
+          try {
+            image = await captureViaCdp();
+          } catch (cdpError) {
+            if (cdpError instanceof PreviewWebContentsNotFoundError) throw cdpError;
+            port.log(
+              `Preview hidden popup CDP screenshot failed. tabId=${tabId} cause=${cdpError instanceof Error ? cdpError.name : "Error"}`,
+            );
             throw new PreviewOperationError({
-              ...errorContext,
-              cause: new Error("capturePage returned empty PNG bytes"),
+              operation: "captureScreenshot.cdpCapture",
+              tabId,
+              webContentsId: wc.id,
+              cause: cdpError,
             });
           }
-        } catch (capturePageError) {
-          if (!isPreviewOperationError(capturePageError)) throw capturePageError;
-          // Fallback to redacted CDP Page.captureScreenshot while CaptureRedaction masks remain active
-          // (handles background/occluded/other-Space macOS guests whose Viz surface cannot serve capturePage),
-          // strictly bounded to CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS so a non-painting guest can never hang the
-          // capture lock, masks, or capturing flag. Post-capture redaction.verify() still runs immediately below.
+        } else {
+          const [confirmed] = await Promise.all([
+            confirmPreviewPaint(control.debugger, port),
+            capture().catch((cause: unknown) => {
+              port.log(`Preview screenshot warmup failed. tabId=${tabId} cause=${String(cause)}`);
+            }),
+          ]);
+          if (!confirmed)
+            port.log(`Saving available preview pixels because fresh paint could not be confirmed. tabId=${tabId}`);
+          // Masks are checked again on the painted page, immediately before the pixels are taken.
+          await redaction.verify();
           try {
-            let cdpTimer: unknown;
-            const reply = (await new Promise<unknown>((resolve, reject) => {
-              cdpTimer = port.setTimeout(
-                () => reject(new CapturePageTimeoutError(CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS)),
-                CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS,
+            image = await capture();
+            let empty: boolean;
+            if (image.isEmpty) {
+              empty = image.isEmpty();
+            } else {
+              const png = image.toPNG();
+              empty = png.byteLength === 0;
+              const original = image;
+              image = Object.assign(Object.create(original) as CapturedImage, { toPNG: () => png });
+            }
+            if (empty) {
+              throw new PreviewOperationError({
+                ...errorContext,
+                cause: new Error("capturePage returned empty PNG bytes"),
+              });
+            }
+          } catch (capturePageError) {
+            if (!isPreviewOperationError(capturePageError)) throw capturePageError;
+            // Fallback to redacted CDP Page.captureScreenshot while CaptureRedaction masks remain active
+            // (handles background/occluded/other-Space macOS guests whose Viz surface cannot serve capturePage),
+            // strictly bounded to CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS so a non-painting guest can never hang the
+            // capture lock, masks, or capturing flag. Post-capture redaction.verify() still runs immediately below.
+            try {
+              image = await captureViaCdp();
+            } catch (fallbackError) {
+              if (fallbackError instanceof PreviewWebContentsNotFoundError) throw fallbackError;
+              port.log(
+                `Preview CDP screenshot fallback failed. tabId=${tabId} cause=${fallbackError instanceof Error ? fallbackError.name : "Error"}`,
               );
-              Promise.resolve()
-                .then(() =>
-                  control.debugger.sendCommand("Page.captureScreenshot", {
-                    format: "png",
-                    fromSurface: true,
-                  }),
-                )
-                .then(resolve, reject);
-            }).finally(() => port.clearTimeout(cdpTimer))) as { readonly data?: unknown } | undefined;
-            if (wc.isDestroyed() || store.get().get(tabId)?.webContentsId !== wc.id) {
-              throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
+              throw capturePageError;
             }
-            if (typeof reply?.data !== "string" || reply.data.length === 0) {
-              throw new Error("Page.captureScreenshot returned no image data");
-            }
-            const raw = Buffer.from(reply.data, "base64");
-            const dims = readPngDimensions(raw);
-            if (!dims || dims.width <= 0 || dims.height <= 0) {
-              throw new Error("Page.captureScreenshot returned invalid PNG data");
-            }
-            const native = port.imageFromBuffer?.(raw);
-            image =
-              native && native.isEmpty?.() !== true
-                ? native
-                : { toPNG: () => raw, getSize: () => ({ width: dims.width, height: dims.height }) };
-          } catch (fallbackError) {
-            if (fallbackError instanceof PreviewWebContentsNotFoundError) throw fallbackError;
-            port.log(
-              `Preview CDP screenshot fallback failed. tabId=${tabId} cause=${fallbackError instanceof Error ? fallbackError.name : "Error"}`,
-            );
-            throw capturePageError;
           }
         }
         // And after: a frame that navigated or a mask that broke while the pixels were taken voids them.
@@ -559,17 +612,35 @@ export const createScreencast = (deps: {
       let cssWidth = metricsCssWidth ?? 0;
       let cssHeight = metricsCssHeight ?? 0;
       if (options?.region) {
+        const rawDipSize = workingImage.getSize?.();
+        const rawSize = workingImage.getSize?.(1) ?? rawDipSize;
+        const usePhysicalScale =
+          rawDipSize !== undefined &&
+          rawSize !== undefined &&
+          rawDipSize.width === rawSize.width &&
+          cssWidth > 0 &&
+          rawSize.width > cssWidth * 1.1;
+        const scaleX = usePhysicalScale ? rawSize.width / cssWidth : 1;
+        const scaleY = usePhysicalScale ? (cssHeight > 0 ? rawSize.height / cssHeight : scaleX) : 1;
+        const rawX = Math.max(0, Math.round(options.region.x * scaleX));
+        const rawY = Math.max(0, Math.round(options.region.y * scaleY));
+        const rawWidth = Math.max(1, Math.round(options.region.width * scaleX));
+        const rawHeight = Math.max(1, Math.round(options.region.height * scaleY));
+        const boundsW = rawDipSize && rawDipSize.width > 0 ? rawDipSize.width : undefined;
+        const boundsH = rawDipSize && rawDipSize.height > 0 ? rawDipSize.height : undefined;
+        const cropX = boundsW !== undefined ? Math.min(rawX, Math.max(0, boundsW - 1)) : rawX;
+        const cropY = boundsH !== undefined ? Math.min(rawY, Math.max(0, boundsH - 1)) : rawY;
         const cropRect = {
-          x: Math.max(0, Math.round(options.region.x)),
-          y: Math.max(0, Math.round(options.region.y)),
-          width: Math.max(1, Math.round(options.region.width)),
-          height: Math.max(1, Math.round(options.region.height)),
+          x: cropX,
+          y: cropY,
+          width: boundsW !== undefined ? Math.max(1, Math.min(rawWidth, boundsW - cropX)) : rawWidth,
+          height: boundsH !== undefined ? Math.max(1, Math.min(rawHeight, boundsH - cropY)) : rawHeight,
         };
         if (workingImage.crop) {
           workingImage = workingImage.crop(cropRect);
+          cssWidth = Math.max(1, Math.round(cropRect.width / scaleX));
+          cssHeight = Math.max(1, Math.round(cropRect.height / scaleY));
         }
-        cssWidth = cropRect.width;
-        cssHeight = cropRect.height;
       }
       // Byte-budget downscaling below restarts from this (possibly cropped) frame each step.
       const croppedImage = workingImage;

@@ -372,6 +372,7 @@ pub enum PullRequestAction {
     ApproveWorkflows,
     /// Re-run the failed jobs of the failed check runs on the pull request's head (GitHub Actions).
     RerunFailedChecks,
+    CancelWorkflowRun,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -410,6 +411,7 @@ write_input!(PullRequestActionInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "std::num::NonZeroU32")] #[ts(optional)] stack_number: Option<std::num::NonZeroU32>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "Vec<PullRequestStackHead>")] #[ts(optional)] expected_stack_heads: Option<Vec<PullRequestStackHead>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_true")] #[schemars(schema_with = "true_schema")] #[ts(optional, type = "true")] reply_with_summary: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "u64")] #[ts(optional, type = "number")] run_id: Option<u64>,
 });
 write_input!(PullRequestUpdateInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] title: Option<String>,

@@ -3262,6 +3262,60 @@ mod removal_tests {
         host.shutdown().await;
     }
 
+    // PRD A5 / R7: a thread that turns live after the plan read it keeps its worktree: the check right
+    // before each move reads the live threads again.
+    #[tokio::test]
+    async fn a_thread_that_turns_live_mid_run_keeps_its_worktree() {
+        use crate::worktree::cleanup_run::{AFTER_GATE, run};
+        use goat2_contracts::storage_cleanup::{
+            StorageCleanupOutcome, StorageCleanupTrigger, WorktreeCleanup, WorktreeCleanupRules,
+        };
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/wc-live").await;
+        let tid = goat2_contracts::ThreadId::from("thr_wc_live");
+        let host = worktree_thread_host(&f, &wt, "r/wc-live", &tid).await;
+        // A newer worktree no thread uses ranks first, so the thread's is beyond the most recent one.
+        let _newer = worktree(&f, "r/wc-live-newer").await;
+        let _ = host.inner.settings.update(|s| {
+            let mut rules = WorktreeCleanupRules::from(&s.storage_cleanup);
+            rules.worktree_keep_recent = Some(1);
+            s.worktree_cleanup = Some(WorktreeCleanup::Custom { rules });
+            s.storage_cleanup.worktree_cleanup_preview = false;
+        });
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        AFTER_GATE.lock().unwrap().insert(
+            host.inner.opts.data_dir.clone(),
+            (reached.clone(), release.clone()),
+        );
+        let run_task = {
+            let host = host.clone();
+            tokio::spawn(async move { run(&host, StorageCleanupTrigger::Manual).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), reached.notified())
+            .await
+            .expect("the pass planned and gated");
+        host.inner
+            .runtime
+            .lock()
+            .unwrap()
+            .entry(tid.clone())
+            .or_default()
+            .session_alive = true;
+        release.notify_one();
+        let report = run_task.await.unwrap().expect("the run's report");
+        let entry = report
+            .entries
+            .iter()
+            .find(|e| e.thread_id.as_ref() == Some(&tid))
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert_eq!(entry.outcome, StorageCleanupOutcome::Kept, "{report:?}");
+        assert_eq!(entry.reason.0, "a thread started using it", "{report:?}");
+        assert!(wt.exists());
+        host.shutdown().await;
+    }
+
     // G2/R2: a scheduled tick while a run is active starts nothing; a sweep request (a thread was
     // deleted) asks the active run for one more pass instead of queueing another run.
     #[tokio::test]

@@ -413,6 +413,44 @@ mod tests {
         assert_eq!(actions.targets[1].tab_id.as_deref(), Some("tab-uuid-2"));
     }
 
+    #[test]
+    fn clean_tab_id_preserves_managed_popup_suffix_and_rejects_malformed_suffixes() {
+        let popup_runtime_id = r#"["goat2-local","thr_1",null,"uuid-1"]:popup:3"#;
+        assert_eq!(
+            super::clean_tab_id(Some(popup_runtime_id)).as_deref(),
+            Some("uuid-1:popup:3")
+        );
+        assert_eq!(
+            super::clean_tab_id(Some(
+                r#"["goat2-local","thr_1","epoch-2","uuid-2"]:popup:12"#
+            ))
+            .as_deref(),
+            Some("uuid-2:popup:12")
+        );
+        for malformed in [
+            r#"["goat2-local","thr_1",null,"uuid-1"]:popup:"#,
+            r#"["goat2-local","thr_1",null,"uuid-1"]:popup:abc"#,
+            r#"["goat2-local","thr_1",null,"uuid-1"]:popup:3:extra"#,
+            r#"["goat2-local","thr_1",null,"uuid-1"]:other:3"#,
+            r#"["goat2-local","thr_1",null,"uuid-1"]:popup:1:popup:2"#,
+            r#"["goat2-local","thr_1",null,"uuid-1:popup:1"]:popup:2"#,
+            "uuid-1:popup:1:popup:2",
+        ] {
+            assert_eq!(
+                super::clean_tab_id(Some(malformed)),
+                None,
+                "expected malformed popup id to be rejected: {malformed}"
+            );
+        }
+
+        let mut actions = super::CellActions::default();
+        actions.note_tab_url("https://www.kakao.com/login", Some(popup_runtime_id));
+        assert_eq!(actions.targets.len(), 1);
+        assert_eq!(actions.targets[0].kind, "tab");
+        assert_eq!(actions.targets[0].label, "kakao.com");
+        assert_eq!(actions.targets[0].tab_id.as_deref(), Some("uuid-1:popup:3"));
+    }
+
     #[tokio::test]
     async fn app_error_receipts_and_landed_calls_are_conservative() {
         use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
@@ -1336,8 +1374,16 @@ fn clean_tab_id(raw: Option<&str>) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let candidate = if trimmed.starts_with('[') && trimmed.ends_with(']') {
-        serde_json::from_str::<serde_json::Value>(trimmed)
+    let (base, popup_digits) = match trimmed.rsplit_once(":popup:") {
+        Some((prefix, digits))
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            (prefix, Some(digits))
+        }
+        _ => (trimmed, None),
+    };
+    let candidate = if base.starts_with('[') && base.ends_with(']') {
+        serde_json::from_str::<serde_json::Value>(base)
             .ok()
             .and_then(|v| {
                 let arr = v.as_array()?;
@@ -1348,9 +1394,16 @@ fn clean_tab_id(raw: Option<&str>) -> Option<String> {
                 let thread_ok = arr[1].as_str().is_some_and(|s| !s.trim().is_empty());
                 let epoch_ok = arr[2].is_null() || arr[2].is_string();
                 let tab = arr[3].as_str()?.trim();
-                (env_ok && thread_ok && epoch_ok && !tab.is_empty()).then(|| tab.to_owned())
+                (env_ok && thread_ok && epoch_ok && !tab.is_empty() && !tab.contains(":popup:"))
+                    .then(|| match popup_digits {
+                        Some(digits) => format!("{tab}:popup:{digits}"),
+                        None => tab.to_owned(),
+                    })
             })?
     } else {
+        if base.contains(":popup:") {
+            return None;
+        }
         trimmed.to_owned()
     };
     clean_bundle_id(Some(&candidate))

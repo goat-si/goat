@@ -68,6 +68,74 @@ it("draws v1's tree at the right edge, 216px wide, and lists the workspace", asy
   await expect.poll(() => box.textContent?.includes("Loading files")).toBe(false);
 });
 
+/** The controls a user can reach in the Files header row (the file header, then the tree's header), left to right. */
+function headerRowControls(box: HTMLElement): HTMLElement[] {
+  const headers = [
+    box.querySelector<HTMLElement>("[data-files-viewer] > div:first-child"),
+    box.querySelector<HTMLElement>("[data-files-tree] [data-surface-subheader]"),
+  ].filter((el): el is HTMLElement => el !== null);
+  return headers
+    .flatMap((header) => [
+      ...header.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])'),
+    ])
+    .filter(
+      (el) =>
+        !(el as HTMLButtonElement).disabled &&
+        el.closest("[inert]") === null &&
+        el.checkVisibility({ visibilityProperty: true }) &&
+        el.getBoundingClientRect().width > 0,
+    )
+    .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+}
+
+it("puts the tree toggle at the right end of the Files header row, after the keyboard help, open or hidden", async () => {
+  const { box } = mount(900, "files-toggle-order");
+  await expect.poll(() => treeOpen(box)).toBe(true);
+  await expect.poll(() => box.querySelector('[data-files-tree] button[aria-label="File keyboard shortcuts"]')).not.toBeNull();
+  // Tree open: the toggle is the last control of the tree's header, right after the keyboard help.
+  let controls = headerRowControls(box);
+  expect(controls.at(-1)?.hasAttribute("data-files-tree-toggle")).toBe(true);
+  expect(controls.at(-1)?.getAttribute("aria-label")).toBe("Hide file tree");
+  expect(controls.at(-2)?.getAttribute("aria-label")).toBe("File keyboard shortcuts");
+  expect(box.querySelector("[data-files-tree] [data-surface-subheader]")!.lastElementChild).toBe(toggle(box));
+  expect(box.querySelectorAll("[data-files-tree-toggle]")).toHaveLength(1);
+
+  // Tree hidden: one toggle, the last control of the file header.
+  toggle(box)!.click();
+  await expect.poll(() => treeOpen(box)).toBe(false);
+  expect(box.querySelectorAll("[data-files-tree-toggle]")).toHaveLength(1);
+  controls = headerRowControls(box);
+  expect(controls.at(-1)).toBe(toggle(box));
+  expect(toggle(box)!.getAttribute("aria-label")).toBe("Show file tree");
+  expect(box.querySelector("[data-files-viewer] > div:first-child")!.lastElementChild).toBe(toggle(box));
+
+  // The keyboard help still opens from the tree's header.
+  toggle(box)!.click();
+  await expect.poll(() => treeOpen(box)).toBe(true);
+  box.querySelector<HTMLButtonElement>('[data-files-tree] button[aria-label="File keyboard shortcuts"]')!.click();
+  await expect.poll(() => document.querySelector('dl[aria-label="File shortcuts"]')).not.toBeNull();
+});
+
+it("keeps focus on the tree toggle when it hides or shows the tree, by click or Mod+\\", async () => {
+  const { box } = mount(900, "files-toggle-focus");
+  await expect.poll(() => treeOpen(box)).toBe(true);
+  const focusedToggle = () => document.activeElement?.hasAttribute("data-files-tree-toggle") === true;
+  toggle(box)!.focus();
+  toggle(box)!.click();
+  await expect.poll(() => treeOpen(box)).toBe(false);
+  await expect.poll(focusedToggle).toBe(true);
+  toggle(box)!.click();
+  await expect.poll(() => treeOpen(box)).toBe(true);
+  await expect.poll(focusedToggle).toBe(true);
+  // The same from the keyboard shortcut while the toggle has focus.
+  toggle(box)!.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", code: "Backslash", ctrlKey: true, bubbles: true, cancelable: true }));
+  await expect.poll(() => treeOpen(box)).toBe(false);
+  await expect.poll(focusedToggle).toBe(true);
+  toggle(box)!.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", code: "Backslash", ctrlKey: true, bubbles: true, cancelable: true }));
+  await expect.poll(() => treeOpen(box)).toBe(true);
+  await expect.poll(focusedToggle).toBe(true);
+});
+
 it("folds the tree below 480px while keeping it mounted+inert and keeps a manual choice per tab", async () => {
   const narrow = mount(460, "files-narrow");
   await expect.poll(() => pressed(narrow.box)).toBe("false");

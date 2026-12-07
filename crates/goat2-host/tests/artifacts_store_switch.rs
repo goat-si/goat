@@ -83,6 +83,7 @@ fn artifact_for(thread: &ThreadId) -> CreateArtifact {
         kind: ArtifactKind::ChartJson,
         project_id: None,
         thread_id: Some(thread.clone()),
+        origin: Default::default(),
         text: "{\"type\":\"bar\"}".into(),
     }
 }

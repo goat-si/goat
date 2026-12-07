@@ -151,7 +151,6 @@
     "goat_provider_sync_cancel",
     "goat_provider_sync_read",
     "goat_provider_sync_status",
-    "goat_pull_request_action",
     "goat_pull_request_close",
     "goat_pull_request_comment",
     "goat_pull_request_comment_update",
