@@ -6,6 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 const platforms = [
   { platform: "Win32", machine: "This PC", usage: "Usage (Ctrl+U)", sidebar: "Toggle main sidebar (Ctrl+B)", wrong: "This Mac" },
   { platform: "MacIntel", machine: "This Mac", usage: "Usage (⌘U)", sidebar: "Toggle main sidebar (⌘B)", wrong: "This PC" },
+  { platform: "Linux x86_64", machine: "This computer", usage: "Usage (Ctrl+U)", sidebar: "Toggle main sidebar (Ctrl+B)", wrong: "This Mac" },
 ];
 
 async function asPlatform(page: Page, platform: string) {
