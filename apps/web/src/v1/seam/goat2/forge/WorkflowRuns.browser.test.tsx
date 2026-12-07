@@ -92,3 +92,19 @@ it("renders typed dispatch inputs and confirms before starting the workflow", as
   await page.getByRole("button", { name: "Confirm workflow run" }).click();
   expect(dispatch).toHaveBeenCalledWith(42, { target: "production", dry_run: "false" });
 });
+
+it("submits string, numeric and environment inputs", async () => {
+  const load = async () => ({ runs: [], jobs: [], truncated: false, workflows: [{ id: 43, name: "Release", inputs: [{ name: "note", description: "Note", type: "string", required: true }, { name: "count", description: "Count", type: "number", required: true }, { name: "environment", description: "Environment", type: "environment", required: true }] }] });
+  const dispatch = vi.fn(async () => true);
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<WorkflowRuns load={load} dispatch={dispatch} />);
+  await page.getByText("Workflow runs", { exact: true }).click();
+  await page.getByRole("button", { name: "Run workflow" }).click();
+  await page.getByLabelText("Workflow").selectOptions("43");
+  await page.getByLabelText("Note").fill("Release notes");
+  await page.getByLabelText("Count").fill("3");
+  await page.getByLabelText("Environment").fill("production");
+  await page.getByRole("button", { name: "Run workflow" }).click();
+  await page.getByRole("button", { name: "Confirm workflow run" }).click();
+  expect(dispatch).toHaveBeenCalledWith(43, { note: "Release notes", count: "3", environment: "production" });
+});

@@ -165,4 +165,12 @@ fn workflow_dispatch_fields_are_optional_and_roundtrip() {
         serde_json::from_str(include_str!("fixtures/workflow_dispatch/action.json")).unwrap();
     let parsed: PullRequestActionWireInput = serde_json::from_value(action.clone()).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), action);
+    let mut frame = json!({"type":"pull_request_workflow_runs","reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+    let older: goat2_contracts::ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+    assert_eq!(serde_json::to_value(older).unwrap(), frame);
+    frame["includeWorkflows"] = json!(true);
+    let opt_in: goat2_contracts::ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+    assert_eq!(serde_json::to_value(opt_in).unwrap(), frame);
+    frame["runId"] = json!(1);
+    assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(frame).is_err());
 }
