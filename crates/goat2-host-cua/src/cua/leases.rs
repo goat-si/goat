@@ -317,6 +317,66 @@ pub fn need_for(tool: &str, args: &Value, app: Option<&str>) -> AppNeed {
         let Some(scope_obj) = scope.as_object() else {
             return AppNeed::Invalid;
         };
+        if scope_obj.contains_key("apps") {
+            if scope_obj
+                .keys()
+                .any(|key| !matches!(key.as_str(), "apps" | "delivery"))
+            {
+                return AppNeed::Invalid;
+            }
+            let Some(apps) = scope_obj.get("apps").and_then(Value::as_array) else {
+                return AppNeed::Invalid;
+            };
+            if apps.is_empty() || apps.len() > 32 {
+                return AppNeed::Invalid;
+            }
+            let mut app_entries: Vec<&str> = Vec::with_capacity(apps.len());
+            for entry in apps {
+                let Some(text) = entry.as_str() else {
+                    return AppNeed::Invalid;
+                };
+                if text.is_empty() || text.trim() != text {
+                    return AppNeed::Invalid;
+                }
+                app_entries.push(text);
+            }
+            let delivery_foreground = match scope_obj.get("delivery") {
+                None | Some(Value::Null) => false,
+                Some(Value::String(mode)) if mode == "background" => false,
+                Some(Value::String(mode)) if mode == "foreground" => true,
+                Some(_) => return AppNeed::Invalid,
+            };
+            if args.get("pid").is_some() && positive(args.get("pid")).is_none() {
+                return AppNeed::Invalid;
+            }
+            if args.get("window_id").is_some() && positive(args.get("window_id")).is_none() {
+                return AppNeed::Invalid;
+            }
+            if desktop || delivery_foreground {
+                return AppNeed::Every;
+            }
+            let all_match_host = app.is_some_and(|host_app| {
+                let host_key = app_key(host_app);
+                app_entries.iter().all(|entry| app_key(entry) == host_key)
+            });
+            if !all_match_host {
+                return AppNeed::Every;
+            }
+            let Some(pid) = positive(args.get("pid")).and_then(|p| u32::try_from(p).ok()) else {
+                return AppNeed::Every;
+            };
+            let Some(window_id) = positive(args.get("window_id")) else {
+                return AppNeed::Every;
+            };
+            if !run_steps_within_app_scope(args, pid, window_id, app) {
+                return AppNeed::Every;
+            }
+            return AppNeed::App {
+                pid,
+                window_id,
+                app: app.map(str::to_owned),
+            };
+        }
         if scope_obj.get("pid").is_some() && positive(scope_obj.get("pid")).is_none() {
             return AppNeed::Invalid;
         }
@@ -1461,6 +1521,92 @@ mod tests {
                 need_for("run_steps", &escaping, Some("com.apple.TextEdit")),
                 AppNeed::Every,
                 "expected AppNeed::Every for {escaping}"
+            );
+        }
+    }
+
+    #[test]
+    fn run_steps_with_goat6_batch_scope_apps_and_top_level_target_leases_app_only() {
+        let valid = json!({
+            "pid": 42,
+            "window_id": 7,
+            "app_scope": { "apps": ["com.apple.TextEdit"], "delivery": "background" },
+            "verify": "checkpoint",
+            "steps": [
+                { "tool": "press_key", "args": { "pid": 42, "window_id": 7, "key": "a" } },
+                { "tool": "press_key", "args": { "pid": 42, "window_id": 7, "key": "b" } }
+            ]
+        });
+        assert_eq!(
+            need_for("run_steps", &valid, Some("com.apple.TextEdit")),
+            AppNeed::App {
+                pid: 42,
+                window_id: 7,
+                app: Some("com.apple.TextEdit".to_owned()),
+            }
+        );
+
+        // Foreground delivery or mismatched/missing host_app or escaping step escalates to Every.
+        for every in [
+            json!({
+                "pid": 42,
+                "window_id": 7,
+                "app_scope": { "apps": ["com.apple.TextEdit"], "delivery": "foreground" },
+                "steps": [{ "tool": "press_key", "args": { "pid": 42, "window_id": 7, "key": "a" } }]
+            }),
+            json!({
+                "pid": 42,
+                "window_id": 7,
+                "app_scope": { "apps": ["com.apple.Notes"], "delivery": "background" },
+                "steps": [{ "tool": "press_key", "args": { "pid": 42, "window_id": 7, "key": "a" } }]
+            }),
+            json!({
+                "pid": 42,
+                "window_id": 7,
+                "app_scope": { "apps": ["com.apple.TextEdit"], "delivery": "background" },
+                "steps": [{ "tool": "press_key", "args": { "pid": 99, "window_id": 7, "key": "a" } }]
+            }),
+        ] {
+            assert_eq!(
+                need_for("run_steps", &every, Some("com.apple.TextEdit")),
+                AppNeed::Every,
+                "expected AppNeed::Every for {every}"
+            );
+        }
+        assert_eq!(need_for("run_steps", &valid, None), AppNeed::Every);
+
+        // Malformed BatchScope shapes (unknown field inside app_scope, empty apps, bad delivery,
+        // non-positive top-level pid/window_id) are rejected as Invalid.
+        for invalid in [
+            json!({
+                "pid": 42,
+                "window_id": 7,
+                "app_scope": { "apps": ["com.apple.TextEdit"], "pid": 42 },
+                "steps": [{ "tool": "press_key", "args": { "key": "a" } }]
+            }),
+            json!({
+                "pid": 42,
+                "window_id": 7,
+                "app_scope": { "apps": [] },
+                "steps": [{ "tool": "press_key", "args": { "key": "a" } }]
+            }),
+            json!({
+                "pid": 42,
+                "window_id": 7,
+                "app_scope": { "apps": ["com.apple.TextEdit"], "delivery": "sideways" },
+                "steps": [{ "tool": "press_key", "args": { "key": "a" } }]
+            }),
+            json!({
+                "pid": 0,
+                "window_id": 7,
+                "app_scope": { "apps": ["com.apple.TextEdit"], "delivery": "background" },
+                "steps": [{ "tool": "press_key", "args": { "key": "a" } }]
+            }),
+        ] {
+            assert_eq!(
+                need_for("run_steps", &invalid, Some("com.apple.TextEdit")),
+                AppNeed::Invalid,
+                "expected AppNeed::Invalid for {invalid}"
             );
         }
     }
