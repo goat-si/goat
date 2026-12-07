@@ -112,7 +112,7 @@ describe("PullsScreen (Chromium browser)", () => {
     let supported = initialSupport;
     const requests: string[] = [];
     const base = makeBrowserForgePort();
-    installForgePort({ ...base, supportsPullRequestListInvolvement: () => supported === true,
+    installForgePort({ ...base, ...(initialSupport === undefined ? {} : { supportsPullRequestListInvolvement: () => supported === true }),
       listPullRequests: async (input) => { requests.push(input.involvement); if (!supported && (input.involvement === "assigned" || input.involvement === "mentions")) throw new Error("unsupported involvement"); return base.listPullRequests!(input); } });
     window.localStorage.setItem("goat2.pullRequests.preferences", JSON.stringify({ involvement }));
     const world = demoWorld(); world.projects = [PROJECT_GOAT];
@@ -289,6 +289,8 @@ describe("PullsScreen (Chromium browser)", () => {
       await expect.poll(() => requests.some((request) => request.involvement === "mentions")).toBe(true);
       mount.querySelector<HTMLButtonElement>('[data-pulls-scope-option="github"]')!.click();
       await expect.poll(() => [...mount.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent?.includes("Mentions me"))).toBe(false);
+      await expect.poll(() => mount.querySelector('[aria-label="Filter by involvement"] [role="tab"][aria-selected="true"]')?.textContent ?? "").toContain("All");
+      await expect.poll(() => JSON.parse(window.localStorage.getItem("goat2.pullRequests.preferences") ?? "{}").involvement).toBe("all");
     } finally {
       root.unmount();
       client.close();

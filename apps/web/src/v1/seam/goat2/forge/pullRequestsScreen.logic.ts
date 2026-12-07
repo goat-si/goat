@@ -143,6 +143,11 @@ export const DEFAULT_PULL_REQUEST_FILTERS: PullRequestScreenFilters = {
 const SORT_VALUES: ReadonlyArray<PullRequestSortOption> = ["ready", "blocked", "updated", "newest", "oldest", "largest", "smallest"];
 const STATE_VALUES: ReadonlyArray<PullRequestListState> = ["all", "open", "closed", "merged"];
 const INVOLVEMENT_VALUES: ReadonlyArray<PullRequestInvolvement> = ["all", "reviewing", "authored", "assigned", "mentions"];
+
+/** Assigned and mentions are repository-scoped and require advertised host support. */
+export function availablePullRequestInvolvement(value: PullRequestInvolvement, supported: boolean, githubScope: boolean): PullRequestInvolvement {
+  return (value === "assigned" || value === "mentions") && (!supported || githubScope) ? "all" : value;
+}
 const DRAFT_VALUES: ReadonlyArray<PullRequestDraftFilter> = ["all", "only", "hide"];
 const REVIEW_VALUES: ReadonlyArray<PullRequestReviewFilter> = ["all", "approved", "changes-requested", "review-required", "none"];
 const CHECKS_VALUES: ReadonlyArray<PullRequestChecksFilter> = ["all", "passing", "failing", "pending"];
