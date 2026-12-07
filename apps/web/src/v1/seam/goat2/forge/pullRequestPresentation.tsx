@@ -7,6 +7,7 @@ import { safeHttpUrl } from "../safeHttpUrl.ts";
 import type {
   MergeCapabilities,
   PullRequestCheck,
+  PullRequestCheckLog,
   PullRequestCheckStatus,
   PullRequestChecksState,
   PullRequestDetail,
@@ -317,19 +318,19 @@ export function PullRequestChecksList({
   onOpenExternal,
   onLoadLog,
 }: {
-  readonly onLoadLog?: ((url: string) => Promise<{ log: string | null; detail: string | null }>) | undefined;
+  readonly onLoadLog?: ((url: string) => Promise<PullRequestCheckLog>) | undefined;
   readonly checks: ReadonlyArray<PullRequestCheck>;
   readonly onOpenExternal?: ((url: string) => void) | undefined;
 }) {
   const t = useWebT();
   const [showAll, setShowAll] = useState(false);
-  const [logs, setLogs] = useState<Record<string, { open: boolean; state: "loading" | "done" | "error"; log?: string | null }>>({});
+  const [logs, setLogs] = useState<Record<string, { open: boolean; state: "loading" | "done" | "error"; result?: PullRequestCheckLog }>>({});
   const toggleLog = async (url: string) => {
     const current = logs[url];
     if (current) { setLogs((all) => ({ ...all, [url]: { ...current, open: !current.open } })); return; }
     if (!onLoadLog) return;
     setLogs((all) => ({ ...all, [url]: { open: true, state: "loading" } }));
-    try { const value = await onLoadLog(url); const state = value.log === null && value.detail !== null && value.detail !== "log unavailable or expired" && value.detail !== "not a GitHub Actions job" ? "error" : "done"; setLogs((all) => ({ ...all, [url]: { open: all[url]?.open ?? false, state, log: value.log } })); }
+    try { const value = await onLoadLog(url); const hasOutput = value.title || value.summary || value.conclusion || value.annotations?.length; const state = !hasOutput && value.log === null && value.detail !== null && value.detail !== "log unavailable or expired" && value.detail !== "not a GitHub Actions job" ? "error" : "done"; setLogs((all) => ({ ...all, [url]: { open: all[url]?.open ?? false, state, result: value } })); }
     catch { setLogs((all) => ({ ...all, [url]: { open: all[url]?.open ?? false, state: "error" } })); }
   };
   const { attention, running, completed } = groupPullRequestChecks(checks);
@@ -397,8 +398,15 @@ export function PullRequestChecksList({
                     {logs[safeCheckUrl]?.open ? t("threadPr.hideLog") : t("threadPr.showLog")}
                   </Button>
                   {logs[safeCheckUrl]?.open ? (
-                    logs[safeCheckUrl]?.state === "done" && logs[safeCheckUrl]?.log ? (
-                      <pre className="max-h-56 overflow-auto whitespace-pre rounded-md border border-border/60 bg-muted/40 p-2 font-mono text-2xs leading-relaxed">{logs[safeCheckUrl]?.log}</pre>
+                    logs[safeCheckUrl]?.state === "done" && logs[safeCheckUrl]?.result?.log ? (
+                      <pre className="max-h-56 overflow-auto whitespace-pre rounded-md border border-border/60 bg-muted/40 p-2 font-mono text-2xs leading-relaxed">{logs[safeCheckUrl]?.result?.log}</pre>
+                    ) : logs[safeCheckUrl]?.state === "done" && (logs[safeCheckUrl]?.result?.title || logs[safeCheckUrl]?.result?.summary || logs[safeCheckUrl]?.result?.conclusion || logs[safeCheckUrl]?.result?.annotations?.length) ? (
+                      <div className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/60 bg-muted/40 p-2 text-xs">
+                        {logs[safeCheckUrl]?.result?.conclusion && <p>{logs[safeCheckUrl]?.result?.conclusion}</p>}
+                        {logs[safeCheckUrl]?.result?.title && <p className="font-medium">{logs[safeCheckUrl]?.result?.title}</p>}
+                        {logs[safeCheckUrl]?.result?.summary && <p>{logs[safeCheckUrl]?.result?.summary}</p>}
+                        <ul>{logs[safeCheckUrl]?.result?.annotations?.map((annotation, i) => <li key={i}>{[annotation.path ? `${annotation.path}${annotation.startLine ? `:${annotation.startLine}` : ""}` : "", annotation.level, annotation.message].filter(Boolean).join(" ")}</li>)}</ul>
+                      </div>
                     ) : (
                       <p className="text-muted-foreground text-xs">{logs[safeCheckUrl]?.state === "loading" ? t("threadPr.logLoading") : logs[safeCheckUrl]?.state === "error" ? t("threadPr.logError") : t("threadPr.noLog")}</p>
                     )

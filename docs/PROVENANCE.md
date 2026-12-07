@@ -4629,4 +4629,5 @@ Forge lanes port working code from T3 Code (https://github.com/pingdotgg/t3code,
 | GOAT 2 path | Source repo path:lines @ pinned SHA | Treatment |
 | --- | --- | --- |
 | `LICENSES/Orca-MIT.txt` | Orca `LICENSE` @ `1ff2ea4ccf43` | Verbatim. |
+| `apps/forge-helper/src/drivers/github-check-log.ts` | T3 Code `packages/source-control-github/src/server/GitHubPullRequestApi.ts:3018-3060` @ `1516df5c74da`; Orca `src/main/github/client/check/get-pr-check-details.ts:86-161`, `check-detail-field-mapping.ts:10-23` @ `1ff2ea4ccf43` | Independently adapted missing-log check run and annotation mapping, with bounded output and GOAT admission. |
 | `crates/goat2-host-forge/src/forge/host.rs` | Orca `src/main/source-control/hosted-review-creation-provider.ts:42-70` @ `1ff2ea4ccf43` | Adapted host-scoped GitLab login selection (gitlab.com or the configured host only); the forge helper verifies the glab binary, token and account. |

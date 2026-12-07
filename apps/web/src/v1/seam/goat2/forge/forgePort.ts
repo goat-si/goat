@@ -27,6 +27,7 @@ import type {
   GitStatusResult,
   MachineRef,
   PullRequestDetail,
+  PullRequestCheckLog,
   PullRequestActivity,
   PullRequestDiffResult,
   PullRequestDiffFileContentsResult,
@@ -160,7 +161,7 @@ export interface ForgePort extends PrActionsPort {
   invalidateThreadPullRequest?(input: { readonly threadId: ThreadId; readonly machine?: MachineRef }): void;
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
   supportsPullRequestTimeline?(): boolean;
-  getPullRequestCheckLog?(input: ForgePullRequestGetInput & { checkUrl: string }): Promise<{ log: string | null; detail: string | null }>;
+  getPullRequestCheckLog?(input: ForgePullRequestGetInput & { checkUrl: string }): Promise<PullRequestCheckLog>;
   getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
   supportsPullRequestLabels?(): boolean;
   listPullRequestLabels?(input: {

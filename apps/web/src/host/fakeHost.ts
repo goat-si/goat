@@ -2115,6 +2115,12 @@ export class FakeHost implements Transport {
         if (!timeline) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
         return this.ok({ pullRequestTimeline: timeline });
       }
+      case "pull_request_check_log": {
+        if (this.world.forgePullRequests && frame.pullRequest.number === 7704 && frame.checkUrl === "https://github.com/goat-si/goat/actions/runs/91021/job/42") {
+          return this.ok({ pullRequestCheckLog: { log: null, detail: "log unavailable or expired", conclusion: "failure", title: "Test failed", summary: "A snapshot needs updating.", annotations: [{ level: "failure", message: "Snapshot does not match", path: "src/PullsScreen.test.tsx", startLine: 42 }] } });
+        }
+        return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+      }
       case "forge_providers":
       case "thread_pull_request":
       case "pull_request_run_action":
@@ -2129,7 +2135,6 @@ export class FakeHost implements Transport {
       case "pull_request_set_labels":
       case "pull_request_capabilities":
       case "pull_request_reviewer_candidates":
-      case "pull_request_check_log":
       case "pull_request_diff":
       case "pull_request_diff_file_contents":
       case "pull_request_linked_threads":

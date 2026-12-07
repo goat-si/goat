@@ -24,12 +24,55 @@ test("returns only the last 200 log lines", () => {
 
 import { readCheckLog } from "../src/drivers/github-check-log.ts";
 
+test("missing log returns bounded check output and annotations", async () => {
+  const paths: string[] = [];
+  const rest = async (path: string) => {
+    paths.push(path);
+    const body = path.endsWith("actions/jobs/2") ? { head_sha: "head", run_id: 1 } : path.includes("annotations?") ? [{ annotation_level: "failure", message: "broken", path: "src/a.ts", start_line: 4 }] : { conclusion: "failure", output: { title: "Build failed", summary: "x".repeat(100000) } };
+    return { status: 200, body: JSON.stringify(body), headers: {} };
+  };
+  const result = await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest, location: async () => ({ status: 404 }), storage: async () => new Response() });
+  assert.equal(result.title, "Build failed");
+  assert.equal(result.conclusion, "failure");
+  assert.ok(result.summary && result.summary.length < 100000);
+  assert.deepEqual(result.annotations, [{ level: "failure", message: "broken", path: "src/a.ts", startLine: 4 }]);
+  assert.equal(paths.length, 3);
+});
+
+test("missing annotations leave fallback detail available", async () => {
+  const rest = async (path: string) => path.endsWith("actions/jobs/2") ? { status: 200, body: '{"head_sha":"head","run_id":1}', headers: {} } : path.includes("annotations?") ? { status: 404, body: "", headers: {} } : { status: 200, body: '{"output":{"title":"Failed"}}', headers: {} };
+  const result = await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest, location: async () => ({ status: 404 }), storage: async () => new Response() });
+  assert.equal(result.detail, "log unavailable or expired");
+});
+
+test("check metadata uses the API base and never follows redirects", async () => {
+  const { fetchCheckMetadata } = await import("../src/drivers/github-check-log.ts");
+  const result = await fetchCheckMetadata("https://api.github.com", "repos/owner/repo/check-runs/2", "test-token", new AbortController().signal, async (url, init) => {
+    assert.equal(String(url), "https://api.github.com/repos/owner/repo/check-runs/2");
+    assert.equal(init?.redirect, "error");
+    assert.equal(init?.credentials, "omit");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer test-token");
+    return new Response("{}", { status: 200 });
+  });
+  assert.equal(result.body, "{}");
+});
+
+test("fallback caps annotation count, message and path", async () => {
+  const rest = async (path: string) => ({ status: 200, body: JSON.stringify(path.endsWith("actions/jobs/2") ? { head_sha: "head", run_id: 1 } : path.includes("annotations?") ? Array.from({ length: 60 }, () => ({ annotation_level: "failure", message: "x".repeat(5000), path: "p".repeat(5000) })) : { output: {} }), headers: {} });
+  const result = await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest, location: async () => ({ status: 404 }), storage: async () => new Response() });
+  assert.equal(result.annotations?.length, 50);
+  assert.equal(result.annotations?.[0]?.message.length, 1024);
+  assert.equal(result.annotations?.[0]?.path?.length, 1024);
+});
+
 test("verifies job head and never sends credentials to storage", async () => {
   let calls = 0;
-  const rest = async () => ({ status: 200, body: JSON.stringify({ head_sha: "other" }), headers: {} });
+  let reads = 0;
+  const rest = async () => { reads++; return { status: 200, body: JSON.stringify({ head_sha: "other" }), headers: {} }; };
   const storage = async () => { calls++; return new Response("secret"); };
   assert.match((await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "expected", rest, storage })).detail ?? "", /head/i);
   assert.equal(calls, 0);
+  assert.equal(reads, 1);
 });
 
 test("refuses untrusted redirects and handles unavailable logs", async () => {

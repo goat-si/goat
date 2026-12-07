@@ -83,7 +83,7 @@ already blocked in the operating system cannot be guaranteed delivered.
 | `pr.submit_review`, `pr.reply_thread`, `pr.set_thread_resolution`, `pr.set_reaction` | PR identity, credential and the v1 input fields | `{}` |
 | `pr.reviewer_candidates`, `pr.label_candidates` | PR identity, credential and optional reviewer query | candidate list |
 | `pr.request_reviewers`, `pr.set_labels` | PR identity, credential and the v1 input fields | `{}` |
-| `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null}`; GitHub Actions job on the PR head only, bounded to 4 MiB and 200 lines |
+| `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null, conclusion?: string, title?: string, summary?: string, annotations?: {level, message, path?, startLine?}[]}`; GitHub Actions job on the PR head only, log bounded to 4 MiB and 200 lines. Missing-log check output is bounded to 128/4096/32768 characters and at most 50 annotations with 1024-character messages and paths. |
 | `pr.timeline` | `{cwd, host, repository, number, credential?, pauses?}` | v1 `PullRequestActivity` |
 | `pr.diff` | `{cwd, host, repository, number, cursor?, commit?, path?, revision?, credential?, pauses?}` | v1 `PullRequestDiffResult` |
 | `pr.diff_file_contents` | `{cwd, host, repository, number, commit?, changeType, oldPath, newPath, credential?, pauses?}` | v1 `PullRequestDiffFileContentsResult` |

@@ -24,7 +24,7 @@ import { requestCredential } from "./runtime.ts";
 import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError } from "../pr-writes.ts";
 import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
-import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.ts";
+import { actionJobId, fetchCheckMetadata, fetchLogLocation, readCheckLog } from "./github-check-log.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
@@ -258,6 +258,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       if (!detail.headSha) throw new ForgeError("transport");
       return readCheckLog({ host: key.host, repository: key.repository, checkUrl: key.checkUrl, headSha: detail.headSha, signal,
         rest: (path) => read(instance.rest.rest({ host: key.host, operation: "readCheckJob", method: "GET", path }), key, credential, signal),
+        metadata: async (path) => {
+          const pinned = await read(instance.rest.credential(key.host), key, credential, signal);
+          return fetchCheckMetadata(gitHubApiUrls(key.host).rest, path, Redacted.value(pinned.token), signal);
+        },
         location: async (path) => {
           const pinned = await read(instance.rest.credential(key.host), key, credential, signal);
           const response = await fetchLogLocation(gitHubApiUrls(key.host).rest, path, Redacted.value(pinned.token), signal);
