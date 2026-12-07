@@ -1,9 +1,5 @@
 import * as NodeCrypto from "node:crypto";
-import {
-  discoverBrowserExecutable,
-  type BrowserDiscoveryOptions,
-  type BrowserDiscoveryResult,
-} from "./browserDiscovery.ts";
+import { discoverBrowserExecutable, type BrowserDiscoveryOptions, type BrowserDiscoveryResult, type BrowserExecutableSource } from "./browserDiscovery.ts";
 import { startEgressPolicyProxy, type EgressPolicyProxy } from "./egressPolicy.ts";
 import { isSandboxDisabled, launchArgsForPlatform } from "./launchPolicy.ts";
 import { cleanupAllUploadStaging, cleanupTabUploadStaging, sweepOrphanUploadStaging } from "./uploadSecurity.ts";
@@ -87,7 +83,7 @@ export interface TabRequestResult {
 export interface ProbeStatus {
   readonly available: boolean;
   readonly executablePath?: string;
-  readonly source?: "env" | "playwright" | "system";
+  readonly source?: BrowserExecutableSource;
   readonly errorCode?: "browser_not_installed";
   readonly message?: string;
   readonly installHint?: string;
@@ -152,6 +148,7 @@ function defaultMonotonicNow(): number {
 export class TabManager {
   readonly epoch: string;
   private executablePath: string | undefined;
+  private chromeHeadlessShellDir: string | undefined;
   private maxTabsPerThread: number;
   private maxTabsTotal: number;
   private idleTimeoutMs: number;
@@ -214,15 +211,9 @@ export class TabManager {
     }
   }
   /** Applies runtime limits from `initialize` without launching Chromium. */
-  configure(options: {
-    readonly executablePath?: string;
-    readonly maxTabsPerThread?: number;
-    readonly maxTabsTotal?: number;
-    readonly idleTimeoutMs?: number;
-    readonly maxKeptTtlMs?: number;
-    readonly allowedUploadRoots?: ReadonlyArray<string>;
-  }): void {
+  configure(options: { readonly executablePath?: string; readonly chromeHeadlessShellDir?: string; readonly maxTabsPerThread?: number; readonly maxTabsTotal?: number; readonly idleTimeoutMs?: number; readonly maxKeptTtlMs?: number; readonly allowedUploadRoots?: ReadonlyArray<string> }): void {
     if (options.executablePath !== undefined) this.executablePath = options.executablePath;
+    if (options.chromeHeadlessShellDir !== undefined) this.chromeHeadlessShellDir = options.chromeHeadlessShellDir;
     if (options.maxTabsPerThread !== undefined) this.maxTabsPerThread = options.maxTabsPerThread;
     if (options.maxTabsTotal !== undefined) this.maxTabsTotal = options.maxTabsTotal;
     if (options.idleTimeoutMs !== undefined) this.idleTimeoutMs = options.idleTimeoutMs;
@@ -233,10 +224,7 @@ export class TabManager {
   /** Discovers browser availability without launching Chromium. */
   discoverBrowser(overrideExecutablePath?: string): BrowserDiscoveryResult {
     const chosen = overrideExecutablePath ?? this.executablePath;
-    return discoverBrowserExecutable({
-      ...(this.discoveryOptions ?? {}),
-      ...(chosen !== undefined ? { executablePath: chosen } : {}),
-    });
+    return discoverBrowserExecutable({ ...(this.discoveryOptions ?? {}), ...(this.chromeHeadlessShellDir !== undefined ? { chromeHeadlessShellDir: this.chromeHeadlessShellDir } : {}), ...(chosen !== undefined ? { executablePath: chosen } : {}) });
   }
   /** Reports browser discovery status and live tab counts without launching Chromium. */
   probe(overrideExecutablePath?: string): ProbeStatus {

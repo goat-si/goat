@@ -629,7 +629,9 @@ async fn start_inner(
     };
     if let Some(browser_cfg) = browser_helper_cfg {
         opts.browser_helper = Some(std::sync::Arc::new(
-            crate::screen::browser_helper::BrowserHelperClient::new(browser_cfg),
+            crate::screen::browser_helper::BrowserHelperClient::new(
+                browser_cfg.with_default_data_dir(&data_dir),
+            ),
         ));
     }
     if real_engine {

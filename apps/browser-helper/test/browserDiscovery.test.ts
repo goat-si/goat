@@ -1,3 +1,6 @@
+import * as NodeFs from "node:fs";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
 import { describe, expect, it } from "vitest";
 import { BROWSER_INSTALL_HINT, discoverBrowserExecutable } from "../src/browserDiscovery.ts";
 
@@ -126,5 +129,152 @@ describe("discoverBrowserExecutable", () => {
       message: "No Chromium or Google Chrome executable was found on this host.",
       installHint: BROWSER_INSTALL_HINT,
     });
+  });
+
+  it("discovers verified chrome-headless-shell cache from GOAT2_DATA_DIR and GOAT2_CHROME_HEADLESS_SHELL_DIR as fallback", () => {
+    const tmp = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "goat2-browser-cache-"));
+    try {
+      const olderDir = NodePath.join(tmp, "tools", "chrome-headless-shell", "linux64", "156.0.0.1");
+      const newerDir = NodePath.join(tmp, "tools", "chrome-headless-shell", "linux64", "157.0.8103.78");
+      NodeFs.mkdirSync(olderDir, { recursive: true });
+      NodeFs.mkdirSync(newerDir, { recursive: true });
+      const olderBin = NodePath.join(olderDir, "chrome-headless-shell");
+      const newerBin = NodePath.join(newerDir, "chrome-headless-shell");
+      NodeFs.writeFileSync(olderBin, "#!/bin/sh\nexit 0\n");
+      NodeFs.writeFileSync(newerBin, "#!/bin/sh\nexit 0\n");
+      if (process.platform !== "win32") {
+        NodeFs.chmodSync(olderBin, 0o755);
+        NodeFs.chmodSync(newerBin, 0o755);
+      }
+
+      // Discovers newest verified cache binary via GOAT2_DATA_DIR when Playwright & system browsers are absent.
+      const viaDataDir = discoverBrowserExecutable({
+        env: { GOAT2_DATA_DIR: tmp },
+        platform: "linux",
+        arch: "x64",
+        playwrightExecutablePath: () => undefined,
+        existsSync: () => false,
+      });
+      expect(viaDataDir).toEqual({
+        available: true,
+        executablePath: newerBin,
+        source: "goat-cache",
+      });
+
+      // Discovers via explicit GOAT2_CHROME_HEADLESS_SHELL_DIR as well.
+      const viaShellDir = discoverBrowserExecutable({
+        env: { GOAT2_CHROME_HEADLESS_SHELL_DIR: NodePath.join(tmp, "tools", "chrome-headless-shell") },
+        platform: "linux",
+        arch: "x64",
+        playwrightExecutablePath: () => undefined,
+        existsSync: () => false,
+      });
+      expect(viaShellDir).toEqual({
+        available: true,
+        executablePath: newerBin,
+        source: "goat-cache",
+      });
+
+      // System Chrome/Chromium still wins over goat-cache fallback.
+      const systemWins = discoverBrowserExecutable({
+        env: { GOAT2_DATA_DIR: tmp },
+        platform: "linux",
+        arch: "x64",
+        playwrightExecutablePath: () => undefined,
+        existsSync: (p) => p === "/usr/bin/chromium",
+      });
+      expect(systemWins).toEqual({
+        available: true,
+        executablePath: "/usr/bin/chromium",
+        source: "system",
+      });
+    } finally {
+      NodeFs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects symlinked or non-executable entries in chrome-headless-shell cache", () => {
+    if (process.platform === "win32") return;
+    const tmp = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "goat2-browser-symlink-"));
+    try {
+      const outside = NodePath.join(tmp, "outside-bin");
+      NodeFs.writeFileSync(outside, "#!/bin/sh\nexit 0\n");
+      NodeFs.chmodSync(outside, 0o755);
+
+      const cacheRoot = NodePath.join(tmp, "tools", "chrome-headless-shell");
+      const symlinkVerDir = NodePath.join(cacheRoot, "mac-arm64", "158.0.0.1");
+      NodeFs.mkdirSync(symlinkVerDir, { recursive: true });
+      NodeFs.symlinkSync(outside, NodePath.join(symlinkVerDir, "chrome-headless-shell"));
+
+      const nonExecVerDir = NodePath.join(cacheRoot, "mac-arm64", "157.0.0.1");
+      NodeFs.mkdirSync(nonExecVerDir, { recursive: true });
+      const nonExecBin = NodePath.join(nonExecVerDir, "chrome-headless-shell");
+      NodeFs.writeFileSync(nonExecBin, "not-executable");
+      NodeFs.chmodSync(nonExecBin, 0o644);
+
+      const escapedDir = NodePath.join(tmp, "outside-dir");
+      NodeFs.mkdirSync(escapedDir, { recursive: true });
+      const escapedBin = NodePath.join(escapedDir, "chrome-headless-shell");
+      NodeFs.writeFileSync(escapedBin, "#!/bin/sh\nexit 0\n");
+      NodeFs.chmodSync(escapedBin, 0o755);
+      NodeFs.symlinkSync(escapedDir, NodePath.join(cacheRoot, "mac-arm64", "159.0.0.1"));
+
+      const result = discoverBrowserExecutable({
+        env: { GOAT2_CHROME_HEADLESS_SHELL_DIR: cacheRoot },
+        platform: "darwin",
+        arch: "arm64",
+        playwrightExecutablePath: () => undefined,
+        existsSync: () => false,
+      });
+      expect(result.available).toBe(false);
+
+      // Adding a valid regular executable version below the symlinked 159.0.0.1 resolves safely to it.
+      const validDir = NodePath.join(cacheRoot, "mac-arm64", "156.0.0.1");
+      NodeFs.mkdirSync(validDir, { recursive: true });
+      const validBin = NodePath.join(validDir, "chrome-headless-shell");
+      NodeFs.writeFileSync(validBin, "#!/bin/sh\nexit 0\n");
+      NodeFs.chmodSync(validBin, 0o755);
+      const fallbackResult = discoverBrowserExecutable({
+        env: { GOAT2_CHROME_HEADLESS_SHELL_DIR: cacheRoot },
+        platform: "darwin",
+        arch: "arm64",
+        playwrightExecutablePath: () => undefined,
+        existsSync: () => false,
+      });
+      expect(fallbackResult).toEqual({
+        available: true,
+        executablePath: validBin,
+        source: "goat-cache",
+      });
+    } finally {
+      NodeFs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("does not blindly suggest npx on server-only hosts without npx on PATH", () => {
+    expect(BROWSER_INSTALL_HINT).not.toContain("npx");
+    const serverOnly = discoverBrowserExecutable({
+      env: { PATH: "/nonexistent-server-bin" },
+      platform: "linux",
+      arch: "x64",
+      playwrightExecutablePath: () => undefined,
+      existsSync: () => false,
+    });
+    expect(serverOnly.available).toBe(false);
+    if (!serverOnly.available) {
+      expect(serverOnly.installHint).not.toContain("npx");
+    }
+
+    const withNpx = discoverBrowserExecutable({
+      env: { PATH: "/usr/local/bin" },
+      platform: "linux",
+      arch: "x64",
+      playwrightExecutablePath: () => undefined,
+      existsSync: (p) => p === "/usr/local/bin/npx",
+    });
+    expect(withNpx.available).toBe(false);
+    if (!withNpx.available) {
+      expect(withNpx.installHint).toContain("npx playwright install chromium");
+    }
   });
 });
