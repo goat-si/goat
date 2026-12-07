@@ -167,6 +167,7 @@ impl Drop for InvalidateAfterDispatch<'_> {
                         pr.number == self.request.number && same(&pr.host, &pr.repository)
                     }
                     RequestKey::List(list) => same(&list.host, &list.repository),
+                    RequestKey::Repository(_) => false,
                     // A cached search page may list this pull request under any repository.
                     RequestKey::Search(search) => {
                         search.host.eq_ignore_ascii_case(&self.request.host)

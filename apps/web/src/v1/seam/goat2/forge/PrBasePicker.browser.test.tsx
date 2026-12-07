@@ -126,3 +126,39 @@ it("loads fork metadata from a capable host when opening create PR", async () =>
   await expect.element(page.getByText("Forked from upstream/project")).toBeInTheDocument();
   expect(loadParent).toHaveBeenCalledWith({ cwd: "/repo", threadId: "t1" });
 });
+
+it("offers parent metadata for a supporting remote machine", async () => {
+  const loadParent = vi.fn(async () => ({ repository: "fork/project", parent: "upstream/project" }));
+  const base = createTestForgePort({ enabled: true });
+  installForgePort({ ...base, supportsRepositoryParent: () => false, getRepositoryParent: loadParent });
+  const command = vi.fn(async () => ({ ok: true, value: { machineNewThreadOptions: { repositoryParent: true } } }));
+  const client = { setDocumentHidden: () => {}, subscribe: () => () => {}, getSnapshot: () => ({ connection: "open", state: { cards: {} } }), command,
+    watchHostStatus: (callback: (status: { gitTextGeneration: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; },
+  } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId={threadKey("t1", { nodeId: "peer" })} gitCwd="/repo" displayMode="toolbar" /></V1Boundary></HostProvider>);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Create PR" }).click();
+  await expect.element(page.getByText("Forked from upstream/project")).toBeInTheDocument();
+  expect(loadParent).toHaveBeenCalled();
+});
+
+it("does not request GitHub fork metadata for a known GitLab remote", async () => {
+  const loadParent = vi.fn(async () => ({ repository: "fork/project", parent: null }));
+  const base = createTestForgePort({ enabled: true });
+  installForgePort({ ...base, supportsPrBaseSelection: () => true, supportsRepositoryParent: () => true, getRepositoryParent: loadParent,
+    getGitStatus: async (input) => ({ ...await base.getGitStatus(input), sourceControlProvider: { kind: "gitlab", name: "GitLab", baseUrl: "https://gitlab.com" } }),
+  });
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }),
+    watchHostStatus: (callback: (status: { gitTextGeneration: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; },
+    listRefs: async () => ({ ok: true, value: { isRepo: true, hasPrimaryRemote: true, primaryRemote: "origin", nextCursor: null, totalCount: 1, refs: [{ name: "origin/main", remoteName: "origin" }] } }),
+  } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" /></V1Boundary></HostProvider>);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Create MR" }).click();
+  await expect.element(page.getByRole("option", { name: "main" })).toBeInTheDocument();
+  expect(loadParent).not.toHaveBeenCalled();
+});

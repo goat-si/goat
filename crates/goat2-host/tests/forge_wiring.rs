@@ -149,6 +149,17 @@ impl MockForgeBackend {
 
 #[async_trait]
 impl ForgeBackend for MockForgeBackend {
+    async fn read_repository_parent(
+        &self,
+        request: &goat2_host::forge::RepositoryRef,
+    ) -> Result<goat2_host::forge::RepositoryParent, ForgeBackendError> {
+        assert_eq!(request.host, "github.com");
+        assert_eq!(request.repository, "fork/project");
+        Ok(goat2_host::forge::RepositoryParent {
+            repository: request.repository.clone(),
+            parent: Some("upstream/project".into()),
+        })
+    }
     async fn read_pr(
         &self,
         request: &PullRequestRef,
@@ -4088,6 +4099,7 @@ impl ScopedForgeBackend for MockScopedBackend {
                 | ForgeOperation::IssueGet
                 | ForgeOperation::IssueComments
                 | ForgeOperation::IssueSearch
+                | ForgeOperation::RepositoryParent
                 | ForgeOperation::PullRequestCheckoutInfo
                 | ForgeOperation::PullRequestTimeline
                 | ForgeOperation::PullRequestViewedFiles
@@ -5817,3 +5829,53 @@ mod cli_credential_wiring;
 
 #[path = "forge_wiring/github_app.rs"]
 mod github_app_wiring;
+
+#[tokio::test]
+async fn git_status_reads_repository_parent_only_on_request() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/fork/project.git",
+        ],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, &work).await;
+    send_json(
+        &mut ws,
+        json!({"type":"subscribe_host_status","subId":"parent-cap"}),
+    )
+    .await;
+    let status = recv_until(&mut ws, |v| {
+        v["type"] == "host_status" && v["subId"] == "parent-cap"
+    })
+    .await;
+    assert!(
+        status["pullRequestMethods"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item == "git_repository_parent")),
+        "{status}"
+    );
+    send_json(&mut ws, json!({"type":"git_status","reqId":"plain-parent","clientRequestId":"plain-parent","cwd":work,"threadId":thread_id})).await;
+    let plain = recv_until(&mut ws, |v| v["reqId"] == "plain-parent").await;
+    assert!(
+        plain["value"]["gitStatus"]
+            .get("repositoryParent")
+            .is_none()
+    );
+    send_json(&mut ws, json!({"type":"git_status","reqId":"read-parent","clientRequestId":"read-parent","cwd":work,"threadId":thread_id,"includeRepositoryParent":true})).await;
+    let result = recv_until(&mut ws, |v| v["reqId"] == "read-parent").await;
+    assert_eq!(
+        result["value"]["gitStatus"]["repositoryParent"],
+        json!(["fork/project", "upstream/project"]),
+        "{result}"
+    );
+    host.shutdown().await;
+    server.abort();
+}

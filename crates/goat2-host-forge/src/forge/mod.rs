@@ -60,6 +60,20 @@ pub struct PullRequestRef {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RepositoryRef {
+    pub cwd: PathBuf,
+    pub host: String,
+    pub repository: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryParent {
+    pub repository: String,
+    pub parent: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PullRequestListRef {
     pub cwd: PathBuf,
     pub host: String,
@@ -145,6 +159,7 @@ impl PrReadParams {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum RequestKey {
     Single(PullRequestRef),
+    Repository(RepositoryRef),
     List(PullRequestListRef),
     PrRead(PullRequestRef, PrReadParams),
     Search(PullRequestSearchRef),
@@ -154,6 +169,7 @@ impl RequestKey {
     fn host(&self) -> &str {
         match self {
             Self::Single(r) => &r.host,
+            Self::Repository(r) => &r.host,
             Self::List(r) => &r.host,
             Self::PrRead(r, _) => &r.host,
             Self::Search(r) => &r.host,
@@ -167,6 +183,12 @@ pub type ForgeBackendError = Box<dyn Error + Send + Sync + 'static>;
 /// `ScopedForgeBackend`, which is passed the admitted snapshot at dispatch.
 #[async_trait]
 pub trait ForgeBackend: Send + Sync + 'static {
+    async fn read_repository_parent(
+        &self,
+        _request: &RepositoryRef,
+    ) -> Result<RepositoryParent, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
     async fn read_pr(
         &self,
         _request: &PullRequestRef,
@@ -206,6 +228,16 @@ pub trait ScopedForgeBackend: Send + Sync + 'static {
     /// Each credential's quota and pauses as the backend last saw them (host diagnostics).
     fn quota_report(&self) -> Vec<helper::QuotaReport> {
         Vec::new()
+    }
+    fn dispatch_repository_parent(
+        &self,
+        _request: &RepositoryRef,
+        _context: &ExecutionContext,
+        _identity: &CredentialIdentity,
+        _value: Option<&SecretValue>,
+        _fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
     }
     /// Prepare a single PR operation under the admitted credential; mutations are never retried.
     fn dispatch_pr_write(
@@ -310,6 +342,7 @@ impl DispatchFence {
 #[serde(untagged)]
 pub enum ForgeRead {
     Issue(Box<goat2_contracts::IssueDetail>),
+    RepositoryParent(RepositoryParent),
     CheckoutInfo(checkout_info::CheckoutInfo),
     Summary(PullRequestSummary),
     Detail(PullRequestDetail),
@@ -349,6 +382,7 @@ pub struct ExecutionContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ForgeOperation {
     IssueGet,
+    RepositoryParent,
     PullRequestCheckoutInfo,
     PullRequestSummary,
     PullRequestDetail,
@@ -685,6 +719,36 @@ impl ForgeService {
         )?;
         let id = lease.id;
         self.read_operation(id, operation, true).await
+    }
+    pub async fn read_repository_parent_fake(&self, request: RepositoryRef) -> ReadResult {
+        if !matches!(self.backend, Backend::Fake(_)) || !valid_repository(&request.repository) {
+            return Err(ForgeError::Unavailable);
+        }
+        let lease = self.open_fresh(RequestKey::Repository(request), SurfaceScope::Fake)?;
+        self.read_operation(lease.id, ForgeOperation::RepositoryParent, true)
+            .await
+    }
+    pub async fn read_repository_parent_scoped(
+        &self,
+        request: RepositoryRef,
+        context: ExecutionContext,
+        source: Arc<dyn CredentialSource>,
+    ) -> ReadResult {
+        if !self.is_scoped()
+            || context.operation != ForgeOperation::RepositoryParent
+            || context.execution.trim().is_empty()
+            || context.execution != context.execution.trim()
+            || context.execution.chars().any(char::is_control)
+            || !valid_repository(&request.repository)
+        {
+            return Err(ForgeError::Unavailable);
+        }
+        let lease = self.open_fresh(
+            RequestKey::Repository(request),
+            SurfaceScope::Credential { context, source },
+        )?;
+        self.read_operation(lease.id, ForgeOperation::RepositoryParent, true)
+            .await
     }
     pub async fn read_list_scoped(
         &self,
@@ -1039,6 +1103,21 @@ impl ForgeService {
                     let ReadScope::Fake(operation) = key.scope else {
                         return Err(ForgeError::Unavailable);
                     };
+                    if let RequestKey::Repository(request) = &key.request {
+                        if operation != ForgeOperation::RepositoryParent {
+                            return Err(ForgeError::Unavailable);
+                        }
+                        let result = backend
+                            .read_repository_parent(request)
+                            .await
+                            .map_err(map_backend_error)?;
+                        if !result.repository.eq_ignore_ascii_case(&request.repository)
+                            || result.parent.as_ref().is_some_and(|p| !valid_repository(p))
+                        {
+                            return Err(ForgeError::Transport);
+                        }
+                        return Ok(ForgeRead::RepositoryParent(result));
+                    }
                     if let RequestKey::PrRead(request, params) = &key.request {
                         let read = backend
                             .read_pr(request, params)
@@ -1090,7 +1169,8 @@ impl ForgeService {
                             .read_providers(request)
                             .await
                             .map(ForgeRead::Providers),
-                        ForgeOperation::PullRequestList
+                        ForgeOperation::RepositoryParent
+                        | ForgeOperation::PullRequestList
                         | ForgeOperation::PullRequestSearch
                         | ForgeOperation::IssueGet
                         | ForgeOperation::IssueComments
@@ -1126,6 +1206,18 @@ impl ForgeService {
                                 return Err(ForgeError::Invalidated);
                             }
                             match &key.request {
+                                RequestKey::Repository(request) => backend
+                                    .dispatch_repository_parent(
+                                        request,
+                                        &context,
+                                        snapshot.identity(),
+                                        snapshot.value(),
+                                        DispatchFence {
+                                            snapshot: snapshot.clone(),
+                                            state: state.clone(),
+                                            invalidated: generation.clone(),
+                                        },
+                                    ),
                                 RequestKey::Single(request) => backend.dispatch_operation(
                                     request,
                                     &context,
@@ -1202,7 +1294,10 @@ impl ForgeService {
                         ),
                         _ => matches!(
                             (&context.operation, &result),
-                            (ForgeOperation::PullRequestSummary, ForgeRead::Summary(_))
+                            (
+                                ForgeOperation::RepositoryParent,
+                                ForgeRead::RepositoryParent(_)
+                            ) | (ForgeOperation::PullRequestSummary, ForgeRead::Summary(_))
                                 | (ForgeOperation::PullRequestDetail, ForgeRead::Detail(_))
                                 | (
                                     ForgeOperation::PullRequestDetail,

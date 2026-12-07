@@ -110,6 +110,24 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { issue: detail } });
     await expect(pending).resolves.toEqual(detail); stop();
   });
+  it("requests the repository parent only from a supporting host", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const status = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (status?.type !== "subscribe_host_status") throw new Error("missing status");
+    h.emit({ type: "host_status", subId: status.subId, forge: true, pullRequestMethods: [] } as HostFrame);
+    await expect(port.getRepositoryParent!({ cwd: "/repo", threadId: "t1" })).rejects.toThrow();
+    expect(h.sent.some((frame) => frame.type === "git_status")).toBe(false);
+    h.emit({ type: "host_status", subId: status.subId, forge: true, pullRequestMethods: ["git_repository_parent"] } as HostFrame);
+    const pending = port.getRepositoryParent!({ cwd: "/repo", threadId: "t1" });
+    const frame = h.sent.find((entry) => entry.type === "git_status");
+    if (frame?.type !== "git_status") throw new Error("missing parent request");
+    expect(frame.includeRepositoryParent).toBe(true);
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitStatus: { ...SAMPLE_GIT_STATUS, repositoryParent: ["fork/project", "upstream/project"] } } });
+    await expect(pending).resolves.toEqual({ repository: "fork/project", parent: "upstream/project" });
+    stop();
+  });
   it("never sends new involvement values to an unknown peer or older host", async () => {
     const h = makeHarness(); h.open();
     const port = createHostForgePort(h.client);

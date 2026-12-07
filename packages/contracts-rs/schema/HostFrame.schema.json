@@ -7382,6 +7382,23 @@
             "null"
           ]
         },
+        "repositoryParent": {
+          "description": "Primary repository and its confirmed parent, present only on explicit request.",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "string"
+            },
+            {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          ],
+          "type": "array"
+        },
         "sourceControlProvider": {
           "$ref": "#/$defs/SourceControlProviderInfo"
         },
@@ -10447,6 +10464,10 @@
             "$ref": "#/$defs/ServerProviderEntry"
           },
           "type": "array"
+        },
+        "repositoryParent": {
+          "description": "The target peer accepts on-demand repository parent reads.",
+          "type": "boolean"
         },
         "worktreeProjectIds": {
           "description": "Projects whose folders are inside a Git working tree.",

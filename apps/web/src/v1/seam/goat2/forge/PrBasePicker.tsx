@@ -6,7 +6,7 @@ import { Input } from "../../../components/ui/input";
 
 export function PrBasePicker({ client, cwd, threadId, head, value, onChange, loadParent }: {
   client: HostClient; cwd: string; threadId: string | null; head: string | null;
-  value: string; onChange: (value: string) => void; loadParent?: ForkParentReader;
+  value: string; onChange: (value: string) => void; loadParent?: ForkParentReader | undefined;
 }) {
   const t = useWebT();
   const searchId = useId();

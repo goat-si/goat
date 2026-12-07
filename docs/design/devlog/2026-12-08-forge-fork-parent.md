@@ -23,3 +23,11 @@ callback is not yet connected to a host command; it is not advertised by the app
 The create dialog now passes the reader only when the host advertises support. A dialog-level
 browser test failed before that connection and passed after it. The production host port and
 host read are still outstanding.
+
+The WebSocket host test failed first on the missing `git_repository_parent` capability, then
+passed with an explicit status read backed by a repository-scoped credential-fenced helper RPC.
+The generated contract gate passed six tests, and `cargo check -p goat2-host-core -p goat2-host
+--tests` passed with the target peer capability and old-peer refusal. A remote dialog test failed
+first and passed with peer capability gating; a known GitLab test failed first and passed after
+suppressing the GitHub-only read. Nine picker browser tests pass. Full gates and a real helper
+transport test remain outstanding.

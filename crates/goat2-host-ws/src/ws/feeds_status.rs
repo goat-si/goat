@@ -452,6 +452,7 @@ pub(super) async fn host_status(
                                 "git_prepare_pull_request_thread",
                                 "pull_request_list_filters",
                                 "git_create_pr_base",
+                                "git_repository_parent",
                                 "pull_request_list_advanced_filters_v2",
                                 "pull_request_list_involvement",
                                 "issue_comments",

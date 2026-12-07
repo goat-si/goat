@@ -588,6 +588,15 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!status?.prTemplates) throw new Error(webT("forge.templatesUnavailable"));
       return status.prTemplates.map(([path, body]) => ({ path, body }));
     },
+    supportsRepositoryParent: () => prWriteMethods.has("git_repository_parent"),
+    async getRepositoryParent(input) {
+      if (!enabled || (!resolveScopeMachineNodeId(client, input).machineNodeId && !prWriteMethods.has("git_repository_parent"))) throw unavailableError();
+      const result = await client.gitStatus({ ...input, includeRepositoryParent: true });
+      if (!result.ok) throw new Error(result.error?.message ?? webT("forge.forkParentUnavailable"));
+      const parent = result.value?.gitStatus?.repositoryParent;
+      if (!parent) throw new Error(webT("forge.forkParentUnavailable"));
+      return { repository: parent[0], parent: parent[1] };
+    },
     async pullGit(input) {
       if (!enabled || !gitPullSupported) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
