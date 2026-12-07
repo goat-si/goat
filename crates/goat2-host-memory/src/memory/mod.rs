@@ -28,6 +28,8 @@ pub mod bot_notes;
 pub mod commands;
 pub mod context;
 pub mod dream;
+pub mod embed_helper;
+pub mod embed_worker;
 pub mod extract;
 pub mod labels;
 pub mod links;

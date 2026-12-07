@@ -8,16 +8,20 @@
 //! data dir; the model files must be regular files); <text dir> is any folder of text/JSONL files
 //! (e.g. thread logs) whose string values become chunks. Linux only (reads /proc/self/status).
 //! PROBE_TRIM=1 calls malloc_trim(0) before every reading (live set instead of RSS).
+//! PROBE_HELPER=<path to goat2-host> runs the session in `goat2-host --memory-embed-worker` (the host's
+//! default, PERF-P1-02) and also prints the worker's RSS; unload stops the worker.
 
 use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
 
 use goat2_host_memory::BekkoModelManager;
+use goat2_host_memory::embed_helper::{HelperBekkoInferenceBackend, HelperConfig, WorkerCommand};
+use goat2_memory::semantic::BekkoInferenceBackend;
 use goat2_memory::semantic::OrtBekkoInferenceBackend;
 
-fn status_kb(key: &str) -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+fn status_kb(pid: &str, key: &str) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
     status
         .lines()
         .find_map(|l| l.strip_prefix(key))
@@ -25,14 +29,21 @@ fn status_kb(key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-fn report(step: &str) {
+fn report(step: &str, helper: Option<&HelperBekkoInferenceBackend>) {
     if std::env::var_os("PROBE_TRIM").is_some() {
         goat2_host_kit::heap::release_free_heap();
     }
+    let worker = helper.map_or(String::new(), |h| match h.worker_pid() {
+        Some(pid) => format!(
+            "  worker {:>8.1} MB rss",
+            status_kb(&pid.to_string(), "VmRSS:") as f64 / 1024.0
+        ),
+        None => "  worker   (none)".to_owned(),
+    });
     println!(
-        "{:>8.1} MB rss {:>8.1} MB peak  {step}",
-        status_kb("VmRSS:") as f64 / 1024.0,
-        status_kb("VmHWM:") as f64 / 1024.0
+        "{:>8.1} MB rss {:>8.1} MB peak{worker}  {step}",
+        status_kb("self", "VmRSS:") as f64 / 1024.0,
+        status_kb("self", "VmHWM:") as f64 / 1024.0
     );
 }
 
@@ -100,14 +111,27 @@ fn main() {
         .map(|t| t.chars().take(80).collect())
         .collect();
     println!("{} chunks of <= 1200 chars", texts.len());
-    report("start");
+    let helper = std::env::var_os("PROBE_HELPER").map(|program| {
+        Arc::new(HelperBekkoInferenceBackend::new(HelperConfig::new(
+            WorkerCommand {
+                program: program.into(),
+                args: vec![goat2_host_memory::embed_worker::WORKER_FLAG.into()],
+            },
+        )))
+    });
+    let helper_ref = helper.as_deref();
+    report("start", helper_ref);
 
     let mgr = BekkoModelManager::new(data_dir, true);
     assert!(
         mgr.is_installed_on_disk(),
         "no installed Bekko model under the data dir"
     );
-    mgr.set_inference_backend(Arc::new(OrtBekkoInferenceBackend::new()));
+    let backend: Arc<dyn BekkoInferenceBackend> = match &helper {
+        Some(h) => Arc::clone(h) as Arc<dyn BekkoInferenceBackend>,
+        None => Arc::new(OrtBekkoInferenceBackend::new()),
+    };
+    mgr.set_inference_backend(backend);
     let embed = |batch: &[String]| {
         mgr.with_ready_embedder(|emb| emb.expect("warm embedder").embed(batch).expect("embed"));
     };
@@ -115,32 +139,41 @@ fn main() {
         let t0 = std::time::Instant::now();
         let status = mgr.prewarm();
         assert!(mgr.is_vector_ready(), "prewarm failed: {:?}", status.error);
-        report(&format!(
-            "cycle {cycle}: loaded ({} ms)",
-            t0.elapsed().as_millis()
-        ));
+        report(
+            &format!("cycle {cycle}: loaded ({} ms)", t0.elapsed().as_millis()),
+            helper_ref,
+        );
         embed(&queries);
-        report(&format!("cycle {cycle}: 8 search queries embedded"));
+        report(
+            &format!("cycle {cycle}: 8 search queries embedded"),
+            helper_ref,
+        );
         let t0 = std::time::Instant::now();
         for batch in texts.chunks(32) {
             embed(batch);
         }
-        report(&format!(
-            "cycle {cycle}: {} chunks indexed ({} ms)",
-            texts.len(),
-            t0.elapsed().as_millis()
-        ));
+        report(
+            &format!(
+                "cycle {cycle}: {} chunks indexed ({} ms)",
+                texts.len(),
+                t0.elapsed().as_millis()
+            ),
+            helper_ref,
+        );
         if std::env::var_os("PROBE_REBUILD_TRIM").is_some() {
             // The same call rebuild_vectors_unlocked makes when its embedding work ends.
             goat2_host_kit::heap::release_free_heap();
-            report(&format!("cycle {cycle}: vector rebuild's closing trim"));
+            report(
+                &format!("cycle {cycle}: vector rebuild's closing trim"),
+                helper_ref,
+            );
         }
         mgr.unload();
-        report(&format!("cycle {cycle}: unloaded"));
+        report(&format!("cycle {cycle}: unloaded"), helper_ref);
     }
     #[cfg(target_os = "linux")]
     {
         goat2_host_kit::heap::release_free_heap();
-        report("after malloc_trim(0)");
+        report("after malloc_trim(0)", helper_ref);
     }
 }

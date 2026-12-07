@@ -443,10 +443,8 @@ impl MemoryService {
         memory_enabled: bool,
         memory_sync_enabled: bool,
     ) -> Result<Arc<Self>, MemoryError> {
-        let model_manager = BekkoModelManager::new(data_dir.clone(), true);
-        if let Some(backend) = goat2_memory::semantic::default_onnx_backend() {
-            model_manager.set_inference_backend(backend);
-        }
+        // The out-of-process embedding helper when goat2-host registered one, else in-process ONNX.
+        let model_manager = super::embed_helper::host_model_manager(data_dir.clone());
         Self::open_internal(
             data_dir,
             device_id,
@@ -1371,8 +1369,12 @@ impl MemoryService {
     ) -> Result<HybridSearchV2Result, MemoryError> {
         self.maybe_schedule_background_prewarm();
         let mm = Arc::clone(&self.model_manager);
-        self.run_blocking(move |s| mm.with_ready_embedder(|embedder| s.search_v2(req, embedder)))
-            .await
+        let out = self
+            .run_blocking(move |s| mm.with_ready_embedder(|embedder| s.search_v2(req, embedder)))
+            .await;
+        // A search that found the embedding worker gone left the model ReadyUnloaded: rewarm now.
+        self.maybe_schedule_background_prewarm();
+        out
     }
 
     /// Runs a batch of hybrid searches over one document load (per-turn recall query plans).
@@ -1382,10 +1384,13 @@ impl MemoryService {
     ) -> Result<Vec<HybridSearchV2Result>, MemoryError> {
         self.maybe_schedule_background_prewarm();
         let mm = Arc::clone(&self.model_manager);
-        self.run_blocking(move |s| {
-            mm.with_ready_embedder(|embedder| s.search_v2_batch(reqs, embedder))
-        })
-        .await
+        let out = self
+            .run_blocking(move |s| {
+                mm.with_ready_embedder(|embedder| s.search_v2_batch(reqs, embedder))
+            })
+            .await;
+        self.maybe_schedule_background_prewarm();
+        out
     }
 
     /// Registers a trusted bound peer device ID for per-device tombstone purge ACK tracking.

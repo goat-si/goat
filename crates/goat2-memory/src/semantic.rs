@@ -111,6 +111,12 @@ pub trait BekkoInferenceBackend: Send + Sync {
     fn is_loaded(&self) -> bool;
     /// Produces `BEKKO_EMBEDDING_DIM` (384-dim) float32 embeddings for `texts`.
     fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError>;
+    /// Whether a failed load or a lost session may be retried now. A backend whose failures can be
+    /// transient (an out-of-process worker that crashed or timed out) returns `true` once its own
+    /// backoff allows it; the default `false` keeps a failed in-process load failed.
+    fn can_retry_load(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(feature = "semantic-onnx")]
