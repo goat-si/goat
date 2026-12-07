@@ -89,6 +89,8 @@ struct FakeFleet {
     runtime_error: Mutex<Option<String>>,
     /// The server probe of this machine fails with this error.
     server_error: Mutex<Option<String>>,
+    /// This machine's runtime rows from its second probe on (its first probe reads the rows set).
+    then_local_runtimes: Mutex<Option<Vec<RuntimeProbeSnapshot>>>,
 }
 
 impl FakeFleet {
@@ -145,13 +147,19 @@ impl FleetBackend for FakeFleet {
         {
             return Err(error);
         }
-        Ok(self
+        let rows = self
             .runtimes
             .lock()
             .unwrap()
             .get(&target.id)
             .cloned()
-            .unwrap_or_default())
+            .unwrap_or_default();
+        if target.is_local
+            && let Some(next) = self.then_local_runtimes.lock().unwrap().take()
+        {
+            self.set_runtimes("local", next);
+        }
+        Ok(rows)
     }
     async fn apply_server_update(
         &self,
@@ -1081,6 +1089,49 @@ async fn a_replacement_is_never_judged_on_a_round_that_could_not_read_the_server
         FleetAutoUpdateOutcome::Updated,
         "{confirmed:?}"
     );
+}
+
+/// The whole-fleet check re-probes this machine and replaces the rows an apply reads: if it reports
+/// another OpenCodex role than the round planned on (say none at all), OpenCodex is never applied,
+/// since the apply would run without the Home check the planned role required.
+#[tokio::test(start_paused = true)]
+async fn a_role_that_changes_during_the_check_applies_nothing() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true), target("studio", false)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes(
+        "local",
+        vec![runtime(
+            "opencodex",
+            Some(OpenCodexRole::Child),
+            "2.100.12",
+            "2.100.14",
+        )],
+    );
+    *fleet.then_local_runtimes.lock().unwrap() =
+        Some(vec![runtime("opencodex", None, "2.100.12", "2.100.14")]);
+    fleet.set_runtimes(
+        "studio",
+        vec![runtime(
+            "opencodex",
+            Some(OpenCodexRole::Home),
+            "2.100.14",
+            "2.100.14",
+        )],
+    );
+    let host = Arc::new(FakeHost::new(false));
+    *host.home.lock().unwrap() = Some(Switches {
+        runtimes: true,
+        servers: true,
+    });
+    let state = runner(&fleet, &host, None).run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Waiting, "{state:?}");
+    assert_eq!(
+        state.detail.as_deref(),
+        Some("This machine's OpenCodex role changed during the check; checking again soon")
+    );
+    assert!(fleet.applied().is_empty());
 }
 
 /// cc-01/04/06/07/10 (2026-12-05): the automatic replacement staged the release and switched the

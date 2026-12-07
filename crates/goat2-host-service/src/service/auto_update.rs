@@ -251,7 +251,7 @@ impl AutoUpdateRunner {
         if let Some(quiet) = self.quiet_until_next_check(own, now).await {
             return quiet;
         }
-        let local_rows = match self.local_check().await {
+        let mut check = match self.local_check().await {
             Ok(check) => check,
             Err(why) => {
                 let next = now + policy::ACTIVATION_INTERVAL_MS;
@@ -267,12 +267,11 @@ impl AutoUpdateRunner {
         };
         // A part of this machine's check that failed (the runtime probe on Windows) stays visible:
         // a round that has nothing else to do says so instead of "up to date".
-        let partial_failure = local_rows
+        let partial_failure = check
             .errors
             .iter()
             .find(|e| e.host == "local")
             .map(|e| format!("Could not check part of this machine: {}", e.error));
-        let mut check = local_rows.clone();
         {
             let mut record = self.lock();
             record.last_check_ms = now;
@@ -298,8 +297,7 @@ impl AutoUpdateRunner {
             let home = match cached {
                 Some(home) if !gated => Some((home.target_id, home.label, None)),
                 _ => {
-                    let fleet = self.updater.check_with_force(true, None, true).await;
-                    check = with_local_rows(fleet, &local_rows);
+                    check = self.updater.check_with_force(true, None, true).await;
                     let found = find_home(&check);
                     self.lock().home = found.as_ref().map(|(target_id, label, _)| HomeRef {
                         target_id: target_id.clone(),
@@ -316,8 +314,7 @@ impl AutoUpdateRunner {
                 home_view = view;
             }
         } else if role == Some(Role::Home) && local.iter().any(|c| c.kind == ItemKind::OpenCodex) {
-            let fleet = self.updater.check_with_force(true, None, true).await;
-            check = with_local_rows(fleet, &local_rows);
+            check = self.updater.check_with_force(true, None, true).await;
             let children: Vec<String> = check
                 .runtimes
                 .iter()
@@ -341,6 +338,22 @@ impl AutoUpdateRunner {
             {
                 children_busy = None;
             }
+        }
+        // The whole-fleet check re-probed this machine and replaced the rows apply reads: when it
+        // reports another OpenCodex role, nothing is planned on the role read first (an OpenCodex
+        // apply would run without the Home or Children checks that role required).
+        if local_role(&check) != role {
+            return self.finish(state(
+                own,
+                None,
+                FleetAutoUpdateOutcome::Waiting,
+                Some(
+                    "This machine's OpenCodex role changed during the check; checking again soon"
+                        .to_owned(),
+                ),
+                now,
+                Some(now + policy::ACTIVATION_INTERVAL_MS),
+            ));
         }
         let switches = policy::effective_switches(own, role, home_switches);
         // A Child that cannot read its Home's switches updates no runtime; its server still follows
@@ -659,7 +672,7 @@ impl AutoUpdateRunner {
                 .check_with_force(true, hosts.clone(), false)
                 .await;
         }
-        if check.checking_more {
+        if check.checking_more || check.timed_out_hosts.iter().any(|h| h == "local") {
             return Err("Could not finish checking this machine; trying again soon".to_owned());
         }
         let read_local_rows = check.app_and_servers.iter().any(|e| e.host == "local")
@@ -826,32 +839,6 @@ fn local_server_feed(check: &FleetUpdateCheckResult) -> Option<String> {
         .iter()
         .find(|e| e.host == "local" && e.kind == FleetServerKind::HostServer)
         .and_then(|e| e.available_version.clone())
-}
-
-/// A whole-fleet check with this machine's rows and errors taken from `local` (the complete,
-/// fresh check of this machine): a fleet check that timed out or failed partway never replaces
-/// rows this round already read, and never drops this machine's server row.
-fn with_local_rows(
-    mut fleet: FleetUpdateCheckResult,
-    local: &FleetUpdateCheckResult,
-) -> FleetUpdateCheckResult {
-    fleet.runtimes.retain(|e| e.host != "local");
-    fleet.app_and_servers.retain(|e| e.host != "local");
-    fleet.errors.retain(|e| e.host != "local");
-    fleet
-        .runtimes
-        .extend(local.runtimes.iter().filter(|e| e.host == "local").cloned());
-    fleet.app_and_servers.extend(
-        local
-            .app_and_servers
-            .iter()
-            .filter(|e| e.host == "local")
-            .cloned(),
-    );
-    fleet
-        .errors
-        .extend(local.errors.iter().filter(|e| e.host == "local").cloned());
-    fleet
 }
 
 fn local_role(check: &FleetUpdateCheckResult) -> Option<Role> {
