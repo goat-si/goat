@@ -1,6 +1,7 @@
 {
   "pullRequestPanel.actionFailed": "拉取请求操作失败。",
   "pullRequestPanel.actionUncertain": "此操作可能已生效。重试前请检查 PR。",
+  "pullRequestPanel.actionUncertainAcceptedRuns": "已接受的工作流运行：{count}。其余结果未知，请在重试前检查。",
   "pullRequestPanel.actionsUnavailable": "此主机无法执行拉取请求操作。",
   "pullRequestPanel.actionsUnavailableOnMachine": "{machine} 上的拉取请求操作不可用。",
   "pullRequestPanel.approveWorkflows": "批准运行工作流",

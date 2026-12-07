@@ -581,3 +581,25 @@ it("disables re-run all when none of the shown checks has an eligible Actions ru
   await expect.element(page.getByRole("button", { name: "Re-run all checks" })).toBeDisabled();
   expect(action).not.toHaveBeenCalled();
 });
+
+it("reports the accepted run count while keeping a partial rerun uncertain", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-all-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-all-checks"] } };
+  const detail = { ...PR_DETAIL, checks: [{ name: "build", status: "success" as const, description: null, url: "https://github.com/goat-si/goat/actions/runs/1" }] };
+  const action = vi.fn(async () => { throw Object.assign(new Error("lost reply"), { code: "unknown_outcome", details: { acceptedRuns: 2 } }); });
+  show({ caps, detail, action });
+  await page.getByRole("button", { name: "Re-run all checks" }).click();
+  await page.getByRole("button", { name: "Confirm re-run all?" }).click();
+  await expect.element(page.getByText("Accepted workflow runs: 2. The remaining outcome is unknown; check before retrying.")).toBeVisible();
+  expect(action).toHaveBeenCalledOnce();
+});
+
+it("does not trust an out-of-range accepted-run count", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-all-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-all-checks"] } };
+  const detail = { ...PR_DETAIL, checks: [{ name: "build", status: "success" as const, description: null, url: "https://github.com/goat-si/goat/actions/runs/1" }] };
+  const action = vi.fn(async () => { throw Object.assign(new Error("lost reply"), { code: "unknown_outcome", details: { acceptedRuns: 51 } }); });
+  show({ caps, detail, action });
+  await page.getByRole("button", { name: "Re-run all checks" }).click();
+  await page.getByRole("button", { name: "Confirm re-run all?" }).click();
+  await expect.element(page.getByText("This action may have applied. Check the PR before trying again.")).toBeVisible();
+  expect(document.body.textContent).not.toContain("Accepted workflow runs: 51");
+});

@@ -1,6 +1,7 @@
 {
   "pullRequestPanel.actionFailed": "풀 리퀘스트 작업에 실패했어요.",
   "pullRequestPanel.actionUncertain": "이 작업이 이미 적용되었을 수 있어요. 다시 시도하기 전에 PR을 확인하세요.",
+  "pullRequestPanel.actionUncertainAcceptedRuns": "수락된 워크플로 실행: {count}개. 나머지 결과는 알 수 없으므로 다시 시도하기 전에 확인하세요.",
   "pullRequestPanel.actionsUnavailable": "이 호스트에서는 풀 리퀘스트 작업을 사용할 수 없습니다.",
   "pullRequestPanel.actionsUnavailableOnMachine": "{machine}에서 풀 리퀘스트 작업을 사용할 수 없어요.",
   "pullRequestPanel.approveWorkflows": "워크플로 실행 승인",

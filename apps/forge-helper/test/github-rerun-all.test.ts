@@ -60,3 +60,16 @@ test("invalid UTF-8 in a run read is rejected before posting", async () => {
   await assert.rejects(Effect.runPromise(rerunAllChecks(rest, { host: "github.com", repository: "owner/repo", headSha, runIds: [1], target: { number: 7, headBranch: "topic", headRepository: "owner/repo" } })));
   assert.deepEqual(calls, ["GET"]);
 });
+
+test("reports accepted runs before an ambiguous POST without issuing later writes", async () => {
+  const headSha = "a".repeat(40), calls: string[] = [];
+  const rest = (input: { method?: string; path: string }) => {
+    calls.push(`${input.method} ${input.path}`);
+    const id = Number(/runs\/(\d+)/u.exec(input.path)?.[1]);
+    if (input.method === "POST" && id === 2) return Effect.fail(new Error("lost reply"));
+    return Effect.succeed({ status: 200, headers: {}, body: JSON.stringify({ id, repository: { full_name: "owner/repo" }, head_sha: headSha, status: "completed", conclusion: "success", event: "push", head_branch: "topic", head_repository: { full_name: "owner/repo" }, pull_requests: [] }), truncated: false, invalidUtf8: false });
+  };
+  const outcome = await Effect.runPromise(rerunAllChecks(rest, { host: "github.com", repository: "owner/repo", headSha, runIds: [1, 2, 3], target: { number: 7, headBranch: "topic", headRepository: "owner/repo" } }));
+  assert.equal(outcome.rerun, 1); assert.equal(outcome.unknown, true);
+  assert.deepEqual(calls.map((call) => call.split(" ")[0]), ["GET", "POST", "GET", "POST"]);
+});

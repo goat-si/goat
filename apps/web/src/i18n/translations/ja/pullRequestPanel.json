@@ -1,6 +1,7 @@
 {
   "pullRequestPanel.actionFailed": "プルリクエスト操作に失敗しました。",
   "pullRequestPanel.actionUncertain": "この操作は適用された可能性があります。再試行する前に PR を確認してください。",
+  "pullRequestPanel.actionUncertainAcceptedRuns": "受け付けられたワークフロー実行: {count}。残りの結果は不明です。再試行前に確認してください。",
   "pullRequestPanel.actionsUnavailable": "このホストではプルリクエストの操作を利用できません。",
   "pullRequestPanel.actionsUnavailableOnMachine": "{machine} ではプルリクエスト操作を利用できません。",
   "pullRequestPanel.approveWorkflows": "ワークフローの実行を承認",

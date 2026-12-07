@@ -9568,6 +9568,7 @@ pub(crate) async fn ui_thread_panel(
         );
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
     let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
+    let rerun_all = matches!(&frame, goat2_contracts::ClientFrame::PullRequestRunAction { input, .. } if matches!(input.action, goat2_contracts::PullRequestAction::RerunAllChecks));
     let unknown_forge = || {
         crate::api::command_error(
             crate::api::Reason::UnknownOutcome,
@@ -9665,11 +9666,26 @@ pub(crate) async fn ui_thread_panel(
         if forge_write
             && (error.reason == "unknown_outcome" || error.code == ErrorCode::UnknownOutcome)
         {
-            unknown_forge()
+            let mut unknown = unknown_forge();
+            if rerun_all && let Some(count) = accepted_rerun_count(error.details.as_ref()) {
+                unknown.details = Some(serde_json::json!({"acceptedRuns": count}));
+            }
+            unknown
         } else {
             error
         }
     })
+}
+
+fn accepted_rerun_count(details: Option<&Value>) -> Option<u64> {
+    let object = details?.as_object()?;
+    if object.len() != 1 {
+        return None;
+    }
+    object
+        .get("acceptedRuns")?
+        .as_u64()
+        .filter(|count| *count <= 50)
 }
 
 // Old peers deserialize review comments with deny_unknown_fields. Only send the additive
@@ -14172,7 +14188,7 @@ fn a_remote_launch_refuses_a_model_this_machines_provider_does_not_offer() {
 
 #[cfg(test)]
 mod review_hunk_peer_compat_tests {
-    use super::strip_peer_review_hunks;
+    use super::{accepted_rerun_count, strip_peer_review_hunks};
     use serde_json::json;
 
     #[test]
@@ -14183,6 +14199,26 @@ mod review_hunk_peer_compat_tests {
         for key in ["reviewThreads", "overviewThreads"] {
             let value = &result["pullRequestTimeline"][key][0]["comments"][0];
             assert_eq!(*value, json!({"id":"c"}));
+        }
+    }
+
+    #[test]
+    fn rerun_counts_from_a_peer_are_closed_and_bounded() {
+        assert_eq!(
+            accepted_rerun_count(Some(&json!({"acceptedRuns": 0}))),
+            Some(0)
+        );
+        assert_eq!(
+            accepted_rerun_count(Some(&json!({"acceptedRuns": 50}))),
+            Some(50)
+        );
+        for value in [
+            json!({"acceptedRuns": 51}),
+            json!({"acceptedRuns": -1}),
+            json!({"acceptedRuns": "2"}),
+            json!({"acceptedRuns": 2, "extra": true}),
+        ] {
+            assert_eq!(accepted_rerun_count(Some(&value)), None);
         }
     }
 }

@@ -1,6 +1,7 @@
 {
   "pullRequestPanel.actionFailed": "Сбой действия pull request.",
   "pullRequestPanel.actionUncertain": "Это действие могло примениться. Проверьте PR перед повторной попыткой.",
+  "pullRequestPanel.actionUncertainAcceptedRuns": "Принято запусков: {count}. Исход остальных неизвестен; проверьте перед повтором.",
   "pullRequestPanel.actionsUnavailable": "Действия с запросом на слияние недоступны на этом хосте.",
   "pullRequestPanel.actionsUnavailableOnMachine": "Действия pull request недоступны на {machine}.",
   "pullRequestPanel.approveWorkflows": "Одобрить запуск рабочих процессов",

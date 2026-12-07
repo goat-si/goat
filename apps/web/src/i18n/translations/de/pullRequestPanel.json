@@ -1,6 +1,7 @@
 {
   "pullRequestPanel.actionFailed": "Pull-Request-Aktion fehlgeschlagen.",
   "pullRequestPanel.actionUncertain": "Diese Aktion wurde möglicherweise ausgeführt. Prüfe den PR, bevor du es erneut versuchst.",
+  "pullRequestPanel.actionUncertainAcceptedRuns": "Akzeptierte Workflow-Läufe: {count}. Das weitere Ergebnis ist ungewiss; vor einem erneuten Versuch prüfen.",
   "pullRequestPanel.actionsUnavailable": "Pull-Request-Aktionen sind auf diesem Host nicht verfügbar.",
   "pullRequestPanel.actionsUnavailableOnMachine": "Pull-Request-Aktionen sind auf {machine} nicht verfügbar.",
   "pullRequestPanel.approveWorkflows": "Ausführung der Workflows genehmigen",

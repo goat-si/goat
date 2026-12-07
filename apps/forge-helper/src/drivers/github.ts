@@ -21,7 +21,7 @@ import { toDetail, toSummary } from "./mapping.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
-import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError } from "../pr-writes.ts";
+import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError, PartialRerunUnknown } from "../pr-writes.ts";
 import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
 import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.ts";
@@ -350,9 +350,9 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
             const candidates = allCheckRunIds(detail.checks, key.host, key.repository);
             if (!candidates.ids.length) throw new WritePreconditionError();
             const outcome = await invoke(rerunAllChecks(instance.rest.rest, { host: key.host, repository: key.repository, headSha, runIds: candidates.ids, target: { number: key.number, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner } }));
-            if (outcome.unknown) throw new ForgeError("result_unknown");
+            if (outcome.unknown) throw new PartialRerunUnknown(outcome.rerun);
             if (outcome.rerun === 0 && outcome.failed === 0) throw new WritePreconditionError();
-            if (outcome.rerun > 0 && (outcome.failed > 0 || outcome.skipped > 0 || candidates.truncated)) throw new ForgeError("result_unknown");
+            if (outcome.rerun > 0 && (outcome.failed > 0 || outcome.skipped > 0 || candidates.truncated)) throw new PartialRerunUnknown(outcome.rerun);
             if (outcome.failed > 0) throw new ForgeError(outcome.refused ? "forbidden" : "transport");
             return {};
           }

@@ -574,6 +574,8 @@ pub enum ForgeHostError {
     Timeout(String),
     #[error("{0}")]
     Failed(String),
+    #[error("rerun batch outcome is unknown")]
+    PartialRerunUnknown { accepted_runs: u8 },
     #[error("{message}")]
     Partial {
         message: String,
@@ -633,6 +635,7 @@ impl From<ForgeError> for ForgeHostError {
             ForgeError::RateLimited { retry_at } => Self::RateLimited { retry_at },
             ForgeError::Timeout => Self::Timeout(value.to_string()),
             ForgeError::PayloadTooLarge => Self::InvalidRequest(value.to_string()),
+            ForgeError::PartialRerunUnknown { .. } => Self::Failed(value.to_string()),
             ForgeError::SurfaceClosed
             | ForgeError::Invalidated
             | ForgeError::Cancelled

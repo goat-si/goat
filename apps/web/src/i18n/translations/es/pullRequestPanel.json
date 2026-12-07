@@ -1,6 +1,7 @@
 {
   "pullRequestPanel.actionFailed": "Error en la acción de pull request.",
   "pullRequestPanel.actionUncertain": "Es posible que esta acción se haya aplicado. Revisa el PR antes de intentarlo de nuevo.",
+  "pullRequestPanel.actionUncertainAcceptedRuns": "Ejecuciones de flujo aceptadas: {count}. El resultado restante es incierto; compruébalo antes de reintentar.",
   "pullRequestPanel.actionsUnavailable": "Las acciones de la solicitud de cambios no están disponibles en este host.",
   "pullRequestPanel.actionsUnavailableOnMachine": "Las acciones de pull request no están disponibles en {machine}.",
   "pullRequestPanel.approveWorkflows": "Aprobar ejecución de flujos de trabajo",

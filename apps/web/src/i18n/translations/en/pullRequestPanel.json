@@ -1,6 +1,7 @@
 {
   "pullRequestPanel.actionFailed": "Pull request action failed.",
   "pullRequestPanel.actionUncertain": "This action may have applied. Check the PR before trying again.",
+  "pullRequestPanel.actionUncertainAcceptedRuns": "Accepted workflow runs: {count}. The remaining outcome is unknown; check before retrying.",
   "pullRequestPanel.actionsUnavailable": "Pull request actions unavailable on this host.",
   "pullRequestPanel.actionsUnavailableOnMachine": "Pull request actions unavailable on {machine}.",
   "pullRequestPanel.approveWorkflows": "Approve workflows to run",

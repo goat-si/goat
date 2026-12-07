@@ -931,6 +931,14 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
             message,
             false,
         ),
+        ForgeHostError::PartialRerunUnknown { accepted_runs } => SurfaceResult::err(
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            format!(
+                "{accepted_runs} workflow runs were accepted before the outcome became unknown. Check the pull request before trying again."
+            ),
+            false,
+        ),
         ForgeHostError::Failed(msg) => {
             SurfaceResult::err(ErrorCode::Internal, "forge_failed", msg, false)
         }
@@ -2026,6 +2034,9 @@ fn validate_pr_action(
 /// The error an agent sees for a refused or uncertain pull request write.
 fn pr_action_error(err: ForgeHostError) -> SurfaceResult {
     use crate::forge::host::ForgeHost;
+    if matches!(err, ForgeHostError::PartialRerunUnknown { .. }) {
+        return forge_error_to_surface(err);
+    }
     if ForgeHost::is_pull_request_write_outcome_unknown(&err) {
         return SurfaceResult::err(
             ErrorCode::UnknownOutcome,
@@ -5024,6 +5035,18 @@ pub mod test_support {
     use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
     use crate::stall::StallRecorder;
     use crate::store::LaneAStore;
+
+    #[test]
+    fn partial_rerun_surface_reports_accepted_runs_without_retry() {
+        let SurfaceResult::Error { error } =
+            pr_action_error(ForgeHostError::PartialRerunUnknown { accepted_runs: 2 })
+        else {
+            panic!("expected an unknown outcome");
+        };
+        assert_eq!(error.code, ErrorCode::UnknownOutcome);
+        assert!(!error.retryable);
+        assert!(error.message.contains('2'));
+    }
 
     pub fn sample_probe() -> ProviderProbeResult {
         ProviderProbeResult {

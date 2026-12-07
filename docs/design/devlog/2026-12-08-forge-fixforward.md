@@ -28,10 +28,20 @@ The helper regression first accepted HTTP and foreign-origin URLs. Closing-issue
 
 Observed on the rebased branch: helper suite 164 + 196 tests passed; focused browser suites passed 103 tests; fake-host unit gate passed all 29 tests; `pnpm -r typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, and `node scripts/check-web-i18n.ts` passed. The first ratchet run caught non-canonical translation ordering; the keys were sorted before the passing run. One earlier helper run hit an unrelated Git fixture timeout; that test passed alone and the full helper suite passed on rerun. A Playwright demo captured `gh-fixforward-controls.png` and the disabled state was visually inspected.
 
-NOT RUN: contract bless and Rust checks (no host or contract changes); live GitHub mutations; independent review of the write and validation paths (no subagents were authorized).
+At that stage no contract or host files had changed. Later review follow-up adds host error propagation; its checks are recorded below.
 
 ## GH-23 review follow-up
 
 The P1 fake-transport cases failed first for a null node in a full page, `hasNextPage`, and `totalCount` exceeding nodes. The helper now selects raw label-page metadata, requires a complete structurally valid page for both enqueue capability and the fresh hold read, and permits an exactly 100-label page only when completeness is proved. Focused tests also cover null connections, null node arrays, malformed names/colors, and structural corruption. The helper suite passed 164 + 205 tests. `check:v1` still reports the pre-existing GitHubPullRequestApi hash and tsconfig path drift; the changed lift hashes are updated.
 
 NOT RUN: combined final checks for the partial rerun-count follow-up; live GitHub writes; independent review.
+
+## GH-05 review follow-up
+
+The helper and browser regressions failed first because an ambiguous multi-run rerun lost the count already accepted. The follow-up carries only a bounded accepted count through an unknown-outcome error and retains the no-retry behavior. Remote peer forwarding validates the count and only retains it for rerun-all. The MCP action handler also retains the count in its non-retryable unknown-outcome message.
+
+On base `9fdcdf064ef9d2aa48286c346c6537b8f1aaf599`, the full helper suite passed 167 + 205 tests, focused browser suites passed 105 tests, fake-host unit tests passed 29 tests, and workspace typecheck, ratchets, v1-lift and i18n checks passed. The initial host check found an uncovered MCP error mapping; a non-retryable unknown-outcome mapping and regression were added before rerunning.
+
+On code head `d9b11473d72befb1ac75db5b0a504f4a51a06bef`, `cargo fmt --all --check`, clippy on host-core, host-forge and host-ports, and `cargo check -p goat2-host-core -p goat2-host --tests` passed. Contract bless passed six generated tests without changes, and contract roundtrip passed 44 tests. The forge host suite passed 397 tests with four test threads; focused host-core and host-ports partial-rerun tests passed, as did the peer count validation. The isolated null-node full-page label test and all nine other focused label tests passed after making the null-node case independent of pagination flags.
+
+NOT RUN: live GitHub writes; independent review of the follow-up (no subagents were authorized).

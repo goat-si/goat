@@ -32,7 +32,7 @@ test("a proven complete 100-label page is not treated as truncated", async () =>
 for (const [name, labels] of [
   ["null connection", null],
   ["null nodes", { nodes: null, totalCount: 1, pageInfo: { hasNextPage: false } }],
-  ["null node in a full page", { nodes: [...Array.from({ length: 99 }, (_, i) => ({ name: `label-${i}`, color: "ffffff", description: null })), null], totalCount: 101, pageInfo: { hasNextPage: true } }],
+  ["null node in a full page", { nodes: [...Array.from({ length: 99 }, (_, i) => ({ name: `label-${i}`, color: "ffffff", description: null })), null], totalCount: 100, pageInfo: { hasNextPage: false } }],
   ["next page", { nodes: [{ name: "safe", color: "ffffff", description: null }], totalCount: 1, pageInfo: { hasNextPage: true } }],
   ["malformed label name", { nodes: [{ name: "   ", color: "ffffff", description: null }], totalCount: 1, pageInfo: { hasNextPage: false } }],
   ["malformed label color", { nodes: [{ name: "safe", color: "invalid", description: null }], totalCount: 1, pageInfo: { hasNextPage: false } }],
