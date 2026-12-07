@@ -1,0 +1,14 @@
+{
+  "split.back": "Назад",
+  "split.close": "Закрыть разделённый тред",
+  "split.default": "По умолчанию",
+  "split.empty": "Подходящих тредов нет",
+  "split.full": "Открыть тред целиком",
+  "split.narrow": "Узкая",
+  "split.open": "Разделить тред",
+  "split.paneWidth": "Ширина панели",
+  "split.resize": "Изменить размер панели треда",
+  "split.search": "Поиск по тредам",
+  "split.unavailable": "Этот тред недоступен.",
+  "split.wide": "Широкая"
+}

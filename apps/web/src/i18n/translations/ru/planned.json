@@ -1,0 +1,18 @@
+{
+  "planned.activity": "Лента действий всех ботов",
+  "planned.aria": "Планируется: {what}",
+  "planned.files-archive": "Перечислите, что находится внутри zip-архивов и файлов SQLite.",
+  "planned.files-office": "Предварительный просмотр файлов Word, Excel и PowerPoint",
+  "planned.machines": "Выбирайте и пробуждайте машины, на которых работают ваши боты.",
+  "planned.machines-add": "Добавьте машину через SSH или ссылку для сопряжения.",
+  "planned.machines-connect": "Разрешить сопряжение телефонов и компьютеров с этим устройством",
+  "planned.machines-pairing": "Сопряжение и отзыв устройств",
+  "planned.machines-phone-notifications": "Отправляйте активность бота на свой телефон",
+  "planned.machines-run-agents": "Выберите, будут ли на этом компьютере работать агенты",
+  "planned.panel-pull-requests": "Pull request треда",
+  "planned.pull-requests": "Pull request, открытые или проверенные вашими ботами",
+  "planned.routines": "Расписания и триггеры запуска ботов",
+  "planned.settings-section": "Эта часть настроек",
+  "planned.tooltip": "{what} · пока недоступно",
+  "planned.undecided": "Не определено"
+}

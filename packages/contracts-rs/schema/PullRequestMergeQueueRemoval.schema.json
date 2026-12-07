@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "removedAt": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "removedAt"
+  ],
+  "title": "PullRequestMergeQueueRemoval",
+  "type": "object"
+}

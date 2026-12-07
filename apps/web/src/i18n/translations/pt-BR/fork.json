@@ -1,0 +1,13 @@
+{
+  "fork.checkList": "Verifique a lista de threads do garfo. Esta bifurcação permanece bloqueada enquanto seu resultado é desconhecido.",
+  "fork.created": "Garfo criado",
+  "fork.failed": "Não foi possível bifurcar o tópico",
+  "fork.forking": "Fio bifurcado…",
+  "fork.newWorktree": "Thread de bifurcação na nova árvore de trabalho",
+  "fork.noResult": "O anfitrião não retornou um garfo.",
+  "fork.open": "Garfo aberto",
+  "fork.outcomeUnknown": "Resultado do garfo desconhecido",
+  "fork.sameWorktree": "Thread de bifurcação na mesma árvore de trabalho",
+  "fork.stillForking": "Ainda bifurcando…",
+  "fork.thread": "Fio de garfo"
+}

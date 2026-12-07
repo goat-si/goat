@@ -1628,7 +1628,7 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
         }
     };
     SurfaceResult::ok(
-        json!({ "threadId": card.id, "host": summary.host, "repository": summary.repository, "number": summary.number, "url": summary.url, "watching": true, "wasWatching": was_watching, "wakesOn": ["checks", "reviews", "comments", "merged", "closed", "conflicts"] }),
+        json!({ "threadId": card.id, "host": summary.host, "repository": summary.repository, "number": summary.number, "url": summary.url, "watching": true, "wasWatching": was_watching, "wakesOn": ["checks", "reviews", "comments", "merged", "closed", "conflicts", "merge_queue"] }),
     )
 }
 
@@ -5732,6 +5732,8 @@ mod tests {
         ControlledWatchBackend {
             inner: WatchBackend {
                 detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
+                    merge_queue_removal: None,
+                    closing_issues: None,
                     summary: fallback_pr_summary(&parsed),
                     body: None,
                     head_sha: Some("abc".into()),
@@ -6124,6 +6126,8 @@ mod tests {
         let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
         let backend = WatchBackend {
             detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
+                merge_queue_removal: None,
+                closing_issues: None,
                 summary: fallback_pr_summary(&parsed),
                 body: None,
                 head_sha: Some("abc".into()),
@@ -6262,6 +6266,8 @@ mod tests {
         let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
         let backend = WatchBackend {
             detail: Arc::new(Mutex::new(PullRequestDetail {
+                merge_queue_removal: None,
+                closing_issues: None,
                 summary: fallback_pr_summary(&parsed),
                 body: None,
                 head_sha: Some("abc".into()),

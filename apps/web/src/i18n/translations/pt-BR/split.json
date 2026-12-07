@@ -1,0 +1,14 @@
+{
+  "split.back": "Voltar",
+  "split.close": "Fechar conversa dividida",
+  "split.default": "Padrão",
+  "split.empty": "Nenhuma conversa correspondente",
+  "split.full": "Abrir conversa completa",
+  "split.narrow": "Estreito",
+  "split.open": "Dividir conversa",
+  "split.paneWidth": "Largura do painel",
+  "split.resize": "Redimensionar painel da conversa",
+  "split.search": "Buscar conversas",
+  "split.unavailable": "Esta conversa não está disponível.",
+  "split.wide": "Ampla"
+}

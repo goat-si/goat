@@ -1887,5 +1887,21 @@ export declare namespace PullRequestSourceBranch {
   export type Result = typeof PullRequestSourceBranch.result.Type
 }
 
+/** Optional separate read, so older Enterprise schemas cannot fail the core detail. */
+export const PullRequestClosingIssues = GraphQL.query("PullRequestClosingIssues", {
+  document: {
+    variables: [{ name: "owner", body: "String!" }, { name: "name", body: "String!" }, { name: "number", body: "Int!" }],
+    selections: [{ name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){closingIssuesReferences(first:10){totalCount nodes{number title state url repository{nameWithOwner}}}}}"] }],
+    fragments: []
+  },
+  variables: { owner: Schema.String, name: Schema.String, number: Shared.Int },
+  result: Schema.Struct({ repository: Schema.NullOr(Schema.Struct({ pullRequest: Schema.NullOr(Schema.Struct({
+    closingIssuesReferences: Schema.NullOr(Schema.Struct({ totalCount: Shared.Int, nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
+      number: Shared.Int, title: Schema.String, state: Schema.Literals(["OPEN", "CLOSED"]), url: Schema.String,
+      repository: Schema.Struct({ nameWithOwner: Schema.String })
+    })))) }))
+  })) })) })
+})
+
 /** Every operation in pullRequestReads.graphql. */
-export const PullRequestReadsGraphQLGroup = GraphQLGroup.make(RoutingIdentityViewer, ActorAvatars, PullRequestCore, PullRequestCheckContexts, PullRequestPreview, PullRequestActivity, PullRequestCommitStats, PullRequestHeads, PullRequestNodeId, PullRequestSubject, ViewerPermissions, ReviewerCandidates, LabelCandidates, RepositoryLabels, RepositoryReferences, RepositoryAuthors, PullRequestFilesViewed, PullRequestFileStats, PullRequestMergeMessage, PullRequestActionState, PullRequestBranchToDelete, PullRequestSourceBranch)
+export const PullRequestReadsGraphQLGroup = GraphQLGroup.make(PullRequestClosingIssues, RoutingIdentityViewer, ActorAvatars, PullRequestCore, PullRequestCheckContexts, PullRequestPreview, PullRequestActivity, PullRequestCommitStats, PullRequestHeads, PullRequestNodeId, PullRequestSubject, ViewerPermissions, ReviewerCandidates, LabelCandidates, RepositoryLabels, RepositoryReferences, RepositoryAuthors, PullRequestFilesViewed, PullRequestFileStats, PullRequestMergeMessage, PullRequestActionState, PullRequestBranchToDelete, PullRequestSourceBranch)

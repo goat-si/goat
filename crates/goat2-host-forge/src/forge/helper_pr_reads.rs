@@ -6,6 +6,7 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
     match operation {
         PrReadParams::CheckoutInfo => serde_json::from_value(value).map(ForgeRead::CheckoutInfo),
         PrReadParams::Timeline => serde_json::from_value(value).map(ForgeRead::Timeline),
+        PrReadParams::ViewedFiles => serde_json::from_value(value).map(ForgeRead::ViewedFiles),
         PrReadParams::CheckLog { .. } => serde_json::from_value(value).map(ForgeRead::CheckLog),
         PrReadParams::Diff { .. } => serde_json::from_value(value).map(ForgeRead::Diff),
         PrReadParams::Contents { .. } => {
@@ -28,6 +29,7 @@ fn input_for(
     let method = match params {
         PrReadParams::CheckoutInfo => "pr.checkout_info",
         PrReadParams::Timeline => "pr.timeline",
+        PrReadParams::ViewedFiles => "pr.viewed_files",
         PrReadParams::CheckLog { check_url } => {
             input["checkUrl"] = json!(check_url);
             "pr.check_log"
@@ -156,6 +158,31 @@ pub(super) fn dispatch(
 mod tests {
     use super::*;
     use futures_util::poll;
+    #[test]
+    fn viewed_files_helper_response_preserves_dismissed_and_truncation() {
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: std::num::NonZeroU32::new(7).unwrap(),
+        };
+        let params = PrReadParams::ViewedFiles;
+        assert_eq!(input_for(&request, &params).unwrap().0, "pr.viewed_files");
+        assert!(
+            decode(
+                &params,
+                json!({"files":[{"path":"a","state":"dismissed"}],"truncated":true})
+            )
+            .is_ok()
+        );
+        assert!(
+            decode(
+                &params,
+                json!({"files":[{"path":"a","state":"wrong"}],"truncated":false})
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn helper_results_reject_unknown_fields_and_invalid_ids() {
         let good = json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]});

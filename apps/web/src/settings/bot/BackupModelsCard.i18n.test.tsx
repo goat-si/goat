@@ -3,7 +3,7 @@
 // (no approvedFallbacks), at most four, another provider only after an explicit agreement recorded as consent, and nothing
 // about backups sent to a host without host_status.botModelPolicy. Red-first: written before the card was mounted.
 import { loadWebLocale, setWebLocaleForTest } from "../../i18n/index.ts";
-import ko from "../../i18n/translations/ko.json";
+import ko from "../../i18n/translations/ko.ts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

@@ -1,0 +1,9 @@
+{
+  "outbox.copyToComposer": "复制到输入框",
+  "outbox.delete": "删除",
+  "outbox.failedPrefix": "未发送",
+  "outbox.retry": "重试",
+  "outbox.sending": "发送中",
+  "outbox.unconfirmed": "未确认",
+  "outbox.waitingForHost": "等待主机"
+}

@@ -1,0 +1,7 @@
+{
+  "threadDelete.toast.deletedDescription": "Recuperável por 7 dias em Configurações › Conversas arquivadas.",
+  "threadDelete.toast.deletedTitle": "{title} excluída",
+  "threadDelete.toast.restoreFailedGeneric": "Não foi possível restaurar a conversa.",
+  "threadDelete.toast.restoreFailedTitle": "Não foi possível desfazer a exclusão",
+  "threadDelete.toast.undo": "Desfazer"
+}

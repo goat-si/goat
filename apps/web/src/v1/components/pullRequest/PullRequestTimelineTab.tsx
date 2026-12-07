@@ -159,8 +159,8 @@ function PullRequestMetaLine({
   );
 }
 
-function TimelineBody({ body, markdown, cwd }: { body: string; markdown: boolean; cwd: string }) {
-  return <div className="mt-3">{markdown ? <PullRequestMarkdown text={body} cwd={cwd} environmentId={GOAT2_ENVIRONMENT_ID} threadRef={null} /> : <p className="whitespace-pre-wrap text-xs text-muted-foreground">{body}</p>}</div>;
+function TimelineBody({ body, markdown, cwd, suggestions = false }: { body: string; markdown: boolean; cwd: string; suggestions?: boolean }) {
+  return <div className="mt-3">{markdown ? <PullRequestMarkdown text={body} cwd={cwd} environmentId={GOAT2_ENVIRONMENT_ID} threadRef={null} suggestions={suggestions} /> : <p className="whitespace-pre-wrap text-xs text-muted-foreground">{body}</p>}</div>;
 }
 function ActorName({ actor }: { actor: PullRequestActor | null }) {
   return <span className="font-semibold text-foreground">{actor?.login ?? "ghost"}</span>;
@@ -252,7 +252,7 @@ export function ReadOnlyReactions({ reactions }: { reactions: ReadonlyArray<Pull
 }
 
 function PullRequestDiffStat({ additions, deletions, className }: { additions: number; deletions: number; className?: string }) { return <span className={cn("inline-flex items-baseline gap-1 tabular-nums", className)}><span className="text-diff-addition-foreground">+{additions}</span><span className="text-diff-deletion">-{deletions}</span></span>; }
-function ConversationCard({ event, cwd, showPath = true, reply = false }: { event: PullRequestTimelineEvent; cwd: string; showPath?: boolean; reply?: boolean }) {
+function ConversationCard({ event, cwd, showPath = true, reply = false, reviewThread = false }: { event: PullRequestTimelineEvent; cwd: string; showPath?: boolean; reply?: boolean; reviewThread?: boolean }) {
   const controls = useContext(PullRequestDiscussionContext);
   const [editing, setEditing] = useState(false);
   const [localDraft, setLocalDraft] = useState(event.body ?? "");
@@ -294,7 +294,7 @@ function ConversationCard({ event, cwd, showPath = true, reply = false }: { even
         </div>
       </div>
       {editing && comment && controls ? <div className="space-y-2 px-2 pb-2"><PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label="Edit comment" value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(draftKey, value); }} /><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { controls.setDraft(draftKey, null); setEditing(false); }}>Cancel</Button><Button size="xs" variant="outline" aria-label="Save comment" disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) setEditing(false); }); }}>Save</Button></div></div> : event.body ? (
-        <div className="px-2 pb-2"><TimelineBody body={event.body} markdown={event.markdown} cwd={cwd} /></div>
+        <div className="px-2 pb-2"><TimelineBody body={event.body} markdown={event.markdown} cwd={cwd} suggestions={reviewThread} /></div>
       ) : null}
     </article>
   );
@@ -442,6 +442,7 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
             event={event}
             cwd={cwd}
             showPath={false}
+            reviewThread
           />
           {thread.replies.length > 0 ? (
             <div className="ml-2 space-y-1 border-l border-border/60 pl-3">
@@ -452,6 +453,7 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
                   cwd={cwd}
                   showPath={false}
                   reply
+                  reviewThread
                                   />
               ))}
             </div>

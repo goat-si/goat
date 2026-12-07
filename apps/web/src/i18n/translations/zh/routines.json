@@ -1,0 +1,16 @@
+{
+  "routines.sidebar.allRoutines": "所有例程",
+  "routines.sidebar.aria": "例程导航",
+  "routines.sidebar.clearSearch": "清除搜索",
+  "routines.sidebar.emptyTitle": "暂无例程",
+  "routines.sidebar.filteredEmptyTitle": "没有匹配的例程",
+  "routines.sidebar.listAria": "例程列表",
+  "routines.sidebar.listHeading": "例程",
+  "routines.sidebar.loadingLabel": "正在加载例程…",
+  "routines.sidebar.newRoutineAria": "新建例程",
+  "routines.sidebar.searchAria": "搜索例程",
+  "routines.sidebar.searchPlaceholder": "搜索",
+  "routines.sidebar.stateOff": "关",
+  "routines.sidebar.stateOn": "开",
+  "routines.sidebar.statusHeading": "状态"
+}

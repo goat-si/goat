@@ -75,9 +75,31 @@ describe("a linked machine that is not connected never reads as idle (P0)", () =
     expect(container.textContent).not.toMatch(/Nothing running/);
   });
 
-  it("shows no run count for a machine that does not answer in the table, with the offline machine selected", () => {
+  it("shows no run count for a machine that does not answer in the table, with overview and with an offline machine selected", () => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const container = mount(
+    const allContainer = mount(
+      <FleetScreen
+        snapshot={snapshot}
+        unavailable={null}
+        live={true}
+        tab="table"
+        onTab={vi.fn()}
+        selectedMachineId={null}
+        onSelectMachine={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(allContainer.textContent).not.toMatch(/Nothing running/);
+    for (const name of ["Worker Offline", "Worker Down", "Worker Unbound"]) {
+      const row = [...allContainer.querySelectorAll("tr, [role='row']")].find((r) => (r.textContent ?? "").includes(name));
+      expect(row, name).toBeDefined();
+      expect(row?.textContent ?? "", name).not.toMatch(/\b0 running\b/);
+    }
+    cleanup?.();
+    cleanup = null;
+    document.body.innerHTML = "";
+
+    const selectedContainer = mount(
       <FleetScreen
         snapshot={snapshot}
         unavailable={null}
@@ -89,11 +111,11 @@ describe("a linked machine that is not connected never reads as idle (P0)", () =
         onOpenSettings={vi.fn()}
       />,
     );
-    expect(container.textContent).not.toMatch(/Nothing running/);
-    for (const name of ["Worker Offline", "Worker Down", "Worker Unbound"]) {
-      const row = [...container.querySelectorAll("tr, [role='row']")].find((r) => (r.textContent ?? "").includes(name));
-      expect(row, name).toBeDefined();
-      expect(row?.textContent ?? "", name).not.toMatch(/\b0 running\b/);
-    }
+    expect(selectedContainer.textContent).not.toMatch(/Nothing running/);
+    const offlineRow = [...selectedContainer.querySelectorAll("tr, [role='row']")].find((r) =>
+      (r.textContent ?? "").includes("Worker Offline"),
+    );
+    expect(offlineRow, "Worker Offline").toBeDefined();
+    expect(offlineRow?.textContent ?? "", "Worker Offline").not.toMatch(/\b0 running\b/);
   });
 });

@@ -144,6 +144,43 @@ pub struct Observation {
     pub elements: Vec<ObservedElement>,
 }
 
+impl Observation {
+    /// Clears the `value` of every `is_secure` element (password and passcode fields), so a
+    /// typed secret never leaves the device boundary through an observation.
+    pub fn redact_secure_values(&mut self) {
+        for el in self.elements.iter_mut().filter(|el| el.is_secure) {
+            el.value = None;
+        }
+    }
+}
+
+/// Clears `value` on every `isSecure` element of an observation-shaped JSON `detail`
+/// (`{"elements": [...]}`), the wire form the sidecar and the in-process engine both return.
+/// Elements without a boolean `isSecure` are left alone; a non-array `elements` is dropped.
+pub fn redact_secure_element_values(detail: &mut serde_json::Value) {
+    let Some(obj) = detail.as_object_mut() else {
+        return;
+    };
+    match obj.get_mut("elements") {
+        Some(serde_json::Value::Array(items)) => {
+            for item in items.iter_mut() {
+                let secure = item
+                    .get("isSecure")
+                    .or_else(|| item.get("is_secure"))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                if secure && let Some(el) = item.as_object_mut() {
+                    el.insert("value".to_owned(), serde_json::Value::Null);
+                }
+            }
+        }
+        Some(_) => {
+            obj.insert("elements".to_owned(), serde_json::Value::Array(Vec::new()));
+        }
+        None => {}
+    }
+}
+
 /// Optional raw pixel buffer and/or PNG screenshot captured alongside an observation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservationMedia {

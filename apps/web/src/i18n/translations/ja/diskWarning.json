@@ -1,0 +1,6 @@
+{
+  "diskWarning.body": "{total} 中 {free} が空いています。設定 > ストレージで GOAT が整理できるものを確認できます。",
+  "diskWarning.criticalTitle": "{name} のディスクの空き容量が残りわずかです",
+  "diskWarning.freeUpSpace": "空き容量を増やす",
+  "diskWarning.lowTitle": "{name} のディスクの空き容量が少なくなっています"
+}

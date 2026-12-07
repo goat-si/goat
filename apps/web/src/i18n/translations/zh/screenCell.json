@@ -1,0 +1,11 @@
+{
+  "screenCell.closePreviewAria": "关闭预览",
+  "screenCell.dialogAria": "屏幕 {current} / {total}",
+  "screenCell.loadingAria": "正在加载截图",
+  "screenCell.nextAria": "下一张截图",
+  "screenCell.openPreviewAria": "打开屏幕 {index} 预览",
+  "screenCell.previousAria": "上一张截图",
+  "screenCell.retry": "重试",
+  "screenCell.screenLabel": "屏幕 {index}",
+  "screenCell.unavailable": "截图不可用"
+}

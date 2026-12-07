@@ -1,0 +1,21 @@
+{
+  "app.buildStampTitle": "{branch} · gebaut {builtAt}",
+  "app.chunkLoadFailed": "Diese Ansicht konnte nicht geladen werden. Lade neu und versuche es erneut.",
+  "app.demo": "Demo",
+  "app.demoCommit": "Demo · {commit}",
+  "app.demoTooltip": "Es ist kein GOAT-Host verbunden: Dieser Prototyp führt einen Demo-Host in der Seite aus.",
+  "app.deviceRefused": "GOAT hat dieses Gerät nicht akzeptiert.",
+  "app.disconnectedBots": "Keine Verbindung zum GOAT-Host. Nachrichten, die du sendest, warten hier, bis die Verbindung steht.",
+  "app.errorBoundary.copied": "Details kopiert",
+  "app.errorBoundary.copyDetails": "Fehlerdetails kopieren",
+  "app.errorBoundary.copyFailed": "Zwischenablage nicht verfügbar",
+  "app.errorBoundary.description": "GOAT ist beim Darstellen dieser Ansicht auf einen unerwarteten Fehler gestoßen. Lade die App neu oder versuche die Wiederherstellung, ohne deinen gespeicherten Arbeitsbereich zu verlieren.",
+  "app.errorBoundary.detailsSummary": "Fehlerdetails",
+  "app.errorBoundary.reload": "App neu laden",
+  "app.errorBoundary.title": "Etwas ist schiefgelaufen",
+  "app.errorBoundary.tryAgain": "Erneut versuchen",
+  "app.hostRefused": "Der Host hat dies nicht angenommen.",
+  "app.loading": "Wird geladen…",
+  "app.loadingBots": "Bots werden geladen…",
+  "app.reload": "Neu laden"
+}

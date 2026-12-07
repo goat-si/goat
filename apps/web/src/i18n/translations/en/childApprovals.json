@@ -1,0 +1,13 @@
+{
+  "childApprovals.defaultTitle": "Subagent thread",
+  "childApprovals.open": "Open",
+  "childApprovals.openAria": "Open {title} to respond",
+  "childApprovals.regionAria": "Subagent requests waiting for input",
+  "childApprovals.summary.approval": "Waiting for approval",
+  "childApprovals.summary.decision": "Waiting for a decision",
+  "childApprovals.summary.default": "Waiting for input",
+  "childApprovals.summary.question": "Waiting for an answer",
+  "childApprovals.summary.signin": "Sign-in required",
+  "childApprovals.waitingOne": "1 subagent waiting for input",
+  "childApprovals.waitingOther": "{count} subagents waiting for input"
+}

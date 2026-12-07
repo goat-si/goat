@@ -1,0 +1,9 @@
+{
+  "outbox.copyToComposer": "Скопировать в поле ввода",
+  "outbox.delete": "Удалить",
+  "outbox.failedPrefix": "Не отправлено",
+  "outbox.retry": "Повторить",
+  "outbox.sending": "Отправка",
+  "outbox.unconfirmed": "Не подтверждено",
+  "outbox.waitingForHost": "Ожидание хоста"
+}

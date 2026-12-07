@@ -844,6 +844,16 @@
       ],
       "type": "string"
     },
+    "ForgeGithubAppAction": {
+      "description": "What a `forge_github_app` frame asks the host to do.",
+      "enum": [
+        "status",
+        "start",
+        "cancel",
+        "signOut"
+      ],
+      "type": "string"
+    },
     "ForkWorktreeOptions": {
       "additionalProperties": false,
       "description": "Worktree contents to carry into a fork. Omission includes uncommitted changes.",
@@ -5905,6 +5915,23 @@
         "followChangeRequestTemplates": {
           "type": "boolean"
         },
+        "githubAccountChoicePatch": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Atomically set or clear one host's GitHub account choice.",
+          "type": "object"
+        },
+        "githubAccountChoices": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Replaces the host-to-login GitHub account choices; an empty map clears them.",
+          "type": "object"
+        },
         "goatBotAlerts": {
           "anyOf": [
             {
@@ -8652,6 +8679,41 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "GitHub App device sign-in on this host (forge lane L2): `status`, or `start` / `cancel` /\n`signOut` for one allowed `host`. Answer: `command_result` with `forgeGithubApp`. Local\nmachine only: never forwarded to peers or remote panels, refused on the phone router.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ForgeGithubAppAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 253,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "forge_github_app",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "action"
       ],
       "type": "object"
     },
@@ -14092,6 +14154,47 @@
         },
         "type": {
           "const": "pull_request_timeline",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_viewed_files",
           "type": "string"
         }
       },

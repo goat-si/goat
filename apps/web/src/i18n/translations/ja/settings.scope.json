@@ -1,0 +1,14 @@
+{
+  "settings.scope.allEnvironments": "すべての環境",
+  "settings.scope.applyingAcross": "{machine} 全体に設定を適用中",
+  "settings.scope.applyingOn": "{machine} に設定を適用中",
+  "settings.scope.loadingEnvironment": "環境を読み込み中",
+  "settings.scope.menuAria": "マシンのスコープ",
+  "settings.scope.noLongerAvailable": "この環境は利用できなくなりました。",
+  "settings.scope.offline": "オフライン",
+  "settings.scope.olderHost": "このホストは古い GOAT 2 で動作しています。別のマシンの設定を管理するには更新してください。",
+  "settings.scope.selectedEnvironment": "選択中の環境",
+  "settings.scope.thisMachine": "このマシン",
+  "settings.scope.triggerAria": "マシンのスコープ：{machine}",
+  "settings.scope.unavailableSelection": "選択した項目は利用できません"
+}

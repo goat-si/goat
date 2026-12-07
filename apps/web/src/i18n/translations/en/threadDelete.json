@@ -1,0 +1,7 @@
+{
+  "threadDelete.toast.deletedDescription": "Recoverable for 7 days in Settings › Archived threads.",
+  "threadDelete.toast.deletedTitle": "Deleted {title}",
+  "threadDelete.toast.restoreFailedGeneric": "The thread could not be restored.",
+  "threadDelete.toast.restoreFailedTitle": "Failed to undo delete",
+  "threadDelete.toast.undo": "Undo"
+}

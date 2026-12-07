@@ -1645,6 +1645,14 @@ impl Host {
                 settings.clone(),
             ))),
         );
+        let forge_settings = settings.clone();
+        forge.set_github_account_choices_getter(Arc::new(move || {
+            forge_settings
+                .get()
+                .github_account_choices
+                .into_iter()
+                .collect()
+        }));
         forge.set_automatic_git_fetch_interval(initial_settings.automatic_git_fetch_interval);
         let usage_ledger_config = opts.usage_ledger_config.clone().unwrap_or_else(|| {
             let home = opts

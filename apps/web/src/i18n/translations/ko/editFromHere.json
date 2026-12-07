@@ -1,0 +1,8 @@
+{
+  "editFromHere.forkAndEdit": "분기해서 여기부터 수정",
+  "editFromHere.forkUnavailableFirstMessage": "첫 메시지에서는 사용할 수 없어요",
+  "editFromHere.forking": "분기하는 중…",
+  "editFromHere.menuLabel": "여기부터 수정",
+  "editFromHere.restoreFiles": "이 스레드에서 파일 복원",
+  "editFromHere.restoreFilesSubtitle": "파일만 되돌리고 대화 기록은 유지해요"
+}

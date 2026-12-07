@@ -253,7 +253,13 @@ async fn azure_failures_stay_typed_and_never_fall_through_to_another_login() {
         .pull_request_list(fx.list_input("dev.azure.com", "org/proj/_git/repo"))
         .await
         .unwrap_err();
-    assert!(matches!(error, ForgeError::Unauthenticated), "{error:?}");
+    assert!(
+        matches!(
+            error,
+            PullRequestListError::Forge(ForgeError::Unauthenticated)
+        ),
+        "{error:?}"
+    );
     let message = match fx
         .host
         .resolve_credential_source(Some("dev.azure.com"), Some("org/proj/_git/repo"))

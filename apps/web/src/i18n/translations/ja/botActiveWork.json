@@ -1,0 +1,9 @@
+{
+  "botActiveWork.allTasks": "すべてのタスク",
+  "botActiveWork.listLabel": "実行中のタスク",
+  "botActiveWork.many": "{count}件のタスクを実行中 · {title} +{more}",
+  "botActiveWork.one": "1件のタスクを実行中 · {title}",
+  "botActiveWork.openOne": "実行中のタスク {title} を開く",
+  "botActiveWork.showMany": "{count}件のタスクを実行中。一覧を表示",
+  "botActiveWork.untitled": "無題のタスク"
+}
