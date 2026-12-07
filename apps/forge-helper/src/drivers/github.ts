@@ -302,6 +302,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       if (method === "pr.merge_hold") {
         const detail = await read(pr.getChangeRequest(key), key, credential, signal);
         verifyUrl(key, detail.url);
+        // A full first page can hide a hold label on the next page; fail closed.
+        if (detail.labels.length >= 100) throw new ForgeError("unavailable");
         return { reason: await pullRequestHoldReason(detail) };
       }
       const invoke = <A>(effect: Effect.Effect<A, unknown>) => read(effect, key, credential, signal, fixedFailure, true);
