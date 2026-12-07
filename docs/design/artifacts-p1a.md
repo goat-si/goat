@@ -151,7 +151,12 @@ either sees no row (not found) or has read and closed the file before GC can rem
 
 ### Startup recovery
 
-At open, with `store.lock` held (no other writer can exist):
+At open, before any transaction can commit: create `<dataDir>/artifacts/`, `blobs/`, `blobs/tmp/` and
+`blobs/sha256/` as needed and `fsync` every directory that gained an entry (`<dataDir>`,
+`artifacts/`, `blobs/`), so the whole store path is durable before the first version commits. Any
+failure refuses the open (`io_error`); the host then runs without the store.
+
+Then, with `store.lock` held (no other writer can exist):
 
 1. Delete every file in `blobs/tmp/`.
 2. Recompute `ref_count` from `artifact_versions` and repair mismatches (before any GC, so a wrong
