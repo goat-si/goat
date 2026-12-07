@@ -1,5 +1,7 @@
-// Regression test for GOAT 2 default reading width (52rem / 832px) and responsive wide-viewport
-// breakout for Markdown tables, live-html visuals, chart-json cards, and Mermaid diagrams.
+// GOAT 2 reading width (52rem / 832px) and rich block alignment (owner report 2026-12-07): Markdown tables, live-html
+// visuals, chart-json cards and Mermaid diagrams start on the prose column's left edge at every width. A table frame may
+// grow into the right gutter only when its columns need the room, and scrolls inside past that; visuals keep the column.
+// The screen-level proof on the real thread view and bot chat is e2e/chat-rich-block-alignment.spec.ts.
 import "../../../app.css";
 import "../../index.css";
 import "../v1-entry.css";
@@ -36,7 +38,7 @@ async function mount(content: ReactNode): Promise<HTMLElement> {
   const client = new HostClient(new FakeHost(demoWorld(), {}), {
     outbox: memoryStorage(),
     cache: null,
-    demo: "chat-wide-breakout",
+    demo: "chat-rich-block-alignment",
   });
   cleanups.push(() => {
     act(() => root.unmount());
@@ -182,138 +184,135 @@ function TimelineHarness({
   );
 }
 
-describe("GOAT 2 chat reading width & responsive rich-block breakout", () => {
-  it("renders 52rem (832px) prose & composer while breaking out tables, live-html, charts, and Mermaid at 1440px with 0 horizontal overflow", async () => {
+type Rect = { name: string; left: number; right: number; width: number };
+const rectOf = (name: string, el: Element): Rect => {
+  const r = el.getBoundingClientRect();
+  return { name, left: r.left, right: r.right, width: r.width };
+};
+
+function richBlocks(lane: HTMLElement): { table: Rect; visuals: Rect[] } {
+  const frame = lane.querySelector<HTMLElement>(".chat-markdown-table-container")!;
+  return {
+    table: rectOf("table", frame),
+    visuals: [
+      rectOf("live-html inline", lane.querySelector('[data-live-visual][data-visual-mode="inline"]')!),
+      rectOf("live-html wide", lane.querySelector('[data-live-visual][data-visual-mode="wide"]')!),
+      rectOf("chart-json", lane.querySelector('[data-chart-json="true"]')!),
+      rectOf("mermaid", lane.querySelector('[data-language="mermaid"]')!),
+    ],
+  };
+}
+
+function expectNoSidewaysOverflow(scroller: HTMLElement) {
+  expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth + 1);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth + 1);
+}
+
+async function rendered(host: HTMLElement) {
+  await expect.poll(() => host.querySelector(".chat-markdown-table-container")).not.toBeNull();
+  await expect.poll(() => host.querySelector('[data-live-visual][data-visual-mode="inline"]')).not.toBeNull();
+  await expect.poll(() => host.querySelector('[data-live-visual][data-visual-mode="wide"]')).not.toBeNull();
+  await expect.poll(() => host.querySelector('[data-chart-json="true"]')).not.toBeNull();
+  await expect.poll(() => host.querySelector('[data-language="mermaid"]')).not.toBeNull();
+}
+
+describe("GOAT 2 chat reading width & rich block alignment", () => {
+  it("keeps 52rem (832px) prose & composer at 1440px with every rich block on the prose edge and 0 horizontal overflow", async () => {
     await page.viewport(1440, 900);
     const host = await mount(<TimelineHarness />);
-
-    await expect.poll(() => host.querySelector(".chat-markdown-table-container")).not.toBeNull();
-    await expect.poll(() => host.querySelector('[data-live-visual][data-visual-mode="inline"]')).not.toBeNull();
-    await expect.poll(() => host.querySelector('[data-live-visual][data-visual-mode="wide"]')).not.toBeNull();
-    await expect.poll(() => host.querySelector('[data-chart-json="true"]')).not.toBeNull();
-    await expect.poll(() => host.querySelector('[data-language="mermaid"]')).not.toBeNull();
+    await rendered(host);
 
     const scroller = host.querySelector<HTMLElement>('[data-testid="timeline-scroll"]')!;
     const lane = host.querySelector<HTMLElement>('[data-testid="assistant-lane"]')!;
-    const prose = lane.querySelector<HTMLElement>(".chat-markdown > p")!;
-    const tableContainer = lane.querySelector<HTMLElement>(".chat-markdown-table-container")!;
-    const inlineVisual = lane.querySelector<HTMLElement>('[data-live-visual][data-visual-mode="inline"]')!;
-    const wideVisual = lane.querySelector<HTMLElement>('[data-live-visual][data-visual-mode="wide"]')!;
-    const chartCard = lane.querySelector<HTMLElement>('[data-chart-json="true"]')!;
-    const mermaidBlock = lane.querySelector<HTMLElement>('[data-language="mermaid"]')!;
+    const prose = rectOf("prose", lane.querySelector(".chat-markdown > p")!);
     const composer = host.querySelector<HTMLElement>('[data-testid="composer-shell"]')!;
     const userBubble = host.querySelector<HTMLElement>('[data-testid="user-bubble"]')!;
     const userTable = userBubble.querySelector<HTMLElement>(".chat-markdown-table-container")!;
 
-    // Default ("comfortable"): 52rem = 832px reading column & composer.
-    const laneRect = lane.getBoundingClientRect();
-    const proseRect = prose.getBoundingClientRect();
-    const composerRect = composer.getBoundingClientRect();
-    expect(Math.round(laneRect.width)).toBe(832);
-    expect(proseRect.width).toBeLessThanOrEqual(832.5);
-    expect(proseRect.width).toBeGreaterThanOrEqual(820);
-    expect(Math.round(composerRect.width)).toBe(832);
-
-    // Rich blocks expand symmetrically well beyond 832px (up to 78rem = 1248px at 1440px).
-    const scrollerRect = scroller.getBoundingClientRect();
-    for (const [name, el] of [
-      ["table", tableContainer],
-      ["live-html inline", inlineVisual],
-      ["live-html wide", wideVisual],
-      ["chart-json", chartCard],
-      ["mermaid", mermaidBlock],
-    ] as const) {
-      const rect = el.getBoundingClientRect();
-      expect(rect.width, `${name} should expand wider than 832px`).toBeGreaterThanOrEqual(1100);
-      expect(rect.width, `${name} should cap at <= 1248px`).toBeLessThanOrEqual(1248.5);
-      expect(rect.left, `${name} must not clip left`).toBeGreaterThanOrEqual(scrollerRect.left);
-      expect(rect.right, `${name} must not clip right`).toBeLessThanOrEqual(scrollerRect.right + 0.5);
-      // Symmetrically centered relative to the prose lane.
-      const leftBreak = laneRect.left - rect.left;
-      const rightBreak = rect.right - laneRect.right;
-      expect(Math.abs(leftBreak - rightBreak), `${name} should break out symmetrically`).toBeLessThanOrEqual(2);
-    }
-
-    // User bubble tables stay inside the user bubble (never break out).
-    expect(userTable.getBoundingClientRect().width).toBeLessThanOrEqual(userBubble.getBoundingClientRect().width + 0.5);
-
-    // Zero horizontal overflow on both the timeline scroller and the page.
-    expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth + 1);
-    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth + 1);
-  });
-
-  it("collapses cleanly within a narrow 640px viewport with 0 horizontal overflow", async () => {
-    await page.viewport(640, 800);
-    const host = await mount(<TimelineHarness />);
-
-    await expect.poll(() => host.querySelector(".chat-markdown-table-container")).not.toBeNull();
-    await expect.poll(() => host.querySelector('[data-live-visual][data-visual-mode="inline"]')).not.toBeNull();
-
-    const scroller = host.querySelector<HTMLElement>('[data-testid="timeline-scroll"]')!;
-    const lane = host.querySelector<HTMLElement>('[data-testid="assistant-lane"]')!;
-    const prose = lane.querySelector<HTMLElement>(".chat-markdown > p")!;
-    const tableContainer = lane.querySelector<HTMLElement>(".chat-markdown-table-container")!;
-    const inlineVisual = lane.querySelector<HTMLElement>('[data-live-visual][data-visual-mode="inline"]')!;
-    const wideVisual = lane.querySelector<HTMLElement>('[data-live-visual][data-visual-mode="wide"]')!;
-
-    const scrollerRect = scroller.getBoundingClientRect();
-    for (const [name, el] of [
-      ["prose", prose],
-      ["table", tableContainer],
-      ["live-html inline", inlineVisual],
-      ["live-html wide", wideVisual],
-    ] as const) {
-      const rect = el.getBoundingClientRect();
-      expect(rect.left, `${name} left at 640px`).toBeGreaterThanOrEqual(scrollerRect.left - 0.5);
-      expect(rect.right, `${name} right at 640px`).toBeLessThanOrEqual(scrollerRect.right + 0.5);
-      expect(rect.width, `${name} width at 640px`).toBeLessThanOrEqual(640);
-    }
-
-    expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth + 1);
-    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth + 1);
-  });
-
-  it("keeps rich blocks flush at max-width 100% inside [data-right-panel-surface-content] even when wide", async () => {
-    await page.viewport(1440, 900);
-    const host = await mount(<TimelineHarness inRightPanel />);
-
-    await expect.poll(() => host.querySelector(".chat-markdown-table-container")).not.toBeNull();
-    const lane = host.querySelector<HTMLElement>('[data-testid="assistant-lane"]')!;
-    const tableContainer = lane.querySelector<HTMLElement>(".chat-markdown-table-container")!;
-    const visual = lane.querySelector<HTMLElement>('[data-live-visual][data-visual-mode="wide"]')!;
-    const scroller = host.querySelector<HTMLElement>('[data-testid="timeline-scroll"]')!;
-
-    expect(tableContainer.getBoundingClientRect().width).toBeLessThanOrEqual(lane.getBoundingClientRect().width + 0.5);
-    expect(visual.getBoundingClientRect().width).toBeLessThanOrEqual(lane.getBoundingClientRect().width + 0.5);
-    expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth + 1);
-  });
-
-  it("updates reading width cleanly for data-chat-width='wide' and 'full', including bot calm timelines", async () => {
-    await page.viewport(1440, 900);
-    const host = await mount(<TimelineHarness botCalm />);
-
-    await expect.poll(() => host.querySelector(".chat-markdown-table-container")).not.toBeNull();
-    const scroller = host.querySelector<HTMLElement>('[data-testid="timeline-scroll"]')!;
-    const lane = host.querySelector<HTMLElement>('[data-testid="assistant-lane"]')!;
-    const tableContainer = lane.querySelector<HTMLElement>(".chat-markdown-table-container")!;
-    const composer = host.querySelector<HTMLElement>('[data-testid="composer-shell"]')!;
-
-    // Bot calm timeline starts at 52rem (832px), up from 43.75rem (700px).
     expect(Math.round(lane.getBoundingClientRect().width)).toBe(832);
+    expect(prose.width).toBeLessThanOrEqual(832.5);
+    expect(prose.width).toBeGreaterThanOrEqual(820);
     expect(Math.round(composer.getBoundingClientRect().width)).toBe(832);
 
-    // Switch to "wide" -> 72rem (1152px) prose & composer, rich blocks expand smoothly past 1152px.
+    const { table, visuals } = richBlocks(lane);
+    for (const block of [table, ...visuals]) {
+      expect(Math.abs(block.left - prose.left), block.name + " starts on the prose edge").toBeLessThanOrEqual(1);
+    }
+    for (const visual of visuals) {
+      expect(visual.width, visual.name + " keeps the column width").toBeLessThanOrEqual(prose.width + 1);
+    }
+    // The five-column table is wider than the column: its frame never falls short of the column, may use the right
+    // gutter (at most half the spare width of the 1440px pane) and stays inside the timeline.
+    expect(table.width).toBeGreaterThanOrEqual(prose.width - 1);
+    expect(table.right).toBeLessThanOrEqual(lane.getBoundingClientRect().right + (scroller.clientWidth - 832) / 2 + 1);
+
+    // User bubble tables stay inside the user bubble.
+    expect(userTable.getBoundingClientRect().width).toBeLessThanOrEqual(userBubble.getBoundingClientRect().width + 0.5);
+    expectNoSidewaysOverflow(scroller);
+  });
+
+  it("keeps every rich block inside a narrow 640px viewport with 0 horizontal overflow", async () => {
+    await page.viewport(640, 800);
+    const host = await mount(<TimelineHarness />);
+    await rendered(host);
+
+    const scroller = host.querySelector<HTMLElement>('[data-testid="timeline-scroll"]')!;
+    const lane = host.querySelector<HTMLElement>('[data-testid="assistant-lane"]')!;
+    const prose = rectOf("prose", lane.querySelector(".chat-markdown > p")!);
+    const { table, visuals } = richBlocks(lane);
+    for (const block of [table, ...visuals]) {
+      expect(Math.abs(block.left - prose.left), block.name + " starts on the prose edge at 640px").toBeLessThanOrEqual(1);
+      expect(block.width, block.name + " fits the column at 640px").toBeLessThanOrEqual(prose.width + 1);
+    }
+    expectNoSidewaysOverflow(scroller);
+  });
+
+  it("keeps rich blocks flush at the column inside [data-right-panel-surface-content] even when wide", async () => {
+    await page.viewport(1440, 900);
+    const host = await mount(<TimelineHarness inRightPanel />);
+    await rendered(host);
+
+    const lane = host.querySelector<HTMLElement>('[data-testid="assistant-lane"]')!;
+    const prose = rectOf("prose", lane.querySelector(".chat-markdown > p")!);
+    const { table, visuals } = richBlocks(lane);
+    for (const block of [table, ...visuals]) {
+      expect(Math.abs(block.left - prose.left), block.name + " starts on the prose edge").toBeLessThanOrEqual(1);
+      expect(block.width, block.name + " fits the column").toBeLessThanOrEqual(prose.width + 1);
+    }
+    expectNoSidewaysOverflow(host.querySelector<HTMLElement>('[data-testid="timeline-scroll"]')!);
+  });
+
+  it("widens the column and its rich blocks together for data-chat-width='wide' and 'full', including bot calm timelines", async () => {
+    await page.viewport(1440, 900);
+    const host = await mount(<TimelineHarness botCalm />);
+    await rendered(host);
+    const scroller = host.querySelector<HTMLElement>('[data-testid="timeline-scroll"]')!;
+    const lane = host.querySelector<HTMLElement>('[data-testid="assistant-lane"]')!;
+    const composer = host.querySelector<HTMLElement>('[data-testid="composer-shell"]')!;
+
+    const check = (label: string) => {
+      const prose = rectOf("prose", lane.querySelector(".chat-markdown > p")!);
+      const { table, visuals } = richBlocks(lane);
+      for (const block of [table, ...visuals]) {
+        expect(Math.abs(block.left - prose.left), label + ": " + block.name + " starts on the prose edge").toBeLessThanOrEqual(1);
+        // Bot replies have no gutter to lend: every block, tables included, keeps the column.
+        expect(block.width, label + ": " + block.name + " fits the column").toBeLessThanOrEqual(prose.width + 1);
+      }
+      expectNoSidewaysOverflow(scroller);
+      return table.width;
+    };
+
+    expect(Math.round(lane.getBoundingClientRect().width)).toBe(832);
+    expect(Math.round(composer.getBoundingClientRect().width)).toBe(832);
+    const comfortableTable = check("comfortable");
+
     document.documentElement.setAttribute("data-chat-width", "wide");
     await expect.poll(() => Math.round(lane.getBoundingClientRect().width)).toBe(1152);
     expect(Math.round(composer.getBoundingClientRect().width)).toBe(1152);
-    expect(tableContainer.getBoundingClientRect().width).toBeGreaterThan(1152);
-    expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth + 1);
+    expect(check("wide")).toBeGreaterThan(comfortableTable + 200);
 
-    // Switch to "full" -> 100% width with 0 breakout overflow.
     document.documentElement.setAttribute("data-chat-width", "full");
     await expect.poll(() => lane.getBoundingClientRect().width).toBeGreaterThan(1300);
-    expect(Math.abs(tableContainer.getBoundingClientRect().width - (lane.getBoundingClientRect().width - 8))).toBeLessThanOrEqual(2);
-    expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth + 1);
-    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth + 1);
+    expect(check("full")).toBeGreaterThan(1200);
   });
 });

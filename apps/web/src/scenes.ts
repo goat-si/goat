@@ -16,6 +16,11 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "v1-rows": case "v1-interrupted": return { ...base, mode: "threads", threadId: "t-billing" };
     // P3-R verification scenes (not boards): Explored reads in the billing turn; Settings > General (tool calls in chat).
     case "v1-toolcalls": case "v1-minimap": case "v1-inspector": case "v1-live-output": case "v1-html-render": case "v1-html-lost": return { ...base, mode: "threads", threadId: "t-billing" };
+    // Rich block alignment (not boards): a reply with tables, a chart, a live-html visual and Mermaid in the billing
+    // thread and in the Reviewer bot's chat, sidebar and side panels closed so the chat has spare width
+    // (e2e/chat-rich-block-alignment.spec.ts).
+    case "v1-rich-blocks": return { ...base, mode: "threads", threadId: "t-billing", sidebarOpen: false, panelOpen: false };
+    case "v1-rich-blocks-bot": return { ...base, sidebarOpen: false, panelOpen: false };
     // goat2_ts_agents_panel_render verification scenes (not boards): subagents panel with app_owned + provider_native rows.
     case "agents-running": case "agents-native": return { ...base, mode: "threads", threadId: "t-coordinator" };
     case "settings-general": return { ...base, mode: "settings", settingsPath: "/settings/general", settingsSearch: {} };
