@@ -119,6 +119,16 @@ pub struct ArtifactKv {
 
 impl ArtifactKv {
     pub fn new(kv_dir: PathBuf, limits: KvLimits, clock: super::Clock) -> Self {
+        // SQLite's no-follow open refuses a symlink anywhere in the path, and ordinary data dirs
+        // sit below one (macOS `/var -> /private/var`, every temp dir there): resolve the folder's
+        // ancestors once, as the store resolves its data dir. The kv folder itself, its database
+        // and sidecars stay under the no-symlink checks.
+        let kv_dir = match (kv_dir.parent(), kv_dir.file_name()) {
+            (Some(parent), Some(name)) => std::fs::canonicalize(parent)
+                .map(|parent| parent.join(name))
+                .unwrap_or(kv_dir),
+            _ => kv_dir,
+        };
         Self {
             inner: Arc::new(Inner {
                 dir: kv_dir,
@@ -627,6 +637,30 @@ mod tests {
         symlink(&target, dir.path().join("kv")).unwrap();
         assert_eq!(kv.set(&id, "k", "v").unwrap_err().code, KvErrorCode::Io);
         assert_eq!(kv.get(&id, "k").unwrap_err().code, KvErrorCode::Io);
+    }
+
+    /// macOS post-merge (2026-12-07): a data dir below a symlinked ancestor (`/var -> /private/var`,
+    /// every macOS temp dir) made SQLite's no-follow open refuse every KV file. Ancestors resolve
+    /// once; the kv folder itself must still not be a link (`directory_symlink_is_refused`).
+    #[cfg(unix)]
+    #[test]
+    fn a_kv_folder_below_a_symlinked_ancestor_works() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("private");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("var");
+        symlink(&real, &link).unwrap();
+        let kv = ArtifactKv::new(link.join("kv"), KvLimits::default(), Arc::new(|| 1));
+        let id = id('b');
+        kv.set(&id, "k", "v").unwrap();
+        assert_eq!(kv.get(&id, "k").unwrap().as_deref(), Some("v"));
+        assert_eq!(kv.keys(&id).unwrap(), ["k"]);
+        assert!(kv.delete(&id, "k").unwrap());
+        assert!(real.join("kv").join(format!("{id}.sqlite")).exists());
+        kv.remove_artifact(&id).unwrap();
+        assert!(!real.join("kv").join(format!("{id}.sqlite")).exists());
+        assert_eq!(kv.sweep_orphans(&|_| false).unwrap(), 0);
     }
 
     #[cfg(unix)]
