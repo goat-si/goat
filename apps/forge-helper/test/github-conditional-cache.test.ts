@@ -31,7 +31,67 @@ test("LRU byte budget, error responses and a stale 304 are fail-closed", async (
   await run(first, { ...ok(), status: 404 }); await run(first, { ...ok(), status: 500 }); await run(first, { ...ok(), status: 302 });
   await run(first); assert.deepEqual(seen.slice(-4), ['"v1"', undefined, undefined, undefined]);
   let resolve!: (value: typeof notModified) => void;
-  const pending = cache.read(first, () => new Promise((r) => { resolve = r; }));
+  let calls = 0;
+  const pending = cache.read(first, () => ++calls === 1 ? new Promise((r) => { resolve = r; }) : Promise.resolve(ok("fresh")));
   cache.invalidate(pr); resolve(notModified);
-  await assert.rejects(pending, { code: "transport" });
+  assert.equal((await pending).body, "fresh");
+});
+
+test("a write to another PR does not fence an in-flight 304", async () => {
+  const cache = new ConditionalRestCache();
+  await cache.read(scope(), async () => ok());
+  let resolve!: (value: typeof notModified) => void;
+  const pending = cache.read(scope(), () => new Promise((r) => { resolve = r; }));
+  cache.invalidate({ ...pr, number: 8 }); resolve(notModified);
+  assert.equal((await pending).body, "body");
+});
+
+test("a fenced 304 retries once unconditionally", async () => {
+  const cache = new ConditionalRestCache();
+  await cache.read(scope(), async () => ok());
+  let resolve!: (value: typeof notModified) => void;
+  const seen: (string | undefined)[] = [];
+  const pending = cache.read(scope(), (etag) => { seen.push(etag); return seen.length === 1 ? new Promise((r) => { resolve = r; }) : Promise.resolve(ok("fresh")); });
+  cache.invalidate(pr); resolve(notModified);
+  assert.equal((await pending).body, "fresh");
+  assert.deepEqual(seen, ['"v1"', undefined]);
+});
+
+test("overlapping responses do not clobber newer results or reject matching 304", async () => {
+  const cache = new ConditionalRestCache();
+  await cache.read(scope(), async () => ok());
+  let old304!: (value: typeof notModified) => void;
+  const older = cache.read(scope(), () => new Promise((r) => { old304 = r; }));
+  await cache.read(scope(), async () => ok("new body"));
+  old304(notModified); assert.equal((await older).body, "new body");
+  let old200!: (value: ReturnType<typeof ok>) => void;
+  const slow = cache.read(scope(), () => new Promise((r) => { old200 = r; }));
+  const newer = { ...ok("latest"), headers: { etag: '"v2"' } };
+  await cache.read(scope(), async () => newer);
+  old200(ok("old")); await slow;
+  let sent: string | undefined;
+  const result = await cache.read(scope(), async (etag) => { sent = etag; return notModified; });
+  assert.equal(sent, '"v2"'); assert.equal(result.body, "latest");
+});
+
+test("a 304 for a replaced validator retries without a header", async () => {
+  const cache = new ConditionalRestCache();
+  await cache.read(scope(), async () => ok());
+  let resolve!: (value: typeof notModified) => void;
+  const headers: (string | undefined)[] = [];
+  const pending = cache.read(scope(), (etag) => { headers.push(etag); return headers.length === 1 ? new Promise((r) => { resolve = r; }) : Promise.resolve({ ...ok("retried"), headers: { etag: '"v2"' } }); });
+  await cache.read(scope(), async () => ({ ...ok("new"), headers: { etag: '"v2"' } }));
+  resolve(notModified); assert.equal((await pending).body, "retried");
+  assert.deepEqual(headers, ['"v1"', undefined]);
+});
+
+test("flight tracking stays bounded and overflow reads never use validators", async () => {
+  const cache = new ConditionalRestCache();
+  const first = scope(); await cache.read(first, async () => ok());
+  const flights = Array.from({ length: 512 }, (_, i) => cache.begin({ ...scope(), number: i + 10 }));
+  const overflow = cache.begin(first);
+  assert.equal(overflow.etag, undefined); assert.equal(overflow.uncached, true);
+  cache.finish(overflow, ok());
+  for (const flight of flights) cache.release(flight);
+  const normal = cache.begin(first); assert.equal(normal.etag, '"v1"'); cache.release(normal);
 });

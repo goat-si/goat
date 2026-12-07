@@ -121,3 +121,27 @@ test("panel reads one runs page or one run and one jobs page", async () => {
     assert.ok(paths.some((p) => p.endsWith("/actions/runs/42/jobs?per_page=50")));
   } finally { await h.runtime.dispose(); }
 });
+
+test("detail retries a 304 invalidated during a successful write", async () => {
+  let release!: () => void, started!: () => void;
+  const barrier = new Promise<void>((resolve) => { release = resolve; });
+  const observed = new Promise<void>((resolve) => { started = resolve; });
+  const h = harness((request) => {
+    if (request.method === "PATCH") return { body: { number: 7, base: { ref: "release" } } };
+    if (request.url.includes("/actions/runs?") && request.url.includes("per_page=100")) {
+      if (request.ifNoneMatch) { started(); return { wait: barrier, status: 304 }; }
+      return { headers: { etag: '"detail"' }, body: { total_count: 0, workflow_runs: [] } };
+    }
+    if (request.url.includes("/actions/runs?")) return { body: { total_count: 0, workflow_runs: [] } };
+    return response(request, "Pull request 7", { state: "OPEN", headRefOid: head });
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const read = () => adapter.getPullRequestWorkflowRuns!(key, credential("one"), signal());
+    await read(); const pending = read(); await observed;
+    await adapter.writePullRequest!("pr.update", key, { baseRefName: "release" }, credential("one"), signal());
+    release(); await pending;
+    const headers = h.requests.filter((r) => r.url.includes("/actions/runs?") && r.url.includes("per_page=100")).map((r) => r.ifNoneMatch);
+    assert.deepEqual(headers, [undefined, '"detail"', undefined]);
+  } finally { release(); await h.runtime.dispose(); }
+});

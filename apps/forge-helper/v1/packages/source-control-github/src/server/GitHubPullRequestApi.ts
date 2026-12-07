@@ -981,22 +981,26 @@ export const make = Effect.gen(function* () {
     const host = GitHubRequestPolicy.normalizeHost(input.host);
     const { token, fingerprint } = yield* api.credential(host);
     // The helper's credential fingerprint includes the admitted account and secret.
-    const request = validators.begin({ host, repository: input.repository, number: input.number,
-      fingerprint, account: fingerprint, path: input.path });
+    const scope = { host, repository: input.repository, number: input.number,
+      fingerprint, account: fingerprint, path: input.path };
     const context = yield* Effect.serviceOption(HostRequestContext);
-    const response = yield* api.rest({ host, operation: input.operation, path: input.path,
-      ...(request.etag === undefined ? {} : { ifNoneMatch: request.etag }),
-    }).pipe(
-      Effect.tapError(() => Effect.sync(() => validators.fail(request))),
-      Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, { host, token, credentialFingerprint: fingerprint }),
-      Effect.provideService(HostRequestContext, { ...Option.getOrElse(context, () => ({})), noWriteReplay: true }),
-    );
-    const result = yield* Effect.try({
-      try: () => validators.finish(request, response),
-      catch: (cause) => new GitHubRequestPolicy.GitHubApiRequestError({ host, operation: input.operation, cause }),
-    });
-    if (result.truncated || result.invalidUtf8) return yield* new GitHubRequestPolicy.GitHubApiRequestError({ host, operation: input.operation, cause: "Incomplete response" });
-    return yield* decodeWith(input.cwd, input.operation, input.decode, result.body);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const request = validators.begin(scope, attempt !== 0);
+      const result = yield* Effect.gen(function* () {
+        const response = yield* api.rest({ host, operation: input.operation, path: input.path,
+          ...(request.etag === undefined ? {} : { ifNoneMatch: request.etag }),
+        }).pipe(
+          Effect.tapError(() => Effect.sync(() => validators.fail(request))),
+          Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, { host, token, credentialFingerprint: fingerprint }),
+          Effect.provideService(HostRequestContext, { ...Option.getOrElse(context, () => ({})), noWriteReplay: true }),
+        );
+        return validators.finish(request, response);
+      }).pipe(Effect.ensuring(Effect.sync(() => validators.release(request))));
+      if (result === null) continue;
+      if (result.truncated || result.invalidUtf8) return yield* new GitHubRequestPolicy.GitHubApiRequestError({ host, operation: input.operation, cause: "Incomplete response" });
+      return yield* decodeWith(input.cwd, input.operation, input.decode, result.body);
+    }
+    return yield* new GitHubRequestPolicy.GitHubApiRequestError({ host, operation: input.operation, cause: "Conditional response invalidated" });
   });
 
   const getPullRequestDiffFileContents: GitHubPullRequestApi["Service"]["getPullRequestDiffFileContents"] =
