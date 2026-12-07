@@ -4618,3 +4618,11 @@ caller key follows GOAT 2's `attachment.pending_list` (the caller identity from 
 | `crates/goat2-phone/` (`protocol.rs`, `guards.rs`, `engine.rs`, `pin.rs`, `provision.rs`, `sidecar.rs`, `adapter.rs`, `swipe.rs`) | Standalone `agent-iphone` sidecar binary (`https://github.com/goat-si/agent-iphone-releases`, `MIT OR Apache-2.0`); SHA-256 provisioner mirrors `crates/goat2-host-cua/src/cua/{pin.rs,provision.rs}` | Zero private Rust git dependencies in `Cargo.toml` or `Cargo.lock`. Layer-2 sidecar client speaking UDS NDJSON RPC + WS to the standalone `agent-iphone` binary with SHA-256 release pinning, fail-closed in-process guards/mock engine, and zero `unsafe` code. |
 | `crates/goat2-host-device/src/physical_ios/`, `crates/goat2-host-screen/src/screen/phone_port.rs`, `crates/goat2-screen-cell/src/prelude.js` (`screen.phone()`), `apps/web/src/v1/components/device/{deviceStreamSession.ts,DeviceControlsRail.tsx}` | Written new for GOAT 2 PR-11; web components adapt GOAT 1 `916b5ccc1b2` lifts recorded in `scripts/v1-lift.d/device.txt` | Opt-in `native-rust-ios` feature (`GOAT2_NATIVE_RUST_IOS=1`, off by default), live 60Hz physical iOS `/input` WS touch phases (`touchBegin`/`touchMove`/`touchEnd`/`touchCancel`), physical iOS edge buttons, and `screen.phone()` 3rd surface inside `goat_screen_run`. |
 
+
+## T3 Code and Orca ports (forge, owner rule 2026-12-07)
+
+Forge lanes port working code from T3 Code (https://github.com/pingdotgg/t3code, MIT, Copyright (c) 2026 T3 Tools Inc., pinned `1516df5c74da24e8d7f7ff300912db998f3d7b96`) and Orca (https://github.com/stablyai/orca, MIT, Copyright (c) 2026 Lovecast Inc., pinned `1ff2ea4ccf43f98b46b00b5da7a50f66c0c9da1e`). A file substantially copied from either keeps the source copyright header, and each ported file gets one row here. License texts: `LICENSES/T3-Code-MIT.txt` and `LICENSES/Orca-MIT.txt`; both are listed in `NOTICE`.
+
+| GOAT 2 path | Source repo path:lines @ pinned SHA | Treatment |
+| --- | --- | --- |
+| `LICENSES/Orca-MIT.txt` | Orca `LICENSE` @ `1ff2ea4ccf43` | Verbatim. |
