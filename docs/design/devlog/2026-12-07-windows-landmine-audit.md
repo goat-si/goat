@@ -25,7 +25,7 @@ Every Rust fix: a test-only commit first, then the fix; PC1 (Windows, rustc 1.95
 | WA-6 #4174 | `b8d59b7c54c` | PC1: `vcs_refs` 9 failed at `356f01d5f9a`, 13 passed at `5464d6678`; mesh lib 135 passed |
 | WA-3 #4173 | `88b3d3d15a5` | PC1: red at `cf834064b1b` (terminate_group after leader exit, ACP group killer, both installer tests fail), green at `27a339c01e2`; load proof 50/50 per test under CPU load (250 passes, 0 failures); first round red `a72efdde9fc`, green `95b09ccf011` |
 
-CI: every Rust PR's Fast Rust and Windows check failed only on the private `agent-iphone` fetch (base red, recorded); Repo Hygiene and Fast TypeScript were green and the waiver is in each squash body.
+CI: on every Rust PR the Fast Rust check (and the Windows check where it ran; it was skipped on #4174) failed only on the private `agent-iphone` fetch (base red, recorded); Repo Hygiene and Fast TypeScript were green and the waiver is in each squash body.
 
 ## Decisions
 - Folder syncs stay Unix-only on Windows (NTFS journals the rename), as 24 existing sites already did; the ratchet allows ignored results.
