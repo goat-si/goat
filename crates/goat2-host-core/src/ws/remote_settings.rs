@@ -471,6 +471,12 @@ pub(crate) async fn execute_peer_settings_frame(
     }
     | ClientFrame::ForgeGithubApp {
         client_request_id, ..
+    }
+    | ClientFrame::ListComputerUseApps {
+        client_request_id, ..
+    }
+    | ClientFrame::RevokeComputerUseApp {
+        client_request_id, ..
     } = &mut *frame
     {
         if client_request_id.trim().is_empty() {
@@ -641,6 +647,11 @@ pub(crate) async fn execute_peer_settings_frame(
                 run_filtered(host, &filter, own).await
             }
             own @ ClientFrame::ForgeGithubApp { .. } => run_filtered(host, &filter, own).await,
+            // Settings > Computer use (MESH_CAP_UI_REMOTE_COMPUTER_USE): this machine's own permissions,
+            // helper and readiness, every string through the filter. Granting them stays at its screen.
+            own @ (ClientFrame::ComputerUsePermissions { .. }
+            | ClientFrame::ListComputerUseApps { .. }
+            | ClientFrame::RevokeComputerUseApp { .. }) => run_filtered(host, &filter, own).await,
             own @ ClientFrame::UpsertMcpServer { .. } => {
                 let mut value = Box::pin(WsHost::command(host, own)).await?;
                 value.mcp_server = value

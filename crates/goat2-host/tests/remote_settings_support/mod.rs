@@ -167,11 +167,20 @@ pub async fn open_test_host_with(
     name: &str,
     forge: Option<goat2_host::forge::host::ForgeHostConfig>,
 ) -> TestHost {
+    open_test_host_configured(device, name, |opts| opts.forge = forge).await
+}
+
+/// [open_test_host] with any host options set first (a forge setup, a computer-use desk).
+pub async fn open_test_host_configured(
+    device: &str,
+    name: &str,
+    configure: impl FnOnce(&mut HostOptions),
+) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
     opts.memory_sample = Duration::from_secs(3600);
-    opts.forge = forge;
+    configure(&mut opts);
     let store = LaneAStore::open(&path).unwrap().0;
     let fake = FakeEngine::new(FakeScript::default());
     fake.set_probe(Ok(serde_json::from_value(json!({
@@ -216,8 +225,13 @@ impl Mesh {
 
     /// A mesh whose Mac B has this forge setup (Mac A has none).
     pub async fn with_b_forge(forge: Option<goat2_host::forge::host::ForgeHostConfig>) -> Self {
+        Self::with_b_options(|opts| opts.forge = forge).await
+    }
+
+    /// A mesh whose Mac B has these host options (Mac A has the defaults).
+    pub async fn with_b_options(configure: impl FnOnce(&mut HostOptions)) -> Self {
         let a = open_test_host("device-a", "Mac A").await;
-        let b = open_test_host_with("device-b", "Mac B", forge).await;
+        let b = open_test_host_configured("device-b", "Mac B", configure).await;
         let bound = Arc::new(BoundHost {
             host: b.host.clone(),
             binding: Mutex::new(Some("device-a".into())),

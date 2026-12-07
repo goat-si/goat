@@ -158,6 +158,10 @@ pub const MESH_CAP_UI_REMOTE_STORAGE: &str = "ui_remote_settings.storage/1";
 /// and forge CLIs and its GitHub App device sign-in, whose token stays on it. A host sends them
 /// only to a peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_SOURCE_CONTROL: &str = "ui_remote_settings.source_control/1";
+/// Peer serves Settings > Computer use for a person on another machine: a read of its own
+/// computer-use permissions, helper and readiness (`computer_use_permissions` in
+/// `PeerRpcBody::UiSettings`, `ManageSettings`). A host sends it only to a peer that advertises this.
+pub const MESH_CAP_UI_REMOTE_COMPUTER_USE: &str = "ui_remote_settings.computer_use/1";
 /// Peer runs Settings > Skills & MCP for a person on another machine: its own global skill
 /// inventory (`rescan_global_skills` without a thread or folder), `remove_global_skill`,
 /// `patch_mcp_server` (on/off, dropped keys) and `remove_mcp_server` in `PeerRpcBody::UiSettings`, same
@@ -269,6 +273,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_PROVIDER_FLOWS,
     MESH_CAP_UI_REMOTE_STORAGE,
     MESH_CAP_UI_REMOTE_SOURCE_CONTROL,
+    MESH_CAP_UI_REMOTE_COMPUTER_USE,
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_REMOTE_MCP_EDIT,
     MESH_CAP_UI_ATTACHMENTS,

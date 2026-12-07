@@ -124,6 +124,7 @@
   "settings.computerUse.readiness.troubleshootingToggle": "Setup & troubleshooting",
   "settings.computerUse.remote.aria": "Local permissions and apps",
   "settings.computerUse.remote.body": "Helper diagnostics, OS permissions, and per-thread Allowed Apps are managed directly on {target}. Enable Computer Use and Agent cursor settings above apply to {target}.",
+  "settings.computerUse.remote.grantThere": "Showing what {target} reports. Grant permissions on {target} itself; the helper and system settings open there.",
   "settings.computerUse.remote.title": "Permissions and Allowed Apps",
   "settings.computerUse.revealFailed": "Could not reveal helper in Finder.",
   "settings.computerUse.saveFailed": "Could not save computer-use setting.",
