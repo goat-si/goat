@@ -96,3 +96,8 @@ passed for contracts, host-forge, host-peer, host-ports, host-ws, host-core and 
 workspace typechecking, v1-lift, both picker browser files (14 tests), and fake-host unit
 checks (29 tests) passed. The host-core and host `--tests` check passed immediately before
 this helper-only rebase. Additional Rust tests are waiting for the machine load to fall below 16.
+
+On the rebased code, the full forge suite initially had 412 passes and one timeout in
+`vcs_broadcaster::tests::subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions`.
+That unrelated watcher test passed alone; `RUST_TEST_THREADS=4 cargo test -p goat2-host-forge`
+then passed all 413 tests. The host wiring suite is running on the same code.
