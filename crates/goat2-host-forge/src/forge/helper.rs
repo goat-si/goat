@@ -663,6 +663,8 @@ impl ScopedForgeBackend for HelperBackend {
                 | "pr.set_labels"
                 | "pr.assignee_candidates"
                 | "pr.set_assignees"
+                | "pr.milestone_candidates"
+                | "pr.set_milestone"
         ) {
             return Err(Box::new(ForgeError::BadRequest));
         }

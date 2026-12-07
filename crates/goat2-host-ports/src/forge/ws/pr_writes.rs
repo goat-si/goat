@@ -46,6 +46,23 @@ pub fn take_read(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFra
             "pull_request_assignee_candidates",
             serde_json::to_value(input).expect("serializable input"),
         ),
+        ClientFrame::PullRequestMilestoneCandidates {
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            pull_request,
+            input,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            pull_request,
+            "pull_request_milestone_candidates",
+            serde_json::to_value(input).expect("serializable input"),
+        ),
         ClientFrame::PullRequestLabelCandidates {
             req_id,
             client_request_id,
@@ -259,6 +276,19 @@ fn take_write(frame: ClientFrame) -> Result<PrWriteRequest, ClientFrame> {
             "pull_request_set_assignees",
             serde_json::to_value(input).expect("serializable input"),
         ),
+        ClientFrame::PullRequestSetMilestone {
+            cwd,
+            thread_id,
+            pull_request,
+            input,
+            ..
+        } => (
+            cwd,
+            thread_id,
+            pull_request,
+            "pull_request_set_milestone",
+            serde_json::to_value(input).expect("serializable input"),
+        ),
         ClientFrame::PullRequestSetLabels {
             cwd,
             thread_id,
@@ -397,6 +427,16 @@ pub async fn execute(
                 .pull_request_set_assignees(cwd, pull_request, input)
                 .await
         }
+        "pull_request_milestone_candidates" => {
+            forge
+                .pull_request_milestone_candidates(cwd, pull_request, input)
+                .await
+        }
+        "pull_request_set_milestone" => {
+            forge
+                .pull_request_set_milestone(cwd, pull_request, input)
+                .await
+        }
         _ => {
             return Err(command_error(
                 Reason::InvalidRequest,
@@ -452,6 +492,12 @@ pub async fn execute(
                     command_error(Reason::Internal, "Invalid assignee candidates response")
                 })?))
         }
+        "pull_request_milestone_candidates" => {
+            value.pull_request_milestone_candidates =
+                Some(Box::new(serde_json::from_value(result).map_err(|_| {
+                    command_error(Reason::Internal, "Invalid milestone candidates response")
+                })?))
+        }
         _ => {}
     }
     Ok(value)
@@ -461,6 +507,23 @@ pub async fn execute(
 mod assignee_routing_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn milestone_read_and_write_route_to_forge() {
+        let frame = |kind, input| -> ClientFrame {
+            serde_json::from_value(json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","pullRequest":{"host":"github.com","repository":"a/b","number":1},"input":input})).unwrap()
+        };
+        let read = frame("pull_request_milestone_candidates", json!({}));
+        let taken = take_read(read, json!({})).expect("candidate read routed");
+        let ForgeReadRequest::PrWriteRead(request) = taken.request else {
+            panic!("wrong read route")
+        };
+        assert_eq!(request.method, "pull_request_milestone_candidates");
+        let write = frame("pull_request_set_milestone", json!({"milestone":null}));
+        let request = take_write(write).expect("milestone write routed");
+        assert_eq!(request.method, "pull_request_set_milestone");
+        assert_eq!(request.input, json!({"milestone":null}));
+    }
 
     #[test]
     fn candidates_are_reads_and_assignments_are_writes() {

@@ -769,6 +769,7 @@ impl PrSurfaceLease {
                     head_sha: None,
                     reviewers: None,
                     assignees: None,
+                    milestone: None,
                     checks: None,
                     merge_state_status: None,
                     behind_by: None,

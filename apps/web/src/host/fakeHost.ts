@@ -66,6 +66,7 @@ export interface FakeWorld {
     baseBranches?: Record<number, string[]>;
     labels?: Record<number, ReadonlyArray<import("@goat2/contracts-rs").PullRequestLabelCandidate>>;
     assignees?: Record<number, import("@goat2/contracts-rs").PullRequestAssigneeCandidate[]>;
+    milestones?: Record<number, import("../v1/seam/goat2/forge/forgePrActionsPort.ts").MilestoneCandidates>;
     timelines?: Record<number, import("@goat2/contracts-rs").PullRequestActivity>;
     viewedFiles?: Record<number, import("@goat2/contracts-rs").PullRequestViewedFiles>;
     diffs?: Record<number, import("@goat2/contracts-rs").PullRequestDiffResult>;
@@ -621,7 +622,7 @@ export class FakeHost implements Transport {
       ...(this.world.forgePullRequests
         ? {
             forge: true,
-            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.assignees || this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs
+            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.assignees || this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs || this.world.forgePullRequests.milestones
               ? {
                   pullRequestMethods: [
                     "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_run_action",
@@ -632,6 +633,7 @@ export class FakeHost implements Transport {
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                     ...(this.world.forgePullRequests.assignees ? ["pull_request_assignee_candidates", "pull_request_set_assignees"] : []),
                     "pull_request_list_filters",
+                    ...(this.world.forgePullRequests.milestones ? ["pull_request_milestone_candidates", "pull_request_set_milestone"] : []),
                   ],
                 }
               : {}),
@@ -1846,10 +1848,22 @@ export class FakeHost implements Transport {
   private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     const demo = this.world.forgePullRequests;
-    const raw = frame as unknown as { type: string; pullRequest?: { number: number }; input?: { query?: string; assignees?: string[]; assigned?: boolean } };
-    if (demo?.assignees) {
+    const raw = frame as unknown as { type: string; pullRequest?: { number: number }; input?: { query?: string; assignees?: string[]; assigned?: boolean; milestone?: number | null } };
+    if (demo?.assignees || demo?.milestones) {
       if (raw.type === "forge_providers") return this.ok({ forgeProviders: [{ kind: "github", label: "GitHub", status: "available", version: null, installHint: "", detail: null, auth: { status: "authenticated", host: demo.host, account: "jun", detail: null } }] });
-      const candidates = demo.assignees[raw.pullRequest?.number ?? -1];
+      const milestones = demo.milestones?.[raw.pullRequest?.number ?? -1];
+      if (raw.type === "pull_request_milestone_candidates" && milestones) {
+        const query = raw.input?.query?.toLowerCase() ?? "";
+        return this.ok({ pullRequestMilestoneCandidates: { ...milestones, candidates: milestones.candidates.filter((item) => `${item.title} ${item.description ?? ""}`.toLowerCase().includes(query)) } } as unknown as CommandValue);
+      }
+      if (raw.type === "pull_request_set_milestone" && milestones && raw.input?.milestone !== undefined) {
+        const selected = milestones.candidates.find((item) => item.number === raw.input?.milestone) ?? null;
+        for (const item of milestones.candidates) item.isCurrent = item.number === selected?.number;
+        const detail = demo.details?.[raw.pullRequest?.number ?? -1];
+        if (detail) Object.assign(detail, { milestone: { current: selected ? { number: selected.number, title: selected.title, description: selected.description, dueOn: selected.dueOn } : null } });
+        return this.ok();
+      }
+      const candidates = demo.assignees?.[raw.pullRequest?.number ?? -1];
       if (raw.type === "pull_request_assignee_candidates" && candidates) {
         const query = raw.input?.query?.toLowerCase() ?? "";
         return this.ok({ pullRequestAssigneeCandidates: { candidates: candidates.filter((person) => `${person.login} ${person.name ?? ""}`.toLowerCase().includes(query)), truncated: false } } as unknown as CommandValue);
@@ -2220,7 +2234,8 @@ export class FakeHost implements Transport {
         const viewed = !!scene.viewedFiles?.[frame.pullRequest.number];
         const queueActions: ("enqueue-merge-queue" | "dequeue-merge-queue")[] = scene.details?.[frame.pullRequest.number]?.mergeQueue ? ["enqueue-merge-queue", "dequeue-merge-queue"] : [];
         const assignees = !!scene.assignees;
-        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: ["cancel-workflow-run", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], edit: { changeRequest: editable, comment: false, maintainerEdits: editable }, mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, ...(assignees ? { labels: false, assignees: true } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], editChangeRequest: editable, maintainerEdits: editable, comment: timeline, resolve: false, verdicts: [], requestReviewers: false, ...(assignees ? { assignees: true } : {}) } } } as unknown as CommandValue);
+        const milestone = !!scene.milestones;
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: ["cancel-workflow-run", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], edit: { changeRequest: editable, comment: false, maintainerEdits: editable }, mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, ...(assignees ? { labels: false, assignees: true } : {}), ...(milestone ? { milestone: true } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run", ...(timeline ? ["dismiss-review" as const] : []), "rerun-failed-checks", "rerun-all-checks", ...queueActions, ...(editable ? ["approve-workflows" as const] : [])], editChangeRequest: editable, maintainerEdits: editable, comment: timeline, resolve: false, verdicts: [], requestReviewers: false, ...(assignees ? { assignees: true } : {}), ...(milestone ? { milestone: true } : {}) } } } as unknown as CommandValue);
       }
       case "pull_request_update_comment": {
         const timelines = this.world.forgePullRequests?.timelines;
@@ -2326,6 +2341,8 @@ export class FakeHost implements Transport {
       case "pull_request_set_labels":
       case "pull_request_set_assignees":
       case "pull_request_assignee_candidates":
+      case "pull_request_milestone_candidates":
+      case "pull_request_set_milestone":
       case "pull_request_reviewer_candidates":
       case "pull_request_diff_file_contents":
       case "pull_request_linked_threads":

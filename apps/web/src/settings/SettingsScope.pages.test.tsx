@@ -548,7 +548,7 @@ describe("Settings machine scope across all host-backed pages", () => {
     });
   });
 
-  it("Storage: switching to Mac B edits worktree retention rules on Mac B and shows remote-only notices for local disk/cleanup", async () => {
+  it("Storage: switching to Mac B edits worktree retention rules on Mac B and shows Mac B's free space and cleanup", async () => {
     const { container, transport } = mountScopedPage({
       pathname: "/settings/storage",
       initialScopeMachine: MAC_B.nodeId,
@@ -568,8 +568,9 @@ describe("Settings machine scope across all host-backed pages", () => {
     });
 
     const mergeSwitch = await waitForUi(() => {
-      expect(container.querySelector("[data-disk-usage-remote-only]")).not.toBeNull();
-      expect(container.querySelector("[data-cleanup-remote-only]")).not.toBeNull();
+      // Mac B's free space and cleanup (its own feed; this host predates remoteStorage, so it says why).
+      expect(container.querySelector("[data-disk-usage-remote]")).not.toBeNull();
+      expect(container.querySelector("[data-cleanup-remote]")?.textContent).toContain("Mac B");
       const sw = container.querySelector<HTMLElement>(
         '[role="switch"][aria-label="Delete merged worktrees"]',
       );

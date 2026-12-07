@@ -186,6 +186,10 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::PullRequestRequestReviewers { .. } => "PullRequestRequestReviewers",
         crate::api::Command::PullRequestSetLabels { .. } => "PullRequestSetLabels",
         crate::api::Command::PullRequestSetAssignees { .. } => "PullRequestSetAssignees",
+        crate::api::Command::PullRequestSetMilestone { .. } => "PullRequestSetMilestone",
+        crate::api::Command::PullRequestMilestoneCandidates { .. } => {
+            "PullRequestMilestoneCandidates"
+        }
         crate::api::Command::PullRequestReviewerCandidates { .. } => {
             "PullRequestReviewerCandidates"
         }

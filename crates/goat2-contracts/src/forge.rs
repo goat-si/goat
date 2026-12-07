@@ -457,6 +457,33 @@ pub struct PullRequestDetail {
     #[schemars(with = "Vec<PullRequestActor>")]
     #[ts(optional)]
     pub assignees: Option<Vec<PullRequestActor>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "PullRequestMilestoneDetail")]
+    #[ts(optional)]
+    pub milestone: Option<PullRequestMilestoneDetail>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestMilestone {
+    pub number: std::num::NonZeroU32,
+    pub title: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub description: Option<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub due_on: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestMilestoneDetail {
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<PullRequestMilestone>")]
+    pub current: Option<PullRequestMilestone>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

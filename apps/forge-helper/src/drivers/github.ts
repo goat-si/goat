@@ -37,6 +37,7 @@ import { makeCommentWriteClient } from "./github-comment-graphql.ts";
 import { commentDeleteScope, deleteGitHubComment } from "./github-comment-writes.ts";
 import { dismissGitHubReview, reviewDismissScope } from "./github-review-writes.ts";
 import { isSubjectOfPullRequest } from "../../v1/packages/source-control-github/src/server/gitHubReviewThreadScope.ts";
+import { listMilestoneCandidates, readMilestone, readMilestonePermission, setMilestone } from "./github-milestone.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
 import type { PullRequestThreadCommentsResult } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
@@ -277,23 +278,23 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
     async writePullRequest(method, key, input, credential, signal) {
       const args = { ...key, ...input };
       if (method === "pr.capabilities") {
-        const [{ viewerPermissions, detail, identity }, canAssign] = await withOptionalAssigneeRead(async () => {
+        const [[{ viewerPermissions, detail, identity }, canAssign], canMilestone] = await withOptionalAssigneeRead(() => withOptionalAssigneeRead(async () => {
           const viewerPermissions = await read(pr.getViewerPermissions({ ...key, includeUpdateBranch: true }), key, credential, signal);
           const detail = await read(pr.getChangeRequest(key), key, credential, signal);
           verifyUrl(key, detail.url);
           const identity = pr.getRoutingIdentity ? await read(pr.getRoutingIdentity(key), key, credential, signal) : undefined;
           return { viewerPermissions, detail, identity };
-        }, readAssigneePermission(instance.assigneeGraphql, key), key, credential, signal);
+        }, readAssigneePermission(instance.assigneeGraphql, key), key, credential, signal), readMilestonePermission(instance.assigneeGraphql, key), key, credential, signal);
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
         // Re-running or cancelling jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
           ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const] : viewerPermissions.actions;
         // The provider reads at most 100 labels; refuse enqueue if more labels may be hidden.
         const allowedActions = detail.labelsComplete === true && await pullRequestHoldReason(detail) === null ? actions : actions.filter((action) => action !== "enqueue-merge-queue");
-        return { capabilities: { ...pr.capabilities, assignees: true, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const] },
+        return { capabilities: { ...pr.capabilities, assignees: true, milestone: true, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
-          maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), assignees: canAssign === true, actions: allowedActions }, ...capabilityMetadata(detail, identity) };
+          maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), assignees: canAssign === true, milestone: canMilestone === true, actions: allowedActions }, ...capabilityMetadata(detail, identity) };
       }
       if (method === "pr.routing_identity") {
         if (!pr.getRoutingIdentity) throw new ForgeError("unavailable");
@@ -329,6 +330,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       switch (method) {
         case "pr.assignee_candidates": return read(listAssigneeCandidates(instance.assigneeGraphql, args as Parameters<typeof listAssigneeCandidates>[1]), key, credential, signal);
         case "pr.set_assignees": return invoke(setAssignees(instance.assigneeGraphql, instance.rest.rest, { ...key, assignees: input.assignees as string[], assigned: input.assigned as boolean }));
+        case "pr.milestone_candidates": return read(listMilestoneCandidates(instance.rest.rest, { ...key, ...(typeof input.query === "string" ? { query: input.query } : {}) }), key, credential, signal);
+        case "pr.set_milestone": return invoke(setMilestone(instance.assigneeGraphql, instance.rest.rest, { ...key, milestone: input.milestone as number | null }));
         case "pr.run_action": {
           if ((args as { action?: unknown }).action === "enqueue-merge-queue" || (args as { action?: unknown }).action === "dequeue-merge-queue") {
             const { action, headSha } = input;
@@ -614,7 +617,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       }, key, credential, signal);
     },
     async getPullRequestDetail(key, credential, signal) {
-      const [detail, assignees] = await withOptionalAssigneeRead(async () => {
+      const [[detail, assignees], milestone] = await withOptionalAssigneeRead(() => withOptionalAssigneeRead(async () => {
         const started = Date.now();
         const result = await read(pr.getChangeRequest(key), key, credential, signal);
         verifyUrl(key, result.url);
@@ -640,8 +643,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
           if (signal.aborted) throw new ForgeError("cancelled");
           return { ...detail, ...queueDetail };
         }
-      }, readAssignees(instance.assigneeGraphql, key), key, credential, signal);
-      return { ...detail, ...(assignees === undefined ? {} : { assignees }) };
+      }, readAssignees(instance.assigneeGraphql, key), key, credential, signal), readMilestone(instance.rest.rest, key), key, credential, signal);
+      return { ...detail, ...(assignees === undefined ? {} : { assignees }), ...(milestone === undefined ? {} : { milestone }) };
     },
     async getPullRequestActivity(key, credential, signal) {
       const [initialActivity, viewer, detail] = await Promise.all([

@@ -18,7 +18,7 @@ function harness(options: { throwDuringAction?: boolean } = {}) {
   const stop = port.subscribe(() => {});
   const hostSub = sent.find((frame) => frame.type === "subscribe_host_status");
   if (hostSub?.type !== "subscribe_host_status") throw new Error("missing status");
-  frameCb?.({ type: "host_status", subId: hostSub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_capabilities", "pull_request_run_action", "pull_request_update", "pull_request_comment", "pull_request_update_comment", "pull_request_reply_thread", "pull_request_set_thread_resolution", "pull_request_set_reaction", "pull_request_submit_review", "pull_request_reviewer_candidates", "pull_request_request_reviewers", "pull_request_label_candidates", "pull_request_set_labels", "pull_request_assignee_candidates", "pull_request_set_assignees", "pull_request_timeline", "pull_request_diff"] } as HostFrame);
+  frameCb?.({ type: "host_status", subId: hostSub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_capabilities", "pull_request_run_action", "pull_request_update", "pull_request_comment", "pull_request_update_comment", "pull_request_reply_thread", "pull_request_set_thread_resolution", "pull_request_set_reaction", "pull_request_submit_review", "pull_request_reviewer_candidates", "pull_request_request_reviewers", "pull_request_label_candidates", "pull_request_set_labels", "pull_request_assignee_candidates", "pull_request_set_assignees", "pull_request_milestone_candidates", "pull_request_set_milestone", "pull_request_timeline", "pull_request_diff"] } as HostFrame);
   const emit = (frame: HostFrame) => frameCb?.(frame);
   const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
   const answerProvider = (index: number, account: string) => {
@@ -41,6 +41,24 @@ function harness(options: { throwDuringAction?: boolean } = {}) {
 }
 const scope = { cwd: "/repo", pullRequest: pr, threadId: "t1", machine: { nodeId: "peer", name: "Peer" } };
 describe("PR actions transport", () => {
+  it("routes milestone reads and a single account-bound clear to the owning machine", async () => {
+    const h = harness(); await h.loadCapabilities(scope, 0, "account-123");
+    const read = h.port.getPrMilestoneCandidates?.({ ...scope, input: {} });
+    h.answerProvider(2, "alice"); await h.flush();
+    const query = h.sent.find((frame) => (frame.type as string) === "pull_request_milestone_candidates");
+    expect(query).toMatchObject({ machine: scope.machine, threadId: scope.threadId, input: {} });
+    if (!query || !("reqId" in query)) throw new Error("missing milestone query");
+    h.emit({ type: "command_result", reqId: query.reqId, ok: true, value: { pullRequestMilestoneCandidates: { candidates: [], truncated: true } } } as unknown as HostFrame);
+    await expect(read).resolves.toEqual({ candidates: [], truncated: true });
+    const write = h.port.setPrMilestone?.({ ...scope, input: { milestone: null } }, "milestone-attempt");
+    h.answerProvider(3, "alice"); await h.flush();
+    const frame = h.sent.find((item) => (item.type as string) === "pull_request_set_milestone");
+    expect(frame).toMatchObject({ machine: scope.machine, threadId: scope.threadId, clientRequestId: "milestone-attempt", input: { milestone: null, expectedAccountId: "account-123" } });
+    if (!frame || !("reqId" in frame)) throw new Error("missing milestone write");
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: "unknown", retryable: false } });
+    await expect(write).rejects.toMatchObject({ code: "unknown_outcome" });
+    expect(h.sent.filter((item) => (item.type as string) === "pull_request_set_milestone")).toHaveLength(1); h.stop();
+  });
   it("routes assignee searches to the owning machine", async () => {
     const h = harness(); await h.loadCapabilities(scope, 0);
     const read = h.port.getPrAssigneeCandidates?.({ ...scope, input: { query: "alice" } });

@@ -18,6 +18,7 @@ mod push_fold;
 pub mod remote_panel;
 mod remote_projects;
 pub mod remote_settings;
+mod remote_storage;
 mod remote_thread;
 mod replay;
 mod storage_measure;
@@ -1254,11 +1255,13 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::PullRequestSetFileViewed { .. }
                                 | ClientFrame::PullRequestRequestReviewers { .. }
                                 | ClientFrame::PullRequestSetLabels { .. }
+                                | ClientFrame::PullRequestSetMilestone { .. }
                                 | ClientFrame::PullRequestSetAssignees { .. }
                                 | ClientFrame::PullRequestCapabilities { .. }
                                 | ClientFrame::PullRequestReviewerCandidates { .. }
                                 | ClientFrame::PullRequestLabelCandidates { .. }
                                 | ClientFrame::PullRequestBaseCandidates { .. }
+                                | ClientFrame::PullRequestMilestoneCandidates { .. }
                                 | ClientFrame::PullRequestAssigneeCandidates { .. }
                                 | ClientFrame::PullRequestCheckLog { .. }
                                 | ClientFrame::PullRequestWorkflowRuns { .. }
@@ -1289,6 +1292,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::PullRequestReviewerCandidates { .. }
                                     | ClientFrame::PullRequestLabelCandidates { .. }
                                     | ClientFrame::PullRequestBaseCandidates { .. }
+                                    | ClientFrame::PullRequestMilestoneCandidates { .. }
                                     | ClientFrame::PullRequestAssigneeCandidates { .. }
                                     | ClientFrame::PullRequestCheckLog { .. }
                                     | ClientFrame::PullRequestWorkflowRuns { .. }
@@ -1929,7 +1933,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     None => error(&tx,Some(sub_id),None,"not_available","artifacts are not turned on on this host"),
                                 }
                             }
-                            ClientFrame::SubscribeStorageCleanup { sub_id } => {
+                            ClientFrame::SubscribeStorageCleanup { sub_id, .. } => {
                                 subs.remove(&sub_id);
                                 match app.host.watch_storage_cleanup() {
                                     Some(rx) => {

@@ -282,7 +282,7 @@ export function createServer(options: ServerOptions) {
     if (isWriteMethod(method)) {
       if (!driver) throw new ForgeError("bad_request");
       const { key, context, input } = parseWriteRequest(method, params);
-      if ((method === "pr.assignee_candidates" || method === "pr.set_assignees") && context.credential?.provider !== "github") throw new ForgeError("unavailable");
+      if ((method === "pr.assignee_candidates" || method === "pr.set_assignees" || method === "pr.milestone_candidates" || method === "pr.set_milestone") && context.credential?.provider !== "github") throw new ForgeError("unavailable");
       hold(context.credential);
       const selected = driver;
       const run = () => {

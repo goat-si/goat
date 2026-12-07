@@ -50,5 +50,13 @@
     "squash": false,
     "rebase": true,
     "fast-forward": false
+  },
+  "milestone": {
+    "current": {
+      "number": 7,
+      "title": "Release",
+      "description": null,
+      "dueOn": null
+    }
   }
 }

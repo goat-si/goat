@@ -389,3 +389,51 @@ fn skills_mcp_frames_refuse_mcp_text_threads_and_folders_on_the_target() {
         );
     }
 }
+
+#[test]
+fn storage_frames_target_a_machine_and_need_their_capability() {
+    let machine = json!({ "nodeId": "dev-b", "name": "Mac Studio" });
+    let mut run: ClientFrame = serde_json::from_value(json!({
+        "type": "run_storage_cleanup", "reqId": "r", "clientRequestId": "c",
+        "background": true, "machine": machine
+    }))
+    .unwrap();
+    assert!(is_storage_frame(&run));
+    assert!(is_mutating_settings_frame(&run));
+    assert!(!is_provider_setup_frame(&run));
+    assert_eq!(settings_machine(&run).unwrap().node_id, "dev-b");
+    assert!(clear_settings_machine(&mut run));
+    assert!(settings_machine(&run).is_none());
+
+    let mut sub: ClientFrame = serde_json::from_value(json!({
+        "type": "subscribe_storage_cleanup", "subId": "s", "machine": machine
+    }))
+    .unwrap();
+    assert!(is_storage_frame(&sub));
+    assert!(!is_mutating_settings_frame(&sub));
+    assert_eq!(settings_machine(&sub).unwrap().node_id, "dev-b");
+    assert!(clear_settings_machine(&mut sub));
+    assert!(settings_machine(&sub).is_none());
+
+    // The run and the feed's snapshot cross as unary settings requests.
+    for allowed in [
+        json!({ "type": "run_storage_cleanup", "reqId": "r", "clientRequestId": "c", "background": true }),
+        json!({ "type": "subscribe_storage_cleanup", "subId": "s" }),
+    ] {
+        let parsed: SettingsEnvelope = serde_json::from_value(json!({ "frame": allowed }))
+            .expect("storage frame is allowlisted");
+        assert!(is_storage_frame(&parsed.frame));
+    }
+    for refused in [
+        json!({ "type": "respond_worktree_cleanup_preview", "reqId": "r", "clientRequestId": "c",
+                "previewId": "p", "response": "confirm" }),
+        json!({ "type": "run_storage_cleanup", "reqId": "r", "clientRequestId": "c", "machine": machine }),
+        json!({ "type": "subscribe_storage_cleanup", "subId": "s", "machine": machine }),
+    ] {
+        assert!(
+            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": refused })).is_err(),
+            "{refused}"
+        );
+    }
+    assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_STORAGE));
+}

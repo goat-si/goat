@@ -233,6 +233,58 @@
         }
       ]
     },
+    "PullRequestMilestone": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dueOn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "description",
+        "dueOn"
+      ],
+      "type": "object"
+    },
+    "PullRequestMilestoneDetail": {
+      "additionalProperties": false,
+      "properties": {
+        "current": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestMilestone"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "current"
+      ],
+      "type": "object"
+    },
     "PullRequestReviewDecision": {
       "anyOf": [
         {
@@ -485,6 +537,9 @@
     "mergeStateStatus": {
       "description": "Provider merge state; unknown future values are preserved.",
       "type": "string"
+    },
+    "milestone": {
+      "$ref": "#/$defs/PullRequestMilestoneDetail"
     },
     "reviewers": {
       "items": {
