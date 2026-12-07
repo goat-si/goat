@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.deleteComment": "Delete comment",
+  "pullRequestPanel.confirmDeleteComment": "Confirm delete comment",
+  "pullRequestPanel.cancelDeleteComment": "Cancel",
   "welcome.providers.selectionUnavailable": "This selection is no longer available. Check providers again.",
   "welcome.providers.manualCodex": "In a terminal on this machine, run: codex login. Then check again.",
   "welcome.providers.manualClaude": "In a terminal on this machine, run: claude auth login. Then check again.",

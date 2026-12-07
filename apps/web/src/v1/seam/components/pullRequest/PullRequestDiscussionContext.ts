@@ -5,6 +5,7 @@ export type PullRequestDiscussionControls = {
   pending: boolean;
   blocked: boolean;
   canEdit: (comment: PullRequestComment) => boolean;
+  canDelete: (comment: PullRequestComment) => boolean;
   canReact: (comment: PullRequestComment | null) => boolean;
   canReply: boolean;
   canResolve: (canResolve: boolean | undefined) => boolean;
@@ -12,6 +13,7 @@ export type PullRequestDiscussionControls = {
   setDraft: (key: string, value: string | null) => void;
   onAddToChat?: ((comment: PullRequestComment, replies: ReadonlyArray<PullRequestComment>) => void) | undefined;
   edit: (comment: PullRequestComment, body: string) => Promise<boolean>;
+  deleteComment: (comment: PullRequestComment) => Promise<boolean>;
   react: (subjectId: string | undefined, content: PullRequestReactionContent, reacted: boolean) => Promise<boolean>;
   reply: (threadId: string, body: string) => Promise<boolean>;
   resolve: (threadId: string, resolved: boolean) => Promise<boolean>;

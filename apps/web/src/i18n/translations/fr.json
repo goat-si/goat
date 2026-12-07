@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.deleteComment": "Supprimer le commentaire",
+  "pullRequestPanel.confirmDeleteComment": "Confirmer la suppression du commentaire",
+  "pullRequestPanel.cancelDeleteComment": "Annuler",
   "welcome.providers.selectionUnavailable": "Cette sélection n’est plus disponible. Vérifiez à nouveau les fournisseurs.",
   "welcome.providers.manualCodex": "Dans un terminal sur cette machine, exécutez : codex login. Vérifiez ensuite à nouveau.",
   "welcome.providers.manualClaude": "Dans un terminal sur cette machine, exécutez : claude auth login. Vérifiez ensuite à nouveau.",

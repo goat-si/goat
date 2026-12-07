@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.deleteComment": "删除评论",
+  "pullRequestPanel.confirmDeleteComment": "确认删除评论",
+  "pullRequestPanel.cancelDeleteComment": "取消",
   "welcome.providers.selectionUnavailable": "此选项已不可用，请重新检查提供商。",
   "welcome.providers.manualCodex": "在此设备的终端中运行：codex login。然后重新检查。",
   "welcome.providers.manualClaude": "在此设备的终端中运行：claude auth login。然后重新检查。",

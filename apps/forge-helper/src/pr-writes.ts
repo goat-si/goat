@@ -70,13 +70,13 @@ const bool = (value: unknown) => typeof value === "boolean";
 const strings = (value: unknown) => Array.isArray(value) && value.every((v) => typeof v === "string");
 const nullableString = (value: unknown) => value === null || typeof value === "string";
 function capabilities(v: unknown): boolean {
-  if (!isObject(v) || !hasOnlyKeys(v, ["diff", "comment", "actions", "mergeMethods", "expectedHeadMergeMethods", "deleteBranch", "updateMethods", "search", "reactions", "viewedFiles", "review", "reviewers", "edit", "stacks", "stackActions", "labels", "mentions", "referenceSigils", "checksAlwaysReport", "withheldFileDiff"])) return false;
+  if (!isObject(v) || !hasOnlyKeys(v, ["diff", "comment", "actions", "mergeMethods", "expectedHeadMergeMethods", "deleteBranch", "deleteComment", "updateMethods", "search", "reactions", "viewedFiles", "review", "reviewers", "edit", "stacks", "stackActions", "labels", "mentions", "referenceSigils", "checksAlwaysReport", "withheldFileDiff"])) return false;
   if (!bool(v.diff) || !bool(v.comment) || !strings(v.actions) || !strings(v.mergeMethods) || !bool(v.search) || !isObject(v.review) || !isObject(v.reviewers)) return false;
   const r = v.review, reviewers = v.reviewers;
   return hasOnlyKeys(r, ["inlineComment", "rangeComment", "reply", "resolve", "verdicts"]) && bool(r.inlineComment) && optional(r, "rangeComment", bool) && bool(r.reply) && bool(r.resolve) && strings(r.verdicts) &&
     hasOnlyKeys(reviewers, ["request", "listCandidates", "searchCandidates"]) && bool(reviewers.request) && bool(reviewers.listCandidates) && optional(reviewers, "searchCandidates", bool) &&
     ["expectedHeadMergeMethods", "updateMethods", "referenceSigils"].every((k) => optional(v, k, strings)) &&
-    ["deleteBranch", "reactions", "stacks", "stackActions", "labels", "mentions", "checksAlwaysReport", "withheldFileDiff"].every((k) => optional(v, k, bool)) &&
+    ["deleteBranch", "deleteComment", "reactions", "stacks", "stackActions", "labels", "mentions", "checksAlwaysReport", "withheldFileDiff"].every((k) => optional(v, k, bool)) &&
     optional(v, "viewedFiles", (x) => oneOf(x, ["host", "environment"])) && optional(v, "edit", (x) => isObject(x) && hasOnlyKeys(x, ["changeRequest", "comment", "maintainerEdits"]) && bool(x.changeRequest) && bool(x.comment) && optional(x, "maintainerEdits", bool));
 }
 function permissions(v: unknown): boolean {
@@ -121,7 +121,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
         optional(input, "replyWithSummary", (v) => v === true); break;
     case "pr.update": valid = optional(input, "title", (v) => nonempty(v, 1024)) && optional(input, "body", (v) => text(v, 65_536)) && optional(input, "maintainerCanModify", bool) && Object.keys(input).length > 0; break;
     case "pr.comment": valid = comment(input.body); break;
-    case "pr.update_comment": valid = nonempty(input.commentId) && oneOf(input.kind, ["issue-comment", "review-comment"]) && comment(input.body); break;
+    case "pr.update_comment": valid = nonempty(input.commentId) && ((oneOf(input.kind, ["issue-comment", "review-comment"]) && comment(input.body)) || (oneOf(input.kind, ["delete-issue-comment", "delete-review-comment"]) && input.body === "" && parsed.context.credential.provider === "github")); break;
     case "pr.submit_review": valid = optional(input, "expectedHeadSha", nonempty) && oneOf(input.verdict, ["comment", "approve", "request-changes"]) && text(input.body, 65_536) && Array.isArray(input.comments) && input.comments.every(draft) && optional(input, "revision", (v) => isObject(v) && hasOnlyKeys(v, ["baseSha", "headSha"]) && nonempty(v.headSha) && optional(v, "baseSha", nonempty)); break;
     case "pr.reply_thread": valid = nonempty(input.threadId) && comment(input.body); break;
     case "pr.set_thread_resolution": valid = nonempty(input.threadId) && bool(input.resolved); break;

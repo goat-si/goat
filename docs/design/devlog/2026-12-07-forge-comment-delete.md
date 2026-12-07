@@ -1,0 +1,24 @@
+# GitHub comment deletion
+
+## Goal
+Allow authors to delete GitHub pull request comments with explicit confirmation and PR-scoped authorization.
+
+## Baseline and audit
+Baseline `dea308cda07115228b662e6b3319f64496c2c32a`. The GitHub provider's `GitHubPullRequestApi.ts` checks comment IDs against `PullRequestSubject` before editing. The vendored mutation documents contain neither deletion operation.
+
+## Decisions
+Use appended comment-update kinds and an optional capability so older hosts reject the new kinds and hide the control. Before one mutation, the pinned GitHub GraphQL client reuses the v1 subject-of-PR check, then checks the comment type, PR node ID and authenticated author's login. Fresh host capability and viewer permissions gate every write. The timeline requires a separate confirmation click.
+
+## Active branch
+`goat2_forge_gh09_delete_comment`, based on `dea308cda07115228b662e6b3319f64496c2c32a`.
+
+## Verification
+The helper delete test failed before implementation because its module was missing; the request parser test failed on the previously unsupported deletion kind. Both pass after implementation. The transport test uses a fake GitHub HTTP client and covers the public and enterprise GraphQL URLs. The host handler test failed before the contract change with an invalid request and then passed. The screen test failed before the UI change waiting for Delete, then passed with explicit confirmation.
+
+Observed: `cargo test -p goat2-host-forge` passed 322 tests; `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` passed 6; `cargo clippy -p goat2-host-forge -p goat2-contracts --all-targets -- -D warnings` passed; `cargo fmt --check` passed; `pnpm check:ratchets` passed; focused helper tests passed (17 plus one fake-transport test); browser suite passed 11 tests. Demo Playwright screenshot passed, with ResizeObserver warnings in the browser log.
+
+`pnpm -r typecheck` passed. Screenshot: `gh09-delete-confirm.png` in the forge parity scratch output. No external source code was copied and no new provenance row was required.
+
+`cargo test -p goat2-contracts` passed; the dev target contains zero `.dSYM` bundles.
+
+NOT RUN: a mutation against a live GitHub repository. GH-10 is a separate stacked change.

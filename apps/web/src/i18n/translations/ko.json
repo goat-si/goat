@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.deleteComment": "댓글 삭제",
+  "pullRequestPanel.confirmDeleteComment": "댓글 삭제 확인",
+  "pullRequestPanel.cancelDeleteComment": "취소",
   "welcome.providers.selectionUnavailable": "이 선택 항목을 더 이상 사용할 수 없어요. 제공자 상태를 다시 확인해 주세요.",
   "welcome.providers.manualCodex": "이 기기의 터미널에서 codex login을 실행한 뒤 다시 확인해 주세요.",
   "welcome.providers.manualClaude": "이 기기의 터미널에서 claude auth login을 실행한 뒤 다시 확인해 주세요.",

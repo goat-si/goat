@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.deleteComment": "Kommentar löschen",
+  "pullRequestPanel.confirmDeleteComment": "Kommentar endgültig löschen",
+  "pullRequestPanel.cancelDeleteComment": "Abbrechen",
   "welcome.providers.selectionUnavailable": "Diese Auswahl ist nicht mehr verfügbar. Prüfe die Agenten erneut.",
   "welcome.providers.manualCodex": "Führe auf diesem Gerät in einem Terminal „codex login“ aus. Prüfe danach erneut.",
   "welcome.providers.manualClaude": "Führe auf diesem Gerät in einem Terminal „claude auth login“ aus. Prüfe danach erneut.",

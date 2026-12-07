@@ -602,7 +602,7 @@ export class FakeHost implements Transport {
             ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels
               ? {
                   pullRequestMethods: [
-                    ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline"] : []),
+                    ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_capabilities", "pull_request_update_comment"] : []),
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                   ],
                 }
@@ -2115,19 +2115,35 @@ export class FakeHost implements Transport {
         if (!timeline) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
         return this.ok({ pullRequestTimeline: timeline });
       }
-      case "forge_providers":
+      case "forge_providers": {
+        if (!this.world.forgePullRequests?.timelines) return this.fail("not_available", "Forge is not available in this demo.");
+        return this.ok({ forgeProviders: [] });
+      }
+      case "pull_request_capabilities": {
+        if (!this.world.forgePullRequests?.timelines?.[frame.pullRequest.number]) return this.fail("not_available", "Pull request is not available in this demo.");
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: false, comment: true, deleteComment: true, actions: [], mergeMethods: [], search: false, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: true, resolve: false, verdicts: [], requestReviewers: false } } });
+      }
+      case "pull_request_update_comment": {
+        const timelines = this.world.forgePullRequests?.timelines;
+        const timeline = timelines?.[frame.pullRequest.number];
+        const { commentId, kind } = frame.input;
+        if (!timelines || !timeline || (kind !== "delete-issue-comment" && kind !== "delete-review-comment")) return this.fail("not_available", "This operation is not available in this demo.");
+        const comment = timeline.comments.find((item) => item.id === commentId && item.canEdit === true && item.kind === (kind === "delete-issue-comment" ? "issue-comment" : "review-comment")) ?? (kind === "delete-review-comment" ? timeline.reviewThreads.flatMap((thread) => thread.comments).find((item) => item.id === commentId && item.canEdit === true) : undefined);
+        if (!comment) return this.fail("not_available", "Comment is not available in this demo.");
+        const reviewThreads = timeline.reviewThreads.map((thread) => ({ ...thread, comments: thread.comments.filter((item) => item.id !== commentId) })).filter((thread) => thread.comments.length > 0);
+        timelines[frame.pullRequest.number] = { ...timeline, reviewThreads, comments: timeline.comments.filter((item) => item.id !== commentId), commentCount: Math.max(0, timeline.commentCount - 1) };
+        return this.ok({});
+      }
       case "thread_pull_request":
       case "pull_request_run_action":
       case "pull_request_update":
       case "pull_request_comment":
-      case "pull_request_update_comment":
       case "pull_request_submit_review":
       case "pull_request_reply_thread":
       case "pull_request_set_thread_resolution":
       case "pull_request_set_reaction":
       case "pull_request_request_reviewers":
       case "pull_request_set_labels":
-      case "pull_request_capabilities":
       case "pull_request_reviewer_candidates":
       case "pull_request_check_log":
       case "pull_request_diff":

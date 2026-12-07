@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.deleteComment": "コメントを削除",
+  "pullRequestPanel.confirmDeleteComment": "コメントの削除を確認",
+  "pullRequestPanel.cancelDeleteComment": "キャンセル",
   "welcome.providers.selectionUnavailable": "この選択肢は利用できなくなりました。プロバイダーを再確認してください。",
   "welcome.providers.manualCodex": "このマシンのターミナルで codex login を実行し、再確認してください。",
   "welcome.providers.manualClaude": "このマシンのターミナルで claude auth login を実行し、再確認してください。",

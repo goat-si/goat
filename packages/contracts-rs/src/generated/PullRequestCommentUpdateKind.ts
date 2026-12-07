@@ -3,4 +3,4 @@
 /**
  * v1 `packages/contracts/src/pullRequest.ts:873`: comment-update kinds exclude reviews.
  */
-export type PullRequestCommentUpdateKind = "issue-comment" | "review-comment";
+export type PullRequestCommentUpdateKind = "issue-comment" | "review-comment" | "delete-issue-comment" | "delete-review-comment";
