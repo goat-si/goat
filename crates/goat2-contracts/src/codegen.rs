@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 255] = [
+pub const ROOTS: [&str; 257] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -88,6 +88,8 @@ pub const ROOTS: [&str; 255] = [
     "ThreadRepliesInbox",
     "ReviewFindingsRecordMcpInput",
     "ReviewFindingsRecordMcpResult",
+    "PullRequestActionMcpInput",
+    "PullRequestActionMcpResult",
     "MachineRef",
     "MachineStatus",
     "HostSample",
@@ -392,6 +394,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadRepliesInbox>(&cfg)?;
         export::<ReviewFindingsRecordMcpInput>(&cfg)?;
         export::<ReviewFindingsRecordMcpResult>(&cfg)?;
+        export::<PullRequestActionMcpInput>(&cfg)?;
+        export::<PullRequestActionMcpResult>(&cfg)?;
         export::<MachineRef>(&cfg)?;
         export::<MachineStatus>(&cfg)?;
         export::<HostSample>(&cfg)?;
@@ -947,6 +951,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ThreadRepliesInbox>(&mut files, "ThreadRepliesInbox");
     schema_file::<ReviewFindingsRecordMcpInput>(&mut files, "ReviewFindingsRecordMcpInput");
     schema_file::<ReviewFindingsRecordMcpResult>(&mut files, "ReviewFindingsRecordMcpResult");
+    schema_file::<PullRequestActionMcpInput>(&mut files, "PullRequestActionMcpInput");
+    schema_file::<PullRequestActionMcpResult>(&mut files, "PullRequestActionMcpResult");
     schema_file::<MachineRef>(&mut files, "MachineRef");
     schema_file::<MachineStatus>(&mut files, "MachineStatus");
     schema_file::<HostSample>(&mut files, "HostSample");
@@ -1200,6 +1206,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "thread_replies_inbox",
         "review_findings_record_mcp_input",
         "review_findings_record_mcp_result",
+        "pull_request_action_mcp_input",
+        "pull_request_action_mcp_result",
         "machine_ref",
         "direct_route",
         "host_engine_group",
