@@ -902,6 +902,40 @@ fn changes(
     }
     Ok(lines)
 }
+
+fn read_changes(
+    watch: &Watch,
+    detail: &PullRequestDetail,
+    activity: Option<&PullRequestActivity>,
+    terminal: bool,
+) -> Result<(Cursor, Vec<String>), String> {
+    let activity = if terminal {
+        activity.filter(|a| complete(a).is_ok())
+    } else {
+        activity
+    };
+    let next = cursor(detail, activity, Some(&watch.cursor))?;
+    let lines = changes(watch, detail, activity, &next)?;
+    Ok((next, lines))
+}
+
+fn terminal_text(watch: &Watch, state: &PullRequestState, lines: &[String]) -> String {
+    let text = format!(
+        "Pull request #{} ({}) was {}, so GOAT stopped watching it.",
+        watch.pr.number,
+        watch.url,
+        if *state == PullRequestState::Merged {
+            "merged"
+        } else {
+            "closed"
+        }
+    );
+    if lines.is_empty() {
+        text
+    } else {
+        format!("{text}\n{}", lines.join("\n"))
+    }
+}
 async fn deliver(host: &Host, w: &Watch, pending: &Pending) -> Result<(), String> {
     let store = host.store().clone();
     let thread = w.thread_id.clone();
@@ -957,19 +991,8 @@ async fn apply(
             detail.summary.state,
             PullRequestState::Merged | PullRequestState::Closed
         );
-        let next = if terminal {
-            let mut next = watches[index].cursor.clone();
-            next.state = detail.summary.state.clone();
-            next.mergeability = detail.summary.mergeability.clone();
-            next
-        } else {
-            cursor(&detail, activity.as_ref(), Some(&watches[index].cursor))?
-        };
-        let mut lines = if terminal {
-            Vec::new()
-        } else {
-            changes(&watches[index], &detail, activity.as_ref(), &next)?
-        };
+        let (next, mut lines) =
+            read_changes(&watches[index], &detail, activity.as_ref(), terminal)?;
         // GOAT 1 defaults to dropping conflict and rebase news on threads idle for three days.
         if host
             .store()
@@ -1029,16 +1052,7 @@ async fn apply(
         }
         let exhausted = comments_only && watches[index].comment_wakes >= 10;
         let text = if terminal {
-            format!(
-                "Pull request #{} ({}) was {}, so GOAT stopped watching it.",
-                watches[index].pr.number,
-                watches[index].url,
-                if detail.summary.state == PullRequestState::Merged {
-                    "merged"
-                } else {
-                    "closed"
-                }
-            )
+            terminal_text(&watches[index], &detail.summary.state, &lines)
         } else if !lines.is_empty() {
             format!(
                 "Update on pull request #{} ({}), which GOAT is watching for you:\n{}\n\n{}",
@@ -1162,14 +1176,10 @@ async fn poll_one(host: &Host, w: Watch) -> Result<(), PollError> {
     {
         host.refresh_pr_card(&w.thread_id);
     }
-    if matches!(
+    let terminal = matches!(
         detail.summary.state,
         PullRequestState::Merged | PullRequestState::Closed
-    ) {
-        return apply(host, &w, Some(detail), None)
-            .await
-            .map_err(PollError::Delivery);
-    }
+    );
     let activity = host
         .forge()
         .pull_request_activity(w.cwd.clone(), w.pr.clone())
@@ -1187,7 +1197,7 @@ async fn poll_one(host: &Host, w: Watch) -> Result<(), PollError> {
             apply(host, &w, Some(detail), None)
                 .await
                 .map_err(PollError::Delivery)?;
-            Err(error)
+            if terminal { Ok(()) } else { Err(error) }
         }
     }
 }
@@ -1385,6 +1395,35 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn terminal_read_includes_same_pass_news() {
+        let mut w = watch();
+        let initial = detail("success");
+        w.cursor = cursor(&initial, Some(&activity()), None).unwrap();
+        let mut merged = initial.clone();
+        merged.summary.state = PullRequestState::Merged;
+        let (_, lines) = read_changes(&w, &merged, Some(&activity()), true).unwrap();
+        let alone = terminal_text(&w, &merged.summary.state, &lines);
+        assert_eq!(
+            alone,
+            "Pull request #7 (https://github.com/acme/repo/pull/7) was merged, so GOAT stopped watching it."
+        );
+        let mut news = activity();
+        news.comments = serde_json::from_value(json!([{
+            "id":"new", "kind":"issue-comment", "author":{"login":"reviewer"},
+            "body":"please fix", "createdAt":"2099-01-01T00:00:00Z"
+        }]))
+        .unwrap();
+        let (_, lines) = read_changes(&w, &merged, Some(&news), true).unwrap();
+        let text = terminal_text(&w, &merged.summary.state, &lines);
+        assert!(text.contains("was merged") && text.contains("please fix"));
+        let mut closed = detail("failure");
+        closed.summary.state = PullRequestState::Closed;
+        let (_, lines) = read_changes(&w, &closed, Some(&activity()), true).unwrap();
+        let text = terminal_text(&w, &closed.summary.state, &lines);
+        assert!(text.contains("was closed") && text.contains("Checks failed"));
     }
 
     #[test]

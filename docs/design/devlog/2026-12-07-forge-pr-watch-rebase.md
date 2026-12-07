@@ -8,7 +8,11 @@ Observed baseline `44ce252344d08c0d7726396999a0b4f505bfd3a7`; GOAT 1 `98ff572b9c
 
 ## Verification proofs
 Observed: `cargo test -p goat2-host-core rebase_transition_is_baselined_deduplicated_and_rearmed --lib` failed on baseline at the expected missing rebase wake (1 failed).
-NOT RUN: gates and final verification pending.
+Observed: the same command passed on GH-02 (1 passed, 0 failed).
+Observed: `cargo fmt --check` passed; `cargo test -p goat2-host-core pr_watch --lib` passed (11 passed, 0 failed) on the stacked changes.
+NOT RUN: GH-03 failing-first proof; terminal integration and Clippy gates pending.
 
 ## Decisions and open gaps
 The existing Rust watcher has no configurable watch policy; use the GOAT 1 three-day default for conflict and rebase suppression. GOAT 1 `PullRequestWatchReactor.ts:728-737` stops on a terminal read before evaluating news; the requested terminal-news behavior is an intentional improvement.
+
+GH-02 branch `goat2_forge_gh02_rebase_wake` tip `c5bfc39463`; GH-03 builds on that commit. Terminal reads fetch activity and deliver available news together with the terminal notification. If activity is unavailable, the existing terminal delivery still proceeds.

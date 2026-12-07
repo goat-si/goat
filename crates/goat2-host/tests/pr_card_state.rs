@@ -34,6 +34,86 @@ use tokio_tungstenite::tungstenite::Message;
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+#[tokio::test]
+async fn terminal_pr_watch_delivers_same_read_news_once() {
+    for scenario in ["comment", "merged", "failed"] {
+        let (_repo, work) = init_branch_repo("feat/terminal-news");
+        let data = tempfile::tempdir().unwrap();
+        let detail = open_detail(77, "feat/terminal-news", "success");
+        let backend = MockBackend::new(detail.clone(), empty_activity());
+        let driver = MockPrDriver::new(vec![detail.summary.clone()]);
+        let (host, mut ws, server) =
+            start_ws_host(data.path(), backend.clone(), driver, None).await;
+        let tid = create_thread(&host, "terminal-create", &work).await;
+        send_json(&mut ws, json!({
+            "type":"watch_thread_pull_request", "reqId":"terminal-watch", "clientRequestId":"terminal-watch",
+            "threadId":tid.as_str(), "pullRequest":{"host":"github.com", "repository":"owner/repo", "number":77},
+            "watching":true, "url":"https://github.com/owner/repo/pull/77"
+        })).await;
+        assert_eq!(
+            recv_until(&mut ws, |v| v["reqId"] == "terminal-watch").await["ok"],
+            json!(true)
+        );
+        {
+            let mut detail = backend.detail.lock().unwrap();
+            detail.summary.state = if scenario == "failed" {
+                PullRequestState::Closed
+            } else {
+                PullRequestState::Merged
+            };
+            if scenario == "failed" {
+                detail.checks.as_mut().unwrap()[0].status = "failure".into();
+            }
+        }
+        if scenario == "comment" {
+            backend.activity.lock().unwrap().comments.push(ProtoRemark {
+                id: "new".into(),
+                kind: "issue-comment".into(),
+                author: Some(PullRequestActor {
+                    login: "reviewer".into(),
+                    name: None,
+                    avatar_url: None,
+                    is_bot: Some(false),
+                }),
+                body: "same pass comment".into(),
+                created_at: "2099-01-01T00:00:00Z".into(),
+                edited_at: None,
+                url: None,
+                path: None,
+                review_state: None,
+            });
+        }
+        host.sweep_pr_watch().await.unwrap();
+        let logs = host.store().read_after(&tid, 0).unwrap();
+        let wakes: Vec<_> = logs
+            .iter()
+            .filter_map(|line| match &line.event {
+                goat2_contracts::LogEvent::InputAccepted(input)
+                    if input.client_request_id.starts_with("pr-watch:terminal:") =>
+                {
+                    Some(input.text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(wakes.len(), 1, "{scenario}");
+        match scenario {
+            "comment" => {
+                assert!(wakes[0].contains("was merged") && wakes[0].contains("same pass comment"))
+            }
+            "merged" => {
+                assert!(wakes[0].contains("was merged") && !wakes[0].contains("new comment"))
+            }
+            _ => assert!(wakes[0].contains("was closed") && wakes[0].contains("Checks failed")),
+        }
+        host.sweep_pr_watch().await.unwrap();
+        let logs = host.store().read_after(&tid, 0).unwrap();
+        assert_eq!(logs.iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:terminal:"))).count(), 1);
+        server.abort();
+        host.shutdown().await;
+    }
+}
+
 struct MockBackend {
     detail: Mutex<ProtoDetail>,
     activity: Mutex<ProtoActivity>,
