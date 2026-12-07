@@ -41,9 +41,6 @@ it('scroll updates minimap without rendering the timeline parent', async () => {
   await until(() => document.querySelectorAll('[data-minimap-strip]').length > 10)
   await quiet()
   const scroller = document.querySelector('.messages-timeline-scroll') as HTMLElement
-  scroller.scrollTop = scroller.scrollHeight
-  await frames(4)
-  await quiet()
   const stripState = () => [...document.querySelectorAll('[data-minimap-strip]')].map((x) => x.getAttribute('data-in-view')).join(',')
   const start = stripState()
   resetRenderCounts()
