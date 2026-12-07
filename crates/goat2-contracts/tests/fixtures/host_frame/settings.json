@@ -80,7 +80,8 @@
     },
     "sourceControlWritingStyle": "repo_conventions",
     "sourceControlCustomInstructions": "",
-    "followChangeRequestTemplates": true
+    "followChangeRequestTemplates": true,
+    "githubAccountChoices": {}
   },
   "externalMcpInjectionEnabled": false
 }

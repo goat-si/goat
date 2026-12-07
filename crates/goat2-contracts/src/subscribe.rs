@@ -1638,6 +1638,15 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::SourceControlWritingStyle")]
         source_control_writing_style: Option<crate::SourceControlWritingStyle>,
+        /// Replaces the host-to-login GitHub account choices; an empty map clears them.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "std::collections::BTreeMap<String, String>")]
+        github_account_choices: Option<std::collections::BTreeMap<String, String>>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",

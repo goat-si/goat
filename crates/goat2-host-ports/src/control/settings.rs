@@ -41,7 +41,8 @@ pub const AGENT_WRITABLE_KEYS: [&str; 18] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 19] = [
+pub const PERSON_ONLY_KEYS: [&str; 20] = [
+    "githubAccountChoices",
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
@@ -63,7 +64,8 @@ pub const PERSON_ONLY_KEYS: [&str; 19] = [
     "cliProxyEndpoint",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 37] = [
+pub const ALL_KNOWN_KEYS: [&str; 38] = [
+    "githubAccountChoices",
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -113,7 +115,13 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 37] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 38] = [
+    SettingDescriptor {
+        key: "githubAccountChoices",
+        value_type: "object",
+        agent_writable: false,
+        description: "Preferred GitHub CLI account per forge host.",
+    },
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -895,6 +903,7 @@ pub fn build_update_frame(
         new_worktrees_start_from_origin,
         text_generation_model_selection,
         source_control_writing_style,
+        github_account_choices: None,
         source_control_custom_instructions,
         follow_change_request_templates,
         thread_title_instructions,
@@ -977,6 +986,11 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
 
 pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<SurfaceError>> {
     match key {
+        "githubAccountChoices" => {
+            serde_json::from_value::<BTreeMap<String, String>>(value.clone())
+                .map_err(|_| invalid_value_error(key))?;
+            Ok(())
+        }
         "computerUseEnabled"
         | "newWorktreesStartFromOrigin"
         | "snoozeLimitedThreads"
@@ -1128,6 +1142,7 @@ pub fn build_human_update_frame(
     let mut new_worktrees_start_from_origin = None;
     let mut text_generation_model_selection = None;
     let mut source_control_writing_style = None;
+    let mut github_account_choices = None;
     let mut source_control_custom_instructions = None;
     let mut follow_change_request_templates = None;
     let mut thread_title_instructions = None;
@@ -1219,6 +1234,11 @@ pub fn build_human_update_frame(
                     serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?,
                 );
             }
+            "githubAccountChoices" => {
+                github_account_choices = Some(
+                    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?,
+                );
+            }
             "sourceControlCustomInstructions" => {
                 source_control_custom_instructions = Some(
                     value
@@ -1281,6 +1301,7 @@ pub fn build_human_update_frame(
         new_worktrees_start_from_origin,
         text_generation_model_selection,
         source_control_writing_style,
+        github_account_choices,
         source_control_custom_instructions,
         follow_change_request_templates,
         thread_title_instructions,
@@ -1468,6 +1489,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "cursorNameLabel"
             | "memoryEpisodicRetention" => Value::String(raw.to_owned()),
             "textGenerationModelSelection"
+            | "githubAccountChoices"
             | "disabledGlobalSkills"
             | "disabledBuiltInSkills"
             | "storageCleanup"
@@ -1490,6 +1512,7 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
         "newWorktreesStartFromOrigin" => Some(json!(settings.new_worktrees_start_from_origin)),
         "textGenerationModelSelection" => Some(json!(settings.text_generation_model_selection)),
         "sourceControlWritingStyle" => Some(json!(settings.source_control_writing_style)),
+        "githubAccountChoices" => Some(json!(settings.github_account_choices)),
         "sourceControlCustomInstructions" => {
             Some(json!(settings.source_control_custom_instructions))
         }

@@ -8551,6 +8551,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             new_worktrees_start_from_origin,
             text_generation_model_selection,
             source_control_writing_style,
+            github_account_choices,
             source_control_custom_instructions,
             follow_change_request_templates,
             thread_title_instructions,
@@ -8630,6 +8631,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                     if let Some(style) = source_control_writing_style {
                         s.source_control_writing_style = style;
+                    }
+                    if let Some(choices) = github_account_choices {
+                        s.github_account_choices = choices;
                     }
                     if let Some(instructions) = source_control_custom_instructions {
                         s.source_control_custom_instructions = instructions;

@@ -7219,6 +7219,7 @@ export const host_frame__settings = {
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
     "followChangeRequestTemplates": true,
+    "githubAccountChoices": {},
     "goatBotAlerts": "needs_you",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
@@ -7840,6 +7841,7 @@ export const host_settings_file__example = {
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
     "followChangeRequestTemplates": true,
+    "githubAccountChoices": {},
     "goatBotAlerts": "off",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
@@ -7923,6 +7925,7 @@ export const host_settings_file__future_values = {
     ],
     "enableAgentThemeWrites": true,
     "followChangeRequestTemplates": true,
+    "githubAccountChoices": {},
     "goatBotAlerts": "digest_only",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {

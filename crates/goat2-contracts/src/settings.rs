@@ -123,6 +123,9 @@ pub struct HostSettings {
     pub text_generation_model_selection: ModelSelection,
     #[serde(default)]
     pub source_control_writing_style: SourceControlWritingStyle,
+    /// Preferred signed-in GitHub CLI account for each forge host; empty uses gh's active account.
+    #[serde(default)]
+    pub github_account_choices: BTreeMap<String, String>,
     #[serde(default, with = "source_control_instructions")]
     #[ts(as = "String")]
     #[schemars(with = "String")]
@@ -402,6 +405,7 @@ impl Default for HostSettings {
             new_worktrees_start_from_origin: true,
             text_generation_model_selection: default_text_generation_model_selection(),
             source_control_writing_style: Default::default(),
+            github_account_choices: BTreeMap::new(),
             source_control_custom_instructions: String::new(),
             follow_change_request_templates: true,
             thread_title_instructions: String::new(),
@@ -467,6 +471,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         text_generation_model_selection: ModelSelection,
         #[serde(default)]
         source_control_writing_style: SourceControlWritingStyle,
+        #[serde(default)]
+        github_account_choices: BTreeMap<String, String>,
         #[serde(default, deserialize_with = "source_control_instructions::deserialize")]
         source_control_custom_instructions: String,
         #[serde(default = "default_true")]
@@ -546,6 +552,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         new_worktrees_start_from_origin: f.new_worktrees_start_from_origin,
         text_generation_model_selection: f.text_generation_model_selection,
         source_control_writing_style: f.source_control_writing_style,
+        github_account_choices: f.github_account_choices,
         source_control_custom_instructions: f.source_control_custom_instructions,
         follow_change_request_templates: f.follow_change_request_templates,
         thread_title_instructions: f.thread_title_instructions,

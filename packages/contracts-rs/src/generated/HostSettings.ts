@@ -35,7 +35,11 @@ newWorktreesStartFromOrigin: boolean,
  * as the default; an older build that rewrites the file drops it, and it reads back as the
  * default.
  */
-textGenerationModelSelection: ModelSelection, sourceControlWritingStyle: SourceControlWritingStyle, sourceControlCustomInstructions: string, followChangeRequestTemplates: boolean,
+textGenerationModelSelection: ModelSelection, sourceControlWritingStyle: SourceControlWritingStyle,
+/**
+ * Preferred signed-in GitHub CLI account for each forge host; empty uses gh's active account.
+ */
+githubAccountChoices: { [key in string]: string }, sourceControlCustomInstructions: string, followChangeRequestTemplates: boolean,
 /**
  * Extra instructions for generated thread titles (v1 `threadTitleInstructions`,
  * settings.ts:1331, a TrimmedString defaulting to ""). Trimmed of ECMAScript whitespace on
