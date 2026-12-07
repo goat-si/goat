@@ -9,6 +9,8 @@
   "settings.appearance.agentThemes.saveError": "No se pudo actualizar el ajuste del host: {reason}",
   "settings.appearance.agentThemes.saving": "Guardando…",
   "settings.appearance.agentThemes.title": "Cambios de tema por agentes",
+  "settings.appearance.botFold.description": "Muestra acortadas las respuestas largas del bot, con «Mostrar más» para abrirlas. Desactivado, cada respuesta se ve completa.",
+  "settings.appearance.botFold.title": "Contraer respuestas largas del bot",
   "settings.appearance.chatWidth.comfortable": "Cómodo",
   "settings.appearance.chatWidth.description": "Ancho máximo de columna para las transcripciones y los mensajes de los hilos.",
   "settings.appearance.chatWidth.full": "Ancho completo",
