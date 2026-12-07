@@ -198,7 +198,7 @@ test("GitHub changes a pull request base once through the admitted credential", 
     assert.deepEqual(h.noReplay, [true]);
   } finally { await h.runtime.dispose(); }
 });
-test("GitHub detail obtains bounded base branch candidates from the target repository", async () => {
+test("GitHub base candidates are fetched on demand from the target repository", async () => {
   const h = harness((request) => {
     if (request.url === "https://api.github.com/repos/acme/web/branches?per_page=100") return { body: [{ name: "main" }, { name: "release" }] };
     if (request.query.includes("PullRequestClosingIssues")) return { body: { data: { repository: { pullRequest: {} } } } };
@@ -206,8 +206,21 @@ test("GitHub detail obtains bounded base branch candidates from the target repos
   });
   try {
     const adapter = await makeGitHubAdapter(h.runtime);
-    const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
-    assert.deepEqual(detail.baseBranchCandidates, ["main", "release"]);
+    const candidates = await adapter.writePullRequest!("pr.base_candidates", key, {}, credential("synthetic"), signal());
+    assert.deepEqual(candidates, { candidates: ["main", "release"], truncated: false });
+  } finally { await h.runtime.dispose(); }
+});
+test("GitHub detail does not wait for or request a stalled base-branch endpoint", async () => {
+  const h = harness((request) => {
+    if (request.url.includes("/branches?")) return "hang";
+    if (request.query.includes("PullRequestClosingIssues")) return { body: { data: { repository: { pullRequest: {} } } } };
+    return response(request, "Pull request 7", { state: "OPEN" });
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await adapter.getPullRequestDetail(key, credential("synthetic"), AbortSignal.timeout(1000));
+    assert.equal(h.requests.some((request) => request.url.includes("/branches?")), false);
+    assert.equal(h.requests.some((request) => request.query.includes("PullRequestClosingIssues")), true);
   } finally { await h.runtime.dispose(); }
 });
 test("GitHub base change reports unknown outcome for a malformed response without retrying", async () => {

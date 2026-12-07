@@ -195,7 +195,6 @@ fn open_detail(number: u32, branch: &str, check_status: &str) -> ProtoDetail {
         merge_state_status: None,
         behind_by: None,
         closing_issues: None,
-        base_branch_candidates: None,
         maintainer_can_modify: None,
         can_edit_maintainer_edits: None,
         summary: PullRequestSummary {

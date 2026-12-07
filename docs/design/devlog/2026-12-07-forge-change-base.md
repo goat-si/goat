@@ -25,3 +25,13 @@ Read at most 100 branch names from the base repository, show an explicit error w
 
 ## Open gaps
 NOT RUN: none of the requested GH-14 gates. The optional GitHub branch read shares the detail deadline and can add up to five seconds before the existing closing-issues read.
+
+## Review follow-up, 2026-12-08
+The picker now requests `pr.base_candidates` only when opened. A fake GitHub transport confirms a stalled branches endpoint is never contacted by the detail read. Before a base write, the host fetches candidates again under the admitted credential, validates the result, and refuses missing or unavailable candidates. The list remains bounded to 100. The earlier note about an extra detail-read delay describes the superseded implementation.
+
+- Initial helper tests failed first: the old detail read contacted a stalled branches endpoint and the candidate RPC was missing. Both pass with the new read path; the detail test also verifies closing issues are still requested.
+- Host dispatch test exercises an allowed candidate, a changed/missing candidate and an unavailable candidate read; the focused test passes.
+- The PR actions browser suite passed 56 tests; the helper GitHub suite passed 51 and helper RPC suite passed 15. The demo on-demand picker and confirmed update passed.
+- Combined Rust check on the merged GH-15 base failed before tests in `crates/goat2-host-core/src/mcp/remote_dispatch.rs:12488`: `preparation_failure_summary` is called with two arguments but requires three. The same code is present at `6519264bfd`; integration fixed it in `d6c22f0b14` after that base.
+
+NOT RUN: final gates on the rebased head; they follow the rebase.

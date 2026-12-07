@@ -519,7 +519,7 @@ purgedDeleteReceiptId?: string,
 /**
  * Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only.
  */
-devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
+devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestBaseCandidates?: Array<string>, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
 /**
  * Result of `live_view_take_control` and `live_view_release_control`.
  */

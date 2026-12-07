@@ -347,14 +347,6 @@ pub struct PullRequestDetail {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
-    #[schemars(with = "Vec<String>")]
-    #[ts(optional)]
-    pub base_branch_candidates: Option<Box<Vec<String>>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
     #[schemars(with = "bool")]
     #[ts(optional)]
     pub maintainer_can_modify: Option<bool>,

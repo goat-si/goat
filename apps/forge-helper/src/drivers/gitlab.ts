@@ -351,6 +351,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
       case "pr.reviewer_candidates": operation = provider.listReviewerCandidates(args as Parameters<typeof provider.listReviewerCandidates>[0]); break;
       case "pr.request_reviewers": operation = provider.setReviewerRequest(args as Parameters<typeof provider.setReviewerRequest>[0]); break;
       case "pr.label_candidates": if (!provider.listLabelCandidates) throw new ForgeError("unavailable"); operation = provider.listLabelCandidates(args as Parameters<NonNullable<typeof provider.listLabelCandidates>>[0]); break;
+      case "pr.base_candidates": throw new ForgeError("unavailable");
       case "pr.set_labels": if (!provider.setLabels) throw new ForgeError("unavailable"); operation = provider.setLabels(args as Parameters<NonNullable<typeof provider.setLabels>>[0]); break;
     }
     try {

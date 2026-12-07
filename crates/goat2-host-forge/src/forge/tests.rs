@@ -142,7 +142,6 @@ impl ForgeBackend for FakeBackend {
         Ok(PullRequestDetail {
             merge_queue_removal: None,
             closing_issues: None,
-            base_branch_candidates: None,
             maintainer_can_modify: None,
             can_edit_maintainer_edits: None,
             summary: self.read_pull_request(request).await?,
@@ -1448,7 +1447,6 @@ impl ScopedForgeBackend for DetailBackend {
             Ok(ForgeRead::Detail(PullRequestDetail {
                 merge_queue_removal: None,
                 closing_issues: None,
-                base_branch_candidates: None,
                 maintainer_can_modify: None,
                 can_edit_maintainer_edits: None,
                 summary,
@@ -1856,7 +1854,6 @@ impl ForgeBackend for MultiPrBackend {
         Ok(PullRequestDetail {
             merge_queue_removal: None,
             closing_issues: None,
-            base_branch_candidates: None,
             maintainer_can_modify: None,
             can_edit_maintainer_edits: None,
             summary,
@@ -2657,7 +2654,6 @@ async fn thread_pull_request_fetches_linked_prs_with_bounded_concurrency_and_sta
             Ok(protocol::PullRequestDetail {
                 merge_queue_removal: None,
                 closing_issues: None,
-                base_branch_candidates: None,
                 maintainer_can_modify: None,
                 can_edit_maintainer_edits: None,
                 summary,

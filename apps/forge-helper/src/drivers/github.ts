@@ -361,6 +361,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         }
         case "pr.reviewer_candidates": return await invoke(pr.listReviewerCandidates(args as Parameters<typeof pr.listReviewerCandidates>[0]));
         case "pr.request_reviewers": await invoke(pr.setReviewerRequest(args as Parameters<typeof pr.setReviewerRequest>[0])); break;
+        case "pr.base_candidates": {
+          const parts = key.repository.split("/");
+          if (parts.length !== 2 || parts.some((part) => !part || part === "." || part === "..")) throw new ForgeError("bad_request");
+          const reply = await read(instance.rest.rest({ host: key.host, operation: "pullRequestBaseBranches", path: `repos/${parts.map(encodeURIComponent).join("/")}/branches?per_page=100` }), key, credential, signal);
+          let rows: unknown; try { rows = JSON.parse(reply.body); } catch { throw new ForgeError("transport"); }
+          if (reply.truncated || reply.invalidUtf8 || !Array.isArray(rows) || rows.length > 100 || !rows.every((row) => row && typeof row.name === "string" && row.name.trim() === row.name && row.name.length > 0 && row.name.length <= 255 && !/[\x00-\x20\x7f]/u.test(row.name))) throw new ForgeError("transport");
+          return { candidates: rows.map((row) => row.name as string), truncated: rows.length === 100 };
+        }
         case "pr.label_candidates": if (!pr.listLabelCandidates) throw new ForgeError("unavailable"); return await invoke(pr.listLabelCandidates(args as Parameters<NonNullable<typeof pr.listLabelCandidates>>[0]));
         case "pr.set_labels": if (!pr.setLabels) throw new ForgeError("unavailable"); await invoke(pr.setLabels(args as Parameters<NonNullable<typeof pr.setLabels>>[0])); break;
       }
@@ -530,21 +538,9 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       const started = Date.now();
       const result = await read(pr.getChangeRequest(key), key, credential, signal);
       verifyUrl(key, result.url);
-      let detail: PullRequestDetail = { ...toDetail(key, result, new Date().toISOString()),
+      const detail: PullRequestDetail = { ...toDetail(key, result, new Date().toISOString()),
         ...(result.maintainerCanModify === undefined ? {} : { maintainerCanModify: result.maintainerCanModify }),
         ...(result.viewerPermissions.maintainerEdits === undefined ? {} : { canEditMaintainerEdits: result.viewerPermissions.maintainerEdits }) };
-      if (result.state === "open" && result.viewerPermissions.actions.includes("approve-workflows")) {
-        const parts = key.repository.split("/");
-        const branchBudget = closingIssuesBudgetMs(Date.now() - started);
-        if (branchBudget > 0 && parts.length === 2 && parts.every((part) => !!part && part !== "." && part !== "..")) {
-          try {
-            const reply = await read(instance.rest.rest({ host: key.host, operation: "pullRequestBaseBranches", path: `repos/${parts.map(encodeURIComponent).join("/")}/branches?per_page=100` }), key, credential, AbortSignal.any([signal, AbortSignal.timeout(branchBudget)]));
-            const rows: unknown = JSON.parse(reply.body);
-            if (reply.truncated || reply.invalidUtf8 || !Array.isArray(rows) || rows.length > 100 || !rows.every((row) => row && typeof row.name === "string" && row.name.trim() === row.name && row.name.length > 0 && row.name.length <= 255 && !/[\x00-\x20\x7f]/u.test(row.name))) throw new ForgeError("transport");
-            detail = { ...detail, baseBranchCandidates: rows.map((row) => row.name as string) };
-          } catch { if (signal.aborted) throw new ForgeError("cancelled"); }
-        }
-      }
       // The optional read shares the host's deadline: it starts only with time left and never delays the core detail past it.
       const budget = closingIssuesBudgetMs(Date.now() - started);
       if (budget === 0) return detail;

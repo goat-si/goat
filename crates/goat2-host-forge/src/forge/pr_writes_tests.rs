@@ -959,7 +959,6 @@ impl ScopedForgeBackend for HeldMerge {
                 crate::forge::protocol::PullRequestDetail {
                     merge_queue_removal: None,
                     closing_issues: None,
-                    base_branch_candidates: None,
                     maintainer_can_modify: None,
                     can_edit_maintainer_edits: None,
                     merge_queue_removal: None,
@@ -1078,7 +1077,6 @@ impl ScopedForgeBackend for AllWrites {
                 crate::forge::protocol::PullRequestDetail {
                     merge_queue_removal: None,
                     closing_issues: None,
-                    base_branch_candidates: None,
                     maintainer_can_modify: None,
                     can_edit_maintainer_edits: None,
                     merge_queue_removal: None,
@@ -1115,6 +1113,19 @@ impl ScopedForgeBackend for AllWrites {
         }
         if method == "pr.routing_identity" {
             return Ok(async { Ok(json!({"accountId":"42","viewer":"fixture"})) }.boxed());
+        }
+        if method == "pr.base_candidates" {
+            let mode = self.0.lock().unwrap().last().cloned();
+            return match mode.as_deref() {
+                Some("#base-missing") => {
+                    Ok(async { Ok(json!({"candidates":["main"],"truncated":false})) }.boxed())
+                }
+                Some("#base-unavailable") => Err(Box::new(ForgeError::Transport)),
+                _ => Ok(
+                    async { Ok(json!({"candidates":["main","release"],"truncated":false})) }
+                        .boxed(),
+                ),
+            };
         }
         self.0.lock().unwrap().push(method.to_owned());
         let candidate = method == "pr.reviewer_candidates" || method == "pr.label_candidates";
@@ -1194,6 +1205,24 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
     host.pull_request_update(cwd.clone(), pr.clone(), json!({"baseRefName":"release"}))
         .await
         .unwrap();
+    backend.0.lock().unwrap().push("#base-missing".into());
+    assert!(
+        host.pull_request_update(cwd.clone(), pr.clone(), json!({"baseRefName":"release"}))
+            .await
+            .is_err()
+    );
+    *backend.0.lock().unwrap().last_mut().unwrap() = "#base-unavailable".into();
+    assert!(
+        host.pull_request_update(cwd.clone(), pr.clone(), json!({"baseRefName":"release"}))
+            .await
+            .is_err()
+    );
+    backend.0.lock().unwrap().pop();
+    let bases = host
+        .pull_request_base_candidates(cwd.clone(), pr.clone(), json!({}))
+        .await
+        .unwrap();
+    assert_eq!(bases["candidates"], json!(["main", "release"]));
     host.pull_request_comment(cwd.clone(), pr.clone(), json!({"body":"hello"}))
         .await
         .unwrap();

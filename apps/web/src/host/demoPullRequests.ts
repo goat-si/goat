@@ -41,6 +41,7 @@ export interface DemoForgePullRequestsScene {
   readonly repository: string;
   readonly items: PullRequestSummary[];
   readonly details: Record<number, PullRequestDetail>;
+  readonly baseBranches: Record<number, string[]>;
   readonly labels: Record<number, ReadonlyArray<PullRequestLabelCandidate>>;
   readonly timelines: Record<number, PullRequestActivity>;
   readonly viewedFiles: Record<number, import("@goat2/contracts-rs").PullRequestViewedFiles>;
@@ -149,7 +150,6 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
       summary: pr7712,
       maintainerCanModify: true,
       canEditMaintainerEdits: true,
-      baseBranchCandidates: ["main", "release", "goat2"],
       mergeStateStatus: "BEHIND",
       behindBy: 2,
       closingIssues: { totalCount: 1, issues: [{ number: 7688, title: "Keep provider caches isolated", state: "open", url: "https://github.com/goat-si/goat/issues/7688", repository: "goat-si/goat" }] },
@@ -346,6 +346,7 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
     repository,
     items: [pr7712, pr7709, pr7704, pr7698],
     details,
+    baseBranches: { 7712: ["main", "release", "goat2"] },
     labels,
     timelines,
     viewedFiles: { 7712: { files: [{ path: "src/review.ts", state: "viewed" }, { path: "src/panel.tsx", state: "dismissed" }], truncated: false } },

@@ -3,7 +3,7 @@ import { webT } from "../../../../i18n/index.ts";
 import type { HostClient } from "../../../../host/client.ts";
 import type { CommandBody, CommandError } from "../../../../host/wire.ts";
 
-export type PrActionMethod = "pull_request_capabilities" | "pull_request_viewed_files" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment" | "pull_request_update_comment" | "pull_request_reply_thread" | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_set_file_viewed" | "pull_request_submit_review" | "pull_request_reviewer_candidates" | "pull_request_request_reviewers" | "pull_request_label_candidates" | "pull_request_set_labels" | "git_prepare_pull_request_thread" | "link_thread_pull_request";
+export type PrActionMethod = "pull_request_capabilities" | "pull_request_viewed_files" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment" | "pull_request_update_comment" | "pull_request_reply_thread" | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_set_file_viewed" | "pull_request_submit_review" | "pull_request_reviewer_candidates" | "pull_request_request_reviewers" | "pull_request_label_candidates" | "pull_request_base_candidates" | "pull_request_set_labels" | "git_prepare_pull_request_thread" | "link_thread_pull_request";
 export type PrActionScope = { cwd: string; pullRequest: PullRequestRef; threadId?: ThreadId; machine?: MachineRef };
 export interface PrActionsPort {
   supportsPrMethod?(method: PrActionMethod): boolean;
@@ -20,6 +20,7 @@ export interface PrActionsPort {
   getPrReviewerCandidates?(input: Omit<CommandBody<"pull_request_reviewer_candidates">, "type">): Promise<PullRequestReviewerCandidateList>;
   requestPrReviewers?(input: Omit<CommandBody<"pull_request_request_reviewers">, "type">, clientRequestId: string): Promise<void>;
   getPrLabelCandidates?(input: Omit<CommandBody<"pull_request_label_candidates">, "type">): Promise<PullRequestLabelCandidateList>;
+  getPrBaseCandidates?(input: Omit<CommandBody<"pull_request_base_candidates">, "type">): Promise<string[]>;
   setPrLabels?(input: Omit<CommandBody<"pull_request_set_labels">, "type">, clientRequestId: string): Promise<void>;
   observePrProviders?(scope: { cwd?: string; threadId?: ThreadId; machine?: MachineRef }, providers: ReadonlyArray<ForgeProviderStatus>): void;
 }
@@ -163,6 +164,7 @@ export function createPrActionsPort(client: HostClient, hooks: {
     async getPrReviewerCandidates(input) { const value = await candidateRead(input, "pull_request_reviewer_candidates", () => client.pullRequestReviewerCandidates(input)); if (!value?.pullRequestReviewerCandidates) throw new Error(webT("pullRequestPanel.reviewerCandidatesInvalidResponse")); return value.pullRequestReviewerCandidates; },
     requestPrReviewers: (input, id) => mutation(input, "pull_request_request_reviewers", (accountId) => client.pullRequestRequestReviewers(bindAccount(input, accountId), id)),
     async getPrLabelCandidates(input) { const value = await candidateRead(input, "pull_request_label_candidates", () => client.pullRequestLabelCandidates(input)); if (!value?.pullRequestLabelCandidates) throw new Error(webT("pullRequestPanel.labelCandidatesInvalidResponse")); return value.pullRequestLabelCandidates; },
+    async getPrBaseCandidates(input) { const value = await candidateRead(input, "pull_request_base_candidates", () => client.pullRequestBaseCandidates(input)); if (!value?.pullRequestBaseCandidates) throw new Error(webT("pullRequestPanel.baseBranchesUnavailable")); return value.pullRequestBaseCandidates; },
     setPrLabels: (input, id) => mutation(input, "pull_request_set_labels", (accountId) => client.pullRequestSetLabels(bindAccount(input, accountId), id)),
   };
 }

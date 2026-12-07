@@ -399,7 +399,7 @@ export function V1PullRequestDetailSurface({
             </div>
 
             <V1PullRequestDetailMeta summary={summary} />
-            {activeDetail ? <PrChangeBase key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} canWrite={canWriteSource} github={provider === "github"} onRefresh={() => setRefreshTick((value) => value + 1)} /> : null}
+            {activeDetail ? <PrChangeBase key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} canWrite={canWriteSource} github={provider === "github"} scope={cwd ? { cwd, pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) } : null} onRefresh={() => setRefreshTick((value) => value + 1)} /> : null}
 
             {safeSummaryUrl ? (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">

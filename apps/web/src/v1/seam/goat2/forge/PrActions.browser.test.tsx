@@ -20,18 +20,19 @@ const permissions = { capabilities: { diff: true, comment: true, actions: ["merg
 let root: Root | undefined, mount: HTMLDivElement | undefined, client: HostClient | undefined;
 beforeEach(async () => { await page.viewport(1440, 900); });
 afterEach(() => { root?.unmount(); client?.close(); mount?.remove(); root = undefined; client = undefined; mount = undefined; installForgePort(null); useRightPanelStore.getState().close(rightPanelThreadRef("t-billing")); });
-function show(options: { detail?: typeof PR_DETAIL; caps?: PullRequestPermissionsResult; methods?: string[]; action?: ReturnType<typeof vi.fn>; update?: ReturnType<typeof vi.fn> } = {}) {
+function show(options: { detail?: typeof PR_DETAIL; caps?: PullRequestPermissionsResult; methods?: string[]; action?: ReturnType<typeof vi.fn>; update?: ReturnType<typeof vi.fn>; bases?: ReturnType<typeof vi.fn> } = {}) {
   const detail = options.detail ?? { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "passing" as const }, checks: [{ name: "build", status: "success" as const, description: "ok", url: null }] };
   const base = createTestForgePort({ enabled: true, detail });
-  const methods = options.methods ?? ["pull_request_capabilities", "pull_request_run_action", "pull_request_update"];
+  const methods = options.methods ?? ["pull_request_capabilities", "pull_request_run_action", "pull_request_update", "pull_request_base_candidates"];
   const action = options.action ?? vi.fn(async () => ({}));
   const update = options.update ?? vi.fn(async () => ({}));
-  installForgePort({ ...base, supportsPrMethod: (name: string) => methods.includes(name), getPrCapabilities: async () => options.caps ?? permissions, runPrAction: action, updatePr: update } as typeof base);
+  const bases = options.bases ?? vi.fn(async () => ["main", "release"]);
+  installForgePort({ ...base, getPrBaseCandidates: bases, supportsPrMethod: (name: string) => methods.includes(name), getPrCapabilities: async () => options.caps ?? permissions, runPrAction: action, updatePr: update } as typeof base);
   client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
   mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
   useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
-  return { action, update };
+  return { action, update, bases };
 }
 it("clears detail immediately when a mounted PR surface changes workspace", async () => {
   const oldDetail = { ...PR_DETAIL, summary: { ...PR_OPEN, title: "Previous workspace PR", state: "closed" as const, headBranch: "old-branch" } };
@@ -111,8 +112,10 @@ it("lets an eligible author update maintainer edits", async () => {
 });
 it("confirms a base change before updating the pull request", async () => {
   const caps = { ...permissions, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "approve-workflows"] } };
-  const { update } = show({ caps, detail: { ...PR_DETAIL, baseBranchCandidates: ["main", "release"] } });
+  const { update, bases } = show({ caps });
+  expect(bases).not.toHaveBeenCalled();
   await page.getByRole("button", { name: "Change base branch" }).click();
+  await expect.poll(() => bases.mock.calls.length).toBe(1);
   await page.getByLabelText("Search branches").fill("release");
   await page.getByRole("button", { name: "release", exact: true }).click();
   await expect.element(page.getByText(/diff and checks will change/i)).toBeVisible();
@@ -122,20 +125,20 @@ it("confirms a base change before updating the pull request", async () => {
   expect(update.mock.calls[0]?.[0]).toMatchObject({ input: { baseRefName: "release" } });
 });
 it("does not offer a base change without writer access", async () => {
-  show({ detail: { ...PR_DETAIL, baseBranchCandidates: ["main", "release"] } });
+  show();
   await expect.element(page.getByText(PR_OPEN.title)).toBeVisible();
   expect(document.body.textContent).not.toContain("Change base branch");
 });
 it("reports unavailable base branches instead of an empty picker", async () => {
   const caps = { ...permissions, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "approve-workflows"] } };
-  show({ caps });
+  show({ caps, bases: vi.fn(async () => { throw new Error("unavailable"); }) });
   await page.getByRole("button", { name: "Change base branch" }).click();
   await expect.element(page.getByText(/Could not load branches/)).toBeVisible();
 });
 it("reports an unknown base change without resending", async () => {
   const caps = { ...permissions, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "approve-workflows"] } };
   const update = vi.fn(async () => { throw Object.assign(new Error("lost"), { code: "unknown_outcome" }); });
-  show({ update, caps, detail: { ...PR_DETAIL, baseBranchCandidates: ["main", "release"] } });
+  show({ update, caps });
   await page.getByRole("button", { name: "Change base branch" }).click();
   await page.getByRole("button", { name: "release", exact: true }).click();
   await page.getByRole("button", { name: "Confirm base change" }).click();

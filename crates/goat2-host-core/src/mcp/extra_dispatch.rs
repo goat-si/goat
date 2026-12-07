@@ -6068,7 +6068,6 @@ mod tests {
                 detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
                     merge_queue_removal: None,
                     closing_issues: None,
-                    base_branch_candidates: None,
                     maintainer_can_modify: None,
                     can_edit_maintainer_edits: None,
                     summary: fallback_pr_summary(&parsed),
@@ -6467,7 +6466,6 @@ mod tests {
             detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
                 merge_queue_removal: None,
                 closing_issues: None,
-                base_branch_candidates: None,
                 maintainer_can_modify: None,
                 can_edit_maintainer_edits: None,
                 summary: fallback_pr_summary(&parsed),
@@ -6612,7 +6610,6 @@ mod tests {
             detail: Arc::new(Mutex::new(PullRequestDetail {
                 merge_queue_removal: None,
                 closing_issues: None,
-                base_branch_candidates: None,
                 maintainer_can_modify: None,
                 can_edit_maintainer_edits: None,
                 summary: fallback_pr_summary(&parsed),

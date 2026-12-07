@@ -43,6 +43,7 @@ pub fn require_local_thread_for_command(
         | Command::PullRequestSetLabels { thread_id, .. }
         | Command::PullRequestReviewerCandidates { thread_id, .. }
         | Command::PullRequestLabelCandidates { thread_id, .. }
+        | Command::PullRequestBaseCandidates { thread_id, .. }
         | Command::PullRequestCapabilities { thread_id, .. }
         | Command::PullRequestCheckLog { thread_id, .. }
         | Command::PullRequestWorkflowRuns { thread_id, .. }
