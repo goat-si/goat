@@ -101,6 +101,11 @@ clean; `pnpm check:ratchets` passes (`rust-file-lines-over-1000` 249/250; this s
 files are under 400); `scripts/check-discipline.ts` 0 findings; `scripts/check-layers.py` ok. Before the rebase, at
 `30c5532dcf7`, 11 `terminal::tui_tests` failed at base as well (`tui_tests.rs:161`); they pass at the rebased base.
 
+Final rebase onto `origin/goat2` `10ac3e1364c`: that tip does not compile on its own (`crates/goat2-host-peer/src/peer.rs:175`,
+`MESH_CAPABILITIES` declares 52 + unix entries and lists 53 + unix, after two capability additions landed together). With a local,
+uncommitted length fix the 9 `live_residency` tests pass and `cargo clippy -p goat2-host-core --tests --no-deps -- -D warnings`
+is clean. The fix belongs to whoever owns that crate's capability list; this branch does not touch it.
+
 Review: gpt-6.1-terra xhigh, round 1 REQUEST_CHANGES (P1 viewers leaving together, fixed with the sweep; P2 table
 capacity, fixed), round 2 APPROVE at `69164f0a4f8`. GOAT 1 unloads idle Codex threads and clears per-thread runtime
 state (`apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:7364-7386` at `origin/dev`). It has no
