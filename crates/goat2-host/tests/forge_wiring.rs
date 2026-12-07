@@ -3751,8 +3751,13 @@ async fn repository_list_uses_origin_without_project_identity() {
     assert_eq!(pending["ok"], true, "{pending}");
     for involvement in ["assigned", "mentions"] {
         let before = backend.calls.load(Ordering::SeqCst);
-        send_json(&mut ws, json!({"type":"pull_request_list","reqId":involvement,"clientRequestId":involvement,"cwd":work.to_string_lossy(),"state":"all","involvement":involvement,"limit":20})).await;
-        let result = recv_until(&mut ws, |v| v["reqId"] == involvement).await;
+        let id = if involvement == "assigned" {
+            "involvement-regression"
+        } else {
+            involvement
+        };
+        send_json(&mut ws, json!({"type":"pull_request_list","reqId":id,"clientRequestId":id,"cwd":work.to_string_lossy(),"state":"all","involvement":involvement,"limit":20})).await;
+        let result = recv_until(&mut ws, |v| v["reqId"] == id).await;
         assert_eq!(result["ok"], true, "{result}");
         assert_eq!(backend.calls.load(Ordering::SeqCst), before + 1);
         let expected = if involvement == "assigned" {
