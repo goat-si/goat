@@ -130,6 +130,28 @@ fn identity(path: &Path) -> io::Result<Identity> {
     })
 }
 
+/// The folder at `moved` is the recorded one (same device or volume, file number and birth
+/// time), wherever it now lives: a rename keeps these, unlike the gitfile backlink. False for a
+/// record without an identity.
+pub fn moved_is(record: &ManagedRecord, moved: &Path) -> bool {
+    let Some(expected) = record.identity.as_ref() else {
+        return false;
+    };
+    matches!(folder_id(moved), Ok((device, inode, born_ns))
+        if expected.device == device
+            && expected.inode == inode
+            && (expected.born_ns.is_none() || expected.born_ns == born_ns))
+}
+
+/// A removal check (worktree::removal) that the moved folder is this record's.
+pub fn moved_check(record: &ManagedRecord) -> Option<super::removal::MovedFolderCheck> {
+    record.identity.as_ref()?;
+    let record = record.clone();
+    Some(super::removal::MovedFolderCheck(std::sync::Arc::new(
+        move |moved: &Path| moved_is(&record, moved),
+    )))
+}
+
 pub(crate) fn matches_path(record: &ManagedRecord, path: &Path) -> bool {
     record.worktree_path == path
         || super::inventory::real(&record.worktree_path) == super::inventory::real(path)
@@ -351,7 +373,7 @@ pub fn retire(data: &Path, path: &Path) -> io::Result<()> {
 
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
-    use super::{ManagedRecord, identity, owns};
+    use super::{ManagedRecord, identity, moved_is, owns};
 
     /// A folder made again at a recorded path can come back with the recorded device, inode
     /// (ext4 hands a freed inode out again) and admin dir name; only its birth time differs, and
@@ -397,5 +419,50 @@ mod tests {
             "an old record stays without a birth time"
         );
         assert!(owns(&legacy, &worktree));
+    }
+
+    /// Review P1 (2026-12-07): a removal renames the folder, then checks it is still the recorded
+    /// one before anything is deleted. The renamed folder passes; a folder made at the old path
+    /// after the record does not.
+    #[test]
+    fn a_renamed_folder_is_still_the_recorded_one_and_a_new_folder_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (worktree, admin) = (root.join("wt"), root.join("admin"));
+        std::fs::create_dir(&worktree).unwrap();
+        std::fs::create_dir(&admin).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        )
+        .unwrap();
+        let record = ManagedRecord {
+            worktree_path: worktree.clone(),
+            main_checkout: root.clone(),
+            thread_id: "thread".into(),
+            created_at: 0,
+            identity: Some(identity(&worktree).unwrap()),
+        };
+        let moved = root.join("trash-wt");
+        std::fs::rename(&worktree, &moved).unwrap();
+        assert!(
+            moved_is(&record, &moved),
+            "a rename keeps the folder's identity"
+        );
+        std::fs::create_dir(&worktree).unwrap();
+        assert!(
+            !moved_is(&record, &worktree),
+            "a new folder at the old path is another folder"
+        );
+        let legacy = ManagedRecord {
+            identity: None,
+            ..record
+        };
+        assert!(!moved_is(&legacy, &moved), "no recorded identity, no match");
     }
 }

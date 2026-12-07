@@ -4836,7 +4836,44 @@ mod removal_tests {
             base_ref: None,
             reason: "unused for 7 days".into(),
             trash_root: f.data.join("trash").join("worktrees"),
+            moved_check: None,
         }
+    }
+
+    // Review P1 (2026-12-07): a folder swapped in after the ownership check moves, but the
+    // caller's identity check on the moved folder fails, so nothing is forgotten or deleted.
+    #[tokio::test]
+    async fn a_moved_folder_that_fails_the_callers_identity_check_is_kept() {
+        let f = fixture().await;
+        let wt = worktree(&f, "r/swapped").await;
+        let mut input = removal(&f, &wt);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+        let record = seen.clone();
+        input.moved_check = Some(MovedFolderCheck(std::sync::Arc::new(
+            move |moved: &Path| {
+                *record.lock().unwrap() = Some(moved.to_path_buf());
+                false
+            },
+        )));
+        let out = remove(&f.git, &f.store, &input, Some(&complete()), async || None).await;
+        let RemovalOutcome::Retained {
+            recoverable_path,
+            why,
+            ..
+        } = &out
+        else {
+            panic!("{out:?}")
+        };
+        assert_eq!(*why, RetainedWhy::Changed);
+        assert!(recoverable_path.join("README.md").is_file(), "kept whole");
+        assert_eq!(
+            seen.lock().unwrap().as_deref(),
+            Some(recoverable_path.as_path())
+        );
+        assert!(
+            recoverable_path.starts_with(&input.trash_root),
+            "kept under the trash folder"
+        );
     }
 
     fn complete() -> OpenHandles {

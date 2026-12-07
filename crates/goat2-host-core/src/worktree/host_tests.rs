@@ -2298,6 +2298,7 @@ mod removal_tests {
             base_ref: None,
             reason: "test cleanup".into(),
             trash_root: f.data.join("trash").join("worktrees"),
+            moved_check: None,
         };
         let complete = OpenHandles {
             complete: true,
