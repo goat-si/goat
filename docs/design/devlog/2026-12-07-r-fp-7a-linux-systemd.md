@@ -26,6 +26,13 @@ Terra (gpt-6.1-terra xhigh) P/A audit: P1 CentOS 7 still unsupported (busctl --j
 >= 240 gate; P1 unconfirmed systemd-run handoff -> exit status confirmed; P2 UnitPath flattening -> typed busctl array;
 P2 manager-unavailable unit folder -> refused unless default; P2 recovery-loop PID reuse -> identity carried. All taken.
 
+C review round 1 (Terra): P1 a timed-out `systemd-run` returned Err, which releases the caller's hold on new work while
+the unit may still come up -> a confirmed refusal (nonzero exit) is Err, a hang kills the client, stops the unit and
+returns it to be watched until it reads ended. P2 manager unreachable still trusted the default folder -> the folder is
+unknown: `status` reports `installed: null` with `user-manager-unavailable` (the installer's keepalive signal), every
+other command is refused. P2 an inherited foreign/stale `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS` without a safe
+replacement survived -> removed (`ManagerEnv` entries set or remove).
+
 ## Verification
 
 - Red before fix: installer test against the old script (keepalive instead of service), `ensure_host_absent` reused-pid

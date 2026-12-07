@@ -1283,19 +1283,52 @@ fn the_updater_never_stays_in_the_service_cgroup_it_restarts() {
     );
 }
 
-/// R-FP-7a (Terra P/A P1): a systemd-run the manager refused is an error, never a started updater.
+/// R-FP-7a (Terra P/A P1, C r1 P1): a systemd-run the manager refused is an error (no updater
+/// runs); one it created is confirmed; one that never answers is stopped and reported as a unit to
+/// watch, never as a failure (that would release the hold on new work while the unit may run).
 #[cfg(unix)]
 #[test]
-fn a_refused_transient_unit_is_reported_as_a_failed_start() {
+fn the_transient_unit_handoff_tells_refused_created_and_unknown_apart() {
+    use std::sync::atomic::AtomicBool;
     let log = std::path::Path::new("/dev/null");
+    let stopped = AtomicBool::new(false);
     let mut refused = std::process::Command::new("sh")
         .args(["-c", "exit 1"])
         .spawn()
         .unwrap();
-    let error =
-        super::confirm_unit_started(&mut refused, "goat2-auto-update-test", &[], log).unwrap_err();
+    let error = super::confirm_unit_started(&mut refused, Duration::from_secs(10), log, || {
+        stopped.store(true, Ordering::SeqCst);
+    })
+    .unwrap_err();
     assert!(error.contains("could not start"), "{error}");
     let mut created = std::process::Command::new("true").spawn().unwrap();
-    super::confirm_unit_started(&mut created, "goat2-auto-update-test", &[], log)
-        .expect("a unit systemd-run created is confirmed");
+    assert_eq!(
+        super::confirm_unit_started(&mut created, Duration::from_secs(10), log, || {
+            stopped.store(true, Ordering::SeqCst);
+        }),
+        Ok(true)
+    );
+    assert!(
+        !stopped.load(Ordering::SeqCst),
+        "nothing is stopped once the outcome is known"
+    );
+    // A client that never answers (started or not, sleep 30 cannot exit within the timeout).
+    let mut hung = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    assert_eq!(
+        super::confirm_unit_started(&mut hung, Duration::from_millis(300), log, || {
+            stopped.store(true, Ordering::SeqCst);
+        }),
+        Ok(false)
+    );
+    assert!(
+        stopped.load(Ordering::SeqCst),
+        "the uncertain unit is asked to stop"
+    );
+    assert!(
+        hung.try_wait().unwrap().is_some(),
+        "the hung client was killed and reaped"
+    );
 }

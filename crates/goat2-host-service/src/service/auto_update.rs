@@ -1072,17 +1072,26 @@ pub(crate) fn in_service_cgroup(cgroup: &str) -> bool {
 /// The environment that reaches this user's systemd manager, when its session bus is there: the
 /// process's own `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`, completed from `/run/user/<uid>`
 /// for a host started without them (SSH, cron).
-fn user_bus_env() -> Option<Vec<(&'static str, std::ffi::OsString)>> {
+fn user_bus_env() -> Option<super::systemd::ManagerEnv> {
     let env = super::systemd::user_manager_env();
-    let runtime = env
-        .iter()
-        .find(|(key, _)| *key == "XDG_RUNTIME_DIR")
-        .map(|(_, value)| value.clone())
-        .or_else(|| std::env::var_os("XDG_RUNTIME_DIR"))?;
+    let runtime = match env.iter().find(|(key, _)| *key == "XDG_RUNTIME_DIR") {
+        Some((_, value)) => value.clone()?,
+        None => std::env::var_os("XDG_RUNTIME_DIR")?,
+    };
     std::path::Path::new(&runtime)
         .join("bus")
         .exists()
         .then_some(env)
+}
+
+/// Applies [super::systemd::ManagerEnv] to a command: sets or removes each variable.
+fn with_manager_env(cmd: &mut std::process::Command, env: &super::systemd::ManagerEnv) {
+    for (key, value) in env {
+        match value {
+            Some(value) => cmd.env(key, value),
+            None => cmd.env_remove(key),
+        };
+    }
 }
 
 /// Starts [server_update_argv] so it outlives the service restart it triggers: on Linux in its
@@ -1130,8 +1139,8 @@ pub fn start_detached_server_update(
     );
     let mut cmd = Command::new(if in_unit { "systemd-run" } else { &argv[0] });
     if in_unit {
-        cmd.envs(bus_env.iter().map(|(k, v)| (k, v)))
-            .args(["--user", "--collect", "--quiet", "--unit"])
+        with_manager_env(&mut cmd, &bus_env);
+        cmd.args(["--user", "--collect", "--quiet", "--unit"])
             .arg(&unit)
             .arg("--")
             .args(&argv);
@@ -1158,8 +1167,24 @@ pub fn start_detached_server_update(
     if in_unit {
         // systemd-run returns once the manager has created and started the unit; a refusal
         // (bad option, no authorization, manager failure) is its exit status. Never report an
-        // updater started that the manager rejected.
-        confirm_unit_started(&mut child, &unit, &bus_env, log)?;
+        // updater started that the manager rejected. A client that never answers leaves the unit
+        // uncertain: it is stopped and then watched like a started one, so the caller keeps new
+        // work held until the unit is proven ended (an Err would release that hold at once).
+        let stop_env = bus_env.clone();
+        let stop_unit = unit.clone();
+        confirm_unit_started(&mut child, Duration::from_secs(15), log, move || {
+            let mut stop = Command::new("systemctl");
+            {
+                use goat2_engine_api::spawn_guard::NoConsoleWindow;
+                stop.no_console_window();
+            }
+            with_manager_env(&mut stop, &stop_env);
+            stop.args(["--user", "stop", &stop_unit])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let _ = bounded_output(stop);
+        })?;
     }
     // Watch it from a thread (never wait on it here). Under systemd-run the client returns at once
     // while the update runs on in its own unit: then the unit is what is watched and ended.
@@ -1175,18 +1200,20 @@ pub fn start_detached_server_update(
     Ok(UpdaterWatch { done })
 }
 
-/// Waits (15 s) for the `systemd-run` client to report the unit created. A failure or a hang is
-/// an error; a hung client is killed and the unit, if it came up anyway, is stopped.
+/// Waits up to `timeout` for the `systemd-run` client. `Ok(true)`: the manager created the unit.
+/// `Err`: the manager refused it (a nonzero exit), so no updater runs. `Ok(false)`: no answer;
+/// the client is killed and `stop` asks the manager to stop the unit in case it came up (or comes
+/// up from a start already queued), and the caller watches the unit until it reads ended.
 fn confirm_unit_started(
     child: &mut std::process::Child,
-    unit: &str,
-    bus_env: &[(&'static str, std::ffi::OsString)],
+    timeout: Duration,
     log: &std::path::Path,
-) -> Result<(), String> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    stop: impl FnOnce(),
+) -> Result<bool, String> {
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) if status.success() => return Ok(true),
             Ok(Some(status)) => {
                 return Err(format!(
                     "systemd-run could not start the server update ({status}); see {}",
@@ -1199,20 +1226,8 @@ fn confirm_unit_started(
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let mut stop = std::process::Command::new("systemctl");
-                {
-                    use goat2_engine_api::spawn_guard::NoConsoleWindow;
-                    stop.no_console_window();
-                }
-                stop.envs(bus_env.iter().map(|(k, v)| (k, v)))
-                    .args(["--user", "stop", unit])
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                let _ = bounded_output(stop);
-                return Err(
-                    "systemd-run did not confirm the server update unit within 15 s".into(),
-                );
+                stop();
+                return Ok(false);
             }
         }
     }
@@ -1258,13 +1273,13 @@ fn bounded_output(mut cmd: std::process::Command) -> Option<std::process::Output
 /// Polls a transient user unit until it is no longer active (a collected unit reads `inactive`).
 /// A failed or hung read is never an end; the host's forced end stops the unit, which then reads
 /// inactive.
-fn wait_for_unit_end(unit: &str, bus_env: &[(&'static str, std::ffi::OsString)]) -> bool {
+fn wait_for_unit_end(unit: &str, bus_env: &super::systemd::ManagerEnv) -> bool {
     use std::process::{Command, Stdio};
     loop {
         let mut cmd = Command::new("systemctl");
         // No --value: systemd before 230 rejects it (see systemd::property_value).
-        cmd.envs(bus_env.iter().map(|(k, v)| (k, v)))
-            .args(["--user", "show", "-p", "ActiveState", unit])
+        with_manager_env(&mut cmd, bus_env);
+        cmd.args(["--user", "show", "-p", "ActiveState", unit])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

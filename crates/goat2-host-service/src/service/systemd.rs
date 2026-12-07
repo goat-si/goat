@@ -167,7 +167,12 @@ impl ManagerRunner for ProcessRunner {
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
             cmd.no_console_window();
             if MANAGER_PROGRAMS.contains(&program) {
-                cmd.envs(user_manager_env());
+                for (key, value) in user_manager_env() {
+                    match value {
+                        Some(value) => cmd.env(key, value),
+                        None => cmd.env_remove(key),
+                    };
+                }
             }
             cmd.args(args)
                 .kill_on_drop(true)
@@ -860,12 +865,16 @@ pub(crate) fn property_value(raw: &str, key: &str) -> Result<String, String> {
     }
 }
 
+/// Changes to a manager command's environment: `Some` sets the variable, `None` removes it.
+pub(crate) type ManagerEnv = Vec<(&'static str, Option<std::ffi::OsString>)>;
+
 /// What a manager command needs to reach this user's systemd from an SSH, cron or headless shell
 /// that has no login session variables. `XDG_RUNTIME_DIR` is `/run/user/<uid>` when unset or
 /// not this user's (`su` keeps the caller's); `DBUS_SESSION_BUS_ADDRESS` is that folder's `bus`
 /// socket when unset or when the folder was replaced. Only a folder this user owns that nobody
-/// else can write to is used.
-pub(crate) fn user_manager_env() -> Vec<(&'static str, std::ffi::OsString)> {
+/// else can write to is used. An inherited value that is not this user's and has no safe
+/// replacement is removed, so a command never reaches a stale or foreign bus.
+pub(crate) fn user_manager_env() -> ManagerEnv {
     #[cfg(unix)]
     {
         // SAFETY: geteuid has no preconditions.
@@ -899,30 +908,37 @@ fn user_manager_env_from(
     uid: u32,
     runtime_ok: &dyn Fn(&Path) -> bool,
     bus_ok: &dyn Fn(&Path) -> bool,
-) -> Vec<(&'static str, std::ffi::OsString)> {
+) -> ManagerEnv {
     let mut env = Vec::new();
+    let had_xdg = xdg.as_ref().is_some_and(|v| !v.is_empty());
+    let had_dbus = dbus.as_ref().is_some_and(|v| !v.is_empty());
     let given = xdg
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute() && runtime_ok(dir));
     let replaced = given.is_none();
     let runtime = match given {
-        Some(dir) => dir,
+        Some(dir) => Some(dir),
         None => {
             let dir = PathBuf::from(format!("/run/user/{uid}"));
-            if !runtime_ok(&dir) {
-                return env;
+            if runtime_ok(&dir) {
+                env.push(("XDG_RUNTIME_DIR", Some(dir.clone().into_os_string())));
+                Some(dir)
+            } else {
+                if had_xdg {
+                    env.push(("XDG_RUNTIME_DIR", None));
+                }
+                None
             }
-            env.push(("XDG_RUNTIME_DIR", dir.clone().into_os_string()));
-            dir
         }
     };
-    if replaced || dbus.is_none_or(|v| v.is_empty()) {
-        let bus = runtime.join("bus");
-        if bus_ok(&bus) {
-            env.push((
+    if replaced || !had_dbus {
+        match runtime.map(|dir| dir.join("bus")).filter(|bus| bus_ok(bus)) {
+            Some(bus) => env.push((
                 "DBUS_SESSION_BUS_ADDRESS",
-                format!("unix:path={}", bus.display()).into(),
-            ));
+                Some(format!("unix:path={}", bus.display()).into()),
+            )),
+            None if had_dbus => env.push(("DBUS_SESSION_BUS_ADDRESS", None)),
+            None => {}
         }
     }
     env
@@ -974,13 +990,13 @@ fn account_of(uid: libc::uid_t) -> Option<Account> {
 /// its own environment when it started, which a shell's `XDG_CONFIG_HOME` need not match, so it
 /// is asked (`UnitPath`, a typed array: paths may hold spaces). The shell's folder is used when
 /// the manager searches it, else the manager's own config folder under the home. A manager that
-/// cannot be asked leaves only `~/.config/systemd/user` as a safe answer: with a different
-/// `XDG_CONFIG_HOME` the folder is unknown and the command is refused.
+/// cannot be asked leaves the folder unknown (`None`): the shell's environment does not prove the
+/// one the manager started with.
 fn resolve_unit_dir(
     runner: &dyn ManagerRunner,
     shell_config: Option<std::ffi::OsString>,
     home: &Path,
-) -> Result<PathBuf, String> {
+) -> Result<Option<PathBuf>, String> {
     let default = home.join(".config/systemd/user");
     let candidate = shell_config
         .map(PathBuf::from)
@@ -1000,13 +1016,24 @@ fn resolve_unit_dir(
         Duration::from_secs(10),
     );
     match asked {
-        Ok(out) => pick_unit_dir(&out.stdout, &candidate, home),
-        Err(_) if candidate == default => Ok(candidate),
-        Err(e) => Err(format!(
-            "cannot ask the systemd user manager for its unit folder ({e:?}) and XDG_CONFIG_HOME points elsewhere than ~/.config; unset it or start the user manager"
-        )),
+        Ok(out) => pick_unit_dir(&out.stdout, &candidate, home).map(Some),
+        Err(_) => Ok(None),
     }
 }
+
+/// Status when the user manager cannot be reached: whether a unit is installed is unknown (its
+/// folder is the manager's to say), and nothing it would run can be running.
+fn manager_unavailable_report(dir: &Path) -> Value {
+    json!({
+        "installed": null,
+        "running": false,
+        "state": "manager unavailable",
+        "manager": "systemd",
+        "problems": ["user-manager-unavailable"],
+        "server": ProcessRunner.host_status(dir, Duration::from_secs(2)),
+    })
+}
+const MANAGER_UNREACHABLE: &str = "cannot reach the systemd user manager to find the folder it loads units from; log in once or run sudo loginctl enable-linger <user>, then try again";
 fn pick_unit_dir(raw: &str, candidate: &Path, home: &Path) -> Result<PathBuf, String> {
     let property: Value =
         serde_json::from_str(raw).map_err(|_| "cannot parse the systemd UnitPath property")?;
@@ -1047,12 +1074,18 @@ pub fn dispatch(command: ServiceCommand, dir: &Path, os: &str) -> Result<Value, 
         .and_then(std::fs::canonicalize)
         .map_err(|e| (1, e.to_string()))?;
     let account = service_account().map_err(|e| (1, e))?;
-    let unit_dir = resolve_unit_dir(
+    let Some(unit_dir) = resolve_unit_dir(
         &ProcessRunner,
         std::env::var_os("XDG_CONFIG_HOME"),
         &account.home,
     )
-    .map_err(|e| (1, e))?;
+    .map_err(|e| (1, e))?
+    else {
+        return match command {
+            ServiceCommand::Status => Ok(manager_unavailable_report(dir)),
+            _ => Err((1, MANAGER_UNREACHABLE.into())),
+        };
+    };
     execute(
         &ProcessRunner,
         command,
@@ -1078,7 +1111,8 @@ pub fn update(
         std::env::var_os("XDG_CONFIG_HOME"),
         &account.home,
     )
-    .map_err(|e| (1, e))?;
+    .map_err(|e| (1, e))?
+    .ok_or((1, MANAGER_UNREACHABLE.to_owned()))?;
     update_with(
         &ProcessRunner,
         dir,
@@ -4022,15 +4056,13 @@ mod tests {
     fn a_headless_shell_reaches_the_user_manager_through_run_user() {
         let owned = |dir: &Path| dir == Path::new("/run/user/1000");
         let socket = |bus: &Path| bus == Path::new("/run/user/1000/bus");
+        let set = |key, value: &str| (key, Some(std::ffi::OsString::from(value)));
         // SSH or cron without a login session: both are filled in.
         assert_eq!(
             user_manager_env_from(None, None, 1000, &owned, &socket),
             vec![
-                ("XDG_RUNTIME_DIR", "/run/user/1000".into()),
-                (
-                    "DBUS_SESSION_BUS_ADDRESS",
-                    "unix:path=/run/user/1000/bus".into()
-                ),
+                set("XDG_RUNTIME_DIR", "/run/user/1000"),
+                set("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
             ]
         );
         // A session that has them keeps them.
@@ -4052,19 +4084,48 @@ mod tests {
                 1000,
                 &owned,
                 &socket
-            )
-            .len(),
-            2
+            ),
+            vec![
+                set("XDG_RUNTIME_DIR", "/run/user/1000"),
+                set("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+            ]
         );
-        // No folder of this user's (no manager, or someone else's): nothing is invented.
+        // No folder of this user's (no manager, or someone else's): nothing is invented, and a
+        // foreign or stale inherited pair is removed, never passed on.
         assert!(user_manager_env_from(None, None, 1000, &|_| false, &socket).is_empty());
-        // A folder without a bus socket gives only the folder (systemctl uses its private socket).
+        assert_eq!(
+            user_manager_env_from(
+                Some("/run/user/0".into()),
+                Some("unix:path=/run/user/0/bus".into()),
+                1000,
+                &|_| false,
+                &socket
+            ),
+            vec![
+                ("XDG_RUNTIME_DIR", None),
+                ("DBUS_SESSION_BUS_ADDRESS", None)
+            ]
+        );
+        // A replaced folder without a bus socket: the folder only, and the old bus is dropped
+        // (systemctl uses the manager's private socket in the folder).
+        assert_eq!(
+            user_manager_env_from(
+                Some("/run/user/0".into()),
+                Some("unix:path=/run/user/0/bus".into()),
+                1000,
+                &owned,
+                &|_| false
+            ),
+            vec![
+                set("XDG_RUNTIME_DIR", "/run/user/1000"),
+                ("DBUS_SESSION_BUS_ADDRESS", None)
+            ]
+        );
         assert_eq!(
             user_manager_env_from(None, None, 1000, &owned, &|_| false),
-            vec![("XDG_RUNTIME_DIR", "/run/user/1000".into())]
+            vec![set("XDG_RUNTIME_DIR", "/run/user/1000")]
         );
     }
-
     #[cfg(unix)]
     #[test]
     fn the_service_account_comes_from_the_password_database() {
@@ -4100,29 +4161,36 @@ mod tests {
         // Default: the manager reads ~/.config/systemd/user (a path with a space stays whole).
         assert_eq!(
             resolve_unit_dir(&manager, None, home).unwrap(),
-            home.join(".config/systemd/user")
+            Some(home.join(".config/systemd/user"))
         );
         // The shell's XDG_CONFIG_HOME is not the manager's: the manager's folder wins.
         assert_eq!(
             resolve_unit_dir(&manager, Some("/elsewhere".into()), home).unwrap(),
-            home.join(".config/systemd/user")
+            Some(home.join(".config/systemd/user"))
         );
         // The manager started with the same XDG_CONFIG_HOME: that folder is used.
         let custom = UnitPathRunner(Ok(unit_path(&["/cfg/systemd/user", "/etc/systemd/user"])));
         assert_eq!(
             resolve_unit_dir(&custom, Some("/cfg".into()), home).unwrap(),
-            PathBuf::from("/cfg/systemd/user")
+            Some(PathBuf::from("/cfg/systemd/user"))
         );
         // No folder under the home the manager reads: refused.
         let system_only = UnitPathRunner(Ok(unit_path(&["/etc/systemd/user"])));
         assert!(resolve_unit_dir(&system_only, None, home).is_err());
         let untyped = UnitPathRunner(Ok(json!({"type": "s", "data": "/x"}).to_string()));
         assert!(resolve_unit_dir(&untyped, None, home).is_err());
-        // No manager to ask: only the default folder is a safe answer.
+        // No manager to ask: the folder is unknown, whatever the shell says.
         assert_eq!(
             resolve_unit_dir(&UnitPathRunner(Err(())), None, home).unwrap(),
-            home.join(".config/systemd/user")
+            None
         );
-        assert!(resolve_unit_dir(&UnitPathRunner(Err(())), Some("/cfg".into()), home).is_err());
+        assert_eq!(
+            resolve_unit_dir(&UnitPathRunner(Err(())), Some("/cfg".into()), home).unwrap(),
+            None
+        );
+        let report = manager_unavailable_report(Path::new("/nonexistent/goat2-data"));
+        assert_eq!(report["installed"], Value::Null);
+        assert_eq!(report["running"], false);
+        assert_eq!(report["problems"], json!(["user-manager-unavailable"]));
     }
 }
