@@ -23,6 +23,7 @@ goat2-engine-api.workspace = true
 goat2-host-secrets.workspace = true
 goat2-host-worktree.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 tempfile.workspace = true

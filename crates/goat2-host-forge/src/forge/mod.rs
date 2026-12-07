@@ -21,6 +21,7 @@ use futures_util::future::{AbortHandle, Abortable, BoxFuture, FutureExt, Shared}
 use goat2_contracts::{PullRequestState, PullRequestSummary};
 use tokio::sync::watch;
 
+pub mod azure_credentials;
 pub mod checkout_info;
 pub mod cli_credentials;
 pub mod credentials;
