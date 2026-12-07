@@ -132,16 +132,20 @@ pub fn validate_udid(raw: &str) -> Result<String, PhysicalIosError> {
     Ok(raw.to_ascii_uppercase())
 }
 
-/// Normalize a reverse-DNS bundle identifier for case-insensitive comparison.
+/// Validate a reverse-DNS bundle identifier, preserving original casing and allowing `_`
+/// characters used by real iOS/macOS bundle IDs (`PD-106`, e.g. `com.example.My_App`).
 pub fn validate_bundle_id(raw: &str) -> Result<String, PhysicalIosError> {
     if raw.is_empty()
         || raw.split('.').any(|part| {
-            part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         })
     {
         return Err(PhysicalIosError::InvalidInput("invalid input".into()));
     }
-    Ok(raw.to_ascii_lowercase())
+    Ok(raw.to_owned())
 }
 
 pub const DEFAULT_BLOCKED_BUNDLE_PREFIXES: &[&str] = &[
@@ -188,15 +192,17 @@ pub fn is_bundle_blocked(bundle_id: &str, extra_blocked: &[String]) -> bool {
     let Ok(bundle) = validate_bundle_id(bundle_id) else {
         return true;
     };
+    let bundle_lower = bundle.to_ascii_lowercase();
     DEFAULT_BLOCKED_BUNDLE_PREFIXES
         .iter()
         .copied()
         .chain(extra_blocked.iter().map(String::as_str))
         .any(|prefix| match validate_bundle_id(prefix) {
             Ok(prefix) => {
-                bundle == prefix
-                    || bundle
-                        .strip_prefix(&prefix)
+                let prefix_lower = prefix.to_ascii_lowercase();
+                bundle_lower == prefix_lower
+                    || bundle_lower
+                        .strip_prefix(&prefix_lower)
                         .is_some_and(|suffix| suffix.starts_with('.'))
             }
             Err(_) => true,
@@ -273,6 +279,27 @@ mod tests {
         assert!(!is_bundle_blocked("com.apple.passbookish", &[]));
         assert!(is_bundle_blocked("com.apple..passbook", &[]));
         assert!(is_bundle_blocked("com.example.app", &["bad.".into()]));
+    }
+
+    #[test]
+    fn validate_bundle_id_preserves_casing_and_allows_underscores_pd106() {
+        assert_eq!(
+            validate_bundle_id("com.example.My_App").unwrap(),
+            "com.example.My_App"
+        );
+        assert_eq!(
+            validate_bundle_id("com.apple.Image_Capture").unwrap(),
+            "com.apple.Image_Capture"
+        );
+        assert!(!is_bundle_blocked("com.example.My_App", &[]));
+        assert!(is_bundle_blocked("COM.APPLE.WALLET", &[]));
+        assert!(is_bundle_blocked(
+            "com.example.My_App.Child",
+            &["com.example.my_app".into()]
+        ));
+        for invalid in ["", ".com.app", "com.app.", "com..app", "com/app", "com app"] {
+            assert!(validate_bundle_id(invalid).is_err(), "{invalid:?}");
+        }
     }
 
     #[test]

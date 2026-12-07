@@ -30,7 +30,7 @@ use crate::ws::peer::Peer;
 
 const MODEL: &str = "gpt-6.1-terra";
 
-fn selection() -> ModelSelection {
+pub(crate) fn selection() -> ModelSelection {
     ModelSelection {
         instance_id: "codex".into(),
         model: MODEL.into(),
@@ -38,7 +38,7 @@ fn selection() -> ModelSelection {
     }
 }
 
-async fn make_host() -> (Host, tempfile::TempDir) {
+pub(crate) async fn make_host() -> (Host, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let opts = HostOptions {
@@ -182,7 +182,12 @@ async fn bot_caller(host: &Host, key: &str) -> Caller {
 }
 
 /// A person's thread; with `bot_id` as a person's `start_thread` may set it on a user thread.
-fn person_caller(host: &Host, dir: &std::path::Path, name: &str, bot_id: bool) -> Caller {
+pub(crate) fn person_caller(
+    host: &Host,
+    dir: &std::path::Path,
+    name: &str,
+    bot_id: bool,
+) -> Caller {
     let card = create_thread(
         host,
         Some(ThreadId::new(name)),
@@ -210,7 +215,7 @@ fn person_caller(host: &Host, dir: &std::path::Path, name: &str, bot_id: bool) -
     active(host, &card.id, ThreadKind::User)
 }
 
-fn started_card(host: &Host, result: &SurfaceResult) -> ThreadCard {
+pub(crate) fn started_card(host: &Host, result: &SurfaceResult) -> ThreadCard {
     let SurfaceResult::Ok { value, .. } = result else {
         panic!("expected ok, got {result:?}");
     };
@@ -334,7 +339,11 @@ fn start(task: &str, kind: Option<BotWorkKindKnown>) -> ThreadStartMcpInput {
     }
 }
 
-fn launch(title: &str, cwd: &std::path::Path, kind: Option<BotWorkKindKnown>) -> ThreadLaunchArgs {
+pub(crate) fn launch(
+    title: &str,
+    cwd: &std::path::Path,
+    kind: Option<BotWorkKindKnown>,
+) -> ThreadLaunchArgs {
     ThreadLaunchArgs {
         capabilities: None,
         title: title.into(),
@@ -352,6 +361,7 @@ fn launch(title: &str, cwd: &std::path::Path, kind: Option<BotWorkKindKnown>) ->
         client_request_id: None,
         bot_work_kind: kind,
         interaction_mode: None,
+        attachments: None,
     }
 }
 
@@ -428,6 +438,7 @@ async fn thread_start_and_task_create_record_a_bots_kind_and_refuse_a_persons() 
                 machine: None,
                 bot_work_kind: Some(BotWorkKindKnown::General),
                 interaction_mode: None,
+                attachments: None,
             },
         )
         .await;
@@ -518,6 +529,7 @@ async fn a_bots_workers_inherit_its_exact_model_selection() {
                 machine: None,
                 bot_work_kind: None,
                 interaction_mode: None,
+                attachments: None,
             },
         )
         .await;

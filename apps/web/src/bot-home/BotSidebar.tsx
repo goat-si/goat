@@ -195,14 +195,14 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
     const selected = isSelected(r.botId);
     const state = stateText(r, copy);
     const meta = r.state === "needs-you" ? (
-      <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-needs-you">
+      <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-needs-you" title={state ?? undefined}>
         <span role="img" aria-label={copy.needsYouDot} className="bh-dot" data-bot-needs-you-dot="" />
-        {state}
+        <span className="bh-chip-label">{state}</span>
       </span>
     ) : r.state === "working" ? (
-      <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-working" data-bot-status="">
+      <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-working" data-bot-status="" title={state ?? undefined}>
         <WorkingPulseIcon size={12} />
-        {state}
+        <span className="bh-chip-label">{state}</span>
       </span>
     ) : (
       <span className="bh-row-meta bh-tabular">{shortTime(r.updatedAt, now())}</span>

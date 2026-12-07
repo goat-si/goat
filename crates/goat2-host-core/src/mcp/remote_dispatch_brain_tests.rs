@@ -641,6 +641,7 @@ fn launch(title: &str) -> crate::api::ThreadLaunchArgs {
         client_request_id: None,
         bot_work_kind: None,
         interaction_mode: None,
+        attachments: None,
     }
 }
 

@@ -4729,8 +4729,11 @@
     },
     {
       "additionalProperties": false,
-      "description": "Run a cleanup now.",
+      "description": "Run a cleanup now. One run at a time: a request while a run is active joins it. Without\n`background` the answer waits for that run and carries its report (or its error); with\n`background` (only to a host whose `host_status.storageCleanupBackground` is true; older\nhosts refuse the field) it answers once the run is accepted, with the latest finished report\nand `storageCleanupRun`, and progress follows on the storage cleanup subscription.",
       "properties": {
+        "background": {
+          "type": "boolean"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -4755,8 +4758,11 @@
     },
     {
       "additionalProperties": false,
-      "description": "Seen records that the notice was shown; confirm starts removal. A stale preview answers conflict / preview_changed.",
+      "description": "Seen records that the notice was shown; confirm starts removal. A stale preview answers conflict / preview_changed.\n`background` as on `run_storage_cleanup`: answer once the run is accepted instead of after it.",
       "properties": {
+        "background": {
+          "type": "boolean"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5864,6 +5870,10 @@
         },
         "computerUseEnabled": {
           "description": "Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.\nA person's setting: when false, computer use fails closed on the host.",
+          "type": "boolean"
+        },
+        "cuaStrictInputGuards": {
+          "description": "Sets [crate::HostSettings::cua_strict_input_guards]. Absent leaves it; null is invalid.\nA person's setting (`DF-411`): controls whether strict input guards restrict agents.",
           "type": "boolean"
         },
         "cursorNameLabel": {

@@ -65,6 +65,7 @@ import type { ScreenRelayThreadKey } from "./ScreenRelayThreadKey.ts";
 import type { ScreenTabRequest } from "./ScreenTabRequest.ts";
 import type { ServerProviderEntry } from "./ServerProviderEntry.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
+import type { StorageCleanupRun } from "./StorageCleanupRun.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { TerminalExitReason } from "./TerminalExitReason.ts";
 import type { ThreadCard } from "./ThreadCard.ts";
@@ -82,7 +83,7 @@ import type { VcsStatusUpdateKind } from "./VcsStatusUpdateKind.ts";
  * would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
  * `command_result` error (a command), never sent cut.
  */
-export type HostFrame = { "type": "project_clones", subId: string, clones: Array<ProjectCloneSnapshot>, } | { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "fleet_usage", subId: string, seq: number, machines: Array<FleetMachineUsage>, } | { "type": "fleet_usage_delta", subId: string, seq: number, updated?: Array<FleetMachineUsage>, removed?: Array<string>, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string,
+export type HostFrame = { "type": "project_clones", subId: string, clones: Array<ProjectCloneSnapshot>, } | { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "storage_cleanup_run", subId: string, run: StorageCleanupRun, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "fleet_usage", subId: string, seq: number, machines: Array<FleetMachineUsage>, } | { "type": "fleet_usage_delta", subId: string, seq: number, updated?: Array<FleetMachineUsage>, removed?: Array<string>, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string,
 /**
  * True when the selected source-control text generator is ready.
  */
@@ -149,6 +150,12 @@ remoteThreadWorkspace?: boolean,
  * This host forwards thread-targeted worktree removal to its owning machine.
  */
 remoteRemoveWorktree?: boolean,
+/**
+ * This host accepts `background` on `run_storage_cleanup` and
+ * `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
+ * Omitted when false; older hosts refuse the field.
+ */
+storageCleanupBackground?: boolean,
 /**
  * This host forwards merge back and memory receipt requests to the thread owner.
  */

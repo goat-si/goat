@@ -133,7 +133,7 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
  * authoritative.
  */
-export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "locate_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "set_machine_enabled", reqId: string, clientRequestId: string, machine: MachineRef, enabled: boolean, } | { "type": "retry_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_fleet_usage", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId,
+export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "locate_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "set_machine_enabled", reqId: string, clientRequestId: string, machine: MachineRef, enabled: boolean, } | { "type": "retry_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_fleet_usage", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, background?: boolean, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, background?: boolean, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId,
 /**
  * The thread's machine (host status `remoteRemoveWorktree`); only valid with threadId.
  */
@@ -248,6 +248,11 @@ automaticServerUpdates?: boolean,
  * A person's setting: when false, computer use fails closed on the host.
  */
 computerUseEnabled?: boolean,
+/**
+ * Sets [crate::HostSettings::cua_strict_input_guards]. Absent leaves it; null is invalid.
+ * A person's setting (`DF-411`): controls whether strict input guards restrict agents.
+ */
+cuaStrictInputGuards?: boolean,
 /**
  * Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.
  */

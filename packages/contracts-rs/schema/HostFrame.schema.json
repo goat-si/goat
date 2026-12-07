@@ -1628,6 +1628,11 @@
       "minLength": 1,
       "type": "string"
     },
+    "CleanupRunId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
     "CleanupText": {
       "maxLength": 1024,
       "minLength": 0,
@@ -2827,6 +2832,10 @@
         },
         "storageCleanupReport": {
           "$ref": "#/$defs/StorageCleanupReport"
+        },
+        "storageCleanupRun": {
+          "$ref": "#/$defs/StorageCleanupRun",
+          "description": "`run_storage_cleanup` / `respond_worktree_cleanup_preview`: the run this request started\nor joined (lane WC). Absent when the request started nothing."
         },
         "storageMeasurement": {
           "$ref": "#/$defs/StorageMeasurement"
@@ -7381,6 +7390,11 @@
         "computerUseEnabled": {
           "default": true,
           "description": "Whether computer use is enabled on this host (default true; persisted in settings.json).\nWhen false, computer use requests fail closed without launching or touching desktop apps.\nOptional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay\nsource-compatible; the host always serializes it and older files decode it as true.",
+          "type": "boolean"
+        },
+        "cuaStrictInputGuards": {
+          "default": true,
+          "description": "Whether strict computer-use input guards (paste block, chat send confirmation, table-cell\nedit guard) are enforced on this host (default true; persisted in settings.json) (`DF-411`).",
           "type": "boolean"
         },
         "cursorNameLabel": {
@@ -20692,6 +20706,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "runId": {
+          "$ref": "#/$defs/CleanupRunId",
+          "description": "The run that made this report (lane WC); absent from older hosts."
+        },
         "startedAt": {
           "$ref": "#/$defs/IsoDateTime"
         },
@@ -20800,6 +20818,79 @@
         "threadTitle"
       ],
       "type": "object"
+    },
+    "StorageCleanupRun": {
+      "description": "One cleanup run on this host (lane WC, PRD worktree-cleanup-async R1-R3). `run_storage_cleanup`\nand a preview \"confirm\" answer with the run they started or joined; the `storage_cleanup_run`\nframe follows it from `running` to `finished` (progress at most about twice a second). A run\ncan make more than one pass (a confirm that arrived while a pass ran gets one more pass under the\nsame id); each pass publishes its report, and `checked`, `total` and `counts` describe the\ncurrent pass. `counts` of a finished run equal its last report's counts. `error` is set when the\nrun ended without a report (its last pass failed).",
+      "properties": {
+        "checked": {
+          "description": "Worktrees of the current pass with a final outcome so far.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "counts": {
+          "$ref": "#/$defs/StorageCleanupCounts",
+          "description": "Removed, kept and failed so far in the current pass."
+        },
+        "error": {
+          "$ref": "#/$defs/CleanupText"
+        },
+        "finishedAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "number": {
+          "description": "This run's number on this host since it started (1, 2, ...). Runs never overlap, so a run\nwith a higher number started after this one ended.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "$ref": "#/$defs/CleanupRunId"
+        },
+        "startedAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "state": {
+          "$ref": "#/$defs/StorageCleanupRunState"
+        },
+        "total": {
+          "description": "Worktrees the current pass looks at; 0 until its scan finished.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trigger": {
+          "$ref": "#/$defs/StorageCleanupTrigger"
+        }
+      },
+      "required": [
+        "runId",
+        "number",
+        "state",
+        "trigger",
+        "startedAt",
+        "checked",
+        "total",
+        "counts"
+      ],
+      "type": "object"
+    },
+    "StorageCleanupRunState": {
+      "anyOf": [
+        {
+          "enum": [
+            "running",
+            "finished"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "StorageCleanupSettings": {
       "description": "Host-wide worktree cleanup settings. Missing fields read as the owner's defaults.",
@@ -26152,6 +26243,28 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "The latest cleanup run on this host and its progress (lane WC), on the storage cleanup\nsubscription: after the report frame on subscribe once a run started, then on every change\n(at most about twice a second while it runs). Older clients drop the unknown frame type.",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/StorageCleanupRun"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "storage_cleanup_run",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "run"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.",
       "properties": {
         "snapshot": {
@@ -26594,6 +26707,10 @@
         },
         "sshConnect": {
           "description": "True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).\nThe UI draws Add a machine only then. Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "storageCleanupBackground": {
+          "description": "This host accepts `background` on `run_storage_cleanup` and\n`respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).\nOmitted when false; older hosts refuse the field.",
           "type": "boolean"
         },
         "storageMeasure": {

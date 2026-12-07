@@ -75,6 +75,11 @@ pub struct BoundWindow {
     pub screenshots: HashMap<String, ScreenshotBasis>,
     pub latest_screenshot: Option<ScreenshotBasis>,
     pub window_bounds: Option<Rect>,
+    /// True once a tree read on this window observed an `AXWebArea` (Chromium/Electron), used to
+    /// surface background paint-freeze hints when screenshots stay identical while occluded.
+    pub has_ax_web_area: bool,
+    /// Hash of the latest captured screenshot bytes on this window (for paint-freeze detection).
+    pub last_screenshot_hash: Option<u64>,
 }
 
 impl BoundWindow {
@@ -125,7 +130,20 @@ impl BoundWindow {
             screenshots: HashMap::new(),
             latest_screenshot: None,
             window_bounds: None,
+            has_ax_web_area: false,
+            last_screenshot_hash: None,
         }
+    }
+
+    /// True when bound to a real window (`window_id > 0`); false for a macOS windowless app handle
+    /// (`window_id == 0`, C2).
+    pub fn has_window(&self) -> bool {
+        self.window_id > 0
+    }
+
+    /// True for a macOS windowless app handle (`window_id == 0`, C2).
+    pub fn is_windowless(&self) -> bool {
+        self.window_id == 0
     }
 
     /// Updates this bound window's `strict_input_guards` policy (`None` or `Some(true)` = strict,

@@ -1,6 +1,8 @@
 //! Part 10 first run and account menu through a live host (lane goat2_p10_owner_ui): the "machineIdentity"
 //! capability, "identity_read" / "identity_set" on the host's command path against a scripted Pen node, and the
 //! phone refusal.
+// The scripted Pen node listens on a Unix socket, so this file is Unix-only.
+#![cfg(unix)]
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;

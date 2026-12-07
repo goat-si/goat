@@ -714,11 +714,18 @@ fn authorize(
                 .and_then(Value::as_str)
                 .ok_or_else(invalid)?;
             // v1 PullRequestService.ts:1667-1681 refuses a head guard on other actions or stacks.
+            // A re-run of failed checks is bound to the head the viewer saw (#4156); the helper
+            // refuses it without one (apps/forge-helper/src/pr-writes.ts).
             if input.contains_key("headSha")
-                && (!matches!(action, "merge" | "enable-auto-merge")
-                    || input.contains_key("stackNumber"))
+                && (!matches!(
+                    action,
+                    "merge" | "enable-auto-merge" | "rerun-failed-checks"
+                ) || input.contains_key("stackNumber"))
             {
                 return Err(deny());
+            }
+            if action == "rerun-failed-checks" && !input.contains_key("headSha") {
+                return Err(invalid());
             }
             if !includes(&caps.actions, action) || !includes(&viewer.actions, action) {
                 return Err(deny());

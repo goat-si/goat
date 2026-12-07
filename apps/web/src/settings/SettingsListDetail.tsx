@@ -9,7 +9,7 @@ import { useWebT } from "../i18n/index.ts";
 
 const LIST = "[data-settings-ld-list]";
 const BACK = "[data-settings-ld-back]";
-const PICKED = '[aria-current="page"], [aria-pressed="true"]';
+const PICKED = '[aria-current="page"], [aria-current="true"], [aria-pressed="true"]';
 
 const shown = (el: Element | null): el is HTMLElement =>
   el instanceof HTMLElement && el.getClientRects().length > 0;
@@ -17,7 +17,12 @@ const shown = (el: Element | null): el is HTMLElement =>
 /** The page's list/detail container. `open`: a row was picked (or a detail view such as the catalog is open).
  * Picking a row or pressing Back hides the element that had focus when the page is drilled down; after that click the
  * next frame moves focus to Back, or back to the picked row. Side by side nothing is hidden and focus stays put. */
-export function SettingsListDetail({ open, children }: { readonly open: boolean; readonly children: ReactNode }) {
+export function SettingsListDetail({ open, children, compact = false }: {
+  readonly open: boolean;
+  readonly children: ReactNode;
+  /** A list/detail card inside a page (the Memory browser): drills down under ~600 px instead of ~900 px. */
+  readonly compact?: boolean;
+}) {
   const keepFocus = (event: MouseEvent<HTMLDivElement>) => {
     const root = event.currentTarget;
     requestAnimationFrame(() => {
@@ -31,7 +36,7 @@ export function SettingsListDetail({ open, children }: { readonly open: boolean;
   };
   return (
     <div
-      data-settings-list-detail=""
+      data-settings-list-detail={compact ? "compact" : ""}
       data-settings-detail-open={open ? "true" : "false"}
       onClick={keepFocus}
       style={{ display: "flex", flex: "1 1 0%", minHeight: 0, minWidth: 0 }}

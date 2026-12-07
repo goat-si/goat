@@ -6,7 +6,9 @@ import type {
   MemorySearchResult,
   MemoryStatusSnapshot,
 } from "../../host/memory.ts";
+import { useState } from "react";
 import { useWebT } from "../../i18n/index.ts";
+import { SettingsBackToList, SettingsListDetail } from "../SettingsListDetail.tsx";
 import { Button, text } from "../../providers/ui.tsx";
 import { MemoryEditor, type MemoryEditConflict } from "./MemoryEditor.tsx";
 import { MemoryFileTree } from "./MemoryFileTree.tsx";
@@ -128,6 +130,14 @@ export function MemoryOverviewTab({
   onDismissShrinkPrompt,
 }: MemoryOverviewTabProps) {
   const webT = useWebT();
+  // Drill-down (narrow card): the file list shows first; picking a file opens it; Back shows the list again.
+  const [listShown, setListShown] = useState(true);
+  // Picking the file that is already open only shows it again: re-selecting it would reset the page's file state and
+  // drop an edit in progress.
+  const openFile = (path: string) => {
+    setListShown(false);
+    if (path !== selectedPath) onSelectFile(path);
+  };
   const isBudgetFull =
     status.budget.overHardCap ||
     (status.budget.filesHardBytes > 0 && status.budget.filesBytes >= status.budget.filesHardBytes);
@@ -198,7 +208,7 @@ export function MemoryOverviewTab({
         onScopeChange={onSearchScopeChange}
         onSubmit={onSearchSubmit}
         onClear={onSearchClear}
-        onSelectFile={onSelectFile}
+        onSelectFile={openFile}
         onOpenThread={onOpenThread}
       />
 
@@ -209,18 +219,24 @@ export function MemoryOverviewTab({
           backgroundColor: "var(--goat2-surface, #FFFFFF)",
           border: "1px solid var(--goat2-border, #ECECEC)",
           borderRadius: 12,
-          display: "grid",
-          gridTemplateColumns: "minmax(220px, 260px) minmax(0, 1fr)",
+          display: "flex",
           minHeight: 400,
           overflow: "hidden",
         }}
       >
+        {/* UX audit R4/R10: under ~600 px the browser drills down (file list, then the file under a Back control). Back only
+            shows the list again; the file and any edit in progress stay mounted. */}
+        <SettingsListDetail compact open={selectedPath !== null && !listShown}>
         <div
+          data-settings-ld-list=""
           style={{
             borderRight: "1px solid var(--goat2-border, #ECECEC)",
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            boxSizing: "border-box",
+            flexShrink: 0,
             padding: "14px 10px",
             overflowY: "auto",
+            width: 250,
             minWidth: 0,
           }}
         >
@@ -238,19 +254,22 @@ export function MemoryOverviewTab({
             nowIso={nowIso}
             expandedFolders={expandedFolders}
             onToggleFolder={onToggleFolder}
-            onSelectFile={onSelectFile}
+            onSelectFile={openFile}
             onCreatePage={onCreatePage}
           />
         </div>
 
         <div
+          data-settings-ld-detail=""
           style={{
             padding: "16px 20px",
             minWidth: 0,
+            flex: "1 1 0%",
             display: "flex",
             flexDirection: "column",
           }}
         >
+          <SettingsBackToList list={webT("settings.memory.tree.aria")} onBack={() => setListShown(true)} />
           {editing && activeFile ? (
             <MemoryEditor
               key={activeFile.path}
@@ -288,10 +307,11 @@ export function MemoryOverviewTab({
               onOpenEffectivePrompt={onOpenEffectivePrompt}
               onForgetFile={onForgetFile}
               onForgetHistoryLine={onForgetHistoryLine}
-              onSelectFile={onSelectFile}
+              onSelectFile={openFile}
             />
           )}
         </div>
+        </SettingsListDetail>
       </section>
     </div>
   );

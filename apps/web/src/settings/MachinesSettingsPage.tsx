@@ -321,12 +321,12 @@ function Detail({
         <DevicesSection
           planned={
             <section aria-label={webT("settings.devices.title")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
+              <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "space-between", minHeight: 24 }}>
                 <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
                   <div style={mText(13, 18, INK, 600)}>{webT("settings.devices.title")}</div>
                   <Planned id="machines-pairing" />
                 </div>
-                <div style={{ display: "flex", gap: 6 }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   <PlannedButton id="machines-pairing" framed={false}>
                     <span style={mText(13, 16, MUTED)}>{webT("settings.devices.revokeAllOthers")}</span>
                   </PlannedButton>
@@ -711,6 +711,8 @@ export interface MachinesSettingsMainProps {
   readonly onOpenFleetControlCenter?: (() => void) | undefined;
   /** Narrow pages drill down (SettingsListDetail): back from a machine or subpage to the full-width list. */
   readonly onShowList?: (() => void) | undefined;
+  /** Back was pressed: the list shows while the picked machine stays selected (and focused in the list). */
+  readonly listShown?: boolean | undefined;
 }
 
 /** Settings › Machines main area: machine list, Home & Relay subpages, and picked-machine detail. */
@@ -724,6 +726,7 @@ export function MachinesSettingsMain({
   onStepDown,
   onOpenFleetControlCenter,
   onShowList,
+  listShown = false,
 }: MachinesSettingsMainProps) {
   const webT = useWebT();
   const feed = useFleetFeed();
@@ -763,7 +766,9 @@ export function MachinesSettingsMain({
       data-settings-page="machines"
       style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", minHeight: 0, minWidth: 0 }}
     >
-      <SettingsListDetail open={machineId !== null || activeSubpage !== null}>
+      {/* With nothing to list, the detail holds the status (reading, not connected, unavailable): it opens first, and Back
+          still shows the list with its Add a machine control. */}
+      <SettingsListDetail open={!listShown && ((machines.length === 0 && alerts.length === 0) || machineId !== null || activeSubpage !== null)}>
       <MachineList
         snapshot={feed.snapshot}
         live={live}

@@ -3827,6 +3827,7 @@ async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() 
 
 /// Lane E (v1 DecisionFeed.ts:120 parity): a log that cannot be read makes the inbox an error,
 /// never an item missing its question; a deleted thread is simply gone.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_unreadable_log_makes_the_inbox_an_error_not_a_wrong_item() {
     use std::os::unix::fs::PermissionsExt;

@@ -60,6 +60,7 @@ pub const ROOTS: [&str; 255] = [
     "MeshCache",
     "StorageCleanupSettings",
     "StorageCleanupReport",
+    "StorageCleanupRun",
     "ThreadWorkspaceStatus",
     "ThreadWorkspaceRestoreResult",
     "WorktreeCleanupPreview",
@@ -350,9 +351,14 @@ pub fn render_typescript() -> Result<Files, String> {
     let cfg = ts_config(&dir);
     let result = (|| {
         export::<MemberRole>(&cfg)?;
+        export::<ArtifactRecord>(&cfg)?;
+        export::<ArtifactVersionRecord>(&cfg)?;
+        export::<ArtifactReference>(&cfg)?;
+        export::<ArtifactErrorCode>(&cfg)?;
         export::<MeshCache>(&cfg)?;
         export::<StorageCleanupSettings>(&cfg)?;
         export::<StorageCleanupReport>(&cfg)?;
+        export::<StorageCleanupRun>(&cfg)?;
         export::<ThreadWorkspaceStatus>(&cfg)?;
         export::<ThreadWorkspaceRestoreResult>(&cfg)?;
         export::<WorktreeCleanupPreview>(&cfg)?;
@@ -909,6 +915,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<MeshCache>(&mut files, "MeshCache");
     schema_file::<StorageCleanupSettings>(&mut files, "StorageCleanupSettings");
     schema_file::<StorageCleanupReport>(&mut files, "StorageCleanupReport");
+    schema_file::<StorageCleanupRun>(&mut files, "StorageCleanupRun");
     schema_file::<ThreadWorkspaceStatus>(&mut files, "ThreadWorkspaceStatus");
     schema_file::<ThreadWorkspaceRestoreResult>(&mut files, "ThreadWorkspaceRestoreResult");
     schema_file::<WorktreeCleanupPreview>(&mut files, "WorktreeCleanupPreview");
@@ -1212,6 +1219,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "fleet_machine_summary",
         "storage_cleanup_settings",
         "storage_cleanup_report",
+        "storage_cleanup_run",
         "thread_workspace_status",
         "thread_workspace_restore_result",
         "worktree_cleanup_preview",

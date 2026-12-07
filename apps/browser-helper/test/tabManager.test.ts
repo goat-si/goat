@@ -452,7 +452,8 @@ describe("TabManager", () => {
       request: { op: "open", url: "https://example.test/" },
     });
     expect(refusedOpen.outcome).toEqual({ kind: "refused", reason: "browser_not_installed" });
-    expect(refusedOpen.detail?.installHint).toContain("playwright install chromium");
+    expect(refusedOpen.detail?.installHint).toContain("chrome-headless-shell");
+    expect(refusedOpen.detail?.installHint).toContain("GOAT2_BROWSER_HELPER_EXECUTABLE");
     await missing.manager.shutdown();
 
     const live = createManager({ available: true });

@@ -13,7 +13,6 @@ vi.mock("../../goat2/hostLoad", async (importOriginal) => ({
   useFleetLoad: (enabled = true) => ({ snapshot: enabled ? feed.snapshot : null, connected: enabled }),
 }));
 
-import { TooltipProvider } from "../../../components/ui/tooltip";
 import { V1Boundary } from "../../V1Boundary";
 import { ThreadDetailsTelemetryStrip, type QuotaWindowMetric } from "./ThreadDetailsTelemetry";
 
@@ -73,9 +72,7 @@ it("fits 1-line inside real [data-v1] 280px card in both healthy and strained st
     act(async () =>
       root.render(
         <V1Boundary>
-          <TooltipProvider delay={0}>
-            <ThreadDetailsTelemetryStrip quotaWindows={quota} machineNodeId={null} showMachineLoad={showMachineLoad} now={now} />
-          </TooltipProvider>
+          <ThreadDetailsTelemetryStrip quotaWindows={quota} machineNodeId={null} showMachineLoad={showMachineLoad} now={now} />
         </V1Boundary>,
       ),
     );
@@ -90,19 +87,23 @@ it("fits 1-line inside real [data-v1] 280px card in both healthy and strained st
   expect(strip().getBoundingClientRect().height).toBeLessThan(48);
   expect(strip().scrollWidth).toBeLessThanOrEqual(strip().clientWidth);
 
-  // Hover Quota capsule -> 256px breakdown popover fills width and shows localized reset duration.
+  // Hover Quota capsule -> opens immediately (never Base UI's 600ms fallback) and shows localized reset duration.
   const quotaTrigger = card.querySelector<HTMLElement>("[data-telemetry-quota]")!;
+  const quotaStart = performance.now();
   await userEvent.hover(quotaTrigger);
-  await expect.poll(() => document.querySelector("[data-telemetry-quota-popover]")?.textContent ?? "").toContain("Gemini Models · Weekly");
+  await expect.poll(() => document.querySelector("[data-telemetry-quota-popover]")?.textContent ?? "", { timeout: 400 }).toContain("Gemini Models · Weekly");
+  expect(performance.now() - quotaStart).toBeLessThan(400);
   const quotaPopover = document.querySelector<HTMLElement>("[data-telemetry-quota-popover]")!;
   expect(quotaPopover.textContent).toContain("43% left");
   expect(quotaPopover.textContent).toContain("2h 18m");
   expect(quotaPopover.getBoundingClientRect().width).toBeGreaterThan(220);
 
-  // Hover Host 3-ring capsule -> 256px breakdown popover fills width and lists CPU, Memory, Disk.
+  // Hover Host 3-ring capsule -> opens immediately (never Base UI's 600ms fallback) and lists CPU, Memory, Disk.
   const hostTrigger = card.querySelector<HTMLElement>("[data-machine-load='local']")!;
+  const hostStart = performance.now();
   await userEvent.hover(hostTrigger);
-  await expect.poll(() => document.querySelector("[data-machine-load-popover]")?.textContent ?? "").toContain("13%");
+  await expect.poll(() => document.querySelector("[data-machine-load-popover]")?.textContent ?? "", { timeout: 400 }).toContain("13%");
+  expect(performance.now() - hostStart).toBeLessThan(400);
   const hostPopover = document.querySelector<HTMLElement>("[data-machine-load-popover]")!;
   expect(hostPopover.textContent).toContain("64");
   expect(hostPopover.textContent).toContain("290");

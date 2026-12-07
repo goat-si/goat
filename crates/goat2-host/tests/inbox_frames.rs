@@ -790,6 +790,33 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     let cleanup = until(&mut ws, &mut all, |f| f["subId"] == "cleanup").await;
     assert_eq!(cleanup["type"], "storage_cleanup_report", "{cleanup}");
     assert_eq!(cleanup["report"]["trigger"], "manual", "{cleanup}");
+    // Lane WC: then the latest run (that manual run, finished) in its own frame, after the report.
+    let last_run = until(&mut ws, &mut all, |f| f["subId"] == "cleanup").await;
+    assert_eq!(last_run["type"], "storage_cleanup_run", "{last_run}");
+    assert_eq!(last_run["run"]["state"], "finished", "{last_run}");
+    assert_eq!(last_run["run"]["trigger"], "manual", "{last_run}");
+    // A background run answers with the run it accepted; its end follows on the feed.
+    ws.send(Message::text(json!({"type":"run_storage_cleanup","reqId":"run-bg","clientRequestId":"run_storage_cleanup_bg","background":true}).to_string())).await.unwrap();
+    let bg = until(&mut ws, &mut all, |f| {
+        f["type"] == "command_result" && f["reqId"] == "run-bg"
+    })
+    .await;
+    assert_eq!(bg["ok"], true, "{bg}");
+    let bg_id = bg["value"]["storageCleanupRun"]["runId"].clone();
+    assert!(bg_id.is_string(), "{bg}");
+    assert_ne!(bg_id, last_run["run"]["runId"], "{bg}");
+    assert_eq!(
+        bg["value"]["storageCleanupReport"]["trigger"], "manual",
+        "the latest finished report: {bg}"
+    );
+    let ended = until(&mut ws, &mut all, |f| {
+        f["type"] == "storage_cleanup_run"
+            && f["subId"] == "cleanup"
+            && f["run"]["runId"] == bg_id
+            && f["run"]["state"] == "finished"
+    })
+    .await;
+    assert!(ended["run"]["error"].is_null(), "{ended}");
     // Update merges nullable storage fields and custom rules, then null clears the override.
     ws.send(Message::text(json!({"type":"update_settings","reqId":"cleanup-update","clientRequestId":"cleanup-update","storageCleanup":{"worktreeAfterDays":null},"worktreeCleanup":{"mode":"custom","rules":{"worktreeOnMerge":false}}}).to_string())).await.unwrap();
     let updated = until(&mut ws, &mut all, |f| {

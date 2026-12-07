@@ -663,6 +663,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             automatic_runtime_updates: None,
             automatic_server_updates: None,
             computer_use_enabled: None,
+            cua_strict_input_guards: None,
             show_agent_cursor: None,
             cursor_name_label: None,
             cursor_window_border: None,
@@ -683,6 +684,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
         .command(ClientFrame::RunStorageCleanup {
             req_id: "clean-1".into(),
             client_request_id: "clean-1".into(),
+            background: false,
         })
         .await
         .unwrap()
@@ -936,6 +938,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             automatic_runtime_updates: None,
             automatic_server_updates: None,
             computer_use_enabled: None,
+            cua_strict_input_guards: None,
             show_agent_cursor: None,
             cursor_name_label: None,
             cursor_window_border: None,
@@ -953,6 +956,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
         .command(ClientFrame::RunStorageCleanup {
             req_id: "clean-2".into(),
             client_request_id: "clean-2".into(),
+            background: false,
         })
         .await
         .unwrap();

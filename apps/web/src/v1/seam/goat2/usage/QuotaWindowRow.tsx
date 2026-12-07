@@ -95,6 +95,7 @@ export function QuotaWindowRow({
 
       <Tooltip>
         <TooltipTrigger
+          delay={0}
           render={
             <div
               ref={barRef}

@@ -313,6 +313,7 @@ fn send_args(id: &ThreadId, text: &str, key: Option<&str>) -> goat2_host::api::T
         wait_for_reply: None,
         wait_timeout_ms: None,
         reply_to: None,
+        attachments: None,
     }
 }
 

@@ -44,7 +44,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { applyServerSettingsPatch } from "@goat/shared/serverSettings";
 import { officialAcpRegistryIconUrlForAgentId } from "@goat/contracts";
 
-import { cleanupConfirmingAtom, cleanupReadyAtom, cleanupReportAtom, respondToCleanupPreview, writeStorageCleanupSettings } from "../goat2/worktreeCleanup";
+import { cleanupConfirmingAtom, cleanupReadyAtom, cleanupReportAtom, cleanupRunAtom, respondToCleanupPreview, writeStorageCleanupSettings } from "../goat2/worktreeCleanup";
 import { currentWorkspaceRestorePort, restoreWorkspace, workspaceStatusAtom } from "../goat2/workspaceRestore";
 import type { ThreadWorkspaceRestoreInput, ThreadWorkspaceRestoreResult, ThreadWorkspaceStatusInput } from "@goat/contracts";
 import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
@@ -567,8 +567,10 @@ export const serverEnvironment = {
   },
   storageCleanupReport: (_target: Target<object>) => cleanupReportAtom,
   respondWorktreeCleanupPreview: respondCleanup,
-  /** GOAT 2: true while this preview's "Clean up now" runs (the host answers when the run is done). */
+  /** GOAT 2: true while this preview's "Clean up now" runs, or while the host reports any cleanup run going. */
   worktreeCleanupConfirming: (target: Target<{ previewId: string }>) => cleanupConfirmingAtom(target.input.previewId),
+  /** GOAT 2 (lane WC): the host's running cleanup run and its progress, else null. */
+  worktreeCleanupRun: (_target: Target<object>) => cleanupRunAtom,
   targetedHandoff: (_read: unknown) => NO_TARGETED_HANDOFF,
   answerDecision: answerDecisionCommand,
   consumeResetCredit: consumeResetCreditCommand,

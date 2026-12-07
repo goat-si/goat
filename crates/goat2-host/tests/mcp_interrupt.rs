@@ -171,6 +171,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 reply_to: None,
+                attachments: None,
             },
         )
         .await

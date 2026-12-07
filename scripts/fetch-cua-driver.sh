@@ -15,9 +15,9 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release/ensure-gh.sh"
 
 REPO="goat-si/goat-cu"
-TAG="cua-driver-rs-v0.73.1-goat.4"
-VERSION="0.73.1-goat.4"
-COMMIT="e1d41030b95b7fab9e9ccefc350271dc1539874d"
+TAG="cua-driver-rs-v0.73.1-goat.6"
+VERSION="0.73.1-goat.6"
+COMMIT="0c667f0b62ffb57bc7e2eacc35778afb150fc716"
 
 PLATFORM_OVERRIDE="${GOAT2_DRIVER_PLATFORM:-}"
 DEST_ARG=""
@@ -56,23 +56,23 @@ PLATFORM="${PLATFORM_OVERRIDE:-$(detect_platform)}"
 case "$PLATFORM" in
   darwin-universal)
     EXT=tar.gz
-    SHA256=78256f15afad3624f82577125787658bdc80b8b48adc5d4526c8e3ada97b46d1
+    SHA256=c0f3b36b3fdff6d761ff3327fc83dcfb6b96547665058e8f0ef10d1e234787fc
     ;;
   linux-arm64)
     EXT=tar.gz
-    SHA256=9b1091359115a4e85e245bf8031844e040c2421cafb9dbd2099d98b6ec46b758
+    SHA256=b690c842ebb25e66bf9d6ce6b7978eb01e6dede96c2e89c0eb2d395046ab3c31
     ;;
   linux-x86_64)
     EXT=tar.gz
-    SHA256=af4463f02f36de96e245c39516c7fc6389235aa7a0c38f59b78545a5c7f0e691
+    SHA256=33e2e9ecab83542d0e0c6f30c5446f36180556e1242db9aa65e44fc3a1e27a52
     ;;
   windows-x86_64)
     EXT=zip
-    SHA256=c6defcec2c05ca7e1f4e42c3071624e553898161d58d0b45f50b61a2ea59fee9
+    SHA256=46d5a99f2b146d56815ed9a1eb2241d0acb772ccedca5c00e7f545bff8226e9f
     ;;
   windows-arm64)
     EXT=zip
-    SHA256=e3f4ea4e1fc1ee1cecd7e72c23536f375be67042ebfcbcd943324c8985720013
+    SHA256=8ccdd7c58b039520eadf9c7bac3cf818d11fc25e65494199933e1f186b869ea7
     ;;
   *)
     echo "fetch-cua-driver: unsupported platform '$PLATFORM'" >&2

@@ -155,6 +155,19 @@ pub struct AppBinding {
     pub window_id: u64,
 }
 
+impl AppBinding {
+    /// True when bound to an actual window (`window_id > 0`); false for a macOS windowless
+    /// app handle (`window_id == 0`, C2).
+    pub fn has_window(&self) -> bool {
+        self.window_id > 0
+    }
+
+    /// True for a macOS windowless app handle (`window_id == 0`, C2).
+    pub fn is_windowless(&self) -> bool {
+        self.window_id == 0
+    }
+}
+
 /// The cell's effective limits that shape a reply (the run's request after defaults and
 /// caps). The engine sizes observations and screenshot metadata from them as v1 does
 /// (observationReplyBudget, withScreenshotTiming); the host still refuses a reply value
@@ -517,6 +530,16 @@ pub trait AppEngine: Send + Sync {
         &self,
         _calls: &[(AppCallCtx, AppMethod, Value)],
     ) -> Option<Vec<(u64, AppError)>> {
+        None
+    }
+
+    /// Optional fast-path for a preflighted same-target `Promise.all` group of `PressKey` calls
+    /// (C3). Returns `Some(outcomes)` (one per input call in exact order) when executed as a
+    /// single batched driver RPC (`run_steps`), or `None` to fall back to sequential `call(...)`.
+    async fn call_press_key_batch(
+        &self,
+        _calls: &[(AppCallCtx, Value)],
+    ) -> Option<Vec<Result<AppReply, AppError>>> {
         None
     }
 

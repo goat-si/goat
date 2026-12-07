@@ -502,3 +502,38 @@ async fn a_gh_that_overruns_its_deadline_is_killed_and_reported_on_windows() {
         }
     );
 }
+
+#[test]
+fn gitlab_hosts_are_gitlab_com_and_gitlab_host_but_never_a_github_host() {
+    let creds = |env: &[(&str, &str)]| {
+        CliCredentials::new(CliCredentialConfig {
+            gh_program: None,
+            env: Some(
+                env.iter()
+                    .map(|(k, v)| ((*k).to_owned(), OsString::from(*v)))
+                    .collect(),
+            ),
+            search_dirs: Some(Vec::new()),
+            timeout: None,
+        })
+    };
+    let plain = creds(&[]);
+    assert!(plain.is_gitlab_host("gitlab.com"));
+    assert!(!plain.is_gitlab_host("git.acme.example"));
+    let named = creds(&[("GITLAB_HOST", " Git.Acme.Example ")]);
+    assert!(named.is_gitlab_host("git.acme.example"));
+    assert!(!named.is_gitlab_host("other.example"));
+    for github in ["github.com", "tenant.ghe.com"] {
+        assert!(
+            !creds(&[("GITLAB_HOST", github)]).is_gitlab_host(github),
+            "{github}"
+        );
+    }
+    assert!(
+        !creds(&[
+            ("GITLAB_HOST", "git.acme.example"),
+            ("GH_HOST", "git.acme.example")
+        ])
+        .is_gitlab_host("git.acme.example")
+    );
+}

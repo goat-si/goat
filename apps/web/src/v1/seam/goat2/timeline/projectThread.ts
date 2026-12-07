@@ -410,7 +410,7 @@ export function projectGoat2Lines(
     }
     return resolved
       ? `Asked: ${r.summary.split("\n")[0] ?? ""} · ${askAnswer(r, resolved)}`
-      : `Asked: ${r.summary.split("\n")[0] ?? ""} · waiting`;
+      : webT("ux.runtime.askWaiting", { question: r.summary.split("\n")[0] ?? "" });
   };
   const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
   const ask = (r: RequestOpened, at: string) => {

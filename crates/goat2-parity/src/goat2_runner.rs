@@ -988,16 +988,22 @@ pub mod drive {
 
     /// Writes the run's `hc` stand-in: it records that it ran (one line of arguments per run) beside
     /// itself and fails, so the host gets no core and the run can tell the core was asked for.
+    /// The stand-in is a `/bin/sh` script, so only Unix can run it; elsewhere it is written but not
+    /// marked executable.
     pub fn install_core_sentinel(base: &Path) -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt;
         let path = base.join(CORE_SENTINEL);
         std::fs::write(
             &path,
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/core-contacted\"\nexit 1\n",
         )
         .map_err(|e| e.to_string())?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// Why the run fails if a host has asked for a terminal core: no scenario step opens a
@@ -1863,6 +1869,7 @@ pub mod drive {
 
         /// The run's `hc` stand-in fails like a missing core and leaves a mark the run reads back,
         /// naming the step it followed; without a run of it there is no mark.
+        #[cfg(unix)]
         #[test]
         fn the_hc_sentinel_records_a_core_contact() {
             let base = std::env::temp_dir().join(format!("goat2-parity-sentinel-{}", token()));

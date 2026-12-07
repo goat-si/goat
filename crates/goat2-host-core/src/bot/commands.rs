@@ -1710,6 +1710,7 @@ mod tests {
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 reply_to: None,
+                attachments: None,
             },
         )
         .await;
@@ -1737,6 +1738,7 @@ mod tests {
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 reply_to: None,
+                attachments: None,
             },
         )
         .await;

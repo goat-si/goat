@@ -344,6 +344,7 @@ async fn viewport_heights_and_a_wrong_source_count_are_refused() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_path_is_read_only_when_it_is_a_plain_local_html_document() {
     let f = Fixture::new().await;
