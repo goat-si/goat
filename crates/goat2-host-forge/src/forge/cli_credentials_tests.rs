@@ -97,6 +97,18 @@ fn account(snapshot: &CredentialSnapshot) -> &str {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn option_like_login_never_reaches_gh() {
+    let fake = Fake::new();
+    let result = fake
+        .credentials(&[])
+        .resolve_for_choice("github.com", Some("-malicious"))
+        .await;
+    assert!(result.is_err());
+    assert!(!fake.calls().contains("auth token"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn gh_login_gives_a_github_snapshot_with_the_verified_account() {
     let fake = Fake::new();
     fake.login("github.com", "tok-alice-1");

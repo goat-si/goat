@@ -622,11 +622,14 @@ fn valid_token(token: &str) -> bool {
 }
 
 fn valid_account(login: &str) -> bool {
-    !login.is_empty()
+    login
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
         && login.len() <= 100
         && login
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn default_install_dirs(var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
