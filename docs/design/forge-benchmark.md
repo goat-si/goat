@@ -22,7 +22,7 @@ ports and web code.
 | List | Search across repositories | T3 GitHubPullRequestProvider.ts:291,455; GOAT 1 GitHubPullRequestProvider.ts:431,468 | Repository-scoped list only (drivers/github.ts:305) | small | M |
 | Detail | Body, commits, files, timeline | T3 pullRequestReads.graphql:79 | helper server.ts:347,374; timeline with commits and review threads pr-reads.ts:24 | none | - |
 | CI | Check status in panel and watch | T3 GitHubPullRequestProvider.ts:347 | pr_watch.rs:110; helper drivers/github.ts:330,343 | none | - |
-| CI | Failed job log excerpt in the panel | T3 GitHubPullRequestApi.ts:3018,3074 (actions/jobs/{id}/logs); Orca check-job-log-tails.ts:15,69,94 (bounded tails) | Missing: checks link out only | large | M |
+| CI | Failed job log excerpt in the panel | T3 GitHubPullRequestApi.ts:3018,3074 (actions/jobs/{id}/logs); Orca check-job-log-tails.ts:15,69,94 (bounded tails) | Still missing end to end: checks link out only; an unconnected helper prototype validates job URLs, head and bounded storage fetch (see 2026-12-07-forge-check-logs devlog) | large | M |
 | CI | Rerun failed checks | T3 GitHubPullRequestApi.ts:3101,3133; Orca rerun-pr-checks.ts:20,79,103 (failed-only, partial results) | Missing at 48779df28aa; this branch adds rerun-failed-checks (apps/forge-helper/src/drivers/github-rerun.ts, PR panel button) | closed by this PR | M |
 | Review | Submit, inline comments, reply, resolve, reactions | T3 GitHubPullRequestProvider.ts:52; GitHubPullRequestApi.ts:806 | pr-writes.ts:29,125-128; drivers/github.ts:215-219 | none | - |
 | Review | Outdated thread labels | GOAT 1 apps/web/src/components/pullRequest/PullRequestReviewAnnotation.tsx:265 | Not verified | candidate | S |
