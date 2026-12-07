@@ -671,7 +671,7 @@ fn doc_matches_filter(doc: &SearchableDoc, req: &SearchRequest) -> bool {
                 }
                 if let Some(pk) = &req.project_key {
                     let expected = format!("projects/{pk}.md");
-                    if doc.path != expected {
+                    if crate::parts::page_family_root(&doc.path) != expected {
                         return false;
                     }
                 }
@@ -710,7 +710,7 @@ fn scope_boost(doc: &SearchableDoc, req: &SearchRequest) -> i64 {
         boost += 1_500;
     }
     if let Some(pk) = &req.project_key
-        && doc.path == format!("projects/{pk}.md")
+        && crate::parts::page_family_root(&doc.path) == format!("projects/{pk}.md")
     {
         boost += 1_200;
     }
@@ -1115,16 +1115,38 @@ pub fn run_hybrid_search_v2(
     }
     let vec_unavailable = !used_semantic;
 
+    // Lane D: frontmatter `title`/`aliases`/`tags` (never chunked). Only scanned, eligible,
+    // non-episodic pages take part; a matched page whose chunks missed every other lane is
+    // represented by its first non-History chunk.
+    let meta_lane = crate::search_meta::MetaLane::build(
+        chunks_by_path.iter().filter_map(|(path, idxs)| {
+            let doc = chunks[*idxs.first()?].doc;
+            let representative = idxs
+                .iter()
+                .copied()
+                .find(|&i| chunks[i].chunk.section_kind != ChunkSectionKind::History);
+            Some((*path, doc.kind, doc.content.as_str(), representative))
+        }),
+        &crate::search_meta::normalize_meta_text(&terms.raw_trimmed),
+        &substantive_tokens,
+    );
+    let mut meta_rank_map: BTreeMap<usize, usize> = BTreeMap::new();
+    for (rank, (_, cidx)) in meta_lane.ranked.iter().enumerate() {
+        meta_rank_map.insert(*cidx, rank + 1);
+    }
+
     // Collect union of candidate chunk indices across all 3 lanes.
     let mut candidate_indices: BTreeSet<usize> = BTreeSet::new();
     candidate_indices.extend(exact_rank_map.keys().copied());
     candidate_indices.extend(fts_rank_map.keys().copied());
     candidate_indices.extend(vec_rank_map.keys().copied());
+    candidate_indices.extend(meta_rank_map.keys().copied());
 
     // Fuse with RRF (k = 60), apply section multiplier, and enforce the absolute relevance gate.
     const W_EXACT: f32 = 1.4;
     const W_FTS: f32 = 1.0;
     const W_VEC: f32 = 1.2;
+    const W_META: f32 = 1.4;
 
     let mut gated_hits: Vec<HybridSearchV2Hit> = Vec::new();
     for cidx in candidate_indices {
@@ -1132,6 +1154,10 @@ pub fn run_hybrid_search_v2(
         let exact_info = exact_rank_map.get(&cidx);
         let fts_info = fts_rank_map.get(&cidx);
         let vec_info = vec_rank_map.get(&cidx);
+        let meta_rank = meta_rank_map.get(&cidx);
+        let meta_boost = (item.chunk.section_kind != ChunkSectionKind::History)
+            .then(|| meta_lane.boost_by_path.get(item.doc.path.as_str()).copied())
+            .flatten();
 
         let exact_hit = exact_info.is_some();
         let fts_bm25_norm = fts_info.map_or(0.0, |v| v.1);
@@ -1139,6 +1165,7 @@ pub fn run_hybrid_search_v2(
 
         // Absolute relevance gate: drop low-signal noise completely!
         let passes_gate = exact_hit
+            || meta_rank.is_some()
             || cosine >= ABSOLUTE_COSINE_GATE
             || (fts_bm25_norm >= ABSOLUTE_FTS_BM25_NORM_GATE
                 && (cosine >= ABSOLUTE_FTS_COSINE_SUPPORT_GATE || vec_unavailable));
@@ -1162,9 +1189,15 @@ pub fn run_hybrid_search_v2(
             rrf += W_VEC / (RRF_K + *rank as f32);
             lanes_hit += 1;
         }
+        if let Some(rank) = meta_rank {
+            rrf += W_META / (RRF_K + *rank as f32);
+            lanes_hit += 1;
+        }
 
         let mut weighted_rrf = rrf * item.chunk.section_kind.weight();
-        if cosine < ABSOLUTE_COSINE_GATE
+        if let Some(boost) = meta_boost {
+            weighted_rrf *= boost;
+        } else if cosine < ABSOLUTE_COSINE_GATE
             && lexical_match_only_in_boilerplate(&item.chunk.body, &substantive_tokens)
         {
             weighted_rrf *= BOILERPLATE_ONLY_PENALTY;
@@ -1172,7 +1205,7 @@ pub fn run_hybrid_search_v2(
 
         let match_kind = if lanes_hit >= 2 {
             MemoryMatchKind::Hybrid
-        } else if exact_hit {
+        } else if exact_hit || meta_rank.is_some() {
             MemoryMatchKind::Exact
         } else if vec_info.is_some() && cosine >= ABSOLUTE_COSINE_GATE {
             MemoryMatchKind::Semantic

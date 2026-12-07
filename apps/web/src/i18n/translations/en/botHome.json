@@ -71,6 +71,7 @@
   "botHome.reply": "Reply",
   "botHome.replyLabel": "Reply to this message",
   "botHome.replyingTo": "Replying to",
+  "botHome.resizePanel": "Resize bot panel",
   "botHome.routineFailed": "Last run failed",
   "botHome.routineNeverRun": "Not run yet",
   "botHome.routinePaused": "Paused",

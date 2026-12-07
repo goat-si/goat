@@ -7,6 +7,23 @@ const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number
 const credential = { provider: "github", origin: "https://example.test", account: null,
   sourceFingerprint: "fixture", value: "fixture-secret" };
 
+test("review dismissal requires a bounded reason and a GitHub review ID", () => {
+  const input = { ...key, credential, action: "dismiss-review", reviewId: "review-1", message: "Outdated review" };
+  assert.equal(parseWriteRequest("pr.run_action", input).input.message, "Outdated review");
+  for (const bad of [{ message: "" }, { message: "   " }, { message: "x".repeat(1025) }, { reviewId: "" }, { headSha: "abc" }, { credential: { ...credential, provider: "gitlab" } }]) {
+    assert.throws(() => parseWriteRequest("pr.run_action", { ...input, ...bad }));
+  }
+  assert.throws(() => parseWriteRequest("pr.run_action", { ...key, credential, action: "close", reviewId: "review-1", message: "unrelated" }));
+});
+
+test("comment deletion only accepts GitHub and a typed comment without a body", () => {
+  for (const kind of ["delete-issue-comment", "delete-review-comment"]) {
+    assert.deepEqual(parseWriteRequest("pr.update_comment", { ...key, credential, commentId: "abc", kind, body: "" }).input, { commentId: "abc", kind, body: "" });
+    assert.throws(() => parseWriteRequest("pr.update_comment", { ...key, credential: { ...credential, provider: "gitlab" }, commentId: "abc", kind, body: "" }));
+    assert.throws(() => parseWriteRequest("pr.update_comment", { ...key, credential, commentId: "abc", kind, body: "text" }));
+  }
+});
+
 test("viewed mutation reports unknown outcomes and is never retried", async () => {
   const responses: Array<Record<string, unknown>> = [];
   let calls = 0;

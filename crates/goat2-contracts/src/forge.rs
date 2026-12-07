@@ -74,6 +74,72 @@ pub struct PullRequestListResult {
     pub next_cursor: Option<PullRequestListCursor>,
 }
 
+/// Whose pull requests a cross-repository search returns (GitHub search qualifiers on the viewer login).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum PullRequestSearchRelation {
+    /// No viewer qualifier; only allowed with a repository or organization filter.
+    All,
+    /// `involves:<viewer>`.
+    Involved,
+    /// `author:<viewer>`.
+    Authored,
+    /// `review-requested:<viewer>`.
+    ReviewRequested,
+    /// `assignee:<viewer>`.
+    Assigned,
+}
+
+/// One row a search page already delivered at its `updatedBefore` boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestSearchSeen {
+    #[schemars(length(min = 3, max = 201))]
+    pub repository: String,
+    pub number: NonZeroU32,
+}
+
+/// Continuation of a cross-repository search (T3 Code `ProviderAcrossListCursor` plus a scope hash).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestSearchCursor {
+    #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
+    pub updated_before: String,
+    #[schemars(length(max = 128))]
+    pub seen_at: Vec<PullRequestSearchSeen>,
+    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub scope_hash: String,
+}
+
+/// One page of a cross-repository pull request search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestSearchResult {
+    pub scope_id: String,
+    pub host: String,
+    /// The search text sent to the forge, for display and for agents.
+    pub query: String,
+    pub items: Vec<PullRequestSummary>,
+    pub truncated: bool,
+    /// Requested repositories the forge's search index says nothing about.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<String>")]
+    pub unresolved: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "PullRequestSearchCursor")]
+    pub next_cursor: Option<PullRequestSearchCursor>,
+}
+
 crate::open_enum! {
     /// v1 `PullRequestState`.
     pub enum PullRequestState {
@@ -260,6 +326,22 @@ pub struct PullRequestClosingIssues {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestDetail {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub maintainer_can_modify: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub can_edit_maintainer_edits: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

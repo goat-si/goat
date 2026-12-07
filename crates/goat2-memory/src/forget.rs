@@ -217,7 +217,7 @@ impl ForgetTombstone {
                 return false;
             }
             if let Some(p) = path
-                && p != tp
+                && !crate::parts::same_page_family(p, tp)
                 && conflict_target_slug(p) != Some(path_to_slug(tp).as_str())
             {
                 // Narrower selector scoped to a specific path: check path match first.
@@ -569,7 +569,7 @@ pub fn scrub_content_against_tombstones(
                 }
                 continue;
             }
-            if logical_path != tp
+            if !crate::parts::same_page_family(logical_path, tp)
                 && conflict_target_slug(logical_path) != Some(path_to_slug(tp).as_str())
             {
                 continue;
@@ -697,6 +697,11 @@ pub fn purge_files_and_history_with_bot_scope(
                 }
             }
         }
+        // Page family members (`<dir>/<stem>/part-<n>.md`, `<dir>/<stem>/history.md`); never
+        // under `threads/`.
+        for rel in crate::parts::list_member_pages(root, dir_name)? {
+            md_files.push((rel, false));
+        }
     }
 
     // Bot files: `bots/<botId>/MEMORY.md` and `bots/<botId>/routines/<routineId>.md`
@@ -807,9 +812,10 @@ pub fn purge_files_and_history_with_bot_scope(
             continue;
         }
 
-        // If tombstone scopes a narrower selector to a specific path, skip unrelated files.
+        // If tombstone scopes a narrower selector to a specific page, skip unrelated files (the
+        // page's part and history pages hold the same page's claims).
         if let Some(tp) = &tombstone.path
-            && rel_path != *tp
+            && !crate::parts::same_page_family(&rel_path, tp)
             && !(is_conflict && conflict_target_slug(&rel_path) == Some(path_to_slug(tp).as_str()))
         {
             continue;
@@ -999,7 +1005,10 @@ pub fn purge_files_and_history_with_bot_scope(
         if let Some(ref ts_path) = tombstone.path {
             let path_match = target_slug.as_deref() == Some(key)
                 || affected_page_ids.contains(key)
-                || rec.path.as_deref() == Some(ts_path.as_str());
+                || rec
+                    .path
+                    .as_deref()
+                    .is_some_and(|p| crate::parts::same_page_family(p, ts_path));
             if !path_match {
                 return false;
             }
@@ -1027,7 +1036,7 @@ pub fn purge_files_and_history_with_bot_scope(
                     || affected_page_ids.contains(&diff.page_id);
             }
             if let Some(ref tp) = tombstone.path
-                && diff.path != *tp
+                && !crate::parts::same_page_family(&diff.path, tp)
                 && !affected_page_ids.contains(&diff.page_id)
             {
                 return false;
@@ -1226,7 +1235,7 @@ pub fn op_matches_tombstone(path: &str, body: Option<&str>, tombstone: &ForgetTo
         return false;
     }
     if let Some(tp) = &tombstone.path
-        && path != tp
+        && !crate::parts::same_page_family(path, tp)
         && conflict_target_slug(path) != Some(path_to_slug(tp).as_str())
     {
         return false;

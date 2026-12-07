@@ -134,7 +134,11 @@ impl Launch {
         if !not_found_on_path {
             return error.to_string();
         }
-        let searched = if self.env_set.iter().any(|(name, _)| name == "PATH") {
+        let searched = if self
+            .env_set
+            .iter()
+            .any(|(name, _)| same_env_name(name, "PATH", cfg!(windows)))
+        {
             "the provider's PATH setting"
         } else if self.child_path().is_none() {
             "the default PATH /usr/bin:/bin"
@@ -162,28 +166,69 @@ impl Launch {
     /// The `PATH` the child will see: `env_set`'s, else the inherited one unless it is removed
     /// (None: no `PATH`, which `execvp` searches as `/usr/bin:/bin`).
     fn child_path(&self) -> Option<OsString> {
-        if let Some((_, value)) = self.env_set.iter().rev().find(|(name, _)| name == "PATH") {
+        self.child_var("PATH")
+    }
+
+    /// The value of `name` the child will see (see [Self::child_var_with]).
+    fn child_var(&self, name: &str) -> Option<OsString> {
+        self.child_var_with(name, cfg!(windows), |name| std::env::var_os(name))
+    }
+
+    /// The value of `name` the child will see: `env_set`'s last, else the inherited one unless it
+    /// is removed. On Windows names match whatever their case, as in the child's environment block
+    /// (fuck-powershell XenvXpathXvs`PATH`casingX).
+    fn child_var_with(
+        &self,
+        name: &str,
+        windows: bool,
+        inherited: impl Fn(&str) -> Option<OsString>,
+    ) -> Option<OsString> {
+        if let Some((_, value)) = self
+            .env_set
+            .iter()
+            .rev()
+            .find(|(set, _)| same_env_name(set, name, windows))
+        {
             return Some(value.clone());
         }
-        let removed = self.env_remove.iter().any(|name| name == "PATH")
+        let removed = self
+            .env_remove
+            .iter()
+            .any(|removed| same_env_name(removed, name, windows))
             || self
                 .env_remove_prefixes
                 .iter()
-                .any(|prefix| "PATH".starts_with(prefix.as_str()));
-        if removed {
-            None
-        } else {
-            std::env::var_os("PATH")
-        }
+                .any(|prefix| name.starts_with(prefix.as_str()));
+        if removed { None } else { inherited(name) }
+    }
+
+    /// The program std is handed and the arguments that go before `args` ([resolve_launch]).
+    fn program_and_lead_args(&self) -> io::Result<(PathBuf, Vec<OsString>)> {
+        resolve_launch(
+            &self.program,
+            self.child_path().as_deref(),
+            self.child_var("PATHEXT").as_deref(),
+            self.cwd.as_deref(),
+        )
     }
 
     /// The environment the child gets, as `spawn` builds it now: the inherited variables that
     /// are not removed (none when everything is), then `env_set` over them. Variables that are
-    /// not UTF-8 are left out.
+    /// not UTF-8 are left out. On Windows a name is one variable whatever its case, so a set
+    /// `PATH` replaces an inherited `Path` instead of sitting beside it (fuck-powershell
+    /// XenvXpathXvs`PATH`casingX).
     pub fn child_environment(&self) -> Vec<(String, String)> {
+        self.child_environment_from(std::env::vars_os(), cfg!(windows))
+    }
+
+    fn child_environment_from(
+        &self,
+        inherited: impl Iterator<Item = (OsString, OsString)>,
+        windows: bool,
+    ) -> Vec<(String, String)> {
         let mut vars: Vec<(String, String)> = Vec::new();
         if !self.env_remove_prefixes.iter().any(String::is_empty) {
-            for (name, value) in std::env::vars_os() {
+            for (name, value) in inherited {
                 let (Ok(name), Ok(value)) = (name.into_string(), value.into_string()) else {
                     continue;
                 };
@@ -192,7 +237,7 @@ impl Launch {
                     .iter()
                     .any(|prefix| name.starts_with(prefix.as_str()))
                     || self.env_remove.iter().any(|r| {
-                        r.as_os_str() == name.as_str()
+                        same_env_name(r, &name, windows)
                             || ((goat2_engine_api::process::is_host_runtime_env_key(&name)
                                 || name.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE"))
                                 && r.to_str()
@@ -205,12 +250,41 @@ impl Launch {
         }
         for (name, value) in &self.env_set {
             if let (Some(name), Some(value)) = (name.to_str(), value.to_str()) {
-                vars.retain(|(n, _)| n != name);
+                vars.retain(|(n, _)| !same_env_name(n.as_ref(), name, windows));
                 vars.push((name.to_owned(), value.to_owned()));
             }
         }
         vars
     }
+}
+
+/// Whether two environment names are one variable: case-insensitively on Windows.
+pub(crate) fn same_env_name(name: &std::ffi::OsStr, other: &str, windows: bool) -> bool {
+    if windows {
+        name.to_str().is_some_and(|n| n.eq_ignore_ascii_case(other))
+    } else {
+        name == other
+    }
+}
+
+/// The program std is handed and the arguments that go before the caller's own. On Windows a bare
+/// name or a full shim path that is an npm cmd-shim (npm-global installs leave only shims on PATH)
+/// runs what the shim runs, its native `.exe` or `node.exe` with its script, never through
+/// `cmd.exe` (crate::windows_shim, fuck-powershell `npm-global-install-is-only-shims`); everything
+/// else is [resolve_program]'s, with no leading arguments.
+pub fn resolve_launch(
+    program: &Path,
+    child_path: Option<&std::ffi::OsStr>,
+    child_pathext: Option<&std::ffi::OsStr>,
+    cwd: Option<&Path>,
+) -> io::Result<(PathBuf, Vec<OsString>)> {
+    #[cfg(windows)]
+    if let Some(found) = crate::windows_shim::resolve_on_host(program, child_path, child_pathext) {
+        return Ok(found.into_parts());
+    }
+    #[cfg(not(windows))]
+    let _ = child_pathext;
+    Ok((resolve_program(program, child_path, cwd)?, Vec::new()))
 }
 
 /// Names only: `env_set` carries credentials (`XAI_API_KEY`, Gemini keys), as round 7 part 5a.6
@@ -466,14 +540,17 @@ impl ChildProcess {
         let caller_reads_stderr = tail.is_none();
         let (on_stderr_line, extra_secrets) = tail.unwrap_or_default();
         goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;
-        let program = resolve_program(
-            &launch.program,
-            launch.child_path().as_deref(),
-            launch.cwd.as_deref(),
-        )?;
-        // No Node inspector in a child (goat2_engine_api::node_inspector).
+        let (program, lead_args) = launch.program_and_lead_args()?;
+        // No Node inspector in a child (goat2_engine_api::node_inspector). A followed npm shim's
+        // script goes first, so the caller's arguments stay the script's and are judged as the
+        // configured program's.
+        let judged = if lead_args.is_empty() {
+            program.as_os_str()
+        } else {
+            launch.program.as_os_str()
+        };
         let (args, _) = goat2_engine_api::node_inspector::strip_inspector_args(
-            program.as_os_str(),
+            judged,
             &launch.args,
             &launch.env_set,
             !launch.env_remove_prefixes.iter().any(String::is_empty),
@@ -482,6 +559,7 @@ impl ChildProcess {
         let mut command = Command::new(&program);
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command
+            .args(&lead_args)
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1218,6 +1296,46 @@ mod tests {
         assert_eq!(
             launch.child_environment(),
             [("MOCK_API_KEY".to_owned(), "newer".to_owned())]
+        );
+    }
+
+    /// fuck-powershell env-path-vs-PATH-casing: Windows reports the inherited variable as `Path`;
+    /// a provider's `PATH` must replace it (one variable whatever its case), a removed `path` must
+    /// remove it, and the program is looked up on the PATH the child really gets.
+    #[test]
+    fn windows_child_environment_has_one_path_whatever_its_case() {
+        let inherited = || {
+            vec![
+                (
+                    std::ffi::OsString::from("Path"),
+                    std::ffi::OsString::from(r"C:\old"),
+                ),
+                ("SystemRoot".into(), r"C:\Windows".into()),
+            ]
+            .into_iter()
+        };
+        let mut launch = Launch::new("gemini");
+        launch.env_set.push(("PATH".into(), r"C:\provider".into()));
+        let env = launch.child_environment_from(inherited(), true);
+        let paths: Vec<_> = env
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("path"))
+            .collect();
+        assert_eq!(paths, [&("PATH".to_owned(), r"C:\provider".to_owned())]);
+        assert_eq!(
+            launch.child_var_with("path", true, |_| Some(r"C:\old".into())),
+            Some(r"C:\provider".into())
+        );
+        // Elsewhere names keep their case, as before.
+        assert_eq!(launch.child_environment_from(inherited(), false).len(), 3);
+
+        let mut removed = Launch::new("gemini");
+        removed.remove_env(["path".to_owned()]);
+        let env = removed.child_environment_from(inherited(), true);
+        assert!(!env.iter().any(|(n, _)| n.eq_ignore_ascii_case("path")));
+        assert_eq!(
+            removed.child_var_with("PATH", true, |_| Some(r"C:\old".into())),
+            None
         );
     }
 

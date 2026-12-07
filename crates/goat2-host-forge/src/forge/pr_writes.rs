@@ -151,6 +151,10 @@ impl Drop for InvalidateAfterDispatch<'_> {
                         pr.number == self.request.number && same(&pr.host, &pr.repository)
                     }
                     RequestKey::List(list) => same(&list.host, &list.repository),
+                    // A cached search page may list this pull request under any repository.
+                    RequestKey::Search(search) => {
+                        search.host.eq_ignore_ascii_case(&self.request.host)
+                    }
                 });
             }
         }
@@ -604,6 +608,8 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             "expectedStackHeads",
             "replyWithSummary",
             "runId",
+            "reviewId",
+            "message",
         ],
         "pr.update" => &["title", "body", "maintainerCanModify"],
         "pr.comment" => &["body"],
@@ -651,6 +657,17 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
                 && v.expected_stack_heads
                     .as_ref()
                     .is_none_or(|items| items.iter().all(|x| nonempty(&x.head_sha)))
+                && if v.action == goat2_contracts::PullRequestAction::DismissReview {
+                    v.review_id.as_deref().is_some_and(nonempty)
+                        && v.message.as_deref().is_some_and(|s| {
+                            !s.trim().is_empty() && s.encode_utf16().count() <= 1024
+                        })
+                        && object
+                            .keys()
+                            .all(|key| ["action", "reviewId", "message"].contains(&key.as_str()))
+                } else {
+                    v.review_id.is_none() && v.message.is_none()
+                }
         }
         "pr.update" => {
             let v = parse!(goat2_contracts::PullRequestUpdateInput);
@@ -665,7 +682,12 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         "pr.comment" => body(&parse!(goat2_contracts::PullRequestCommentInput).body),
         "pr.update_comment" => {
             let v = parse!(goat2_contracts::PullRequestCommentUpdateInput);
-            nonempty(&v.comment_id) && body(&v.body)
+            use goat2_contracts::PullRequestCommentUpdateKind as Kind;
+            nonempty(&v.comment_id)
+                && match v.kind {
+                    Kind::IssueComment | Kind::ReviewComment => body(&v.body),
+                    Kind::DeleteIssueComment | Kind::DeleteReviewComment => v.body.is_empty(),
+                }
         }
         "pr.submit_review" => {
             let v = parse!(goat2_contracts::PullRequestSubmitReviewInput);
@@ -763,6 +785,9 @@ fn authorize(
             if !includes(&caps.actions, action) || !includes(&viewer.actions, action) {
                 return Err(deny());
             }
+            if action == "dismiss-review" && !viewer.request_reviewers {
+                return Err(deny());
+            }
             if action == "delete-branch" && caps.delete_branch != Some(true) {
                 return Err(deny());
             }
@@ -820,7 +845,18 @@ fn authorize(
                     || (caps.edit.as_ref().and_then(|e| e.maintainer_edits) == Some(true)
                         && viewer.maintainer_edits == Some(true)))
         }
-        "pr.update_comment" => caps.edit.as_ref().is_some_and(|e| e.comment) && viewer.comment,
+        "pr.update_comment" => {
+            let deleting = matches!(
+                input.get("kind").and_then(Value::as_str),
+                Some("delete-issue-comment" | "delete-review-comment")
+            );
+            viewer.comment
+                && if deleting {
+                    caps.delete_comment == Some(true)
+                } else {
+                    caps.edit.as_ref().is_some_and(|e| e.comment)
+                }
+        }
         "pr.submit_review" => {
             let verdict = input
                 .get("verdict")

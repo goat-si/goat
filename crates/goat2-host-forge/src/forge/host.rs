@@ -59,6 +59,9 @@ mod gitea;
 mod pr_checkout;
 #[path = "pr_reads.rs"]
 mod pr_reads;
+#[path = "pr_search.rs"]
+mod pr_search;
+pub use pr_search::PullRequestSearchInput;
 #[path = "pr_writes.rs"]
 mod pr_writes;
 #[path = "publish_fence.rs"]
@@ -753,6 +756,8 @@ impl PrSurfaceLease {
                 Ok(PullRequestDetail {
                     merge_queue_removal: None,
                     closing_issues: None,
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
                     summary,
                     body: None,
                     head_sha: None,

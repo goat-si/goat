@@ -373,6 +373,48 @@ fn every_non_action_write_requires_its_provider_and_viewer_flags() {
     }
 }
 
+#[test]
+fn delete_comment_requires_capability_and_fresh_viewer_permission() {
+    let capability = json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}});
+    let permission =
+        json!({"actions":[],"comment":true,"resolve":false,"verdicts":[],"requestReviewers":false});
+    let mut caps: PullRequestCapabilities = serde_json::from_value(capability).unwrap();
+    let mut viewer: PullRequestViewerPermissions = serde_json::from_value(permission).unwrap();
+    let input = json!({"commentId":"c","kind":"delete-issue-comment","body":""});
+    assert!(authorize("pr.update_comment", &input, &caps, &viewer, None).is_err());
+    caps.delete_comment = Some(true);
+    assert!(authorize("pr.update_comment", &input, &caps, &viewer, None).is_ok());
+    viewer.comment = false;
+    assert!(authorize("pr.update_comment", &input, &caps, &viewer, None).is_err());
+}
+
+#[test]
+fn dismiss_review_requires_writer_permission_and_bounded_reason() {
+    let capability = json!({"diff":true,"comment":true,"actions":["dismiss-review"],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":true,"listCandidates":true}});
+    let permission = json!({"actions":["dismiss-review"],"comment":true,"resolve":false,"verdicts":[],"requestReviewers":false});
+    let caps: PullRequestCapabilities = serde_json::from_value(capability).unwrap();
+    let mut viewer: PullRequestViewerPermissions = serde_json::from_value(permission).unwrap();
+    let input = json!({"action":"dismiss-review","reviewId":"r1","message":"Outdated"});
+    assert!(validate_input("pr.run_action", &input).is_ok());
+    assert!(authorize("pr.run_action", &input, &caps, &viewer, None).is_err());
+    viewer.request_reviewers = true;
+    assert!(authorize("pr.run_action", &input, &caps, &viewer, None).is_ok());
+    assert!(
+        validate_input(
+            "pr.run_action",
+            &json!({"action":"dismiss-review","reviewId":"r1","message":"  "})
+        )
+        .is_err()
+    );
+    assert!(
+        validate_input(
+            "pr.run_action",
+            &json!({"action":"dismiss-review","reviewId":"r1","message":"a".repeat(1025)})
+        )
+        .is_err()
+    );
+}
+
 struct FakeWrites(AtomicUsize);
 impl ScopedForgeBackend for FakeWrites {
     fn dispatch(
@@ -882,6 +924,8 @@ impl ScopedForgeBackend for HeldMerge {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
                     merge_queue_removal: None,
                     closing_issues: None,
                     summary: future.await?,
@@ -996,6 +1040,8 @@ impl ScopedForgeBackend for AllWrites {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
                     merge_queue_removal: None,
                     closing_issues: None,
                     summary: future.await?,
@@ -1026,7 +1072,7 @@ impl ScopedForgeBackend for AllWrites {
         _: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if method == "pr.capabilities" {
-            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
+            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"deleteComment":true,"actions":["close","dismiss-review"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close","dismiss-review"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
         }
         if method == "pr.routing_identity" {
             return Ok(async { Ok(json!({"accountId":"42","viewer":"fixture"})) }.boxed());
@@ -1089,6 +1135,13 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
     host.pull_request_run_action(cwd.clone(), pr.clone(), json!({"action":"close"}))
         .await
         .unwrap();
+    host.pull_request_run_action(
+        cwd.clone(),
+        pr.clone(),
+        json!({"action":"dismiss-review", "reviewId":"r1", "message":"Outdated review"}),
+    )
+    .await
+    .unwrap();
     host.pull_request_update(cwd.clone(), pr.clone(), json!({"title":"title"}))
         .await
         .unwrap();
@@ -1099,6 +1152,13 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
         cwd.clone(),
         pr.clone(),
         json!({"commentId":"c","kind":"issue-comment","body":"hello"}),
+    )
+    .await
+    .unwrap();
+    host.pull_request_update_comment(
+        cwd.clone(),
+        pr.clone(),
+        json!({"commentId":"c","kind":"delete-issue-comment","body":""}),
     )
     .await
     .unwrap();
@@ -1150,8 +1210,10 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
         *backend.0.lock().unwrap(),
         [
             "pr.run_action",
+            "pr.run_action",
             "pr.update",
             "pr.comment",
+            "pr.update_comment",
             "pr.update_comment",
             "pr.submit_review",
             "pr.reply_thread",
@@ -1374,4 +1436,31 @@ async fn workflow_runs_travel_through_scoped_service() {
         .unwrap();
     assert!(result.runs.is_empty() && result.jobs.is_empty());
     assert_eq!(backend.reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn maintainer_update_requires_explicit_author_eligibility() {
+    let caps = serde_json::from_value(json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}})).unwrap();
+    let mut viewer = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false,"editChangeRequest":true,"maintainerEdits":false})).unwrap();
+    assert!(
+        authorize(
+            "pr.update",
+            &json!({"maintainerCanModify":true}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_err()
+    );
+    viewer.maintainer_edits = Some(true);
+    assert!(
+        authorize(
+            "pr.update",
+            &json!({"maintainerCanModify":true}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_ok()
+    );
 }

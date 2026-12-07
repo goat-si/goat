@@ -1066,3 +1066,11 @@ select:not([aria-hidden="true"]):not([hidden]):disabled,
     margin-top: 8px;
   }
 }
+
+/* Korean in Settings (#4245): keep Korean words whole when a line wraps. The browser's default breaks between any two
+   Hangul syllables ("않 / 고", "메 / 모리"), which read as broken text in the bot delete confirmation and every card
+   description; a word longer than its line still wraps (overflow-wrap). */
+html:lang(ko) :is([data-settings-page], [data-bot-settings]) {
+  overflow-wrap: break-word;
+  word-break: keep-all;
+}

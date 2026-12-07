@@ -34,6 +34,9 @@ fn quick_start_covers_hands_free_and_android_accessibility() {
             "CAPTCHA",
             "opt-in",
             "blocked_bundle",
+            "orientation <portrait|landscape>",
+            "renamed from rotate",
+            "gesture rotate",
         ] {
             assert!(text.contains(expected), "missing {expected}: {text}");
         }

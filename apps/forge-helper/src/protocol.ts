@@ -224,6 +224,8 @@ export interface PullRequestCheck {
 
 export interface PullRequestDetail {
   readonly summary: PullRequestSummary;
+  readonly maintainerCanModify?: boolean;
+  readonly canEditMaintainerEdits?: boolean;
   readonly mergeStateStatus?: string;
   readonly behindBy?: number;
   readonly closingIssues?: { readonly totalCount: number; readonly issues: ReadonlyArray<{ readonly number: number; readonly title: string; readonly state: "open" | "closed"; readonly url: string; readonly repository: string }> };
@@ -287,6 +289,7 @@ export interface ForgeDriver {
   // The context is per call, never captured in a driver or shared global state.
   getPullRequest(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestSummary>;
   listPullRequests?(key: PullRequestListKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestListResult>;
+  searchPullRequests?(key: import("./search-request.ts").PullRequestSearchKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("@goat2/contracts-rs").PullRequestSearchResult>;
   // Optional for existing injected WP1 drivers; absent operations return unavailable.
   getPullRequestDetail?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDetail>;
   getPullRequestActivity?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestActivity>;

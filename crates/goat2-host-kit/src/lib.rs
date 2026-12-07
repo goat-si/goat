@@ -4,13 +4,16 @@
 pub mod alias;
 pub mod auth;
 pub mod build_info;
+pub mod data_dir;
 pub mod heap;
 pub mod http_guard;
 pub mod keep_awake;
 pub mod lan_switch;
 pub mod net;
+pub mod owner_log;
+// Moved to goat2-engine-api (layer 0) so engine drivers share it; re-exported at its old path.
 #[cfg(windows)]
-pub mod owner_acl;
+pub use goat2_engine_api::owner_acl;
 pub mod power;
 pub mod pressure;
 #[cfg(target_os = "linux")]

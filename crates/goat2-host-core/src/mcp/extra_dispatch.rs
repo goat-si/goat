@@ -48,6 +48,9 @@ const REVIEW_ROLE_PROMPT_PREFIX: &str = "Act as the review sub-agent for this ta
 // goat2-host-ports (PART_HOT Wave 2 W2-ports): the router validates with them and the host handlers decode
 // with them. This path keeps resolving them.
 pub use goat2_host_ports::mcp::extra_dispatch::*;
+
+#[path = "extra_dispatch_pr_search.rs"]
+mod pr_search;
 // The router half (`validate`, `dispatch`) lives in goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
 // goat2-host re-exports it beside this half at `goat2_host::mcp::extra_dispatch` (PART_HOT Wave 2 W2-core).
 
@@ -1305,6 +1308,22 @@ async fn handle_pr_list(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
+    match args.scope.as_deref() {
+        None | Some("linked") => {}
+        Some("search") => return pr_search::handle(host, caller, args).await,
+        Some(_) => return invalid_params("scope must be \"linked\" or \"search\"."),
+    }
+    if args.relation.is_some()
+        || args.query.is_some()
+        || args.repositories.is_some()
+        || args.organizations.is_some()
+        || args.host.is_some()
+        || args.limit.is_some()
+    {
+        return invalid_params(
+            "relation, query, repositories, organizations, host and limit apply to scope \"search\".",
+        );
+    }
     let offset = match args.cursor.as_deref() {
         Some(raw) => match raw.trim().parse::<usize>() {
             Ok(n) => n,
@@ -6048,6 +6067,8 @@ mod tests {
                 detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
                     merge_queue_removal: None,
                     closing_issues: None,
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
                     summary: fallback_pr_summary(&parsed),
                     body: None,
                     head_sha: Some("abc".into()),
@@ -6444,6 +6465,8 @@ mod tests {
             detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
                 merge_queue_removal: None,
                 closing_issues: None,
+                maintainer_can_modify: None,
+                can_edit_maintainer_edits: None,
                 summary: fallback_pr_summary(&parsed),
                 body: None,
                 head_sha: Some("abc".into()),
@@ -6586,6 +6609,8 @@ mod tests {
             detail: Arc::new(Mutex::new(PullRequestDetail {
                 merge_queue_removal: None,
                 closing_issues: None,
+                maintainer_can_modify: None,
+                can_edit_maintainer_edits: None,
                 summary: fallback_pr_summary(&parsed),
                 body: None,
                 head_sha: Some("abc".into()),

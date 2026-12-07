@@ -75,9 +75,15 @@ paths, so a replay never bypasses the switch. Create and promote reconcile throu
   Some(1 MiB))`, confirmed by AT on 2026-12-07): only the calling thread's workspace, its thread folder
   (`blobs/`, `artifacts/`) and its scratch folder; no link anywhere on the way; never a secret-like path
   (`.ssh`, `.aws`, `.gnupg`, `.env*`, keys, credential stores, `.git`, ...); not empty; at most the 1 MiB
-  text cap. The bytes are read from the admitted handle, so what is stored is what was checked;
-  non-UTF-8 is `invalid_request`. Kind defaults from the extension (`html/htm`, `md/markdown`, `svg`,
-  `mmd/mermaid`, else `code`); title defaults to the file name.
+  text cap. The bytes are read from the admitted handle and re-hashed, so what is stored is what was
+  checked; non-UTF-8 is `invalid_request`. Kind defaults from the extension (`html/htm`,
+  `md/markdown`, `svg`, `mmd/mermaid`, else `code`); title defaults to the file name.
+- Promote keys (slice 2b, review r2): the ledger `opKind` is `promote` and its payload is a hash of
+  the call's own arguments (`path`, `title`, `kind`, `projectId`), never of the file text. The key is
+  looked up before the file is admitted (`promote_replay`), so a retry after a lost answer replays
+  even when the file changed or went away, and the same key with another path or title is
+  `idempotency_conflict`. The create rechecks the same payload in transaction B
+  (`create_promoted`), so a racing duplicate replays instead of writing a second artifact.
 - Store error codes map to MCP codes: `invalid_request`/`patch_*`/`too_large` -> `invalid_request`,
   `not_found` -> `not_found`, `version_conflict`/`idempotency_conflict` -> `conflict`, limits and
   quota -> `resource_exhausted`, `busy`/`locked` -> `unavailable` (retryable for `busy`), the rest ->

@@ -71,6 +71,7 @@
   "botHome.reply": "답장",
   "botHome.replyLabel": "이 메시지에 답장",
   "botHome.replyingTo": "답장 대상",
+  "botHome.resizePanel": "봇 패널 크기 조절",
   "botHome.routineFailed": "최근 실행 실패",
   "botHome.routineNeverRun": "아직 실행 전",
   "botHome.routinePaused": "일시정지",

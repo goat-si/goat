@@ -38,6 +38,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_artifact_create",
     "goat_artifact_delete",
     "goat_artifact_list",
+    "goat_artifact_promote",
     "goat_artifact_pull",
     "goat_artifact_push",
     "goat_artifact_read",

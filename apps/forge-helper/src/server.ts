@@ -5,10 +5,11 @@ import {
 } from "./protocol.ts";
 import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
 import { listCursorAt } from "./list-cursor.ts";
-import type { PullRequestListResult } from "@goat2/contracts-rs";
+import type { PullRequestListResult, PullRequestSearchResult } from "@goat2/contracts-rs";
 import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError } from "./pr-writes.ts";
 import { isContents, isDiff, isTimeline, isCheckLog, isWorkflowRuns, isViewedFiles, parseRead, type DiffKey, type ContentsKey, type CheckLogKey, type WorkflowRunsKey } from "./pr-reads.ts";
 import { isCheckoutInfo } from "./checkout-info.ts";
+import { isSearchResultFor, parsePullRequestSearchRequest, searchCursorAt } from "./search-request.ts";
 import { frameDiff, resumeCursor } from "./diff-frame.ts";
 
 export interface ServerOptions {
@@ -235,6 +236,16 @@ export function createServer(options: ServerOptions) {
             } while (!fits());
           }
           complete({ id, result: page, ...extra });
+        } else if (cause === undefined && method === "pr.search" && result !== undefined && !credentialFence.contains(result)) {
+          const key = parsePullRequestSearchRequest(params).key;
+          let page = result as PullRequestSearchResult;
+          const fits = () => Buffer.byteLength(JSON.stringify({ id, result: page, ...extra }), "utf8") <= MAX_FRAME_LENGTH;
+          while (!fits()) {
+            const items = page.items.slice(0, -1);
+            if (!items.length) throw new ForgeError("payload_too_large");
+            page = { ...page, items, truncated: true, nextCursor: searchCursorAt(key, items) };
+          }
+          complete({ id, result: page, ...extra });
         } else if (cause === undefined && method === "pr.diff" && result !== undefined && isDiff(result) && isObject(params) && !credentialFence.contains(result)) {
           const resume = resumeCursor(params);
           if (credentialFence.contains(resume ? resume.source : params.cursor)) throw new ForgeError("transport");
@@ -321,6 +332,23 @@ export function createServer(options: ServerOptions) {
             try { parsePullRequestListRequest({ ...key, cursor: result.nextCursor }); }
             catch { throw new ForgeError("transport"); }
           }
+          return result;
+        });
+      }
+      case "pr.search": {
+        const searchDriver = driver;
+        if (searchDriver === undefined) throw new ForgeError("bad_request");
+        const { key, context } = parsePullRequestSearchRequest(params);
+        hold(context.credential);
+        const run = () => {
+          const operation = searchDriver.searchPullRequests?.(key, signal, context);
+          if (!operation) throw new ForgeError("unavailable");
+          return operation;
+        };
+        return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((page) => {
+          const result: unknown = structuredClone(page);
+          if (!isSearchResultFor(key, result) || !(result as PullRequestSearchResult).items.every(isSummary) ||
+              containsCredential(result, context.credential)) throw new ForgeError("transport");
           return result;
         });
       }
@@ -492,7 +520,7 @@ export function createServer(options: ServerOptions) {
         return;
       }
       const target = pending.get(frame.params.targetId);
-if (target !== undefined && (["pr.get", "pr.detail", "pr.activity", "pr.list", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
+if (target !== undefined && (["pr.get", "pr.detail", "pr.activity", "pr.list", "pr.search", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
         // One waiting acknowledgement per target keeps reservations bounded by the
         // admission limit; a repeated cancel is refused instead of queued.
         if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }

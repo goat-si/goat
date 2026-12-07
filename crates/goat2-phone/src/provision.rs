@@ -185,14 +185,24 @@ impl From<ProvisionError> for PhoneError {
     }
 }
 
+/// Parses a boolean override value from [`AUTO_INSTALL_ENV`], returning `None` when unrecognized.
+pub(crate) fn parse_auto_install_override(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Reads an explicit boolean override from [`AUTO_INSTALL_ENV`], returning `None` when unset or unrecognized.
+pub fn auto_install_override_from_env() -> Option<bool> {
+    let raw = std::env::var(AUTO_INSTALL_ENV).ok()?;
+    parse_auto_install_override(&raw)
+}
+
 /// Returns whether opt-in auto-install is enabled via [`AUTO_INSTALL_ENV`].
 pub fn auto_install_enabled_from_env() -> bool {
-    std::env::var(AUTO_INSTALL_ENV).ok().is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
+    auto_install_override_from_env().unwrap_or(false)
 }
 
 /// Reads the unpackaged dev binary override from `GOAT2_PHONE_BIN` or `AGENT_IPHONE_BIN`.
@@ -501,7 +511,16 @@ fn expected_version_line() -> String {
 
 fn version_matches(actual: &str) -> bool {
     let trimmed = actual.trim();
-    trimmed == expected_version_line() || trimmed == pin::SIDECAR_VERSION
+    if trimmed == expected_version_line() || trimmed == pin::SIDECAR_VERSION {
+        return true;
+    }
+    // Prerelease release tags (e.g. `0.1.0-alpha.1`) may ship binaries compiled from the matching
+    // base crate semver (`agent-iphone 0.1.0`). Only accept that exact base semver when the pin
+    // has a prerelease suffix; any different version or prerelease still fails closed.
+    if let Some((base, _prerelease)) = pin::SIDECAR_VERSION.split_once('-') {
+        return trimmed == format!("agent-iphone {base}") || trimmed == base;
+    }
+    false
 }
 
 fn hex_lower(bytes: &[u8]) -> String {

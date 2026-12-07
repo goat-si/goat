@@ -20,13 +20,32 @@ import { installForgePort } from "./forgePort";
 let root: Root | undefined, mount: HTMLDivElement | undefined, client: HostClient | undefined;
 afterEach(() => { root?.unmount(); client?.close(); mount?.remove(); root = undefined; client = undefined; mount = undefined; installForgePort(null); useRightPanelStore.getState().close(rightPanelThreadRef("t-billing")); });
 
+it("requires a reason before dismissing a submitted review", async () => {
+  await page.viewport(1440, 900);
+  const activity = { comments: [{ id: "review-1", kind: "review" as const, author: { login: "alice", name: null, avatarUrl: null }, body: "Approved", createdAt: "2026-12-04T12:00:00Z", url: null, path: null, reviewState: "APPROVED" }], commentCount: 1, commentsTruncated: false, reviewThreads: [], commits: [] };
+  const permissions = { capabilities: { diff: true, comment: true, actions: ["dismiss-review"], mergeMethods: [], search: false, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: true, listCandidates: true } }, viewerPermissions: { actions: ["dismiss-review"], comment: true, resolve: true, verdicts: [], requestReviewers: true } };
+  const dismiss = vi.fn(async (..._args: unknown[]) => {});
+  installForgePort({ ...createTestForgePort({ enabled: true }), supportsPullRequestTimeline: () => true, getPullRequestTimeline: async () => activity, supportsPrMethod: () => true, getPrCapabilities: async () => permissions, runPrAction: dismiss });
+  client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
+  mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
+  useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
+  await page.getByRole("tab", { name: "Timeline" }).click();
+  await page.getByRole("button", { name: "Dismiss review", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Confirm dismissal" })).toBeDisabled();
+  await page.getByRole("textbox", { name: "Dismissal reason" }).fill("Review is outdated");
+  await page.getByRole("button", { name: "Confirm dismissal" }).click();
+  await expect.poll(() => dismiss.mock.calls.length).toBe(1);
+  expect(dismiss.mock.calls[0]?.[0]).toMatchObject({ input: { action: "dismiss-review", reviewId: "review-1", message: "Review is outdated" } });
+});
+
 it("exposes permitted comment edits, reactions and review-thread controls on the timeline", async () => {
   await page.viewport(1440, 900);
   const author = { login: "alice", name: "Alice", avatarUrl: null };
   const activity = { comments: [{ id: "issue-1", kind: "issue-comment" as const, author, body: "Issue discussion", createdAt: "2026-12-04T12:00:00Z", url: null, path: null, reviewState: null, canEdit: true }], commentCount: 1, commentsTruncated: false, reviewThreads: [{ id: "review-1", path: "src/a.ts", line: 1, side: "right" as const, isResolved: false, isOutdated: false, canResolve: true, comments: [{ id: "r1", author, body: "Review discussion", createdAt: "2026-12-04T12:01:00Z", url: null, canEdit: true }] }], commits: [] };
   const base = createTestForgePort({ enabled: true });
-  const edit = vi.fn(async () => {}), reply = vi.fn(async () => {}), resolve = vi.fn(async () => {}), react = vi.fn(async () => {});
-  const permissions = { capabilities: { diff: true, comment: true, reactions: true, actions: [], mergeMethods: [], search: false, review: { inlineComment: false, reply: true, resolve: true, verdicts: [] }, reviewers: { request: false, listCandidates: false }, edit: { changeRequest: false, comment: true } }, viewerPermissions: { actions: [], comment: true, resolve: true, verdicts: [], requestReviewers: false } };
+  const edit = vi.fn(async (..._args: unknown[]) => {}), reply = vi.fn(async () => {}), resolve = vi.fn(async () => {}), react = vi.fn(async () => {});
+  const permissions = { capabilities: { diff: true, comment: true, deleteComment: true, reactions: true, actions: [], mergeMethods: [], search: false, review: { inlineComment: false, reply: true, resolve: true, verdicts: [] }, reviewers: { request: false, listCandidates: false }, edit: { changeRequest: false, comment: true } }, viewerPermissions: { actions: [], comment: true, resolve: true, verdicts: [], requestReviewers: false } };
   installForgePort({ ...base, supportsPullRequestTimeline: () => true, getPullRequestTimeline: async () => activity, supportsPrMethod: () => true, getPrCapabilities: async () => permissions, updatePrComment: edit, replyPrThread: reply, setPrThreadResolution: resolve, setPrReaction: react });
   client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
   mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
@@ -39,6 +58,15 @@ it("exposes permitted comment edits, reactions and review-thread controls on the
   await page.getByRole("textbox", { name: "Edit comment" }).fill("Edited discussion");
   await page.getByRole("button", { name: "Save comment" }).click();
   await expect.poll(() => edit.mock.calls.length).toBe(1);
+  await page.getByRole("button", { name: "Delete comment", exact: true }).first().click();
+  expect(edit).toHaveBeenCalledTimes(1);
+  await page.getByRole("button", { name: "Confirm delete comment" }).click();
+  await expect.poll(() => edit.mock.calls.length).toBe(2);
+  expect(edit.mock.calls[1]?.[0]).toMatchObject({ input: { commentId: "issue-1", kind: "delete-issue-comment", body: "" } });
+  await page.getByRole("button", { name: "Delete comment", exact: true }).last().click();
+  await page.getByRole("button", { name: "Confirm delete comment" }).click();
+  await expect.poll(() => edit.mock.calls.length).toBe(3);
+  expect(edit.mock.calls[2]?.[0]).toMatchObject({ input: { commentId: "r1", kind: "delete-review-comment", body: "" } });
   await page.getByRole("button", { name: "Reply to thread" }).click();
   await page.getByLabelText("Reply to review thread").fill("Reply text");
   await page.getByRole("button", { name: "Send reply" }).click();

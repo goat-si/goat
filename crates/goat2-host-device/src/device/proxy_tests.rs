@@ -1700,3 +1700,107 @@ async fn idle_hub_stop_serializes_concurrent_open_without_killing_active_hub() {
 
     svc.shutdown_all().await;
 }
+
+#[tokio::test]
+async fn device_pause_and_resume_routes_enforce_auth_origin_and_toggle_simulator_pause() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::new(tmp.path().to_path_buf(), "ui-token".to_owned());
+    {
+        let mut guard = svc.inner.lock().unwrap();
+        guard.state.devices.push(super::DeviceSummary {
+            host_id: super::LOCAL_DEVICE_HOST_ID.into(),
+            id: SIM.into(),
+            platform: super::DevicePlatform::Ios,
+            name: "iPhone 18 Sim".into(),
+            version: "iOS 27.0".into(),
+            booted: true,
+            physical: false,
+            transport: None,
+            paused: None,
+            allow_control: None,
+            locked: None,
+            wait_auth: None,
+        });
+        guard.state.sessions.push(super::DeviceSession {
+            thread_id: "thr-sim".into(),
+            host_id: super::LOCAL_DEVICE_HOST_ID.into(),
+            device_id: SIM.into(),
+            platform: super::DevicePlatform::Ios,
+            opened_at: "2026-12-07T00:00:00Z".into(),
+        });
+    }
+    let state = proxy_state(
+        &svc,
+        &MediaTicketStore::default(),
+        &WebRtcPeerRegistry::new(),
+    );
+    let (addr, server) = spawn_router(router_with_state(state)).await;
+    let client = reqwest::Client::new();
+
+    for path in ["pause", "resume"] {
+        let unauth = client
+            .post(format!("http://{addr}/api/device/{path}"))
+            .body(format!(r#"{{"deviceId":"{SIM}"}}"#))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let bad_origin = client
+            .post(format!("http://{addr}/api/device/{path}"))
+            .bearer_auth("ui-token")
+            .header(axum::http::header::ORIGIN, "https://evil.example")
+            .body(format!(r#"{{"deviceId":"{SIM}"}}"#))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
+
+        let empty_id = client
+            .post(format!("http://{addr}/api/device/{path}"))
+            .bearer_auth("ui-token")
+            .body(r#"{"deviceId":"  "}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty_id.status(), StatusCode::BAD_REQUEST);
+
+        let unknown = client
+            .post(format!("http://{addr}/api/device/{path}"))
+            .bearer_auth("ui-token")
+            .body(r#"{"deviceId":"NOPE-1"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    }
+
+    let pause_resp = client
+        .post(format!("http://{addr}/api/device/pause"))
+        .bearer_auth("ui-token")
+        .header(axum::http::header::ORIGIN, "goat2://app")
+        .body(format!(r#"{{"hostId":"local","deviceId":"{SIM}"}}"#))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pause_resp.status(), StatusCode::OK);
+    let paused_state: super::DeviceServiceState = pause_resp.json().await.unwrap();
+    assert_eq!(paused_state.sessions.len(), 1);
+    assert_eq!(paused_state.devices[0].paused, Some(true));
+
+    let resume_resp = client
+        .post(format!("http://{addr}/api/device/resume"))
+        .bearer_auth("ui-token")
+        .header(axum::http::header::ORIGIN, "goat2://app")
+        .body(format!(r#"{{"hostId":"local","deviceId":"{SIM}"}}"#))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resume_resp.status(), StatusCode::OK);
+    let resumed_state: super::DeviceServiceState = resume_resp.json().await.unwrap();
+    assert_eq!(resumed_state.sessions.len(), 1);
+    assert_eq!(resumed_state.devices[0].paused, None);
+
+    server.abort();
+    svc.shutdown_all().await;
+}

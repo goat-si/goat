@@ -71,6 +71,7 @@
   "botHome.reply": "Antworten",
   "botHome.replyLabel": "Auf diese Nachricht antworten",
   "botHome.replyingTo": "Antwort auf",
+  "botHome.resizePanel": "Größe des Bot-Bereichs ändern",
   "botHome.routineFailed": "Letzter Lauf fehlgeschlagen",
   "botHome.routineNeverRun": "Noch nicht ausgeführt",
   "botHome.routinePaused": "Pausiert",

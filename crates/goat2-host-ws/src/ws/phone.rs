@@ -1041,6 +1041,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::VcsRefreshUpstream { .. }
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
+        | ClientFrame::PullRequestSearch { .. }
         | ClientFrame::PullRequestGet { .. }
         | ClientFrame::PullRequestCapabilities { .. }
         | ClientFrame::PullRequestReviewerCandidates { .. }
@@ -2001,6 +2002,7 @@ mod tests {
             json!({"type": "list_desktop_apps", "reqId": "r28", "clientRequestId": "c28"}),
             json!({"type": "list_computer_use_apps", "reqId": "r29", "clientRequestId": "c29", "threadId": "th-1"}),
             json!({"type": "pull_request_list", "reqId": "r30", "clientRequestId": "c30", "cwd": "/repo", "state": "all", "involvement": "all", "limit": 20}),
+            json!({"type": "pull_request_search", "reqId": "r31", "clientRequestId": "c31", "cwd": "/repo", "relation": "involved", "state": "open", "limit": 20}),
             json!({"type":"git_create_branch", "reqId":"create", "clientRequestId":"create", "cwd":"/tmp", "branch":"feature"}),
             json!({"type":"git_checkout_branch", "reqId":"checkout", "clientRequestId":"checkout", "cwd":"/tmp", "branch":"main"}),
         ];

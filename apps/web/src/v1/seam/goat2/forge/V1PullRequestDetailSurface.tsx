@@ -260,7 +260,7 @@ export function V1PullRequestDetailSurface({
   const canWriteSource = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthSourceControlWriteScope);
   const canOperate = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthOrchestrationOperateScope);
   // Asked only while the Check out dialog is open: whether the owning machine prepares PR worktrees.
-  const machineWorktree = useMachinePrWorktree(checkoutScope === actionScopeKey ? machine : null);
+  const machineWorktree = useMachinePrWorktree(client, checkoutScope === actionScopeKey ? machine : null);
   const checkout = usePrCheckout(client, port, actionScopeKey, cwd, threadId, machine, summary, onOpenThread, machineWorktree === "yes");
   const review = usePrReview({ port, scopeKey: actionScopeKey, cwd, threadId, reference, headSha: activeDetail?.headSha, summaryUrl: summary?.url, permissions: prActions.permissions, visible: visible && !!activeDetail, version, discussion });
   const statePresentation = summary
@@ -288,6 +288,8 @@ export function V1PullRequestDetailSurface({
     pending: discussion.pending || prActions.pending,
     blocked: discussion.uncertain,
     canEdit: (comment) => available("pull_request_update_comment") && capabilities?.edit?.comment === true && (comment.kind === "issue-comment" || comment.kind === "review-comment") && comment.canEdit === true,
+    canDelete: (comment) => available("pull_request_update_comment") && capabilities?.deleteComment === true && viewer?.comment === true && (comment.kind === "issue-comment" || comment.kind === "review-comment") && comment.canEdit === true,
+    canDismissReview: available("pull_request_run_action") && capabilities?.actions.includes("dismiss-review") === true && viewer?.actions.includes("dismiss-review") === true && viewer?.requestReviewers === true,
     canReact: (comment) => available("pull_request_set_reaction") && capabilities?.reactions === true && !(comment?.kind === "review" && (!provider || provider === "gitcafe")),
     canReply: available("pull_request_reply_thread") && capabilities?.review.reply === true && viewer?.comment === true,
     canResolve: (canResolve) => available("pull_request_set_thread_resolution") && capabilities?.review.resolve === true && viewer?.resolve === true && canResolve === true,
@@ -295,6 +297,8 @@ export function V1PullRequestDetailSurface({
     setDraft: discussion.setDraft,
     ...(mainComposer && summary ? { onAddToChat: (comment, replies) => mainComposer.insert(`Pull request #${summary.number}: ${summary.title}\n${comment.url ?? summary.url}\n${[comment, ...replies].map((entry) => `@${entry.author?.login ?? "ghost"}:\n${entry.body}`).join("\n\n")}`) } : {}),
     edit: (comment, body) => comment.kind === "issue-comment" || comment.kind === "review-comment" ? discussion.edit({ commentId: comment.id, kind: comment.kind, body }) : Promise.resolve(false),
+    deleteComment: (comment) => comment.kind === "issue-comment" || comment.kind === "review-comment" ? discussion.deleteComment({ commentId: comment.id, kind: comment.kind === "issue-comment" ? "delete-issue-comment" : "delete-review-comment", body: "" }) : Promise.resolve(false),
+    dismissReview: (id, reason) => discussion.dismissReview({ action: "dismiss-review", reviewId: id, message: reason }),
     react: (subjectId, content, reacted) => discussion.react({ ...(subjectId ? { subjectId } : {}), content, reacted }),
     reply: (threadId, body) => discussion.reply({ threadId, body }),
     resolve: (threadId, resolved) => discussion.resolve({ threadId, resolved }),
@@ -349,7 +353,7 @@ export function V1PullRequestDetailSurface({
                 <ExternalLinkIcon aria-hidden className="size-3.5" />
               </a>
             ) : null}
-            {summary ? <V1PullRequestDetailMenu summary={summary} actions={activeDetail && prActions.permissions ? <PrActionMenu key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} onDelete={() => setDeleteScope(confirmScopeKey)} /> : undefined} /> : null}
+            {summary ? <V1PullRequestDetailMenu summary={summary} actions={activeDetail && prActions.permissions ? <PrActionMenu key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} onDelete={() => setDeleteScope(confirmScopeKey)} canWrite={canWriteSource} onRefresh={() => setRefreshTick((value) => value + 1)} /> : undefined} /> : null}
             <Tooltip>
               <TooltipTrigger
                 render={

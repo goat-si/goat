@@ -3,6 +3,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { writeFoldLongBotAnswers } from "../ui-state/botAnswerFold.ts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: {
@@ -171,6 +172,9 @@ describe("BotLiveStatusFooter (4 states + reduced motion)", () => {
 });
 
 describe("BotChat Grok UX integration (multi-bubble grouping, long-bubble fold, Read receipt, live footer)", () => {
+  // Long answers show whole by default (#4245); these tests turn "Fold long bot answers" on.
+  beforeEach(() => { writeFoldLongBotAnswers(true); });
+  afterEach(() => { writeFoldLongBotAnswers(false); });
   async function openChat(cardPatch: Parameters<typeof makeBotCard>[1] = {}) {
     teardown.push(installTimelineDomShims());
     const card = makeBotCard(THREAD, cardPatch);

@@ -504,6 +504,21 @@ export class FakeHost implements Transport {
     this.fleetOverride = snapshot;
     for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot });
   }
+  /** E2E (usage fleet): each machine's own provider list by node id, as goat2-host relays a remote machine's
+   * subscribe_providers; `local` replaces this host's own list. Serves host_status.remoteSettings so the client opens
+   * per-machine provider feeds. Off until serveFleetProviders(). */
+  private fleetProviders: { readonly local: ServerProviderEntry[] | null; readonly byNode: Readonly<Record<string, ServerProviderEntry[]>> } | null = null;
+  serveFleetProviders(byNode: Readonly<Record<string, ServerProviderEntry[]>>, local: ServerProviderEntry[] | null = null) {
+    this.fleetProviders = { local, byNode: { ...byNode } };
+    if (local !== null) {
+      for (const [subId, emitList] of this.providerSubEmitters) {
+        this.providerSubs.get(subId)?.();
+        this.providerSubs.delete(subId);
+        emitList(local);
+      }
+    }
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
 
   /** R-D phones as goat2-host serves them (e2e/fleet.spec.ts): host_status.phones, the list, one live invite, waiting
    * pairings. Off until servePhones(), as on a host without Pen. */
@@ -604,12 +619,12 @@ export class FakeHost implements Transport {
       ...(this.world.forgePullRequests
         ? {
             forge: true,
-            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels
+            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.viewedFiles
               ? {
                   pullRequestMethods: [
                     "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_run_action",
-                    ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline"] : []),
-                    ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_capabilities", "pull_request_viewed_files", "pull_request_set_file_viewed", "pull_request_diff"] : []),
+                    ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_update_comment"] : []),
+                    ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_viewed_files", "pull_request_set_file_viewed", "pull_request_diff"] : []),
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                   ],
                 }
@@ -634,6 +649,7 @@ export class FakeHost implements Transport {
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
       ...(this.lanScene !== null ? { lanConnections: this.lanStatus() } : {}),
+      ...(this.fleetProviders !== null ? { remoteSettings: true } : {}),
       remoteThreadContext: true } as HostFrame);
   }
   /** Connections on this network as goat2-host reports them (host_status.lanConnections, docs/design/pen-lan-off.md):
@@ -1416,12 +1432,17 @@ export class FakeHost implements Transport {
       case "subscribe_providers": {
         // Provider scenes serve fakeProviders.ts; a world without one has no provider instances (empty state).
         const subId = frame.subId;
+        if (frame.machine !== undefined && frame.machine !== null && this.fleetProviders !== null) {
+          this.emit({ type: "providers", subId, providers: this.fleetProviders.byNode[frame.machine.nodeId] ?? [] });
+          return;
+        }
         const emitList = (providers: ServerProviderEntry[]) => {
           this.lastProviders = providers;
           this.emit({ type: "providers", subId, providers: providers.filter((e) => !this.deletedProviders.has(e.instanceId)) });
         };
         this.providerSubEmitters.set(subId, emitList);
-        if (this.world.providers) this.providerSubs.set(subId, this.world.providers.onList(emitList));
+        if (this.fleetProviders?.local) emitList(this.fleetProviders.local);
+        else if (this.world.providers) this.providerSubs.set(subId, this.world.providers.onList(emitList));
         else emitList([]);
         return;
       }
@@ -2135,6 +2156,18 @@ export class FakeHost implements Transport {
         const matches = scopedItems.filter((item) => (!query || item.title.toLowerCase().includes(query) || String(item.number).includes(query)) && (frame.state === "all" || item.state === frame.state));
         return this.ok({ pullRequestList: { scopeId, host: scene.host, repository: scene.repository, items: matches.slice(0, frame.limit), truncated: matches.length > frame.limit, continues: false } });
       }
+      case "pull_request_search": {
+        const scene = this.world.forgePullRequests;
+        if (!scene) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+        if (scene.error) return { type: "command_result", ok: false, error: scene.error };
+        if (frame.cursor) return this.fail("not_available", "This search page is not available in this demo.");
+        const text = frame.query?.trim().toLowerCase() ?? "";
+        const relationNumbers = frame.relation === "authored" ? scene.authoredNumbers : frame.relation === "review-requested" ? scene.reviewingNumbers : undefined;
+        const matches = scene.items.filter((item) => (!relationNumbers || relationNumbers.includes(item.number)) &&
+          (!text || item.title.toLowerCase().includes(text)) && (frame.state === "all" || item.state === frame.state));
+        const query = ["is:pr", frame.state === "all" ? "" : `is:${frame.state}`, frame.relation === "all" ? "" : `${frame.relation}:demo`, text ? JSON.stringify(text) : ""].filter(Boolean).join(" ");
+        return this.ok({ pullRequestSearch: { scopeId: "fake:search", host: scene.host, query, items: matches.slice(0, frame.limit), truncated: matches.length > frame.limit } });
+      }
       case "pull_request_get": {
         const scene = this.world.forgePullRequests;
         if (!scene) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
@@ -2156,6 +2189,27 @@ export class FakeHost implements Transport {
         if (!timeline) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
         return this.ok({ pullRequestTimeline: timeline });
       }
+      case "forge_providers":
+        if (this.world.forgePullRequests) return this.ok({ forgeProviders: [] });
+        return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+      case "pull_request_capabilities": {
+        const scene = this.world.forgePullRequests;
+        if (!scene) return this.fail("not_available", "Capabilities are unavailable in this demo.");
+        const timeline = !!scene.timelines?.[frame.pullRequest.number];
+        const viewed = !!scene.viewedFiles?.[frame.pullRequest.number];
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: timeline ? ["cancel-workflow-run", "dismiss-review"] : ["cancel-workflow-run"], mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: timeline ? ["cancel-workflow-run", "dismiss-review"] : ["cancel-workflow-run"], comment: timeline, resolve: false, verdicts: [], requestReviewers: false } } });
+      }
+      case "pull_request_update_comment": {
+        const timelines = this.world.forgePullRequests?.timelines;
+        const timeline = timelines?.[frame.pullRequest.number];
+        const { commentId, kind } = frame.input;
+        if (!timelines || !timeline || (kind !== "delete-issue-comment" && kind !== "delete-review-comment")) return this.fail("not_available", "This operation is not available in this demo.");
+        const comment = timeline.comments.find((item) => item.id === commentId && item.canEdit === true && item.kind === (kind === "delete-issue-comment" ? "issue-comment" : "review-comment")) ?? (kind === "delete-review-comment" ? timeline.reviewThreads.flatMap((thread) => thread.comments).find((item) => item.id === commentId && item.canEdit === true) : undefined);
+        if (!comment) return this.fail("not_available", "Comment is not available in this demo.");
+        const reviewThreads = timeline.reviewThreads.map((thread) => ({ ...thread, comments: thread.comments.filter((item) => item.id !== commentId) })).filter((thread) => thread.comments.length > 0);
+        timelines[frame.pullRequest.number] = { ...timeline, reviewThreads, comments: timeline.comments.filter((item) => item.id !== commentId), commentCount: Math.max(0, timeline.commentCount - 1) };
+        return this.ok({});
+      }
       case "pull_request_check_log": {
         if (this.world.forgePullRequests && frame.pullRequest.number === 7704 && frame.checkUrl === "https://github.com/goat-si/goat/actions/runs/91021/job/42") {
           return this.ok({ pullRequestCheckLog: { log: "GitHub returned no log for this job; it concluded failure.\nTest failed\nA snapshot needs updating.\nsrc/PullsScreen.test.tsx:42 failure: Snapshot does not match", detail: null } });
@@ -2168,6 +2222,15 @@ export class FakeHost implements Transport {
       }
       case "pull_request_run_action": {
         if (this.world.forgePullRequests && frame.input.action === "cancel-workflow-run" && frame.input.runId === 1) return this.ok({});
+        if (frame.input.action === "dismiss-review") {
+          const timelines = this.world.forgePullRequests?.timelines;
+          const timeline = timelines?.[frame.pullRequest.number];
+          if (!timelines || !timeline || !frame.input.reviewId || !frame.input.message?.trim() || frame.input.message.length > 1024) return this.fail("not_available", "This operation is not available in this demo.");
+          const review = timeline.comments.find((item) => item.id === frame.input.reviewId && item.kind === "review" && (item.reviewState === "APPROVED" || item.reviewState === "CHANGES_REQUESTED"));
+          if (!review) return this.fail("not_available", "Review is not available in this demo.");
+          timelines[frame.pullRequest.number] = { ...timeline, comments: timeline.comments.map((item) => item.id === review.id ? { ...item, reviewState: "DISMISSED" } : item) };
+          return this.ok({});
+        }
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       }
       case "pull_request_viewed_files": {
@@ -2187,10 +2250,6 @@ export class FakeHost implements Transport {
         if (!diff) return this.fail("not_available", "Diff is unavailable in this demo.");
         return this.ok({ pullRequestDiff: diff });
       }
-      case "pull_request_capabilities": {
-        if (!this.world.forgePullRequests) return this.fail("not_available", "Capabilities are unavailable in this demo.");
-        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!this.world.forgePullRequests.diffs?.[frame.pullRequest.number], comment: false, actions: ["cancel-workflow-run"], mergeMethods: [], search: false, ...(this.world.forgePullRequests.viewedFiles?.[frame.pullRequest.number] ? { viewedFiles: "host" as const } : {}), workflowRuns: true, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run"], comment: false, resolve: false, verdicts: [], requestReviewers: false } } });
-      }
       case "forge_github_app":
         return this.ok({
           forgeGithubApp: {
@@ -2199,13 +2258,9 @@ export class FakeHost implements Transport {
             hosts: [],
           },
         });
-      case "forge_providers":
-        if (this.world.forgePullRequests) return this.ok({ forgeProviders: [] });
-        return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "thread_pull_request":
       case "pull_request_update":
       case "pull_request_comment":
-      case "pull_request_update_comment":
       case "pull_request_submit_review":
       case "pull_request_reply_thread":
       case "pull_request_set_thread_resolution":

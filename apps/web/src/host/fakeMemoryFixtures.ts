@@ -12,6 +12,7 @@ import {
   MEMORY_USER_L1_MAX_CHARS,
   type MemoryEffectivePromptPreview,
   type MemoryEffectivePromptSlot,
+  type MemoryFileEntry,
   type MemoryFileKind,
   type MemoryHistoryEntry,
   type MemoryHistoryRun,
@@ -47,6 +48,63 @@ export function utf8Bytes(text: string): number {
 
 export function slugifyPath(path: string): string {
   return path.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
+const LABEL_SUMMARY_MAX_CHARS = 120;
+
+/** The `memory_list_files` entry the fake host serves for `file`. */
+export function fakeMemoryFileEntry(file: FakeMemoryFile, hasConflict: boolean): MemoryFileEntry {
+  return {
+    path: file.path,
+    kind: file.kind,
+    bytes: utf8Bytes(file.content),
+    revision: file.revision,
+    updatedAt: file.updatedAt,
+    synced: file.synced,
+    virtualMerged: file.virtualMerged,
+    hasConflict,
+    ...(file.provenance !== undefined ? { provenance: file.provenance } : {}),
+    ...deriveFakeMemoryLabels(file.content),
+  };
+}
+
+/**
+ * Human labels the real host derives for a memory page (goat2_memory::labels): frontmatter
+ * `title:`/`name:` or the first `# ` heading, and the first bullet as a short summary.
+ */
+export function deriveFakeMemoryLabels(content: string): {
+  readonly title?: string;
+  readonly summary?: string;
+} {
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  let index = 0;
+  let title = "";
+  if ((lines[0] ?? "").trim() === "---") {
+    const close = lines.findIndex((line, idx) => idx > 0 && line.trim() === "---");
+    if (close > 0) {
+      for (const line of lines.slice(1, close)) {
+        const match = /^(title|name):\s*(.+)$/.exec(line);
+        if (match && title.length === 0) title = (match[2] ?? "").trim();
+      }
+      index = close + 1;
+    }
+  }
+  let summary = "";
+  for (const line of lines.slice(index)) {
+    const heading = /^#\s+(.+)$/.exec(line);
+    if (heading && title.length === 0) title = (heading[1] ?? "").trim();
+    const bullet = /^\s*[-*+]\s+(.+)$/.exec(line);
+    if (bullet && summary.length === 0) {
+      summary = (bullet[1] ?? "").replace(/<!--[\s\S]*?-->/g, "").trim();
+    }
+  }
+  if (summary.length > LABEL_SUMMARY_MAX_CHARS) {
+    summary = `${summary.slice(0, LABEL_SUMMARY_MAX_CHARS - 1).trimEnd()}…`;
+  }
+  return {
+    ...(title.length > 0 ? { title } : {}),
+    ...(summary.length > 0 ? { summary } : {}),
+  };
 }
 
 export function classifyMemoryFileKind(path: string): MemoryFileKind {
@@ -408,6 +466,47 @@ export function buildBaseMemoryFiles(): FakeMemoryFile[] {
         "- Confirmed 3-tab Settings layout: Overview, History, and Configure.",
       ],
       [{ at: "2026-12-01T21:15:00Z", content: "2026-12-01: Logged Memory v2 UI decisions." }],
+    ),
+    seedFakeMemoryFile(
+      "projects/38ad751d-d84f-4c55-9d1c-6f1b2a7e9c10.md",
+      "2026-12-06T09:10:00Z",
+      "dream",
+      [
+        "---",
+        "id: 01JE9X2K8M4P7Q9R1S3T5V7W04",
+        "kind: project",
+        "title: 메모리 리더 개선",
+        "updated: 2026-12-06T09:10:00Z",
+        "provenance: user",
+        "---",
+        "",
+        "# 메모리 리더 개선",
+        "",
+        "## Current",
+        "<!-- fact:memory.reader observed:2026-12-06 src:user -->",
+        "- 읽기 화면은 사람 제목을 먼저 보여주고 파일 경로는 작게 둔다.",
+        "<!-- fact:memory.editor observed:2026-12-05 src:thread -->",
+        "- Edit mode keeps fact comments and frontmatter byte for byte.",
+        "",
+        "## History",
+        "<!-- fact:memory.reader observed:2026-11-20 superseded:2026-12-06 src:user -->",
+        "- [2026-11-20] Reader showed the raw file path as its title.",
+      ],
+      [{ at: "2026-12-06T09:10:00Z", content: "2026-12-06: Recorded memory reader decisions." }],
+    ),
+    seedFakeMemoryFile(
+      "threads/thr_bade9072c41e4f0a9d3b.md",
+      "2026-12-06T11:40:00Z",
+      "agent:extraction",
+      [
+        "# Release checklist review",
+        "",
+        "## Current",
+        "<!-- fact:release.ci observed:2026-12-06 src:user -->",
+        "- Run fast CI on the exact PR head before merging.",
+      ],
+      [{ at: "2026-12-06T11:40:00Z", content: "2026-12-06: Summarized release checklist thread." }],
+      "thread:thr_bade9072c41e4f0a9d3b",
     ),
   ];
 }
