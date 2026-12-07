@@ -1,0 +1,575 @@
+//! UI thread panel, settings, projects and provider flows on another machine.
+//!
+//! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
+
+use super::*;
+
+/// Route a person's Files, terminal, or Git/Version Control panel frame to the device bound to
+/// its machine id. Preserves the owning host's reply, idempotency, and refusal details.
+pub(crate) async fn ui_thread_panel(
+    host: &Host,
+    machine: &MachineRef,
+    mut frame: goat2_contracts::ClientFrame,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    let label = if machine.name.trim().is_empty() {
+        machine.node_id.as_str()
+    } else {
+        machine.name.trim()
+    };
+    let surface_error = |result: SurfaceResult| match result {
+        SurfaceResult::Error { error } => {
+            let reason = if error.reason == "peer_unreachable" {
+                "remote_unreachable".to_owned()
+            } else {
+                error.reason
+            };
+            let message = if reason == "remote_unreachable" {
+                format!("{label} is offline or unreachable")
+            } else if reason == "remote_outdated" {
+                format!(
+                    "{label} runs an older GOAT 2; update it to use remote Files, terminal and Git"
+                )
+            } else {
+                error.message
+            };
+            goat2_contracts::CommandError {
+                code: error.code,
+                reason,
+                message,
+                retryable: error.retryable,
+                details: error.details,
+            }
+        }
+        _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
+    };
+    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+        .await
+        .map_err(surface_error)?;
+    if client.peer_device_id != machine.node_id {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(crate::api::command_error(
+            crate::api::Reason::IdentityChanged,
+            "The remote machine identity changed",
+        ));
+    }
+    if !client.supports_ui_remote_panels {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!(
+                "{label} runs an older GOAT 2; update it to use remote Files, terminal and Git"
+            ),
+            retryable: false,
+            details: None,
+        });
+    }
+    if matches!(
+        frame,
+        goat2_contracts::ClientFrame::RescanGlobalSkills { .. }
+    ) && !client.supports_ui_remote_skills
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to use its skills from here"),
+            retryable: false,
+            details: None,
+        });
+    }
+    // An owner without MESH_CAP_UI_REMOTE_PR_WORKTREE refuses a worktree checkout; it is never sent one.
+    if matches!(
+        frame,
+        goat2_contracts::ClientFrame::GitPreparePullRequestThread {
+            mode: goat2_contracts::GitPreparePullRequestThreadMode::Worktree,
+            ..
+        }
+    ) && !client.supports_ui_remote_pr_worktree
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!(
+                "Update GOAT 2 on {label} to check out pull requests into a worktree there"
+            ),
+            retryable: false,
+            details: None,
+        });
+    }
+    let actual_machine = client.peer_machine.clone();
+    let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
+    let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
+    let unknown_forge = || {
+        crate::api::command_error(
+            crate::api::Reason::UnknownOutcome,
+            "The change may have been applied. Check the pull request or repository before trying again.",
+        )
+    };
+    if !crate::ws::remote_panel::clear_panel_machine(&mut frame)
+        || crate::ws::remote_panel::panel_thread_id(&frame).is_none()
+    {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "Unsupported remote panel request",
+        ));
+    }
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
+    }
+    let (response, _, _) = Box::pin(send_peer_rpc(
+        client,
+        PeerRpcBody::UiThreadPanel {
+            frame: Box::new(frame),
+        },
+    ))
+    .await
+        .map_err(|result| {
+            if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
+                return surface_error(result);
+            }
+            if forge_write { return unknown_forge(); }
+            if mutating {
+                let mut error = crate::api::command_error(
+                    crate::api::Reason::UnknownOutcome,
+                    "The remote machine may have applied this command; retry with the same request key",
+                );
+                error.retryable = true;
+                error
+            } else {
+                goat2_contracts::CommandError {
+                    code: ErrorCode::Unavailable,
+                    reason: "remote_unreachable".into(),
+                    message: format!("{label} is offline or unreachable"),
+                    retryable: true,
+                    details: None,
+                }
+            }
+        })?;
+    if forge_write
+        && ((response.ok && response.error.is_some()) || (!response.ok && response.value.is_some()))
+    {
+        return Err(unknown_forge());
+    }
+    if !response.ok {
+        let error = response.error.ok_or_else(|| {
+            if forge_write {
+                unknown_forge()
+            } else {
+                crate::api::command_error(
+                    crate::api::Reason::Internal,
+                    format!("{label} returned no result"),
+                )
+            }
+        })?;
+        if forge_write
+            && (error.reason == "unknown_outcome" || error.code == ErrorCode::UnknownOutcome)
+        {
+            return Err(unknown_forge());
+        }
+        return Err(goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: None,
+        });
+    }
+    let inner: Result<Value, goat2_contracts::CommandError> =
+        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
+            if forge_write {
+                unknown_forge()
+            } else {
+                crate::api::command_error(
+                    crate::api::Reason::Internal,
+                    format!("{label} returned an invalid panel result"),
+                )
+            }
+        })?;
+    if forge_write
+        && let Ok(value) = &inner
+        && serde_json::from_value::<crate::api::CommandValue>(value.clone()).is_err()
+    {
+        return Err(unknown_forge());
+    }
+    inner.map(|value| (value, actual_machine)).map_err(|error| {
+        if forge_write
+            && (error.reason == "unknown_outcome" || error.code == ErrorCode::UnknownOutcome)
+        {
+            unknown_forge()
+        } else {
+            error
+        }
+    })
+}
+
+/// Route a machine-scoped settings or provider frame (`update_settings`, `set_provider_instance`,
+/// `delete_provider_instance`, `refresh_providers`, or unary `subscribe_settings` /
+/// `subscribe_providers` snapshot) to the bound peer. Never logs secret values.
+pub(crate) async fn ui_remote_settings(
+    host: &Host,
+    machine: &MachineRef,
+    mut frame: goat2_contracts::ClientFrame,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    if goat2_host_peer::remote_settings::is_provider_flow_frame(&frame) {
+        return Box::pin(ui_remote_provider_flow(host, machine, frame)).await;
+    }
+    let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
+    let provider_setup = goat2_host_peer::remote_settings::is_provider_setup_frame(&frame);
+    if !crate::ws::remote_settings::clear_settings_machine(&mut frame) {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "Unsupported remote settings request",
+        ));
+    }
+    ui_remote_settings_rpc(
+        host,
+        machine,
+        PeerRpcBody::UiSettings {
+            frame: Box::new(frame),
+        },
+        mutating,
+        provider_setup,
+    )
+    .await
+}
+
+/// Route a person's Add project frame (`browse_directory`, `open_project_folder`, `create_project`)
+/// addressed to another machine of this fleet to that machine (lane RP, owner P0 2026-12-07). The
+/// peer must advertise [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT]; an older one is refused
+/// here with `remote_outdated` before anything is sent. Never runs the frame on this host.
+pub(crate) async fn ui_remote_projects(
+    host: &Host,
+    machine: &MachineRef,
+    mut frame: goat2_contracts::ClientFrame,
+) -> Result<Value, goat2_contracts::CommandError> {
+    let mutating = crate::ws::remote_projects::is_mutating_projects_frame(&frame);
+    if !crate::ws::remote_projects::clear_projects_machine(&mut frame) {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "Unsupported remote project request",
+        ));
+    }
+    let label = if machine.name.trim().is_empty() {
+        machine.node_id.as_str()
+    } else {
+        machine.name.trim()
+    };
+    let unreachable = || goat2_contracts::CommandError {
+        code: ErrorCode::Unavailable,
+        reason: "remote_unreachable".into(),
+        message: format!("{label} is offline or unreachable"),
+        retryable: true,
+        details: None,
+    };
+    let outdated = || goat2_contracts::CommandError {
+        code: ErrorCode::FailedPrecondition,
+        reason: "remote_outdated".into(),
+        message: format!(
+            "{label} runs an older GOAT 2 that cannot add projects from another machine; update it from Fleet"
+        ),
+        retryable: false,
+        details: None,
+    };
+    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+        .await
+        .map_err(|result| match result {
+            SurfaceResult::Error { error } if error.reason == "remote_outdated" => outdated(),
+            SurfaceResult::Error { error } if error.reason != "peer_unreachable" => {
+                goat2_contracts::CommandError {
+                    code: error.code,
+                    reason: error.reason,
+                    message: error.message,
+                    retryable: error.retryable,
+                    details: error.details,
+                }
+            }
+            _ => unreachable(),
+        })?;
+    if client.peer_device_id != machine.node_id {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(crate::api::command_error(
+            crate::api::Reason::IdentityChanged,
+            "The remote machine identity changed",
+        ));
+    }
+    if !client.supports_ui_remote_add_project {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(outdated());
+    }
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
+    }
+    let (response, _, _) = Box::pin(send_peer_rpc(
+        client,
+        PeerRpcBody::UiProjects {
+            frame: Box::new(frame),
+        },
+    ))
+    .await
+    .map_err(|result| {
+        if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal"))
+            && let SurfaceResult::Error { error } = result
+        {
+            return goat2_contracts::CommandError {
+                code: error.code,
+                reason: error.reason,
+                message: error.message,
+                retryable: error.retryable,
+                details: error.details,
+            };
+        }
+        if mutating {
+            // The UI keeps this request's key and sends it again when the person adds the same folder again, so the
+            // owner replays what it did instead of adding twice.
+            let mut error = crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                format!("{label} may have added this project; add it again to check"),
+            );
+            error.retryable = true;
+            error
+        } else {
+            unreachable()
+        }
+    })?;
+    if !response.ok {
+        let error = response.error.ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                format!("{label} returned no result"),
+            )
+        })?;
+        return Err(goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: None,
+        });
+    }
+    let inner: Result<Value, goat2_contracts::CommandError> =
+        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                format!("{label} returned an invalid project result"),
+            )
+        })?;
+    inner
+}
+
+/// Route a target-side partial provider instance patch (`enabled` and/or `code_mode`) to the bound
+/// peer so target-authoritative `driver`, `acpAgentId`, `displayName`, and secrets are preserved.
+pub(crate) async fn ui_remote_patch_provider_instance(
+    host: &Host,
+    machine: &MachineRef,
+    client_request_id: String,
+    instance_id: goat2_contracts::ProviderInstanceId,
+    enabled: Option<bool>,
+    code_mode: Option<goat2_contracts::ProviderCodeMode>,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    ui_remote_settings_rpc(
+        host,
+        machine,
+        PeerRpcBody::UiPatchProviderInstance {
+            client_request_id,
+            instance_id,
+            enabled,
+            code_mode,
+        },
+        true,
+        false,
+    )
+    .await
+}
+
+pub(super) async fn ui_remote_settings_rpc(
+    host: &Host,
+    machine: &MachineRef,
+    body: PeerRpcBody,
+    mutating: bool,
+    provider_setup: bool,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    ui_remote_machine_rpc(
+        host,
+        machine,
+        body,
+        mutating,
+        if provider_setup {
+            RemoteMachineSurface::ProviderSetup
+        } else {
+            RemoteMachineSurface::Settings
+        },
+    )
+    .await
+}
+
+/// Route a machine-scoped provider step (`provider_install_*`, `provider_auth_*`, the ACP
+/// registry frames) to the owning peer (`PeerRpcBody::UiProviderFlow`). The owner runs it with its
+/// own CLI, credential store and install folder; only the step's state comes back. An owner without
+/// [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS] is refused before anything is sent.
+/// A `provider_auth_respond` carries what the person typed: it is sent once and never logged.
+pub(crate) async fn ui_remote_provider_flow(
+    host: &Host,
+    machine: &MachineRef,
+    mut frame: goat2_contracts::ClientFrame,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    let mutating = goat2_host_peer::remote_settings::is_mutating_provider_flow_frame(&frame);
+    if !goat2_host_peer::remote_settings::clear_provider_flow_machine(&mut frame) {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "Unsupported remote provider request",
+        ));
+    }
+    ui_remote_machine_rpc(
+        host,
+        machine,
+        PeerRpcBody::UiProviderFlow {
+            frame: Box::new(frame),
+        },
+        mutating,
+        RemoteMachineSurface::ProviderFlows,
+    )
+    .await
+}
+
+/// Which machine-scoped surface a [ui_remote_machine_rpc] call serves: decides the owner capability
+/// it needs and the sentence an older owner gets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RemoteMachineSurface {
+    Settings,
+    /// Install, cancel and sign-out (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP]).
+    ProviderSetup,
+    ProviderFlows,
+}
+
+impl RemoteMachineSurface {
+    pub(super) fn outdated_message(self, label: &str) -> String {
+        match self {
+            Self::Settings | Self::ProviderSetup => {
+                format!("{label} runs an older GOAT 2; update it to change its settings")
+            }
+            Self::ProviderFlows => format!(
+                "{label} runs an older GOAT 2; update it to install or sign in to providers there from this machine"
+            ),
+        }
+    }
+
+    pub(super) fn supported(self, client: &PeerRpcClient) -> bool {
+        match self {
+            Self::Settings => client.supports_ui_remote_settings,
+            Self::ProviderSetup => {
+                client.supports_ui_remote_settings && client.supports_ui_remote_provider_setup
+            }
+            Self::ProviderFlows => client.supports_ui_remote_provider_flows,
+        }
+    }
+}
+
+pub(super) async fn ui_remote_machine_rpc(
+    host: &Host,
+    machine: &MachineRef,
+    body: PeerRpcBody,
+    mutating: bool,
+    surface: RemoteMachineSurface,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    let label = if machine.name.trim().is_empty() {
+        machine.node_id.as_str()
+    } else {
+        machine.name.trim()
+    };
+    let surface_error = |result: SurfaceResult| match result {
+        SurfaceResult::Error { error } => {
+            let reason = if error.reason == "peer_unreachable" {
+                "remote_unreachable".to_owned()
+            } else {
+                error.reason
+            };
+            let message = if reason == "remote_unreachable" {
+                format!("{label} is offline or unreachable")
+            } else if reason == "remote_outdated" {
+                surface.outdated_message(label)
+            } else {
+                error.message
+            };
+            goat2_contracts::CommandError {
+                code: error.code,
+                reason,
+                message,
+                retryable: error.retryable,
+                details: error.details,
+            }
+        }
+        _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
+    };
+    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+        .await
+        .map_err(surface_error)?;
+    if client.peer_device_id != machine.node_id {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(crate::api::command_error(
+            crate::api::Reason::IdentityChanged,
+            "The remote machine identity changed",
+        ));
+    }
+    if !surface.supported(&client) {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: surface.outdated_message(label),
+            retryable: false,
+            details: None,
+        });
+    }
+    let actual_machine = client.peer_machine.clone();
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
+    }
+    let (response, _, _) = Box::pin(send_peer_rpc(client, body))
+        .await
+        .map_err(|result| {
+            if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
+                return surface_error(result);
+            }
+            if mutating {
+                let mut error = crate::api::command_error(
+                    crate::api::Reason::UnknownOutcome,
+                    "The remote machine may have applied this command; retry with the same request key",
+                );
+                error.retryable = true;
+                error
+            } else {
+                goat2_contracts::CommandError {
+                    code: ErrorCode::Unavailable,
+                    reason: "remote_unreachable".into(),
+                    message: format!("{label} is offline or unreachable"),
+                    retryable: true,
+                    details: None,
+                }
+            }
+        })?;
+    if !response.ok {
+        let error = response.error.ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                format!("{label} returned no result"),
+            )
+        })?;
+        return Err(goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: None,
+        });
+    }
+    let inner: Result<Value, goat2_contracts::CommandError> =
+        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                format!("{label} returned an invalid settings result"),
+            )
+        })?;
+    inner.map(|value| (value, actual_machine))
+}

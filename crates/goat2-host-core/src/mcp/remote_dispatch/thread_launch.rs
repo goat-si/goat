@@ -1,0 +1,714 @@
+//! The thread.launch MCP handler.
+//!
+//! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
+
+use super::*;
+
+pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
+    // A keyed local launch answers its first launch again (catalog: idempotency "key"); the
+    // fingerprint is every argument but the key, attachment paths included.
+    let launch_fingerprint = {
+        let mut unkeyed = args.clone();
+        unkeyed.client_request_id = None;
+        args_fingerprint(&unkeyed)
+    };
+    if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
+        && !host.inner.opts.plan_mode_enabled
+    {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Plan mode is not enabled",
+            false,
+        );
+    }
+    if let Err(err) = precheck_thread_launch(caller, &args) {
+        return err;
+    }
+    let title = args.title.trim().to_owned();
+    let outside_client = crate::core::mcp_ops::outside_client_for_caller(caller);
+    let (caller_card, caller_runtime_mode, caller_is_plan) = if let Some(ref client) =
+        outside_client
+    {
+        let Some(ceiling) = client.runtime_mode_ceiling() else {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This tool changes the environment, and this MCP client was approved for read-only access.",
+                false,
+            );
+        };
+        if let Some(mode) = &args.runtime_mode
+            && crate::bot::routing::exceeds(&ceiling, mode)
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
+                format!(
+                    "Requested runtime mode {} is broader than client mode {}.",
+                    mode.as_str(),
+                    client.mode.as_str()
+                ),
+                false,
+            );
+        }
+        (None, ceiling, false)
+    } else {
+        let Some(card) = host.inner.store.card(&caller.thread_id) else {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "calling thread not found",
+                false,
+            );
+        };
+        if let Some(mode) = &args.runtime_mode
+            && crate::bot::routing::exceeds(&card.engine.runtime_mode, mode)
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
+                format!(
+                    "Requested runtime mode {} is broader than caller mode {}.",
+                    mode.as_str(),
+                    card.engine.runtime_mode.as_str()
+                ),
+                false,
+            );
+        }
+        let is_plan = host.is_thread_in_plan_mode(&caller.thread_id);
+        if is_plan
+            && matches!(
+                args.workspace_strategy,
+                Some(WorkspaceStrategy::Worktree { .. })
+            )
+        {
+            return crate::core::plan_mode_read_only_error("thread.launch (worktree)");
+        }
+        let mode = card.engine.runtime_mode.clone();
+        (Some(card), mode, is_plan)
+    };
+    let effective_runtime_mode =
+        start_runtime_mode(args.runtime_mode.clone(), Some(&caller_runtime_mode));
+    let child_interaction_mode = match crate::core::child_interaction_mode(
+        caller_is_plan,
+        args.interaction_mode.map(|mode| match mode {
+            goat2_contracts::LaunchInteractionMode::Default => {
+                goat2_contracts::ChildInteractionMode::Default
+            }
+            goat2_contracts::LaunchInteractionMode::Plan => {
+                goat2_contracts::ChildInteractionMode::Plan
+            }
+        }),
+        "thread.launch",
+    ) {
+        Ok(mode) => mode,
+        Err(error) => return *error,
+    };
+    let forwarded_model_selection = args.model_selection;
+    if caller_is_plan
+        && forwarded_model_selection
+            .as_ref()
+            .and_then(|s| s.options.as_ref())
+            .is_some_and(|options| crate::core::options_drop_plan_mode(options))
+    {
+        return crate::core::interaction_mode_escalation_denied_error("thread.launch");
+    }
+    let remote_host = match resolve_target_host(host, args.host.as_deref()) {
+        Ok(h) => h,
+        Err(e) => return e,
+    };
+    let requires_session_caps =
+        requires_remote_session_capabilities(host, caller_card.as_ref(), args.capabilities);
+    let notify_on_completion = if outside_client.is_some() {
+        false
+    } else {
+        args.notify_on_completion.unwrap_or(true)
+    };
+    let report_delivery = if outside_client.is_some() {
+        ReportDeliveryMode::default()
+    } else {
+        args.report_delivery.unwrap_or_default()
+    };
+
+    // S1b: what a bot launched this for (an outside client is never a bot's thread). A worktree
+    // in Scratch runs in its root, so it is not coding by GOAT 1's rule.
+    let launches_worktree = args.scratch != Some(true)
+        && matches!(
+            args.workspace_strategy,
+            Some(WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::ExistingWorktree { .. })
+        );
+    let bot_work_kind = match crate::core::commands::bot_work_kind_for(
+        caller_card
+            .as_ref()
+            .is_some_and(|card| crate::core::commands::is_bot_work_caller(host, card)),
+        args.bot_work_kind,
+        launches_worktree,
+    ) {
+        Ok(kind) => kind,
+        Err(message) => {
+            return SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false);
+        }
+    };
+
+    if let Some(peer_host) = remote_host {
+        // A keyed launch's receipt on this machine decides first (a finished one answers before
+        // its files are read).
+        let sent = match SentLaunch::check(
+            host,
+            caller,
+            args.client_request_id.as_deref(),
+            launch_fingerprint.clone(),
+        ) {
+            Ok(sent) => sent,
+            Err(answer) => return answer,
+        };
+        // Attachments (lane AT): this machine's files, admitted against this thread's boundary
+        // and carried to the peer before the launch.
+        let admitted = if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
+            Some(
+                crate::mcp::agent_attachments::admit_for_caller(
+                    host,
+                    caller,
+                    args.attachments.as_deref(),
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+        // A peer cannot be trusted to keep Plan (older peers ignore it), so a Plan caller launches
+        // nothing remote; the caller's runtime mode travels as the peer's ceiling.
+        if caller_is_plan {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "A thread in Plan mode cannot launch work on another machine.",
+                false,
+            );
+        }
+        let forwarded_runtime_mode = if caller_is_plan {
+            Some(effective_runtime_mode.clone())
+        } else {
+            args.runtime_mode
+        };
+        // Files refused here reserve nothing: the call can be made again with others.
+        if let Some(sent) = &sent
+            && !matches!(admitted, Some(Err(_)))
+            && let Err(refused) = sent.reserve(host)
+        {
+            return refused;
+        }
+        let result = launch_on_remote_peer(
+            host,
+            caller,
+            caller_card.as_ref(),
+            caller_runtime_mode,
+            &peer_host,
+            RemoteWorkKind::Launch,
+            title,
+            args.project_id,
+            args.cwd,
+            args.scratch,
+            forwarded_model_selection,
+            forwarded_runtime_mode,
+            child_interaction_mode,
+            args.workspace_strategy,
+            args.message,
+            notify_on_completion,
+            report_delivery,
+            args.client_request_id,
+            bot_work_kind,
+            None,
+            requires_session_caps,
+            admitted,
+        )
+        .await;
+        if let Some(sent) = &sent {
+            sent.record(host, &result);
+        }
+        return result;
+    }
+
+    // Wait for the provider's Plan status before taking the fence; it is re-read under the fence.
+    let prewarm = forwarded_model_selection.as_ref().or(caller_card
+        .as_ref()
+        .map(|card| &card.engine.model_selection));
+    if let Some(selection) = prewarm {
+        let _ =
+            crate::core::check_child_plan_support(host, selection, &child_interaction_mode).await;
+    }
+    let prewarmed = prewarm.is_some();
+
+    // Every attachment is admitted before anything is created (lane AT); a refusal is answered
+    // after the keyed receipt below, so a retry of a launch that went through answers as before.
+    let admitted =
+        crate::mcp::agent_attachments::admit_for_caller(host, caller, args.attachments.as_deref())
+            .await;
+    let launch_key = args
+        .client_request_id
+        .as_deref()
+        .map(|k| format!("local:{}:{k}", caller.thread_id));
+    let _launch_guard = match &launch_key {
+        Some(key) => match crate::mcp::agent_attachments::guard(host, key) {
+            Ok(guard) => Some(guard),
+            Err(refusal) => return refusal,
+        },
+        None => None,
+    };
+    if let Some(key) = &launch_key {
+        let guard = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = guard.persisted.launch_receipts.get(key)
+            && existing.fingerprint != launch_fingerprint
+        {
+            return SurfaceResult::err(
+                ErrorCode::Conflict,
+                "idempotency_mismatch",
+                "clientRequestId already used with different launch arguments",
+                false,
+            );
+        }
+        if let Some(existing) = guard
+            .persisted
+            .launch_receipts
+            .get(key)
+            .filter(|r| !receipt_pending(r))
+        {
+            let mut value = existing.response.clone();
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("deduplicated".to_owned(), json!(true));
+            }
+            return SurfaceResult::ok(value);
+        }
+    }
+    let admitted = match admitted {
+        Ok(admitted) => admitted,
+        Err(refusal) => return refusal,
+    };
+    // Uploaded before the thread exists (drafts its first input binds), so a failed upload makes
+    // no thread.
+    let attachments = if admitted.is_empty() {
+        Vec::new()
+    } else {
+        let scope = format!(
+            "agent:{}:launch:{}",
+            caller.thread_id,
+            args.client_request_id
+                .clone()
+                .unwrap_or_else(|| new_id("call"))
+        );
+        match crate::mcp::agent_attachments::upload_into(host, None, admitted, &scope).await {
+            Ok(attachments) => attachments,
+            Err(refusal) => return refusal,
+        }
+    };
+
+    // Local thread.launch: hold fence only for local creation/start (never across network I/O).
+    let _fenced = match fence_caller(host, caller).await {
+        Ok(g) => g,
+        Err(e) => return e,
+    };
+    if let Some(ref caller_card) = caller_card {
+        let Some(current_caller) = host.inner.store.card(&caller.thread_id) else {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "calling thread not found",
+                false,
+            );
+        };
+        if host.is_thread_in_plan_mode(&caller.thread_id) != caller_is_plan
+            || current_caller.engine != caller_card.engine
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "The calling thread's modes changed during launch; retry the request.",
+                false,
+            );
+        }
+    }
+    if outside_client.is_some()
+        && args.project_id.is_none()
+        && args.cwd.is_none()
+        && args.scratch != Some(true)
+    {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "target_required",
+            "Pass projectId: this MCP client is not running inside a GOAT thread.",
+            false,
+        );
+    }
+    let explicit_project = args.project_id.is_some();
+    // An explicit cwd files the thread under the project that holds it; the caller's project
+    // applies only without one (docs/lanes/MCP-T3.md S6).
+    let scratch = args.scratch == Some(true);
+    let placed = match scratch {
+        true => Ok(None),
+        false => place_project(host, args.project_id, args.cwd.as_deref()),
+    };
+    let project_id = match placed {
+        Ok(None) if args.cwd.is_none() && !scratch => {
+            caller_card.as_ref().and_then(|c| c.project_id.clone())
+        }
+        Ok(placed) => placed,
+        Err(refused) => return *refused,
+    };
+    let mut cwd = args.cwd.clone();
+    if let Some(pid) = &project_id
+        && let Ok(projects) = &host.inner.projects
+    {
+        match projects.get(pid, false) {
+            Some(p) => {
+                cwd.get_or_insert_with(|| p.workspace_root.as_str().to_owned());
+            }
+            None if explicit_project => {
+                return SurfaceResult::err(
+                    ErrorCode::NotFound,
+                    "project_not_found",
+                    format!("project {} not found", pid.as_str()),
+                    false,
+                );
+            }
+            None => {}
+        }
+    }
+    let cwd = match cwd {
+        Some(path) => path,
+        None => match caller_card.as_ref() {
+            Some(card) => match crate::worktree::wiring::resolve_thread_cwd(card).await {
+                Ok(path) => path,
+                Err(err) => {
+                    return SurfaceResult::err(
+                        ErrorCode::Unavailable,
+                        "worktree_missing",
+                        err.to_string(),
+                        false,
+                    );
+                }
+            },
+            None => host.inner.opts.default_cwd.clone(),
+        },
+    };
+    let selection = match forwarded_model_selection {
+        Some(sel) => sel,
+        None => match caller_card.as_ref() {
+            Some(card) => card.engine.model_selection.clone(),
+            None => match resolve_outside_client_model_selection(host, project_id.as_ref()) {
+                Some(sel) => sel,
+                None => {
+                    return SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "model_required",
+                        "No default provider/model is configured; pass modelSelection explicitly.",
+                        false,
+                    );
+                }
+            },
+        },
+    };
+    let plan_support = if prewarmed {
+        crate::core::check_child_plan_support_now(host, &selection, &child_interaction_mode)
+    } else {
+        // An outside client's default model is known only here; the probe wait is bounded.
+        crate::core::check_child_plan_support(host, &selection, &child_interaction_mode).await
+    };
+    if let Err(error) = plan_support {
+        return *error;
+    }
+    let runtime_mode = effective_runtime_mode;
+
+    let correlation_id = new_id("corr");
+    let launched_by = caller_card.as_ref().and_then(|card| {
+        ProjectText::parse(caller.thread_id.as_str())
+            .ok()
+            .map(|thread_id| LaunchLineage {
+                kind: LaunchLineageKind::Launch,
+                thread_id,
+                environment_id: None,
+                environment_label: None,
+                thread_title: normalized_launcher_title(&card.title),
+                via: Some(LaunchLineageVia::ThreadLaunch),
+                work_kind: None,
+                run_id: ProjectText::parse(caller.run_id.as_str()).ok(),
+            })
+    });
+    // A keyed launch has a thread id of its key and a reservation on disk before anything is made:
+    // a retry after a crash, a lost answer or a refused first input finds the same thread and
+    // finishes what is missing, never a second thread (PR 1 review r2).
+    let launch_id = launch_key.as_ref().map(|key| {
+        let digest: String = Sha256::digest(format!("local-launch\n{key}").as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        ThreadId::new(format!("thr_{}", &digest[..32]))
+    });
+    if let Some(key) = &launch_key {
+        let mut guard = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !guard.persisted.launch_receipts.contains_key(key) {
+            guard.persisted.launch_receipts.insert(
+                key.clone(),
+                LaunchReceipt {
+                    fingerprint: launch_fingerprint.clone(),
+                    response: json!({ "pending": true }),
+                    attachments: None,
+                },
+            );
+            if let Err(error) = host.inner.remote_dispatch.persist_checked(&guard.persisted) {
+                guard.persisted.launch_receipts.remove(key);
+                tracing::warn!(target: "goat2_host_core::mcp::remote_dispatch", %error, "keyed launch not recorded");
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "This machine could not record the launch, so nothing was made; try again.",
+                    true,
+                );
+            }
+        }
+    }
+    let recovered = launch_id.as_ref().and_then(|id| host.inner.store.card(id));
+    let is_recovered = recovered.is_some();
+    let workspace_root = std::path::PathBuf::from(&cwd);
+    let capability_fence = host.inner.memory.send_fence_read().await;
+    let created = match recovered {
+        Some(card) => Ok(card),
+        None => crate::core::commands::create_thread_with_workspace_and_capabilities(
+            host,
+            launch_id.clone(),
+            NewThread {
+                project_id: project_id.clone(),
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: title.clone(),
+                bot_id: None,
+                parent: None,
+                launched_by,
+                engine: EngineConfig {
+                    interaction_mode: Some(child_interaction_mode),
+                    provider_instance_id: selection.instance_id.clone(),
+                    model_selection: selection.clone(),
+                    runtime_mode,
+                    cwd,
+                },
+                bot_work_kind,
+            },
+            args.workspace_strategy
+                .map(|s| (workspace_root.as_path(), s)),
+            args.capabilities,
+        ),
+    };
+    let card = match created {
+        Ok(card) => card,
+        Err(e) => {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "internal",
+                format!("Failed to create thread: {e}"),
+                false,
+            );
+        }
+    };
+    drop(capability_fence);
+
+    // A recovered launch keeps the binding (and correlation id) its first attempt made.
+    let bound = is_recovered
+        .then(|| {
+            let guard = host
+                .inner
+                .remote_dispatch
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard
+                .persisted
+                .local_launches
+                .get(card.id.as_str())
+                .map(|b| b.correlation_id.clone())
+        })
+        .flatten();
+    let correlation_id = bound.clone().unwrap_or(correlation_id);
+    // Bind local launcher relationship BEFORE starting the initial message so completion/reports
+    // can never race ahead of the binding. Outside clients have no calling thread to notify.
+    if outside_client.is_none() && bound.is_none() {
+        {
+            let mut guard = host
+                .inner
+                .remote_dispatch
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard.persisted.local_launches.insert(
+                card.id.as_str().to_owned(),
+                LocalLaunchBinding {
+                    thread_id: card.id.clone(),
+                    launcher_thread_id: caller.thread_id.clone(),
+                    correlation_id: correlation_id.clone(),
+                    notify_on_completion,
+                    report_delivery,
+                    next_report_seq: 0,
+                    report_receipts: HashMap::new(),
+                    created_at: now_rfc3339(),
+                    completion_seq: None,
+                },
+            );
+            host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        }
+        if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
+            host.inner.remote_dispatch.await_result(
+                host,
+                &correlation_id,
+                &caller.thread_id,
+                Some(&card.id),
+            );
+        }
+        if host
+            .inner
+            .scheduled_tasks
+            .is_scheduled_task_origin(host, &caller.thread_id, &caller.run_id)
+            .await
+            .unwrap_or(false)
+        {
+            host.inner
+                .scheduled_tasks
+                .mark_scheduled_descendant(card.id.clone());
+        }
+        // Watched whatever the launch asked: completion wakes are its choice, failures,
+        // questions and failed preparations always wake it (Defect C of #4182).
+        spawn_local_completion_watcher(
+            host.clone(),
+            card.id.clone(),
+            caller.thread_id.clone(),
+            correlation_id.clone(),
+            completion_wakes(notify_on_completion, report_delivery),
+            None,
+        );
+    }
+
+    let mut run_id: Option<RunId> = None;
+    let mut launch_status: Option<&'static str> = None;
+    // A message or attachments start the first run (GOAT 1 ThreadLaunchMcpService.ts:459).
+    let message = args.message.filter(|m| !m.trim().is_empty());
+    let first_key = args
+        .client_request_id
+        .clone()
+        .map(|k| format!("mcp:{}:launch:{k}", caller.thread_id))
+        .unwrap_or_else(|| format!("mcp:{}:launch", card.id));
+    let first_sent = if is_recovered {
+        match host.input_with_key(&card.id, &first_key).await {
+            Ok(found) => found.is_some(),
+            Err(refusal) => return *refusal,
+        }
+    } else {
+        false
+    };
+    if first_sent {
+        launch_status = Some(match host.inner.store.card(&card.id).map(|c| c.status) {
+            Some(goat2_contracts::ThreadStatus::Running) => "running",
+            _ => "queued",
+        });
+    } else if message.is_some() || !attachments.is_empty() {
+        let message = message.unwrap_or_default();
+        let input = NewInput {
+            context_records: Vec::new(),
+            caller_run: None,
+            from: InputSource::User,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: if outside_client.is_some() {
+                None
+            } else {
+                Some(caller.thread_id.clone())
+            },
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            text: message,
+            attachments: Vec::new(),
+            mode: None,
+            client_request_id: first_key.clone(),
+            model_override: None,
+        };
+        match crate::mcp::agent_attachments::deliver(
+            host,
+            &card.id,
+            input,
+            attachments,
+            crate::mcp::agent_attachments::Delivery::Input,
+        )
+        .await
+        {
+            Ok(InputAck { run_id: rid, .. }) => {
+                run_id = rid;
+                launch_status = Some(if run_id.is_some() {
+                    "running"
+                } else {
+                    "queued"
+                });
+            }
+            Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => return refusal,
+            Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
+                return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, false);
+            }
+        }
+    }
+
+    if outside_client.is_none() && !is_recovered {
+        emit_thread_created_item(
+            host,
+            caller,
+            &card.id,
+            &card.title,
+            run_id.clone(),
+            &selection,
+            &correlation_id,
+            None,
+        );
+    }
+
+    let local_host = crate::api::WsHost::this_machine(host).map(|m| m.name);
+    let mut out = json!({
+        "threadId": card.id,
+        "link": format!("[{}](goat-thread://v1/{})", card.title, card.id),
+        "host": local_host,
+        "modelSelection": selection,
+        "runId": run_id,
+        "status": launch_status,
+        "watching": notify_on_completion,
+        "standingInstructionsVersion": Value::Null,
+        "report": { "correlationId": correlation_id },
+    });
+    if let Some(pid) = project_id {
+        out["projectId"] = json!(pid);
+    }
+    launch_cwds(host, &card, &mut out).await;
+    if let Some(key) = launch_key {
+        let mut guard = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.persisted.launch_receipts.insert(
+            key,
+            LaunchReceipt {
+                fingerprint: launch_fingerprint,
+                response: out.clone(),
+                attachments: None,
+            },
+        );
+        host.inner.remote_dispatch.persist_locked(&guard.persisted);
+    }
+    SurfaceResult::ok(out)
+}
