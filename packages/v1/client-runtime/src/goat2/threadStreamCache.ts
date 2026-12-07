@@ -470,7 +470,10 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
 
       const finished = projectTurnItem(scopeRemoteTurnItem(targetId === rawItem.id ? rawItem : { ...rawItem, id: targetId }, threadId));
       if (finished === null) return null;
-      const projected = liveOrdinal !== undefined && finished.ordinal !== liveOrdinal ? { ...finished, ordinal: liveOrdinal } : finished;
+      // An item first seen at its completion is new: it takes the next position after everything shown. Engines count
+      // ordinals per turn (Codex restarts at 0), so its own ordinal would place it among earlier turns' rows.
+      const position = liveOrdinal ?? (prevCompletedId === undefined ? maxOrdinal + 1 : finished.ordinal);
+      const projected = finished.ordinal !== position ? { ...finished, ordinal: position } : finished;
 
       const latestRunId = newestRunId(state.lines) ?? state.checkpointFold?.activeRunId ?? null;
       const out = state.toolOutput[rawId];

@@ -984,6 +984,8 @@ export function projectGoat2Thread(
   }
 
   const runs = new Map<string, RunDraft>();
+  // Each run's run.started line (where the inputs that start it show).
+  const runStartSeq = new Map<string, number>();
   const acceptedRuns = new Set<string>();
   const inputs = new Map<string, Goat2InputDraft>();
   const requests = new Map<string, RequestDraft>();
@@ -1170,6 +1172,7 @@ export function projectGoat2Thread(
         break;
       case "run.started": {
         currentRunId = line.runId;
+        runStartSeq.set(line.runId, line.seq);
         const firstId = line.inputIds[0];
         const firstInp = firstId !== undefined ? inputs.get(firstId) : undefined;
         runs.set(line.runId, { id: line.runId, userMessageId: firstId ?? line.runId, providerInstanceId: meta.providerInstanceId, modelSelection: meta.modelSelection, status: "running", requestedAt: firstInp?.at ?? at, startedAt: at, completedAt: null });
@@ -1497,7 +1500,10 @@ export function projectGoat2Thread(
           !coveredUserInputIds.has(i.inputId) &&
           !(droppedQueueSet?.has(i.inputId) ?? false),
       )
-      .map((input) => ({ kind: "input" as const, seq: input.seq, input })),
+      // An input that starts a run shows where that run starts, as GOAT 1 and the web draw it (projectThread.ts showInput
+      // at run.started): one accepted while an earlier run went on (a queued followup, a declined steer) otherwise sat
+      // inside that earlier run's rows.
+      .map((input) => ({ kind: "input" as const, seq: input.deliveredAs !== "steer" && input.runId !== null ? Math.max(input.seq, runStartSeq.get(input.runId) ?? input.seq) : input.seq, input })),
     ...projectedUserNotified.map((notified) => ({ kind: "user_notified" as const, seq: notified.seq, notified })),
     ...[...childDrafts.values()].map((draft) => ({ kind: "child" as const, seq: draft.seq, draft })),
     ...interruptedRuns
@@ -1705,14 +1711,11 @@ export function projectGoat2Thread(
     firstSeen: state.firstSeen,
     keys: { item: (itemId, runId) => itemSeenKey(runId, itemId), message: (inputId) => [inputId] },
   }]);
-  // A steer the host took but has not handed to the run yet is still a queued row; it goes into the active run.
-  const queuedSteer = (item: OrchestrationV2TurnItem) =>
-    item.type === "user_message" && item.inputIntent === "queued_turn" && activeRunId !== null && steerFacts.steers.has(item.messageId);
   const steerOrdered = orderAroundSteers(projectedItems, steerFacts, {
     steerId: ({ item }) =>
-      item.type === "user_message" && (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer" || queuedSteer(item)) ? item.messageId : null,
+      item.type === "user_message" && (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer") ? item.messageId : null,
     itemId: ({ item }) => allocatedFrom.get(item.id) ?? null,
-    runId: ({ item }) => (queuedSteer(item) ? null : item.runId),
+    runId: ({ item }) => item.runId,
     activeRunId,
   });
   if (steerOrdered !== projectedItems) projectedItems.splice(0, projectedItems.length, ...steerOrdered);
