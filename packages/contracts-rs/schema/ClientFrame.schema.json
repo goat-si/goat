@@ -2245,7 +2245,8 @@
             "revert",
             "approve-workflows",
             "cancel-workflow-run",
-            "dismiss-review"
+            "dismiss-review",
+            "rerun-all-checks"
           ],
           "type": "string"
         },
@@ -6138,6 +6139,14 @@
           "description": "Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;\nnull is invalid.",
           "type": "boolean"
         },
+        "providerOrder": {
+          "description": "Sets [crate::HostSettings::provider_order] (goat-si/goat#4257): at most\n[crate::MAX_PROVIDER_ORDER] provider instance ids, each listed once; `[]` returns to the\nbuilt-in order. Absent leaves it; null is invalid. A person's setting: this frame is the\nonly way to change it.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8888,6 +8897,12 @@
     {
       "additionalProperties": false,
       "properties": {
+        "author": {
+          "maxLength": 39,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$",
+          "type": "string"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8900,6 +8915,9 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
         },
         "host": {
           "maxLength": 512,

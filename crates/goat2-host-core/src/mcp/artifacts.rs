@@ -468,7 +468,7 @@ async fn promote(
     let raw = a.path.clone();
     // Lane AT's boundary, unchanged: the roots are held once, the file is admitted under the 1 MiB
     // text cap and every byte comes from the admitted handle, so what is stored is what was checked.
-    let (name, text) = blocking(move || {
+    let read = blocking(move || {
         let roots = hold_roots(&owned, &candidates);
         let mut admitted =
             crate::assets::agent_files::admit(&raw, &roots, Some(ARTIFACT_MAX_TEXT_BYTES))
@@ -487,7 +487,25 @@ async fn promote(
             .map_err(|_| invalid("the file is not UTF-8 text; only text files become artifacts"))?;
         Ok((admitted.name, text))
     })
-    .await?;
+    .await;
+    let (name, text) = match read {
+        Ok(read) => read,
+        Err(refused) => {
+            // A duplicate of this request may have committed while this one read the file, and
+            // the file changed or went away since: its answer wins over this refusal (review 2b P2).
+            let (store, key, args_sha256) = (store.clone(), key.clone(), args_sha256.clone());
+            return match blocking(move || {
+                store
+                    .promote_replay(&key, &args_sha256)
+                    .map_err(store_refusal)
+            })
+            .await
+            {
+                Ok(Some(outcome)) => Ok(written(outcome)),
+                _ => Err(refused),
+            };
+        }
+    };
     let title = a
         .title
         .unwrap_or_else(|| name.chars().filter(|c| !c.is_control()).take(200).collect());

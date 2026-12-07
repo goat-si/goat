@@ -629,6 +629,7 @@ export class FakeHost implements Transport {
                     ...(this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs ? ["pull_request_diff"] : []),
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                     ...(this.world.forgePullRequests.assignees ? ["pull_request_assignee_candidates", "pull_request_set_assignees"] : []),
+                    "pull_request_list_filters",
                   ],
                 }
               : {}),
@@ -2170,7 +2171,7 @@ export class FakeHost implements Transport {
             : frame.involvement === "reviewing"
               ? scene.items.filter((item) => scene.reviewingNumbers?.includes(item.number) ?? false)
               : scene.items;
-        const matches = scopedItems.filter((item) => (!query || item.title.toLowerCase().includes(query) || String(item.number).includes(query)) && (frame.state === "all" || item.state === frame.state));
+        const matches = scopedItems.filter((item) => (!query || item.title.toLowerCase().includes(query) || String(item.number).includes(query)) && (frame.state === "all" || item.state === frame.state) && (frame.author === undefined || item.author?.login.toLowerCase() === frame.author.toLowerCase()) && (frame.draft === undefined || item.isDraft === frame.draft));
         return this.ok({ pullRequestList: { scopeId, host: scene.host, repository: scene.repository, items: matches.slice(0, frame.limit), truncated: matches.length > frame.limit, continues: false } });
       }
       case "pull_request_search": {
@@ -2215,7 +2216,7 @@ export class FakeHost implements Transport {
         const timeline = !!scene.timelines?.[frame.pullRequest.number];
         const viewed = !!scene.viewedFiles?.[frame.pullRequest.number];
         const assignees = !!scene.assignees;
-        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: timeline ? ["cancel-workflow-run", "dismiss-review"] : ["cancel-workflow-run"], mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, ...(assignees ? { labels: false, assignees: true } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: timeline ? ["cancel-workflow-run", "dismiss-review"] : ["cancel-workflow-run"], comment: timeline, resolve: false, verdicts: [], requestReviewers: false, ...(assignees ? { assignees: true } : {}) } } } as unknown as CommandValue);
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: timeline ? ["cancel-workflow-run", "dismiss-review", "rerun-failed-checks", "rerun-all-checks"] : ["cancel-workflow-run", "rerun-failed-checks", "rerun-all-checks"], mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, ...(assignees ? { labels: false, assignees: true } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: timeline ? ["cancel-workflow-run", "dismiss-review", "rerun-failed-checks", "rerun-all-checks"] : ["cancel-workflow-run", "rerun-failed-checks", "rerun-all-checks"], comment: timeline, resolve: false, verdicts: [], requestReviewers: false, ...(assignees ? { assignees: true } : {}) } } } as unknown as CommandValue);
       }
       case "pull_request_update_comment": {
         const timelines = this.world.forgePullRequests?.timelines;
@@ -2249,6 +2250,7 @@ export class FakeHost implements Transport {
           timelines[frame.pullRequest.number] = { ...timeline, comments: timeline.comments.map((item) => item.id === review.id ? { ...item, reviewState: "DISMISSED" } : item) };
           return this.ok({});
         }
+        if ((frame.input.action === "rerun-all-checks" || frame.input.action === "rerun-failed-checks") && frame.input.headSha && this.world.forgePullRequests?.details?.[frame.pullRequest.number]?.headSha === frame.input.headSha) return this.ok({});
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       }
       case "pull_request_viewed_files": {
@@ -3116,6 +3118,7 @@ export class FakeHost implements Transport {
         if (frame.sidebarAutoSettleOnMerge !== undefined) this.settings = { ...this.settings, sidebarAutoSettleOnMerge: frame.sidebarAutoSettleOnMerge };
         if (frame.sidebarAutoSettleKeepPullRequests !== undefined) this.settings = { ...this.settings, sidebarAutoSettleKeepPullRequests: frame.sidebarAutoSettleKeepPullRequests };
         if (frame.keepAwakeWhileAgentsWork !== undefined) this.settings = { ...this.settings, keepAwakeWhileAgentsWork: frame.keepAwakeWhileAgentsWork };
+        if (frame.providerOrder !== undefined) this.settings = { ...this.settings, providerOrder: [...frame.providerOrder] };
         if (frame.computerUseEnabled !== undefined) {
           this.settings = { ...this.settings, computerUseEnabled: frame.computerUseEnabled };
           if (this.computerUsePermissionsFixture !== null) {

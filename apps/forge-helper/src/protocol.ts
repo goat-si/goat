@@ -154,6 +154,8 @@ export interface PullRequestListKey {
   readonly repository: string;
   readonly scopeId: string;
   readonly query?: string;
+  readonly author?: string;
+  readonly draft?: boolean;
   readonly state: PullRequestListState;
   readonly involvement: PullRequestInvolvement;
   readonly limit: number;

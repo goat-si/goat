@@ -143,6 +143,10 @@ Optional `labels` contains at most 20 closed `{name, color}` objects. Names are 
 nonempty, at most 512 UTF-8 bytes and have no control characters; colors are null or six hexadecimal
 digits. An empty array means the provider reported no labels; absence means it did not report them.
 
+`pr.list` accepts optional `author` (a GitHub login of 1–39 ASCII letters, digits and interior
+single hyphens) and `draft` (boolean). Both are bound to the cursor scope; a cursor from a
+different filter set is rejected. GitHub lists apply these as search qualifiers.
+
 PR read results follow `packages/contracts/src/pullRequest.ts:123-206,242-250,698-764` at the
 v1 pin, with closed nested objects. `cursor` and `commit` are trimmed nonempty strings, `path` is
 1–4096 UTF-16 code units, `revision` is `{baseSha, headSha}`, and `changeType` is `change`,

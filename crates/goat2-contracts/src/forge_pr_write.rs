@@ -390,6 +390,7 @@ pub enum PullRequestAction {
     RerunFailedChecks,
     CancelWorkflowRun,
     DismissReview,
+    RerunAllChecks,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]

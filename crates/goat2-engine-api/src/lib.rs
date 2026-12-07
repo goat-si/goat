@@ -306,6 +306,7 @@ pub const ALLOWED_SKILL_ENV_KEYS: &[&str] = &[
     "GOAT_CUA_SKILL_PATH",
     "GOAT_CODE_MODE_SKILL",
     "GOAT_CODE_MODE_SKILL_PATH",
+    "GOAT_ARTIFACTS_SKILL_PATH",
 ];
 
 /// Returns `true` when `key` is a safe, non-secret GOAT skill/capability env var allowed in
@@ -334,6 +335,8 @@ pub struct SessionSkills {
     pub computer_use_skill_path: Option<PathBuf>,
     /// Materialized built-in `code-mode/SKILL.md` path when active.
     pub code_mode_skill_path: Option<PathBuf>,
+    /// Materialized built-in `artifacts/SKILL.md` path when active (GOAT Artifacts P1-B).
+    pub artifacts_skill_path: Option<PathBuf>,
     /// Safe allowlisted runtime env vars (`GOAT_SCREEN_CODE_SKILL`, `GOAT_BROWSER_TOOLS`,
     /// `GOAT_CUA_*`, `GOAT_CODE_MODE_*`). Always read through [SessionSkills::safe_env].
     pub runtime_env: BTreeMap<String, String>,
@@ -377,6 +380,7 @@ impl std::fmt::Debug for SessionSkills {
             .field("browser_skill_path", &self.browser_skill_path)
             .field("computer_use_skill_path", &self.computer_use_skill_path)
             .field("code_mode_skill_path", &self.code_mode_skill_path)
+            .field("artifacts_skill_path", &self.artifacts_skill_path)
             .field("runtime_env", &env)
             .finish()
     }

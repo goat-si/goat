@@ -25,7 +25,7 @@ export const node = (title = "Pull request 7") => ({
   headRefName: "feature", baseRefName: "main", author: null, latestReviews: { nodes: [] }, commits: { nodes: [] },
 });
 
-type Incoming = { url: string; authorization: string | undefined; query: string; method: string; variables?: unknown };
+type Incoming = { url: string; authorization: string | undefined; query: string; method: string; variables: Record<string, unknown> | undefined };
 type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | { wait: Promise<void>; body: unknown } | "hang";
 export function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const requests: Incoming[] = [];
@@ -36,7 +36,8 @@ export function harness(answer: (request: Incoming) => Reply, missingGh = false)
   const onStart = new Promise<void>((resolve) => { started = resolve; });
   const client = HttpClient.make((request, url) => {
     const body = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
-    let query = "", variables: unknown;
+    let query = "";
+    let variables: Record<string, unknown> | undefined;
     if (body) { const parsed = JSON.parse(body); query = parsed.query ?? ""; variables = parsed.variables; }
     const incoming = { url: url.href, authorization: request.headers.authorization, query, method: request.method, variables };
     requests.push(incoming);

@@ -65,6 +65,8 @@ pub struct PullRequestListRef {
     pub host: String,
     pub repository: String,
     pub query: Option<String>,
+    pub author: Option<String>,
+    pub draft: Option<bool>,
     pub state: goat2_contracts::PullRequestListState,
     pub involvement: goat2_contracts::PullRequestInvolvement,
     pub limit: u8,

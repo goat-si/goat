@@ -194,7 +194,8 @@ html.dark {
   --goat2-effort-dot-idle: rgb(255 255 255 / 26%);
   --goat2-effort-thumb: #F1F2F4;
   --goat2-banner-info-bg: rgb(51 156 255 / 12%);
-  --goat2-danger-border: rgb(239 68 68 / 32%);
+  --goat2-danger: #F87171;
+  --goat2-danger-border: rgb(248 113 113 / 48%);
   --goat2-ring-track: rgb(255 255 255 / 18%);
   --goat2-shadow-popover: rgb(0 0 0 / 56%) 0px 12px 32px;
   --goat2-shadow-dialog: rgb(0 0 0 / 68%) 0px 24px 64px, rgb(255 255 255 / 10%) 0px 0px 0px 1px;
@@ -230,6 +231,8 @@ html.dark[data-high-contrast="true"] {
   --goat2-input-border: rgb(255 255 255 / 34%);
   --goat2-line: rgb(255 255 255 / 24%);
   --goat2-card-border: rgb(255 255 255 / 28%);
+  --goat2-danger: #FCA5A5;
+  --goat2-danger-border: rgb(252 165 165 / 64%);
 }
 
 html, body, #root { margin: 0; height: 100%; background-color: var(--goat2-bg); color: var(--goat2-ink); }

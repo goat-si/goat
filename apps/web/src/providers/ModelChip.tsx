@@ -24,6 +24,7 @@ import { lockedProviderReason, matchesProviderLock, shouldDeferProviderSwitch, t
 import { useWebT, webT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
+import { useProviderOrder } from "./providerOrder.ts";
 
 // The selection type, the default pick and the start check live in defaultSelection.ts; re-exported for callers.
 export { DEFAULT_SELECTION, defaultSelection, modelsLoadingReason, noModelReason, startableSelection, type Selection } from "./defaultSelection.ts";
@@ -698,11 +699,13 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
     : t("providers.modelChip.handoffReady");
   const favorites = useFavorites();
   const favoriteSet = new Set(favorites);
+  // goat-si/goat#4257: the rail lists providers in the person's order from Settings > Providers (this machine's).
+  const providerOrder = useProviderOrder({ scoped: false }).order;
   // Providers ruled out by a started thread's lock sort last and stay disabled with a clear reason.
   const providers = useMemo(() => {
-    const added = addedProviders(entries, []).filter((e) => e.enabled);
+    const added = addedProviders(entries, [], [], providerOrder).filter((e) => e.enabled);
     return [...added.filter((e) => matchesProviderLock(e, locked)), ...added.filter((e) => !matchesProviderLock(e, locked))];
-  }, [entries, locked]);
+  }, [entries, locked, providerOrder]);
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   // Default to the currently selected model's provider, falling back to first unlocked provider or Favorites.
@@ -796,7 +799,7 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
         <div style={{ backgroundColor: "var(--goat2-border, #ECECEC)", flexShrink: 0, height: 1, marginBlock: 0.5, width: 16 }} />
         {providers.map((p) => (
           // v1 ModelPickerSidebar.tsx:149-155: an unavailable provider says why first, then a locked-out one gives the lock's reason.
-          <RailButton key={p.instanceId} label={needsYou(p) ? t("providers.modelChip.needsYouLabel", { name: title(p) }) : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p, locked)}
+          <RailButton key={p.instanceId} railId={p.instanceId} label={needsYou(p) ? t("providers.modelChip.needsYouLabel", { name: title(p) }) : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p, locked)}
             active={!q && active === p.instanceId} onClick={() => selectTab(p.instanceId)}
             need={needsYou(p)} lockedOut={!matchesProviderLock(p, locked)}
             description={needsYou(p) && !matchesProviderLock(p, locked) ? lockedProviderReason(p, locked) : undefined}>
@@ -943,12 +946,12 @@ function Star({ filled, size = 14 }: { filled: boolean; size?: number }) {
  * surfaces), red status dot at full opacity (board 2O3S-0). A provider a started thread's lock rules out: disabled at
  * half opacity (v1 ModelPickerSidebar.tsx:139-160), unless it needs you: its tab then opens the sign-in panel (owner 2026-11-30).
  */
-function RailButton({ children, label, active, need = null, lockedOut = false, description, onClick }: { children: ReactNode; label: string; active: boolean; need?: NeedsYou | null; lockedOut?: boolean; description?: string | undefined; onClick: () => void }) {
+function RailButton({ children, label, active, need = null, lockedOut = false, description, railId, onClick }: { children: ReactNode; label: string; active: boolean; need?: NeedsYou | null; lockedOut?: boolean; description?: string | undefined; railId?: string; onClick: () => void }) {
   const needs = need !== null;
   const bg = active ? "var(--goat2-popover-selected, #EDEDED)" : "var(--goat2-popover, #FFFFFF)";
   const off = lockedOut && !needs;
   return (
-    <button type="button" aria-pressed={active} aria-label={label} title={description ? `${label}. ${description}` : label} aria-description={description} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined}
+    <button type="button" aria-pressed={active} aria-label={label} title={description ? `${label}. ${description}` : label} aria-description={description} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined} data-rail-provider={railId}
       onClick={off ? undefined : onClick}
       style={{ all: "unset", alignItems: "center", borderRadius: 7, display: "flex", flexShrink: 0, height: 27, justifyContent: "center", width: 27, cursor: off ? "not-allowed" : "pointer", ...(off ? { opacity: 0.5 } : {}), ...(active ? { backgroundColor: bg } : {}) }}>
       <span style={{ display: "flex", height: 14, position: "relative", width: 14 }}>

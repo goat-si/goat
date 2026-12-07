@@ -92,6 +92,29 @@ function makeHarness() {
 }
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("omits list filters for a peer whose capability is unknown", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const status = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (status?.type !== "subscribe_host_status") throw new Error("missing status");
+    h.emit({ type: "host_status", subId: status.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_list_filters"] } as HostFrame);
+    const pending = port.listPullRequests!({ cwd: "/repo", state: "all", involvement: "all", limit: 20, author: "alice", draft: false, machine: { nodeId: "peer", name: "Peer" } });
+    const frame = h.sent.find((entry) => entry.type === "pull_request_list");
+    if (frame?.type !== "pull_request_list") throw new Error("missing list frame");
+    expect(frame.machine?.nodeId).toBe("peer");
+    expect(frame).not.toHaveProperty("author");
+    expect(frame).not.toHaveProperty("draft");
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestList: { scopeId: "s", host: "github.com", repository: "a/b", items: [], truncated: false, continues: false } } });
+    await pending;
+    const local = port.listPullRequests!({ cwd: "/repo", state: "all", involvement: "all", limit: 20, author: "alice", draft: false });
+    const localFrame = h.sent.filter((entry) => entry.type === "pull_request_list").at(-1);
+    if (localFrame?.type !== "pull_request_list") throw new Error("missing local list frame");
+    expect(localFrame).toMatchObject({ author: "alice", draft: false });
+    h.emit({ type: "command_result", reqId: localFrame.reqId, ok: true, value: { pullRequestList: { scopeId: "s", host: "github.com", repository: "a/b", items: [], truncated: false, continues: false } } });
+    await local;
+    stop();
+  });
   it("does not let an old PR detail read overwrite a live update", async () => {
     const h = makeHarness(); h.open();
     const port = createHostForgePort(h.client);

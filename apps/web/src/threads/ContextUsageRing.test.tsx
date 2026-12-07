@@ -354,16 +354,16 @@ describe("threads danger CSS token discipline", () => {
     expect(normalDot?.style.backgroundColor).toBe("var(--goat2-muted, #5E5E64)");
   });
 
-  it("defines --goat2-danger: #D83A3A in app.css :root without any html.dark override", () => {
+  it("defines --goat2-danger tokens in app.css for :root, html.dark, and dark high-contrast", () => {
     const appCss = fs.readFileSync(path.resolve(import.meta.dirname, "../app.css"), "utf8");
     const rootBlock = appCss.match(/:root\s*\{([\s\S]*?)\}/)?.[1] ?? "";
-    expect(rootBlock).toContain("--goat2-danger: #D83A3A;");
+    const darkBlock = appCss.match(/html\.dark\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+    const darkHighContrastBlock =
+      appCss.match(/html\.dark\[data-high-contrast="true"\]\s*\{([\s\S]*?)\}/)?.[1] ?? "";
 
-    const darkBlocks = Array.from(appCss.matchAll(/html\.dark[^{]*\{([\s\S]*?)\}/g), (m) => m[1] ?? "");
-    expect(darkBlocks.length).toBeGreaterThan(0);
-    for (const block of darkBlocks) {
-      expect(block).not.toMatch(/--goat2-danger\s*:/);
-    }
+    expect(rootBlock).toContain("--goat2-danger: #D83A3A;");
+    expect(darkBlock).toContain("--goat2-danger: #F87171;");
+    expect(darkHighContrastBlock).toContain("--goat2-danger: #FCA5A5;");
   });
 
   it("leaves zero raw non-fallback hex literals in ContextUsageRing.tsx and StatusBanners.tsx", () => {

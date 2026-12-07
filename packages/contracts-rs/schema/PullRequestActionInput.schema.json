@@ -16,7 +16,8 @@
             "revert",
             "approve-workflows",
             "cancel-workflow-run",
-            "dismiss-review"
+            "dismiss-review",
+            "rerun-all-checks"
           ],
           "type": "string"
         },

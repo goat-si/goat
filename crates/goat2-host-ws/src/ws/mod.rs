@@ -4027,6 +4027,7 @@ async fn host_status(
                                 "pull_request_diff_file_contents",
                                 "pull_request_linked_threads",
                                 "git_prepare_pull_request_thread",
+                                "pull_request_list_filters",
                             ]
                             .into_iter()
                             .map(str::to_owned)

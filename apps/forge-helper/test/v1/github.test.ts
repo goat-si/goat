@@ -319,6 +319,21 @@ test("GitHub list carries labels from its GraphQL rows", async () => {
   } finally { await h.runtime.dispose(); }
 });
 
+test("GitHub list sends author and draft search qualifiers", async () => {
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "viewer" } };
+    if (request.query.includes("PullRequestSearch")) return { body: { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } };
+    throw new Error("unexpected request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await adapter.listPullRequests!({ cwd: key.cwd, host: key.host, repository: key.repository, scopeId: "scope", state: "all", involvement: "all", limit: 20, author: "alice", draft: false }, credential("synthetic"), signal());
+    const query = h.requests.find((r) => r.query.includes("PullRequestSearch"))?.variables?.q;
+    assert.match(String(query), /author:"alice"/);
+    assert.match(String(query), /draft:false/);
+  } finally { await h.runtime.dispose(); }
+});
+
 test("GitHub list distinguishes authentication and permission failures", async () => {
   for (const [status, code] of [[401, "unauthenticated"], [403, "forbidden"]] as const) {
     const h = harness(() => ({ status, body: { message: "synthetic failure" } }));
