@@ -1204,6 +1204,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestReplyThread { .. }
         | ClientFrame::PullRequestSetThreadResolution { .. }
         | ClientFrame::PullRequestSetReaction { .. }
+        | ClientFrame::PullRequestSetFileViewed { .. }
         | ClientFrame::PullRequestRequestReviewers { .. }
         | ClientFrame::PullRequestSetLabels { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
@@ -1712,6 +1713,10 @@ mod tests {
             (
                 "pull_request_set_reaction",
                 json!({"content":"thumbs-up","reacted":true}),
+            ),
+            (
+                "pull_request_set_file_viewed",
+                json!({"path":"src/a", "viewed":true}),
             ),
             (
                 "pull_request_request_reviewers",

@@ -640,6 +640,7 @@ async fn local_thread_launch_creates_starts_and_wakes_launcher() {
                     status: OriginReportStatus::Progress,
                     summary: "Halfway done".into(),
                     client_request_id: Some("local-rpt-1".into()),
+                    attachments: None,
                 },
             )
             .await,
@@ -1687,6 +1688,8 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                         "question:{:x}",
                         Sha256::digest(request.request_id.as_str())
                     )),
+                    grant: None,
+                    attachments: Vec::new(),
                 },
             },
         )
@@ -1706,6 +1709,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                     status: OriginReportStatus::Progress,
                     summary: injected_summary.into(),
                     client_request_id: Some("rpt-key-1".into()),
+                    attachments: None,
                 },
             )
             .await,
@@ -1726,6 +1730,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                     status: OriginReportStatus::Progress,
                     summary: injected_summary.into(),
                     client_request_id: Some("rpt-key-1".into()),
+                    attachments: None,
                 },
             )
             .await,
@@ -1741,6 +1746,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                 status: OriginReportStatus::Progress,
                 summary: "Different summary".into(),
                 client_request_id: Some("rpt-key-1".into()),
+                attachments: None,
             },
         )
         .await;
@@ -1814,6 +1820,8 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                     summary: "spoofed".into(),
                     source: OriginReportSource::Agent,
                     idempotency_key: None,
+                    grant: None,
+                    attachments: Vec::new(),
                 },
             },
         )

@@ -72,6 +72,7 @@ export const REMOTE_THREAD_OPS = {
   pull_request_reply_thread: OWNER,
   pull_request_set_thread_resolution: OWNER,
   pull_request_set_reaction: OWNER,
+  pull_request_set_file_viewed: OWNER,
   pull_request_request_reviewers: OWNER,
   pull_request_set_labels: OWNER,
   pull_request_capabilities: OWNER,

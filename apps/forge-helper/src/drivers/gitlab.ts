@@ -347,6 +347,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
       case "pr.reply_thread": operation = provider.replyToThread(args as Parameters<typeof provider.replyToThread>[0]); break;
       case "pr.set_thread_resolution": operation = provider.setThreadResolution(args as Parameters<typeof provider.setThreadResolution>[0]); break;
       case "pr.set_reaction": operation = provider.setReaction(args as Parameters<typeof provider.setReaction>[0]); break;
+      case "pr.set_file_viewed": throw new ForgeError("unavailable");
       case "pr.reviewer_candidates": operation = provider.listReviewerCandidates(args as Parameters<typeof provider.listReviewerCandidates>[0]); break;
       case "pr.request_reviewers": operation = provider.setReviewerRequest(args as Parameters<typeof provider.setReviewerRequest>[0]); break;
       case "pr.label_candidates": if (!provider.listLabelCandidates) throw new ForgeError("unavailable"); operation = provider.listLabelCandidates(args as Parameters<NonNullable<typeof provider.listLabelCandidates>>[0]); break;

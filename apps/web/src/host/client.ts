@@ -23,7 +23,7 @@ import { sanitizeProviderEntries } from "../providers/sanitize.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, DecisionItem, InboxUnreadable, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
-import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
+import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "@goat2/client";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
@@ -519,6 +519,7 @@ export class HostClient {
     "pull_request_reply_thread",
     "pull_request_set_thread_resolution",
     "pull_request_set_reaction",
+    "pull_request_set_file_viewed",
     "pull_request_request_reviewers",
     "pull_request_set_labels",
     "pull_request_capabilities",
@@ -611,7 +612,7 @@ export class HostClient {
   private machineOpenStates = new Map<string, MachineOpenState>();
   private machineOpenGen = new Map<string, number>();
   private machineOpenWatchers = new Map<string, Set<() => void>>();
-  /** Per-machine Pen 2 interest holds (machineInterest.ts): keeps unselected remote machines at summary. */
+  /** Per-machine Pen 2 interest holds (@goat2/client machineInterest.ts, open once per elevation): keeps unselected remote machines at summary. */
   private readonly machineInterest = new MachineInterestCoordinator(
     {
       openMachine: (machine) => {
@@ -4737,6 +4738,10 @@ export class HostClient {
   pullRequestSetReaction(input: Omit<CommandBody<"pull_request_set_reaction">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_set_reaction", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+  pullRequestSetFileViewed(input: Omit<CommandBody<"pull_request_set_file_viewed">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_file_viewed", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   pullRequestRequestReviewers(input: Omit<CommandBody<"pull_request_request_reviewers">, "type">, clientRequestId = newId()): Promise<CommandResult> {

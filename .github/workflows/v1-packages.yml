@@ -14,6 +14,7 @@ on:
       - "packages/v1/**"
       - "packages/contracts-rs/**"
       - "packages/usage-model/**"
+      - "packages/goat2-client/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -29,6 +30,7 @@ on:
       - "packages/v1/**"
       - "packages/contracts-rs/**"
       - "packages/usage-model/**"
+      - "packages/goat2-client/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -92,5 +94,6 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # --no-bail: one failing suite does not hide the others; pnpm still exits non-zero when any suite fails.
-      - name: Test packages/v1
-        run: pnpm -r --no-bail --workspace-concurrency 2 --filter "./packages/v1/*" run test
+      # packages/goat2-client (@goat2/client) is the client core the phone's client-runtime consumes; its own suite runs here.
+      - name: Test packages/v1 and packages/goat2-client
+        run: pnpm -r --no-bail --workspace-concurrency 2 --filter "./packages/v1/*" --filter "./packages/goat2-client" run test

@@ -167,6 +167,97 @@ fn reverse_links_match_identity_and_follow_unlink() {
 }
 
 #[tokio::test]
+async fn viewed_files_reads_are_fresh_and_never_use_cached_results() {
+    use super::super::{ForgeRead, PrReadParams};
+    use async_trait::async_trait;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Reads(AtomicUsize);
+    #[async_trait]
+    impl ForgeBackend for Reads {
+        async fn read_pull_request(
+            &self,
+            _: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            Err(Box::new(ForgeError::Unavailable))
+        }
+        async fn read_pr(
+            &self,
+            _: &PullRequestRef,
+            _: &PrReadParams,
+        ) -> Result<ForgeRead, ForgeBackendError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(ForgeRead::ViewedFiles(
+                goat2_contracts::PullRequestViewedFiles {
+                    files: vec![],
+                    truncated: false,
+                },
+            ))
+        }
+    }
+    let backend = Arc::new(Reads(AtomicUsize::new(0)));
+    let service = ForgeService::new(backend.clone());
+    for _ in 0..2 {
+        service
+            .read_pr_fake(request(), PrReadParams::ViewedFiles)
+            .await
+            .unwrap();
+    }
+    assert_eq!(backend.0.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn viewed_files_reads_do_not_join_an_older_inflight_read() {
+    use super::super::{ForgeRead, PrReadParams};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Reads {
+        calls: AtomicUsize,
+        gate: tokio::sync::Semaphore,
+    }
+    #[async_trait::async_trait]
+    impl ForgeBackend for Reads {
+        async fn read_pull_request(
+            &self,
+            _: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            Err(Box::new(ForgeError::Unavailable))
+        }
+        async fn read_pr(
+            &self,
+            _: &PullRequestRef,
+            _: &PrReadParams,
+        ) -> Result<ForgeRead, ForgeBackendError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.gate.acquire().await.unwrap().forget();
+            Ok(ForgeRead::ViewedFiles(
+                goat2_contracts::PullRequestViewedFiles {
+                    files: vec![],
+                    truncated: false,
+                },
+            ))
+        }
+    }
+    let backend = Arc::new(Reads {
+        calls: AtomicUsize::new(0),
+        gate: tokio::sync::Semaphore::new(0),
+    });
+    let service = ForgeService::new(backend.clone());
+    let mut old = Box::pin(service.read_pr_fake(request(), PrReadParams::ViewedFiles));
+    let mut fresh = Box::pin(service.read_pr_fake(request(), PrReadParams::ViewedFiles));
+    assert!(poll!(old.as_mut()).is_pending());
+    assert!(poll!(fresh.as_mut()).is_pending());
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
+    backend.gate.add_permits(2);
+    old.await.unwrap();
+    fresh.await.unwrap();
+}
+
+#[tokio::test]
 async fn different_diff_parameters_do_not_share_flights_or_cache() {
     use super::super::{ForgeRead, PrReadParams};
     use async_trait::async_trait;
