@@ -36,6 +36,7 @@ export function demoFleetSnapshot(): FleetSnapshot {
 /** goat is the same GitHub repository on every machine that has it (one repository identity, other folders). */
 const GOAT_REPOSITORY: NonNullable<Project["repositoryIdentity"]> = {
   canonicalKey: "github.com/goat-si/goat",
+  provider: "github", owner: "goat-si", name: "goat",
   locator: { source: "git-remote", remoteName: "origin", remoteUrl: "git@github.com:goat-si/goat.git" },
 };
 
