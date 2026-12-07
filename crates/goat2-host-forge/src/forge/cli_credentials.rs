@@ -178,6 +178,11 @@ impl CliCredentials {
     /// gh child it is waiting on (process group guard and kill_on_drop in 'run').
     pub async fn resolve(self: &Arc<Self>, host: &str) -> Resolution {
         let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
+        let choice = self.choice(&host)?;
+        self.read(&host, choice.as_deref()).await
+    }
+
+    fn choice(&self, host: &str) -> Result<Option<String>, CliCredentialProblem> {
         let getter = self
             .choices
             .lock()
@@ -187,20 +192,68 @@ impl CliCredentials {
             let choices = getter();
             let matches: Vec<_> = choices
                 .iter()
-                .filter(|(key, _)| normalize_host(key).as_deref() == Some(host.as_str()))
+                .filter(|(key, _)| normalize_host(key).as_deref() == Some(host))
                 .collect();
             if matches.len() > 1 {
-                return Err(CliCredentialProblem::Failed { host });
+                return Err(CliCredentialProblem::Failed {
+                    host: host.to_owned(),
+                });
             }
             matches.first().map(|(_, login)| (*login).clone())
         } else {
             None
         };
-        self.read(&host, choice.as_deref()).await
+        Ok(choice)
+    }
+
+    /// Resolve a configured gh account specifically for a child process. No ambient token is used.
+    pub async fn selected_snapshot(
+        self: &Arc<Self>,
+        host: &str,
+    ) -> Result<Option<CredentialSnapshot>, CliCredentialProblem> {
+        let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
+        let Some(login) = self.choice(&host)? else {
+            return Ok(None);
+        };
+        let unavailable = || CliCredentialProblem::ChosenAccountUnavailable {
+            host: host.clone(),
+            login: login.clone(),
+        };
+        if !valid_account(&login) {
+            return Err(unavailable());
+        }
+        let gh = self.find_gh().ok_or_else(unavailable)?;
+        let token = self
+            .gh_token(&gh, &host, Some(&login))
+            .await
+            .map_err(|_| unavailable())?;
+        let account = self.account(&gh, &host, &token).await?;
+        if account != login {
+            return Err(unavailable());
+        }
+        CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: format!("https://{host}"),
+                account: Some(account),
+                secret_kind: None,
+            },
+            SecretValue::new(token),
+        )
+        .map(Some)
+        .map_err(|_| unavailable())
     }
 
     pub fn set_choices_getter(&self, getter: AccountChoicesGetter) {
         *self.choices.lock().unwrap_or_else(|e| e.into_inner()) = Some(getter);
+    }
+
+    pub fn has_account_choices(&self) -> bool {
+        self.choices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .is_some_and(|get| !get().is_empty())
     }
 
     pub async fn known_hosts(&self) -> Vec<String> {

@@ -735,9 +735,12 @@ impl ForgeHost {
             (None, None) => (None, None),
         };
         let has_explicit_pr_driver = cfg.pr_driver.is_some();
-        let pr_driver = cfg
-            .pr_driver
-            .unwrap_or_else(|| Arc::new(GhCliPrDriver::default()));
+        let pr_driver = cfg.pr_driver.unwrap_or_else(|| {
+            Arc::new(GhCliPrDriver {
+                program: PathBuf::from("gh"),
+                credentials: cli_credentials.clone(),
+            })
+        });
         let thread_prs = load_thread_prs(&data_dir);
         let (pr_invalidated, _) = broadcast::channel(INVALIDATE_CHANNEL_CAP);
         let upstream_fetcher = Arc::new(UpstreamFetchCoordinator::new());
@@ -1948,14 +1951,15 @@ impl ForgeHost {
                     ForgeHostError::Unavailable("Could not validate the remote name.".into())
                 }
             })?;
-        self.pr_driver.check_publish_ready(&input.cwd).await.map_err(|_| ForgeHostError::Unavailable("GitHub CLI authentication could not be verified. Check gh auth status and network access.".into()))?;
+        self.pr_driver
+            .check_publish_ready(&input.cwd)
+            .await
+            .map_err(ForgeHostError::from)?;
         let account = self
             .pr_driver
             .publish_account(&input.cwd)
             .await
-            .map_err(|_| {
-                ForgeHostError::Unavailable("GitHub CLI account could not be verified.".into())
-            })?;
+            .map_err(ForgeHostError::from)?;
         if !account.eq_ignore_ascii_case(&input.expected_account) {
             return Err(ForgeHostError::Precondition("The active GitHub CLI account changed. Reopen the dialog and review the account before publishing.".into()));
         }
@@ -3163,12 +3167,14 @@ fn classify_gh_stderr(raw_stderr: &str) -> GitActionError {
 #[derive(Debug, Clone)]
 pub struct GhCliPrDriver {
     program: PathBuf,
+    credentials: Option<Arc<CliCredentials>>,
 }
 
 impl Default for GhCliPrDriver {
     fn default() -> Self {
         Self {
             program: PathBuf::from("gh"),
+            credentials: None,
         }
     }
 }
@@ -3177,6 +3183,14 @@ impl GhCliPrDriver {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
+            credentials: None,
+        }
+    }
+
+    pub fn with_credentials(program: impl Into<PathBuf>, credentials: Arc<CliCredentials>) -> Self {
+        Self {
+            program: program.into(),
+            credentials: Some(credentials),
         }
     }
 
@@ -3200,6 +3214,28 @@ impl GhCliPrDriver {
         args: &[&str],
         stdin_body: Option<&str>,
     ) -> Result<GhProcessOutput, GitActionError> {
+        let binding = if let Some(cli) = &self.credentials
+            && cli.has_account_choices()
+        {
+            let target = if args.starts_with(&["repo", "create"]) {
+                "github.com".to_owned()
+            } else if let Some(pos) = args.iter().position(|arg| *arg == "--hostname") {
+                args.get(pos + 1)
+                    .ok_or_else(|| {
+                        GitActionError::Unavailable("Could not determine the GitHub host.".into())
+                    })?
+                    .to_string()
+            } else {
+                let remote = Git::default().stdout("forge.action_origin", cwd, &["config", "--local", "--get", "remote.origin.url"]).await.map_err(|_| GitActionError::Unavailable("Could not determine the GitHub host for the selected account. Check the repository origin.".into()))?;
+                parse_origin(&remote).map(|(host, _)| host).ok_or_else(|| GitActionError::Unavailable("Could not determine the GitHub host for the selected account. Check the repository origin.".into()))?
+            };
+            cli.selected_snapshot(&target)
+                .await
+                .map_err(|problem| GitActionError::Unavailable(problem.message()))?
+                .map(|snapshot| (target, snapshot))
+        } else {
+            None
+        };
         let mut cmd = Command::new(&self.program);
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         cmd.no_console_window();
@@ -3212,6 +3248,17 @@ impl GhCliPrDriver {
         }
         if args.starts_with(&["repo", "create"]) {
             cmd.env("GH_HOST", "github.com");
+        }
+        if let Some((host, snapshot)) = &binding {
+            let secret = snapshot.value().ok_or_else(|| {
+                GitActionError::Unavailable("GitHub CLI credential unavailable.".into())
+            })?;
+            if host == "github.com" || host.ends_with(".ghe.com") {
+                cmd.env("GH_TOKEN", secret.expose());
+            } else {
+                cmd.env("GH_HOST", host);
+                cmd.env("GH_ENTERPRISE_TOKEN", secret.expose());
+            }
         }
         cmd.args(args)
             .current_dir(cwd)
@@ -3602,6 +3649,93 @@ impl ForgePrDriver for GhCliPrDriver {
 mod host_config_tests {
     use super::*;
     use std::ffi::OsString;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gh_actions_use_selected_token_and_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        let script = r#"#!/bin/sh
+case "$1 $2" in
+  'auth token') [ "$6" = bob ] && { printf 'tok-bob\n'; exit 0; }; exit 1;;
+  'api --hostname') [ "$GH_TOKEN" = tok-bob ] && { printf 'bob\n'; exit 0; }; exit 1;;
+  'repo create'|'pr create') [ "$GH_TOKEN" = tok-bob ] && { printf 'chosen\n'; exit 0; }; [ -z "$GH_TOKEN" ] && { printf 'active\n'; exit 0; }; exit 1;;
+esac
+exit 1
+"#;
+        std::fs::write(&gh, script).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = CliCredentials::new(CliCredentialConfig {
+            gh_program: Some(gh.clone()),
+            env: Some(HashMap::from([
+                ("PATH".into(), dir.path().as_os_str().to_owned()),
+                ("HOME".into(), dir.path().as_os_str().to_owned()),
+            ])),
+            search_dirs: Some(vec![]),
+            timeout: None,
+        });
+        let choices = Arc::new(std::sync::Mutex::new(HashMap::from([(
+            "github.com".to_owned(),
+            "bob".to_owned(),
+        )])));
+        let shared = choices.clone();
+        cli.set_choices_getter(Arc::new(move || shared.lock().unwrap().clone()));
+        let driver = GhCliPrDriver::with_credentials(gh, cli);
+        assert!(
+            goat2_host_testkit::git()
+                .args(["init", "-q"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            goat2_host_testkit::git()
+                .args(["remote", "add", "origin", "https://github.com/org/repo.git"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(
+            driver
+                .run_gh(dir.path(), &["pr", "create"], None)
+                .await
+                .unwrap()
+                .trim(),
+            "chosen"
+        );
+        assert_eq!(
+            driver
+                .run_gh(dir.path(), &["repo", "create", "org/repo"], None)
+                .await
+                .unwrap()
+                .trim(),
+            "chosen"
+        );
+        choices
+            .lock()
+            .unwrap()
+            .insert("github.com".into(), "missing".into());
+        assert!(
+            driver
+                .run_gh(dir.path(), &["repo", "create", "org/repo"], None)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("missing")
+        );
+        choices.lock().unwrap().clear();
+        assert_eq!(
+            driver
+                .run_gh(dir.path(), &["repo", "create", "org/repo"], None)
+                .await
+                .unwrap()
+                .trim(),
+            "active"
+        );
+    }
 
     fn isolated_cli(env: &[(&str, &str)]) -> ForgeHostConfig {
         ForgeHostConfig {
