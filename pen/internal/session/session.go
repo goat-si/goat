@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hkdf"
+	"crypto/mlkem"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -61,6 +62,9 @@ type Payload struct {
 	// Assertion carries an optional login service assertion proving the initiator's Noise static key belongs to
 	// the same cloud account this host is bound to (zero-QR browser workspace admission).
 	Assertion *login.Assertion `json:"assertion,omitempty"`
+	// PQ "mlkem768" offers the hybrid key exchange (contract v1.14, pq.go). Initiate sets it from the policy; a
+	// responder older than v1.14 ignores the member.
+	PQ string `json:"pq,omitempty"`
 }
 
 // EncodePayload renders a payload as one JSON line.
@@ -205,6 +209,8 @@ type Secure struct {
 	Payload      Payload
 	// HandshakeHash is the Noise handshake hash h after message 2, the same at both ends.
 	HandshakeHash []byte
+	// Hybrid reports a session whose records run on the hybrid X25519 + ML-KEM-768 keys (pq.go).
+	Hybrid bool
 }
 
 // Send encrypts one record (at most MaxPlaintext bytes).
@@ -249,11 +255,11 @@ func (s *Secure) Close(code uint16) error { return s.conn.Close(code) }
 // Initiate runs the initiator side to the responder nodeID with static remoteNoisePub.
 // psk is required for KindJoin and ignored otherwise.
 func Initiate(ctx context.Context, conn relay.Conn, kind byte, nodeID string, remoteNoisePub []byte, local *ident.Identity, psk []byte, payload any) (*Secure, error) {
-	return initiate(ctx, conn, kind, nodeID, remoteNoisePub, local, psk, payload, nil)
+	return initiate(ctx, conn, kind, nodeID, remoteNoisePub, local, psk, payload, defaultOpts())
 }
 
-func initiate(ctx context.Context, conn relay.Conn, kind byte, nodeID string, remoteNoisePub []byte, local *ident.Identity, psk []byte, payload any, rng io.Reader) (*Secure, error) {
-	p, err := initiateHandshake(ctx, conn, kind, nodeID, remoteNoisePub, local, psk, payload, rng)
+func initiate(ctx context.Context, conn relay.Conn, kind byte, nodeID string, remoteNoisePub []byte, local *ident.Identity, psk []byte, payload any, o hsOpts) (*Secure, error) {
+	p, err := initiateHandshake(ctx, conn, kind, nodeID, remoteNoisePub, local, psk, payload, o)
 	if err != nil {
 		return nil, err
 	}
@@ -261,17 +267,30 @@ func initiate(ctx context.Context, conn relay.Conn, kind byte, nodeID string, re
 }
 
 // Pending is an initiator handshake whose message 2 verified and whose key confirmation is unsent:
-// the responder has not opened the stream yet.
-type Pending struct{ s *Secure }
+// the responder has not opened the stream yet. A hybrid handshake also holds its KEM ciphertext and hybrid ciphers,
+// which only Confirm sends and installs, so an aborted path writes nothing after message 1.
+type Pending struct {
+	s          *Secure
+	ct         []byte
+	send, recv *noise.CipherState
+}
 
 // InitiateHandshake sends message 1 and verifies message 2, as Initiate does, but leaves the key
 // confirmation to Confirm, so a caller racing several links can abort the others unconfirmed.
 func InitiateHandshake(ctx context.Context, conn relay.Conn, kind byte, nodeID string, remoteNoisePub []byte, local *ident.Identity, psk []byte, payload any) (*Pending, error) {
-	return initiateHandshake(ctx, conn, kind, nodeID, remoteNoisePub, local, psk, payload, nil)
+	return initiateHandshake(ctx, conn, kind, nodeID, remoteNoisePub, local, psk, payload, defaultOpts())
 }
 
-// Confirm sends the key confirmation (an empty record) and returns the open session.
+// Confirm sends the key confirmation (an empty record) and returns the open session. A hybrid session first sends
+// the KEM ciphertext as classical record 0, then the confirmation as hybrid record 0.
 func (p *Pending) Confirm() (*Secure, error) {
+	if p.ct != nil {
+		if err := p.s.Send(p.ct); err != nil {
+			return nil, err
+		}
+		p.s.send, p.s.recv, p.s.Hybrid = p.send, p.recv, true
+		p.ct, p.send, p.recv = nil, nil, nil
+	}
 	if err := p.s.Send(nil); err != nil {
 		return nil, err
 	}
@@ -282,14 +301,44 @@ func (p *Pending) Confirm() (*Secure, error) {
 // Abort closes the link with code without confirming; the responder never opens the stream.
 func (p *Pending) Abort(code uint16) { p.s.conn.Close(code) }
 
-func initiateHandshake(ctx context.Context, conn relay.Conn, kind byte, nodeID string, remoteNoisePub []byte, local *ident.Identity, psk []byte, payload any, rng io.Reader) (*Pending, error) {
+// withOffer adds the hybrid offer to payload unless the policy is off. A payload the offer would push over the
+// 2048-byte cap an older responder enforces goes without it under prefer, and is refused under require.
+func withOffer(payload any, mode PQMode) (line []byte, offered bool, err error) {
+	p, ok := payload.(Payload)
+	if !ok || mode == PQOff {
+		if ok {
+			p.PQ = ""
+			payload = p
+		}
+		if !ok && mode == PQRequire {
+			return nil, false, fmt.Errorf("%w (no session.Payload to offer it in)", ErrPQRequired)
+		}
+		line, err = EncodePayload(payload)
+		return line, false, err
+	}
+	p.PQ = pqKEM
+	if line, err = EncodePayload(p); err == nil {
+		return line, true, nil
+	}
+	if mode == PQRequire {
+		return nil, false, fmt.Errorf("%w: %w", ErrPQRequired, err)
+	}
+	p.PQ = ""
+	line, err = EncodePayload(p)
+	return line, false, err
+}
+
+func initiateHandshake(ctx context.Context, conn relay.Conn, kind byte, nodeID string, remoteNoisePub []byte, local *ident.Identity, psk []byte, payload any, o hsOpts) (*Pending, error) {
 	ctx, cancel := context.WithTimeout(ctx, HandshakeTimeout)
 	defer cancel()
-	line, err := EncodePayload(payload)
+	line, offered, err := withOffer(payload, o.pq)
 	if err != nil {
+		if errors.Is(err, ErrPQRequired) {
+			conn.Close(wire.CodeCrypto)
+		}
 		return nil, err
 	}
-	hs, err := noise.NewHandshakeState(config(kind, nodeID, true, local, remoteNoisePub, rng))
+	hs, err := noise.NewHandshakeState(config(kind, nodeID, true, local, remoteNoisePub, o.rng))
 	if err != nil {
 		return nil, err
 	}
@@ -320,12 +369,40 @@ func initiateHandshake(ctx context.Context, conn relay.Conn, kind byte, nodeID s
 			return nil, &RefusedError{Reason: reason}
 		}
 	}
-	if err != nil || !bytes.Equal(p2, msg2Payload) || cs1 == nil {
+	bad := func() (*Pending, error) {
 		conn.Close(wire.CodeCrypto)
 		return nil, fmt.Errorf("%w: %w", ErrBadMessage2, &relay.CloseError{Code: wire.CodeCrypto})
 	}
-	return &Pending{s: &Secure{conn: conn, send: cs1, recv: cs2, RemoteStatic: remoteNoisePub, Kind: kind,
-		HandshakeHash: append([]byte(nil), hs.ChannelBinding()...)}}, nil
+	if err != nil || cs1 == nil {
+		return bad()
+	}
+	h := append([]byte(nil), hs.ChannelBinding()...)
+	pending := &Pending{s: &Secure{conn: conn, send: cs1, recv: cs2, RemoteStatic: remoteNoisePub, Kind: kind, HandshakeHash: h}}
+	if bytes.Equal(p2, msg2Payload) {
+		if offered && o.pq == PQRequire {
+			// Authenticated by the node's X25519 key only: whoever can forge that may have stripped the upgrade.
+			conn.Close(wire.CodeCrypto)
+			return nil, fmt.Errorf("%w: %w: %w", ErrPQRequired, ErrBadMessage2, &relay.CloseError{Code: wire.CodeCrypto})
+		}
+		return pending, nil
+	}
+	if !offered {
+		return bad()
+	}
+	ek, ok := pqAccept(p2)
+	if !ok {
+		return bad()
+	}
+	ss, ct, err := o.kem.encapsulate(ek)
+	if err != nil || len(ct) != mlkem.CiphertextSize768 {
+		return bad()
+	}
+	pending.send, pending.recv, err = hybridCiphers(ss, cs1, cs2, h, ct)
+	if err != nil {
+		return bad()
+	}
+	pending.ct = ct
+	return pending, nil
 }
 
 // AdmitFunc decides on a session after message 1. It returns the psk for KindJoin. A *relay.CloseError
@@ -334,10 +411,10 @@ type AdmitFunc func(kind byte, remoteStatic []byte, p Payload) (psk []byte, err 
 
 // Respond runs the responder side for this node (nodeID) and returns once the initiator confirmed.
 func Respond(ctx context.Context, conn relay.Conn, local *ident.Identity, nodeID string, admit AdmitFunc) (*Secure, error) {
-	return respond(ctx, conn, local, nodeID, admit, nil)
+	return respond(ctx, conn, local, nodeID, admit, defaultOpts())
 }
 
-func respond(ctx context.Context, conn relay.Conn, local *ident.Identity, nodeID string, admit AdmitFunc, rng io.Reader) (*Secure, error) {
+func respond(ctx context.Context, conn relay.Conn, local *ident.Identity, nodeID string, admit AdmitFunc, o hsOpts) (*Secure, error) {
 	ctx, cancel := context.WithTimeout(ctx, HandshakeTimeout)
 	defer cancel()
 	fail := func(code uint16) (*Secure, error) {
@@ -358,7 +435,7 @@ func respond(ctx context.Context, conn relay.Conn, local *ident.Identity, nodeID
 		return fail(wire.CodeCrypto)
 	}
 	kind := m1[0]
-	hs, err := noise.NewHandshakeState(config(kind, nodeID, false, local, nil, rng))
+	hs, err := noise.NewHandshakeState(config(kind, nodeID, false, local, nil, o.rng))
 	if err != nil {
 		return nil, err
 	}
@@ -368,6 +445,12 @@ func respond(ctx context.Context, conn relay.Conn, local *ident.Identity, nodeID
 	}
 	var p Payload
 	if err := decodeLine(line, &p); err != nil || p.V != 1 {
+		return fail(wire.CodeCrypto)
+	}
+	offered := p.PQ == pqKEM && o.pq != PQOff
+	if o.pq == PQRequire && !offered {
+		// Phase 2: a classical initiator is refused before admission, with 4400 (never 4401, which a phone may read
+		// as "this key is no longer listed").
 		return fail(wire.CodeCrypto)
 	}
 	remote := append([]byte(nil), hs.PeerStatic()...)
@@ -393,7 +476,17 @@ func respond(ctx context.Context, conn relay.Conn, local *ident.Identity, nodeID
 			return fail(wire.CodeNotAdmitted)
 		}
 	}
-	m2, cs1, cs2, err := hs.WriteMessage(nil, msg2Payload)
+	answer := msg2Payload
+	var dk *mlkem.DecapsulationKey768
+	if offered {
+		if dk, err = o.kem.generate(); err != nil {
+			return fail(wire.CodeCrypto)
+		}
+		if answer, err = EncodePayload(pqAcceptLine{V: 1, PQ: ident.B64.EncodeToString(dk.EncapsulationKey().Bytes())}); err != nil {
+			return fail(wire.CodeCrypto)
+		}
+	}
+	m2, cs1, cs2, err := hs.WriteMessage(nil, answer)
 	if err != nil || cs1 == nil {
 		return fail(wire.CodeCrypto)
 	}
@@ -408,6 +501,27 @@ func respond(ctx context.Context, conn relay.Conn, local *ident.Identity, nodeID
 			return nil, err
 		}
 		return timeoutOr(err)
+	}
+	if offered {
+		// Classical record 0 is the KEM ciphertext; the confirmation follows as hybrid record 0.
+		if len(confirm) != mlkem.CiphertextSize768 {
+			return fail(wire.CodeCrypto)
+		}
+		ss, derr := dk.Decapsulate(confirm)
+		if derr != nil {
+			return fail(wire.CodeCrypto)
+		}
+		i2r, r2i, herr := hybridCiphers(ss, cs1, cs2, s.HandshakeHash, confirm)
+		if herr != nil {
+			return fail(wire.CodeCrypto)
+		}
+		s.send, s.recv, s.Hybrid = r2i, i2r, true
+		if confirm, err = s.Recv(ctx); err != nil {
+			if relay.CodeOf(err) == wire.CodeCrypto {
+				return nil, err
+			}
+			return timeoutOr(err)
+		}
 	}
 	if len(confirm) != 0 {
 		return fail(wire.CodeCrypto)

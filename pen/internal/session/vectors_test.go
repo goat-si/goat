@@ -3,6 +3,8 @@ package session
 import (
 	"bytes"
 	"context"
+	"crypto/mlkem"
+	"crypto/mlkem/mlkemtest"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -42,6 +44,16 @@ type transcript struct {
 	InitiatorRecord   string `json:"initiatorRecord"`
 	ResponderRecordPT string `json:"responderRecordPlaintext"`
 	ResponderRecord   string `json:"responderRecord"`
+	// Hybrid transcripts only (contract v1.14): the responder's ML-KEM-768 seed (d || z), the initiator's
+	// encapsulation randomness m, the ciphertext, classical record 0 carrying it, the shared secret and the hybrid
+	// transport keys. keyConfirmation and the records after it are then under the hybrid keys.
+	MLKEMSeed       string `json:"mlkemSeed,omitempty"`
+	MLKEMRandom     string `json:"mlkemEncapsulationRandom,omitempty"`
+	MLKEMCiphertext string `json:"mlkemCiphertext,omitempty"`
+	KEMRecord       string `json:"kemRecord,omitempty"`
+	SharedSecret    string `json:"mlkemSharedSecret,omitempty"`
+	HybridKeyI2R    string `json:"hybridKeyInitiatorToResponder,omitempty"`
+	HybridKeyR2I    string `json:"hybridKeyResponderToInitiator,omitempty"`
 }
 
 type sessionFile struct {
@@ -54,6 +66,7 @@ type sessionFile struct {
 	JoinPSK      string     `json:"joinPsk"`
 	IK           transcript `json:"ik"`
 	IKpsk2       transcript `json:"ikpsk2"`
+	IKHybrid     transcript `json:"ikHybrid"`
 }
 
 func fixedID(t *testing.T, seed, noise byte) (*ident.Identity, keyVector) {
@@ -76,20 +89,35 @@ func (r *recorder) Send(p []byte) error {
 	return r.Conn.Send(p)
 }
 
-func run(t *testing.T, kind byte, resp, init *ident.Identity, psk []byte, payload Payload, ie, re []byte) transcript {
+// fixedKEM makes the responder's key from seed and encapsulates with m, recording the shared secret.
+func fixedKEM(t *testing.T, seed, m []byte, ss *[]byte) kemSource {
+	return kemSource{
+		generate: func() (*mlkem.DecapsulationKey768, error) { return mlkem.NewDecapsulationKey768(seed) },
+		encapsulate: func(ek *mlkem.EncapsulationKey768) ([]byte, []byte, error) {
+			k, ct, err := mlkemtest.Encapsulate768(ek, m)
+			*ss = k
+			return k, ct, err
+		},
+	}
+}
+
+// run records one handshake. The initiator runs initMode and the responder prefer, so the classical transcripts
+// (initMode off) also prove a v1.14 responder answers an older initiator exactly as before.
+func run(t *testing.T, kind byte, resp, init *ident.Identity, psk []byte, payload Payload, ie, re []byte, initMode PQMode, kem kemSource) transcript {
 	t.Helper()
 	ctx := context.Background()
 	a, b := relay.Pipe()
 	ra, rb := &recorder{Conn: a}, &recorder{Conn: b}
 	rc := make(chan *Secure, 1)
 	go func() {
-		s, err := respond(ctx, rb, resp, resp.NodeID(), func(byte, []byte, Payload) ([]byte, error) { return psk, nil }, bytes.NewReader(re))
+		s, err := respond(ctx, rb, resp, resp.NodeID(), func(byte, []byte, Payload) ([]byte, error) { return psk, nil },
+			hsOpts{pq: PQPrefer, rng: bytes.NewReader(re), kem: kem})
 		if err != nil {
 			t.Error(err)
 		}
 		rc <- s
 	}()
-	is, err := initiate(ctx, ra, kind, resp.NodeID(), resp.NoisePub, init, psk, payload, bytes.NewReader(ie))
+	is, err := initiate(ctx, ra, kind, resp.NodeID(), resp.NoisePub, init, psk, payload, hsOpts{pq: initMode, rng: bytes.NewReader(ie), kem: kem})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +125,10 @@ func run(t *testing.T, kind byte, resp, init *ident.Identity, psk []byte, payloa
 	if !bytes.Equal(is.HandshakeHash, rs.HandshakeHash) || len(is.HandshakeHash) != 32 {
 		t.Fatalf("handshake hash: initiator %x, responder %x", is.HandshakeHash, rs.HandshakeHash)
 	}
+	if is.Hybrid != (initMode != PQOff) || rs.Hybrid != is.Hybrid {
+		t.Fatalf("hybrid: initiator %v, responder %v", is.Hybrid, rs.Hybrid)
+	}
+	i2r, r2i := is.send.UnsafeKey(), is.recv.UnsafeKey()
 	ipt, rpt := []byte("ping from the initiator"), []byte("pong from the responder")
 	is.Send(ipt)
 	if got, err := rs.Recv(ctx); err != nil || !bytes.Equal(got, ipt) {
@@ -106,17 +138,27 @@ func run(t *testing.T, kind byte, resp, init *ident.Identity, psk []byte, payloa
 	if got, err := is.Recv(ctx); err != nil || !bytes.Equal(got, rpt) {
 		t.Fatal("responder record", err)
 	}
-	line, _ := EncodePayload(payload)
+	line, _, _ := withOffer(payload, initMode)
+	p2, sent := msg2Payload, ra.sent[1:]
+	if is.Hybrid {
+		p2 = nil // filled below
+	}
 	tr := transcript{
 		Kind: int(kind), Prologue: hex.EncodeToString(Prologue(resp.NodeID(), kind)),
 		InitiatorEphPriv: hex.EncodeToString(ie), ResponderEphPriv: hex.EncodeToString(re),
 		Payload1: string(line), Message1: hex.EncodeToString(ra.sent[0]),
-		Payload2: string(msg2Payload), Message2: hex.EncodeToString(rb.sent[0]),
-		KeyConfirmation:   hex.EncodeToString(ra.sent[1]),
-		InitiatorRecordPT: string(ipt), InitiatorRecord: hex.EncodeToString(ra.sent[2]),
+		Message2:          hex.EncodeToString(rb.sent[0]),
+		InitiatorRecordPT: string(ipt),
 		ResponderRecordPT: string(rpt), ResponderRecord: hex.EncodeToString(rb.sent[1]),
 		HandshakeHash: hex.EncodeToString(rs.HandshakeHash),
 	}
+	if is.Hybrid {
+		tr.KEMRecord = hex.EncodeToString(sent[0])
+		sent = sent[1:]
+		tr.HybridKeyI2R, tr.HybridKeyR2I = hex.EncodeToString(i2r[:]), hex.EncodeToString(r2i[:])
+	}
+	tr.KeyConfirmation, tr.InitiatorRecord = hex.EncodeToString(sent[0]), hex.EncodeToString(sent[1])
+	tr.Payload2 = string(p2)
 	if kind == KindJoin {
 		tr.PSK = hex.EncodeToString(psk)
 	}
@@ -140,11 +182,28 @@ func buildSessionVectors(t *testing.T) sessionFile {
 		InviteSecret: hex.EncodeToString(secret), InviteID: InviteID(secret), JoinPSK: hex.EncodeToString(psk),
 	}
 	f.IK = run(t, KindSession, resp, init, nil, Payload{V: 1, Stream: "tcp", Port: 22},
-		bytes.Repeat([]byte{0x66}, 32), bytes.Repeat([]byte{0x77}, 32))
+		bytes.Repeat([]byte{0x66}, 32), bytes.Repeat([]byte{0x77}, 32), PQOff, systemKEM)
 	f.IKpsk2 = run(t, KindJoin, resp, init, psk, Payload{V: 1, Stream: "join", Invite: InviteID(secret), Name: "joiner"},
-		bytes.Repeat([]byte{0x88}, 32), bytes.Repeat([]byte{0x99}, 32))
+		bytes.Repeat([]byte{0x88}, 32), bytes.Repeat([]byte{0x99}, 32), PQOff, systemKEM)
+	seed, m := bytes.Repeat([]byte{0xab}, mlkem.SeedSize), bytes.Repeat([]byte{0xcd}, 32)
+	var ss []byte
+	f.IKHybrid = run(t, KindSession, resp, init, nil, Payload{V: 1, Stream: "tcp", Port: 22},
+		bytes.Repeat([]byte{0x66}, 32), bytes.Repeat([]byte{0x77}, 32), PQPrefer, fixedKEM(t, seed, m, &ss))
+	dk, err := mlkem.NewDecapsulationKey768(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept, _ := EncodePayload(pqAcceptLine{V: 1, PQ: ident.B64.EncodeToString(dk.EncapsulationKey().Bytes())})
+	_, ct, err := mlkemtest.Encapsulate768(dk.EncapsulationKey(), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.IKHybrid.Payload2 = string(accept)
+	f.IKHybrid.MLKEMSeed, f.IKHybrid.MLKEMRandom = hex.EncodeToString(seed), hex.EncodeToString(m)
+	f.IKHybrid.MLKEMCiphertext, f.IKHybrid.SharedSecret = hex.EncodeToString(ct), hex.EncodeToString(ss)
 	f.IK.HandshakeHash = handshakeHash(t, KindSession, resp, init, nil, f.IK)
 	f.IKpsk2.HandshakeHash = handshakeHash(t, KindJoin, resp, init, psk, f.IKpsk2)
+	f.IKHybrid.HandshakeHash = handshakeHash(t, KindSession, resp, init, nil, f.IKHybrid)
 	return f
 }
 
