@@ -476,7 +476,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// v1 ChatAttachmentId: 1-128 characters; GOAT 2 keeps them to one plain name.
+/// v1 ChatAttachmentId: 1-128 characters; GOAT 2 keeps them to one plain name, never a Windows
+/// device name (the id names `blobs/<id>.<ext>`, and thread folders move between hosts).
 fn valid_attachment_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -484,6 +485,7 @@ fn valid_attachment_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !goat2_thread_store::is_windows_reserved_device_name(id)
 }
 
 /// The thread folder name, only when it is one plain name (the store's own rule).
@@ -1985,6 +1987,26 @@ pub fn upload_router(uploads: Arc<uploads::AttachmentUploads>) -> axum::Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// fuck-powershell case reserved-dos-device-names: an attachment id names a file
+    /// (`blobs/<id>.<ext>`), and on Windows `CON.png` or `nul` opens a device in every folder.
+    /// Thread folders move between hosts, so such an id is refused on every platform.
+    #[test]
+    fn attachment_ids_naming_a_dos_device_are_refused() {
+        for bad in ["CON", "con", "Nul", "aux.png", "COM1", "lpt9.webp", "PRN."] {
+            assert!(!valid_attachment_id(bad), "{bad}");
+        }
+        for ok in [
+            "console",
+            "COM10",
+            "CON1",
+            "nullable",
+            "att-1",
+            "bound-shot",
+        ] {
+            assert!(valid_attachment_id(ok), "{ok}");
+        }
+    }
 
     #[test]
     fn parse_range_handles_rfc_9110_cases() {

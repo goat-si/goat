@@ -446,6 +446,14 @@ pub fn admit(raw: &str, roots: &Roots, max_bytes: Option<u64>) -> Result<Admitte
     if rest.is_empty() {
         return Err(AdmitError::NotAFile);
     }
+    // On Windows a device name (NUL.txt, con) opens the device, never a file to attach.
+    if cfg!(windows)
+        && rest.iter().any(|segment| {
+            goat2_thread_store::is_windows_reserved_device_name(&segment.to_string_lossy())
+        })
+    {
+        return Err(AdmitError::NotAFile);
+    }
     let relative: PathBuf = rest.iter().collect();
     if is_secret_path(&relative) {
         return Err(AdmitError::Secret);
