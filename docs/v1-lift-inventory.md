@@ -599,6 +599,7 @@ Lifted files: 1443. Bridges: 225. Externals: 56.
 | apps/web/src/components/ChatMarkdown.tsx | ../browser/openFileInPreview | BRIDGE | apps/web/src/browser/openFileInPreview.ts |
 | apps/web/src/components/ChatMarkdown.tsx | ../browser/browserLinkTarget | BRIDGE | apps/web/src/browser/browserLinkTarget.ts |
 | apps/web/src/components/ChatMarkdown.tsx | ./pullRequest/PullRequestLinkPreview | BRIDGE | apps/web/src/components/pullRequest/PullRequestLinkPreview.tsx |
+| apps/web/src/components/ChatMarkdown.tsx | ../seam/components/issue/IssueLinkPreview | SEAM | apps/web/src/v1/seam/components/issue/IssueLinkPreview.tsx |
 | apps/web/src/components/ChatMarkdown.tsx | ./chat/MarkdownCodeBlock | LIFT | apps/web/src/components/chat/MarkdownCodeBlock.tsx |
 | apps/web/src/components/ChatMarkdown.tsx | ./chat/markdownRenderer | LIFT | apps/web/src/components/chat/markdownRenderer.ts |
 | apps/web/src/components/ChatMarkdown.tsx | ./chat/markdownStreamBlocks | LIFT | apps/web/src/components/chat/markdownStreamBlocks.ts |
