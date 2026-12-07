@@ -56,30 +56,41 @@ fn frame_read_args(frame: &ClientFrame) -> Value {
     args
 }
 
+/// The owner's durable key for a peer's keyed panel write: stable for one (machine, id) pair, distinct
+/// across machines and from any id a local client sends (hex digest, under the 256-character frame limit).
+fn peer_scoped_request_id(peer_node_id: &str, client_request_id: &str) -> String {
+    use sha2::Digest;
+    let mut digest = sha2::Sha256::new();
+    digest.update(b"goat2-peer-panel\0");
+    digest.update(peer_node_id.as_bytes());
+    digest.update(b"\0");
+    digest.update(client_request_id.as_bytes());
+    format!("peer-panel-{:x}", digest.finalize())
+}
+
 /// Executes one authenticated peer `UiThreadPanel` frame locally on the thread's owning host.
+/// `peer_node_id` is the authenticated sender; it scopes the durable keys of the frames that keep one.
 pub(crate) async fn execute_peer_panel_frame(
     host: &Host,
     mut frame: Box<ClientFrame>,
     allow: Option<crate::terminal::client::FrameGuard>,
+    peer_node_id: &str,
 ) -> Result<Value, CommandError> {
-    if matches!(
-        &*frame,
-        ClientFrame::GitPreparePullRequestThread {
-            mode: goat2_contracts::GitPreparePullRequestThreadMode::Worktree,
-            ..
-        }
-    ) {
-        return Err(crate::forge::ws::map_forge_error(
-            crate::forge::host::ForgeHostError::Precondition(
-                "A remote peer can prepare a PR only in the thread's existing workspace.".into(),
-            ),
-        ));
-    }
     if panel_machine(&frame).is_some() {
         return Err(command_error(
             Reason::InvalidRequest,
             "peer panel frame must not carry machine",
         ));
+    }
+    // A PR checkout (local or worktree, MESH_CAP_UI_REMOTE_PR_WORKTREE) keeps a durable receipt by
+    // clientRequestId. Scope it to the sending machine so another machine, or this machine's own UI,
+    // that picks the same id never replays or conflicts with this checkout; a retry from the same
+    // machine with the same id maps to the same key and replays.
+    if let ClientFrame::GitPreparePullRequestThread {
+        client_request_id, ..
+    } = &mut *frame
+    {
+        *client_request_id = peer_scoped_request_id(peer_node_id, client_request_id);
     }
     let thread_id = panel_thread_id(&frame).cloned().ok_or_else(|| {
         command_error(Reason::InvalidRequest, "peer panel frame requires threadId")

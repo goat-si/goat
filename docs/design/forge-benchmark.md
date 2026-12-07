@@ -31,7 +31,7 @@ ports and web code.
 | Merge | Methods, auto-merge | T3 GitHubPullRequestProvider.ts:102 | pr-writes.ts:117 merge and auto-merge actions | none | - |
 | Merge | Merge queue removal wake | T3 and GOAT 1 apps/server/src/orchestration-v2/pullRequestWatch.ts:272,529 | Activity shape has no queue field (helper validation.ts:83); pr_watch.rs:748 | small | S |
 | Worktree | Check out a PR locally or into a worktree | T3 PullRequestDetailActions.tsx:93,133 | pr_checkout.rs:136,750,845 | none | - |
-| Worktree | PR worktree on a remote machine | Orca start-points/pr-start-point.ts:1 | Worktree option hidden for machine (V1PullRequestDetailSurface.tsx:396) | small | M |
+| Worktree | PR worktree on a remote machine | Orca start-points/pr-start-point.ts:1 | Lane L6: the owning machine prepares the worktree when it advertises ui_remote_panels.pr_worktree/1 (remote_panel/mod.rs execute_peer_panel_frame; UI gate useMachinePrWorktree.ts); RUN in two-host tests, see forge-remote-pr-worktree.md | closed (L6) | - |
 | Git | Push, pull, publish | T3 GitManager.ts:3223 | git_actions.rs:763; publish host.rs:1727-1838 | none | - |
 | Providers | GitLab, Bitbucket, Forgejo, GitCafe | Orca forge-provider.ts:75-266 | helper drivers/registry.ts:7,82 | none | - |
 | Providers | Azure DevOps reads | T3 AzureDevOpsPullRequestCli.ts:150,232,596; Orca forge-provider.ts:227 | Adapter reports unavailable (drivers/azure-devops.ts:10,19) | large | L |
