@@ -279,8 +279,13 @@ fn parse_origin(remote: &str) -> Option<(String, String)> {
         if !matches!(url.scheme(), "https" | "http" | "ssh" | "git") {
             return None;
         }
+        let name = url.host_str()?;
+        let authority = match url.port() {
+            Some(port) => format!("{name}:{port}"),
+            None => name.to_owned(),
+        };
         (
-            url.host_str()?.to_ascii_lowercase(),
+            authority.to_ascii_lowercase(),
             url.path().trim_matches('/').to_owned(),
         )
     } else {
@@ -3289,7 +3294,7 @@ impl GhCliPrDriver {
             let secret = snapshot.value().ok_or_else(|| {
                 GitActionError::Unavailable("GitHub CLI credential unavailable.".into())
             })?;
-            if host == "github.com" || host.ends_with(".ghe.com") {
+            if super::cli_credentials::uses_gh_token(host) {
                 cmd.env("GH_TOKEN", secret.expose());
             } else {
                 cmd.env("GH_HOST", host);
@@ -3685,6 +3690,72 @@ impl ForgePrDriver for GhCliPrDriver {
 mod host_config_tests {
     use super::*;
     use std::ffi::OsString;
+
+    #[cfg(unix)]
+    async fn port_origin_action(choice: &str) -> Result<String, GitActionError> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        std::fs::write(&gh, r#"#!/bin/sh
+case "$1 $2" in
+  'auth token') [ "$4" = 'enterprise.example:8443' ] && [ "$6" = bob ] && { printf 'tok-bob\n'; exit 0; }; exit 1;;
+  'api --hostname') [ "$3" = 'enterprise.example:8443' ] && [ "$GH_HOST" = 'enterprise.example:8443' ] && [ "$GH_ENTERPRISE_TOKEN" = tok-bob ] && { printf 'bob\n'; exit 0; }; exit 1;;
+  'pr create') [ "$GH_HOST" = 'enterprise.example:8443' ] && [ "$GH_ENTERPRISE_TOKEN" = tok-bob ] && { printf 'chosen\n'; exit 0; }; printf 'active\n'; exit 0;;
+esac
+exit 1
+"#).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = CliCredentials::new(CliCredentialConfig {
+            gh_program: Some(gh.clone()),
+            env: Some(HashMap::from([
+                ("PATH".into(), dir.path().as_os_str().to_owned()),
+                ("HOME".into(), dir.path().as_os_str().to_owned()),
+            ])),
+            search_dirs: Some(vec![]),
+            timeout: None,
+        });
+        let choice = choice.to_owned();
+        cli.set_choices_getter(Arc::new(move || {
+            HashMap::from([("enterprise.example:8443".into(), choice.clone())])
+        }));
+        assert!(
+            goat2_host_testkit::git()
+                .args(["init", "-q"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            goat2_host_testkit::git()
+                .args([
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://enterprise.example:8443/org/repo.git"
+                ])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        GhCliPrDriver::with_credentials(gh, cli)
+            .run_gh(dir.path(), &["pr", "create"], None)
+            .await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn port_origin_uses_selected_account() {
+        assert_eq!(port_origin_action("bob").await.unwrap().trim(), "chosen");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn port_origin_missing_account_fails_closed() {
+        let error = port_origin_action("missing").await.unwrap_err().to_string();
+        assert!(error.contains("missing") && error.contains("enterprise.example:8443"));
+    }
 
     #[cfg(unix)]
     #[tokio::test]

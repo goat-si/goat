@@ -95,6 +95,12 @@ fn account(snapshot: &CredentialSnapshot) -> &str {
     snapshot.identity().account().unwrap()
 }
 
+#[test]
+fn ghe_token_rule_ignores_port() {
+    assert!(uses_gh_token("tenant.ghe.com:8443"));
+    assert!(!uses_gh_token("enterprise.example:8443"));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn option_like_login_never_reaches_gh() {

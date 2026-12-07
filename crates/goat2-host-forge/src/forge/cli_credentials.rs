@@ -645,7 +645,7 @@ impl CredentialSource for CliCredentialSource {
 }
 
 /// gh's own rule for which variable carries a host's token (gh help environment).
-fn uses_gh_token(host: &str) -> bool {
+pub(super) fn uses_gh_token(host: &str) -> bool {
     let name = host.split(':').next().unwrap_or(host);
     name == "github.com" || name.ends_with(".ghe.com")
 }

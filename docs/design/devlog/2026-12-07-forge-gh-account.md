@@ -1,6 +1,6 @@
 # GitHub CLI account choice per host
 
-GOAT can list signed-in gh accounts and save a preferred login per GitHub host in `githubAccountChoices`. The source control Settings picker clears a host's choice by selecting the active gh account. When a login is chosen, GOAT asks gh for that user and verifies that the token identifies the same login. A missing or mismatched login fails closed and points to `gh auth login` or Settings. Each snapshot reads the token again; no token is included in status discovery.
+GOAT can list signed-in gh accounts and save a preferred login per GitHub host in `githubAccountChoices`. The source control Settings picker clears a host's choice by selecting the active gh account. When a login is chosen, GOAT asks gh for that user and verifies that the token identifies the same login. Verification is cached by host and token fingerprint after the first API check; each snapshot reads the token again. A missing or mismatched login fails closed and points to `gh auth login` or Settings. No token is included in status discovery.
 
 Stored credentials remain first in the read resolver order. Environment tokens such as `GH_TOKEN` remain ahead of gh's stored logins for reads, so a configured account choice does not apply to a read using an environment token. GitHub CLI actions and publishing bind the selected gh account's verified token into that child only. GitLab routing remains unchanged. Status discovery requests JSON on newer gh and uses its text status on older versions.
 
