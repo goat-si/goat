@@ -1541,7 +1541,10 @@ async fn extended_detail_survives_cached_and_fresh_scoped_reads() {
         .open_scoped_surface(request(), context.clone(), source.clone())
         .unwrap();
     let detail = service.read_contract_detail(surface).await.unwrap();
-    assert_eq!(detail.required_contexts.as_deref().unwrap(), &["build", "deploy"]);
+    assert_eq!(
+        detail.required_contexts.as_deref().unwrap(),
+        &["build", "deploy"]
+    );
     assert_eq!(detail.assignees.unwrap()[0].login, "octo");
     assert_eq!(
         service.read_detail(surface).await.unwrap().summary.title,

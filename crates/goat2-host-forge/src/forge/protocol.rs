@@ -487,8 +487,12 @@ pub(super) fn validate_detail(
         .map(serde_json::from_value)
         .transpose()
         .map_err(|_| ForgeError::Transport)?;
-    let required_contexts = value.as_object_mut().and_then(|object| object.remove("requiredContexts"))
-        .map(serde_json::from_value).transpose().map_err(|_| ForgeError::Transport)?;
+    let required_contexts = value
+        .as_object_mut()
+        .and_then(|object| object.remove("requiredContexts"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| ForgeError::Transport)?;
     let required_policy = value
         .as_object_mut()
         .and_then(|object| object.remove("requiredPolicy"))
@@ -742,7 +746,6 @@ mod public_conversion_tests {
             assert!(validate_detail(detail.clone(), &request).is_err());
         }
     }
-
 
     #[test]
     fn detail_milestone_distinguishes_missing_from_cleared() {
