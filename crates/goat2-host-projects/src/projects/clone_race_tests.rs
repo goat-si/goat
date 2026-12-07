@@ -195,6 +195,7 @@ async fn cancel_during_registration_preserves_clone_and_project() {
         projects
             .list(false)
             .iter()
-            .any(|p| p.workspace_root.as_str() == dest.to_str().unwrap())
+            // Compared as paths: on Windows `dest` keeps the `/` of `join("projects/dest")` under a plain root.
+            .any(|p| Path::new(p.workspace_root.as_str()) == dest)
     );
 }
