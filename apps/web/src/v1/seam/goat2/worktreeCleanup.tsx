@@ -24,7 +24,8 @@ export function writeStorageCleanupSettings(patch: typeof StorageCleanupSettings
 const NO_FEED: CleanupFeed = { ready: false, report: null };
 // Previews whose "Clean up now" is running here: the host answers once the whole run is done. Kept outside the panel so
 // leaving and reopening Settings still shows the run and still offers no second one.
-const confirming = new Set<string>();
+// Each confirm owns its entry: a request from a replaced client that answers late does not clear a newer one.
+const confirming = new Map<string, symbol>();
 let port: CleanupPort | null = null;
 let feed: CleanupFeed = NO_FEED;
 let stopFeed = () => {};
@@ -60,13 +61,16 @@ export async function respondToCleanupPreview(input: { previewId: string; respon
   const current = currentCleanupPort();
   if (input.response !== "confirm") return current.respond(input);
   if (confirming.has(input.previewId)) return;
-  confirming.add(input.previewId);
+  const attempt = Symbol(input.previewId);
+  confirming.set(input.previewId, attempt);
   notify();
   try {
     await current.respond(input);
   } finally {
-    confirming.delete(input.previewId);
-    notify();
+    if (confirming.get(input.previewId) === attempt) {
+      confirming.delete(input.previewId);
+      notify();
+    }
   }
 }
 export const cleanupReportAtom = Atom.make((get): AsyncResult.AsyncResult<StorageCleanupReport | null, Error> => {

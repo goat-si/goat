@@ -379,6 +379,47 @@ describe("Settings › Storage (Neon W8)", () => {
     expect(deleteNow?.disabled).toBe(true);
   });
 
+  // Owner report 2026-12-07 (same class as the cleanup preview): the host answers run_storage_cleanup after the whole
+  // run, so on a busy host the client's 15 s bound reported a failure and re-enabled Delete now mid-run.
+  it("keeps Delete now on Deleting… without a failure while a slow host is still running the cleanup", async () => {
+    class SlowRunHost extends FakeHost {
+      holding = true;
+      runs = 0;
+      private held: ClientFrame[] = [];
+      override send(frame: ClientFrame) {
+        if (frame.type === "run_storage_cleanup") {
+          this.runs += 1;
+          if (this.holding) { this.held.push(frame); return; }
+        }
+        // Unanswered too, so the test can see the client's ordinary bound run out.
+        if (this.holding && frame.type === "respond_worktree_cleanup_preview") return;
+        super.send(frame);
+      }
+      finish() { this.holding = false; for (const frame of this.held.splice(0)) super.send(frame); }
+    }
+    const fake = new SlowRunHost(withWorktreeCleanup(demoWorld(), true), { now: () => "2026-11-30T12:00:00.000Z" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    client.commandTimeoutMs = 50; // stands in for the 15 s bound a busy host's run outlasts
+    activeClient = client;
+    wireCleanupPort(client);
+    const container = await renderStorageScreen(client);
+    const button = () => [...container.querySelectorAll("button")].find((btn) => /^(Delete now|Deleting…)$/.test(btn.textContent?.trim() ?? ""));
+    await act(async () => { button()?.click(); });
+    await flushUi();
+    expect(button()?.textContent?.trim()).toBe("Deleting…");
+    expect(await client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "seen" })).toMatchObject({ ok: false, error: { code: "unknown_outcome" } });
+    await flushUi();
+    expect(container.textContent).not.toContain("No answer from the host yet");
+    expect(button()?.textContent?.trim()).toBe("Deleting…");
+    expect(button()?.disabled).toBe(true);
+    expect(fake.runs).toBe(1);
+    await act(async () => { fake.finish(); });
+    await flushUi();
+    expect(button()?.textContent?.trim()).toBe("Delete now");
+    expect(container.textContent).not.toContain("No answer from the host yet");
+    expect(fake.runs).toBe(1);
+  });
+
   it("renders v1's calm unavailable state without crashes or fake numbers when subscribe_settings answers not_available", async () => {
     const transport = new RefusingSettingsTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });

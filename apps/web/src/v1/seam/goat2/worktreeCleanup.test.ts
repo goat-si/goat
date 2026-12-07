@@ -57,6 +57,32 @@ it("shows one running confirm per preview, and a replaced client never leaves it
   stop();
   registry.dispose();
 });
+it("keeps showing a newer run when a replaced client's confirm answers late", async () => {
+  const answers: Array<() => void> = [];
+  const port = (): CleanupPort => ({
+    watch: (cb) => { cb({ ready: true, report }); return () => {}; },
+    respond: () => new Promise<void>((resolve) => { answers.push(resolve); }),
+  });
+  installCleanupPort(port());
+  const registry = AtomRegistry.make();
+  const running = serverEnvironment.worktreeCleanupConfirming({ environmentId: GOAT2_ENVIRONMENT_ID, input: { previewId: "p" } });
+  const stop = registry.subscribe(running, () => {});
+  const confirm = () => serverEnvironment.respondWorktreeCleanupPreview.run(registry, { environmentId: GOAT2_ENVIRONMENT_ID, input: { previewId: "p", response: "confirm" } });
+  const first = confirm();
+  await Promise.resolve();
+  installCleanupPort(port());
+  const second = confirm();
+  await Promise.resolve();
+  expect(answers).toHaveLength(2);
+  answers[0]?.();
+  await first;
+  expect(registry.get(running)).toBe(true);
+  answers[1]?.();
+  await second;
+  expect(registry.get(running)).toBe(false);
+  stop();
+  registry.dispose();
+});
 it("refuses commands when the host has not advertised cleanup", async () => {
   installCleanupPort(null);
   const registry = AtomRegistry.make();
