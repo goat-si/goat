@@ -244,6 +244,7 @@ describe("PullsScreen (Chromium browser)", () => {
       await page.getByRole("combobox", { name: "Checks" }).click();
       await page.getByRole("option", { name: "Pending" }).click();
       await expect.poll(() => requests.some((request) => request.checks === "pending")).toBe(true);
+      await page.getByRole("button", { name: "Filter pull requests" }).click();
       await page.getByRole("tab", { name: "Assigned to me" }).click();
       await expect.poll(() => requests.some((request) => request.involvement === "assigned")).toBe(true);
       await page.getByRole("tab", { name: "Mentions me" }).click();
