@@ -834,6 +834,7 @@ mod tests {
             .create(
                 &id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "t".into(),
                     project_id: None,
@@ -1063,6 +1064,7 @@ mod tests {
             .create(
                 &id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "big".into(),
                     project_id: None,

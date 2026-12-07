@@ -21,5 +21,8 @@ test("desktop user-facing properties come from the catalog", () => {
 });
 test("desktop IDs match English in the web catalog", () => {
   const en = JSON.parse(fs.readFileSync(path.join(root, "apps/web/src/i18n/translations/en.json"), "utf8")) as Record<string, string>;
-  for (const [id, text] of Object.entries(DESKTOP_TEXT_EN)) assert.equal(en[`desktop.${id}`], text, id);
+  // The renderer fills the machine word for the platform before it sends these (apps/web/src/i18n/machine.ts); main's
+  // English fallback is the macOS wording.
+  const onMac = (value: string | undefined) => value?.replaceAll("{machineNoun}", "Mac");
+  for (const [id, text] of Object.entries(DESKTOP_TEXT_EN)) assert.equal(onMac(en[`desktop.${id}`]), text, id);
 });

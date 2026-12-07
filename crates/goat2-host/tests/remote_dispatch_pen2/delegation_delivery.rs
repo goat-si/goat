@@ -16,6 +16,7 @@ pub(super) fn connect(peer_a: &PeerNodeHarness, peer_b: &PeerNodeHarness) {
 
 pub(super) fn remote_task(task: &str, key: &str) -> TaskCreateArgs {
     TaskCreateArgs {
+        capabilities: None,
         interaction_mode: None,
         task: task.into(),
         title: Some("Remote reporting task".into()),
@@ -165,6 +166,7 @@ async fn local_launch_restart_case(strip_completion_seq: bool) {
         host.thread_launch(
             &coord_caller,
             ThreadLaunchArgs {
+                capabilities: None,
                 interaction_mode: None,
                 title: "Lane cut by a restart".into(),
                 host: None,

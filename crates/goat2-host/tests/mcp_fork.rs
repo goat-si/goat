@@ -33,6 +33,13 @@ async fn harness() -> Harness {
 }
 
 async fn harness_with_script(script: FakeScript) -> Harness {
+    harness_with_ceiling(script, None).await
+}
+
+async fn harness_with_ceiling(
+    script: FakeScript,
+    ceiling: Option<goat2_contracts::bot::BotSessionCapabilities>,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let store = Arc::new(store);
@@ -58,6 +65,7 @@ async fn harness_with_script(script: FakeScript) -> Harness {
         .create(
             &source,
             ThreadCreated {
+                capability_ceiling: ceiling,
                 kind: ThreadKind::User,
                 title: "source".into(),
                 project_id: None,
@@ -154,6 +162,43 @@ async fn harness_with_script(script: FakeScript) -> Harness {
     }
 }
 
+#[tokio::test]
+async fn fork_cannot_widen_the_callers_persisted_capabilities() {
+    use goat2_contracts::bot::BotSessionCapabilities as Caps;
+    let t = harness_with_ceiling(
+        FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        },
+        Some(Caps::INCOGNITO_CAPABILITIES),
+    )
+    .await;
+    t.fake.set_fork_result(Ok(EngineRef {
+        driver: EngineDriver::Codex,
+        id: "restricted-native-target".into(),
+    }));
+    let who = live_caller(&t, &t.source).await;
+    let mut args = fork_args("restricted-fork");
+    args.capabilities = Some(Caps::PERSONAL_CAPABILITIES);
+    let result = value(t.host.thread_fork(&who, args).await);
+    let fork = ThreadId::new(result["threadId"].as_str().unwrap());
+    assert_eq!(
+        goat2_host::bot::capabilities::effective_thread_capabilities(&t.host, &fork),
+        Caps::INCOGNITO_CAPABILITIES
+    );
+    let lines = t.host.store().read_after(&fork, 0).unwrap();
+    let ceiling = lines.iter().find_map(|line| match &line.event {
+        LogEvent::ThreadCreated(created) => created.capability_ceiling,
+        _ => None,
+    });
+    assert_eq!(
+        ceiling,
+        Some(Caps::INCOGNITO_CAPABILITIES),
+        "the fork must persist its parent's ceiling"
+    );
+    t.host.shutdown().await;
+}
+
 async fn live_caller(t: &Harness, id: &ThreadId) -> Caller {
     let frame = serde_json::from_value(serde_json::json!({
         "type":"send_input", "reqId":"live", "clientRequestId":format!("live-{id}"),
@@ -193,6 +238,7 @@ fn caller(id: &ThreadId) -> Caller {
 }
 fn fork_args(key: &str) -> ThreadForkArgs {
     ThreadForkArgs {
+        capabilities: None,
         thread_id: None,
         source_point: goat2_host::api::MergeBackSourcePoint::LatestStable,
         title: None,
@@ -228,11 +274,17 @@ async fn fork_accepts_latest_stable_and_explicit_run() {
         run_id: "run".into(),
     };
     explicit.title = Some("  Example fork  ".into());
+    explicit.capabilities =
+        Some(goat2_contracts::bot::BotSessionCapabilities::INCOGNITO_CAPABILITIES);
     let run = value(t.host.thread_fork(&who, explicit).await);
     assert_ne!(latest["threadId"], run["threadId"]);
     // Stored trimmed, as v1's TrimmedNonEmptyString decodes it.
     let fork = ThreadId::new(run["threadId"].as_str().unwrap());
     assert_eq!(t.host.store().card(&fork).unwrap().title, "Example fork");
+    assert_eq!(
+        goat2_host::bot::capabilities::effective_thread_capabilities(&t.host, &fork),
+        goat2_contracts::bot::BotSessionCapabilities::INCOGNITO_CAPABILITIES
+    );
     let mut missing = fork_args("missing");
     missing.source_point = goat2_host::api::MergeBackSourcePoint::Run {
         run_id: "missing".into(),
@@ -303,6 +355,7 @@ async fn fork_scope_replay_and_caller_key_namespace() {
         .create(
             &source2,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "other".into(),
                 project_id: None,
@@ -368,6 +421,7 @@ async fn merge_back_scope_and_acceptance() {
         .create(
             &child,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "child".into(),
                 project_id: card.project_id.clone(),
@@ -422,6 +476,7 @@ async fn merge_back_scope_and_acceptance() {
         .create(
             &stranger,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "unrelated".into(),
                 project_id: None,
@@ -489,6 +544,7 @@ async fn merge_back_to_child_refuses_ended_caller() {
     let target = ThreadId::new("merge-child-target");
     let source = ThreadId::new("merge-child-source");
     let created = |forked_from| ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: "child".into(),
         project_id: None,
@@ -587,6 +643,7 @@ async fn fork_caps_runtime_mode_at_callers_mode() {
     let mut engine = t.host.store().card(&t.source).unwrap().engine;
     engine.runtime_mode = RuntimeMode::ApprovalRequired;
     let created = ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: "parent".into(),
         project_id: None,
@@ -610,6 +667,7 @@ async fn fork_caps_runtime_mode_at_callers_mode() {
         .create(
             &source,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Worker,
                 title: "source".into(),
                 project_id: None,

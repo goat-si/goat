@@ -19,6 +19,8 @@ pub const MESH_MIN_PROTOCOL: u32 = 1;
 pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
 /// Peer accepts `callerThreadTitle` and `launchedBy` on `PeerRpcBody::LaunchThread`.
 pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
+/// Peer creates remote-launched agent sessions with a no-personal capability surface.
+pub const MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS: &str = "remote_dispatch.session_caps/1";
 /// Peer enforces an explicit interaction mode when starting remote work.
 pub const MESH_CAP_REMOTE_DISPATCH_INTERACTION: &str = "remote_dispatch.interaction_mode/1";
 /// Peer accepts the sender runtime mode on remote thread sends.
@@ -142,12 +144,13 @@ pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
 /// brain lease of the sending machine. Older peers decode the request with `deny_unknown_fields`,
 /// so the Pool's main bot dispatches a write only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE: &str = "remote_dispatch.brain_fence/1";
-pub const MESH_CAPABILITIES: [&str; 46 + cfg!(unix) as usize] = [
+pub const MESH_CAPABILITIES: [&str; 47 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
+    MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS,
     MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND,
     MESH_CAP_REMOTE_WAIT_REPLY,
     MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE,

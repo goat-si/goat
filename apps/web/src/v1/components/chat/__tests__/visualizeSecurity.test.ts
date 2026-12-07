@@ -252,7 +252,7 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
     vi.useFakeTimers();
   });
 
-  it("detects live-html and live-html wide fences in ChatMarkdown and mounts 1-time srcdoc iframe", async () => {
+  it("detects live-html and live-html wide fences in ChatMarkdown and mounts 1-time shell iframe without srcdoc CSP inheritance", async () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -292,10 +292,11 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
     expect(iframe).not.toBeNull();
     expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
     expect(iframe?.getAttribute("referrerpolicy")).toBe("no-referrer");
-    const initialSrcDoc = iframe?.getAttribute("srcdoc");
-    expect(initialSrcDoc).toContain("goat-viz-root");
+    expect(iframe?.getAttribute("srcdoc")).toBeNull();
+    const initialSrc = iframe?.getAttribute("src") ?? "";
+    expect(initialSrc.startsWith("/live-visual-shell.html#goat-theme=")).toBe(true);
 
-    // Streaming updates must NOT replace srcdoc (1-time shell load invariant)
+    // Streaming updates must NOT reload shell src (1-time shell load invariant)
     const updatedMarkdown = [
       "Before chart",
       "",
@@ -313,7 +314,92 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
       );
     });
     const iframeAfter = host.querySelector<HTMLIFrameElement>("iframe");
-    expect(iframeAfter?.getAttribute("srcdoc")).toBe(initialSrcDoc);
+    expect(iframeAfter?.getAttribute("src")).toBe(initialSrc);
+  });
+
+  it("renders a reply starting directly at offset 0 with fenced live-html (<style> + <div.viz-console> + <script>) and keeps expand button outside iframe bounds", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    cleanup = () => {
+      act(() => root.unmount());
+      host.remove();
+    };
+
+    const postedToFrame: unknown[] = [];
+    let hostPortHandler: ((event: MessageEvent) => void) | null = null;
+    const originalMessageChannel = globalThis.MessageChannel;
+    class FakeMessageChannel {
+      port1 = {
+        postMessage: (msg: unknown) => postedToFrame.push(msg),
+        addEventListener: (type: string, fn: (ev: MessageEvent) => void) => {
+          if (type === "message") hostPortHandler = fn;
+        },
+        removeEventListener: () => {},
+        start: () => {},
+        close: () => {},
+      };
+      port2 = {};
+    }
+    vi.stubGlobal("MessageChannel", FakeMessageChannel);
+
+    try {
+      const offsetZeroReply = [
+        '```live-html title="Live Status"',
+        "<style>.sub{color:var(--muted);background:var(--muted)}</style>",
+        '<div class="viz-console"><div class="stat-grid"><div class="stat-card"><span class="stat-label">State</span><span class="stat-value">OK</span></div></div><p class="sub">Meta</p></div>',
+        "<script>document.title='ok';</script>",
+        "```",
+      ].join("\n");
+
+      await act(async () => {
+        root.render(
+          createElement(ChatMarkdown, {
+            text: offsetZeroReply,
+            cwd: undefined,
+            environmentId: ENV_ID,
+            isStreaming: false,
+            streamingId: "msg-offset-0",
+          }),
+        );
+      });
+
+      const wrapper = host.querySelector<HTMLElement>("[data-live-visual]");
+      expect(wrapper).not.toBeNull();
+      expect(wrapper?.getAttribute("data-visual-id")).toBe("live-html:msg-offset-0:0:0");
+      const iframe = wrapper?.querySelector<HTMLIFrameElement>("iframe");
+      expect(iframe).not.toBeNull();
+      expect(iframe?.getAttribute("src")?.startsWith("/live-visual-shell.html#goat-theme=")).toBe(true);
+
+      // Expand button lives in a dedicated <header data-visual-toolbar> BEFORE the iframe container (zero overlap)
+      const toolbar = wrapper?.querySelector<HTMLElement>('header[data-visual-toolbar="true"]');
+      const frameBox = wrapper?.querySelector<HTMLElement>("[data-live-visual] > div");
+      expect(toolbar).not.toBeNull();
+      expect(frameBox).not.toBeNull();
+      expect(toolbar?.contains(iframe ?? null)).toBe(false);
+      expect(frameBox?.querySelector('button[aria-label]')).toBeNull();
+      expect(toolbar?.querySelector('button[aria-label]')).not.toBeNull();
+      expect(toolbar?.className).not.toContain("absolute");
+
+      // Handshake + goat/ready makes the iframe visibly opacity-100 and removes skeleton
+      await act(async () => {
+        iframe?.dispatchEvent(new Event("load"));
+      });
+      const patchMsg = postedToFrame.find(
+        (m) => typeof m === "object" && m !== null && (m as { type?: string }).type === "goat/patch",
+      ) as { html?: string; isFinal?: boolean } | undefined;
+      expect(patchMsg?.isFinal).toBe(true);
+      expect(patchMsg?.html).toContain('class="viz-console"');
+      expect(patchMsg?.html).toContain("<script>document.title='ok';</script>");
+
+      await act(async () => {
+        hostPortHandler?.({ data: { type: "goat/ready", height: 180 } } as MessageEvent);
+      });
+      expect(wrapper?.querySelector('[data-visual-skeleton="true"]')).toBeNull();
+      expect(iframe?.className).toContain("opacity-100");
+    } finally {
+      vi.stubGlobal("MessageChannel", originalMessageChannel);
+    }
   });
 
   it("handles file-drag pointerEvents passthrough and silent error banner with 1-click Fix visual", async () => {
@@ -871,7 +957,7 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
     }
   });
 
-  it("renders LiveVisualFrame with paint containment and Zero-Egress srcdoc shell", async () => {
+  it("renders LiveVisualFrame with paint containment and Zero-Egress dedicated shell route", async () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -897,8 +983,20 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
     expect(wrapper?.getAttribute("data-visual-density")).toBe("compact");
     expect(wrapper?.style.contain).toBe("layout style paint");
     const iframe = host.querySelector<HTMLIFrameElement>("iframe");
-    expect(iframe?.getAttribute("srcdoc")).toContain(GOAT_VIZ_CSP);
-    expect(iframe?.getAttribute("srcdoc")).not.toContain("data-goat-allow-cdn");
+    expect(iframe?.getAttribute("srcdoc")).toBeNull();
+    expect(iframe?.getAttribute("src")).toContain("/live-visual-shell.html?compact=1#goat-theme=");
+    const staticShell = readWorkspaceFile("../../../../../public/live-visual-shell.html");
+    expect(staticShell).toContain(GOAT_VIZ_CSP);
+    expect(staticShell).not.toContain("data-goat-allow-cdn");
+  });
+
+  it("places HtmlRenderFrame expand action in a non-overlapping header bar outside the iframe box", () => {
+    const htmlRenderFrameSrc = readWorkspaceFile("../HtmlRenderFrame.tsx");
+    expect(htmlRenderFrameSrc).toContain('data-visual-toolbar="true"');
+    expect(htmlRenderFrameSrc).not.toMatch(/className="[^"]*\babsolute\b[^"]*\bend-2\b[^"]*\btop-2\b/);
+    const liveVisualFrameSrc = readWorkspaceFile("../../../seam/components/chat/LiveVisualFrame.tsx");
+    expect(liveVisualFrameSrc).toContain('data-visual-toolbar="true"');
+    expect(liveVisualFrameSrc).not.toMatch(/className="[^"]*\babsolute\b[^"]*\bend-2\b[^"]*\btop-2\b/);
   });
 
   it("memoizes useHtmlRenderTheme across re-renders and resets cached height when LiveVisualFrame props.id recycles", async () => {

@@ -925,6 +925,8 @@ func (d *Daemon) setDeletionHold(on bool) error {
 			return fmt.Errorf("persist the relay hold: %w", err)
 		}
 		d.deletionHold.Store(true)
+		// A relay seen up before the hold no longer counts for the advice (lanadvice.go); relaysMu is held.
+		d.relayReachedUp.Store(false)
 		return nil
 	}
 	d.deletionHold.Store(false)

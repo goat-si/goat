@@ -72,7 +72,7 @@ Each machine you work on runs a standalone Rust `goat2-host` daemon decoupled fr
      ```powershell
      # Windows (x64, arm64 — PowerShell)
      iwr -useb https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.ps1 -OutFile install-goat2-server.ps1
-     .\install-goat2-server.ps1 -Channel nightly
+     powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1 -Channel nightly
      ```
 
 3. **Check your host and connect your machines.** Run `goat2-host status` (or open **GOAT 2 (Nightly)**) to verify the host is running, and follow [`pen/README.md`](./pen/README.md) to link additional machines into your Pen 2 mesh.

@@ -1126,6 +1126,8 @@ pub struct Inner {
     pub project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
     pub settings: Arc<crate::settings::SettingsStore>,
+    /// Connections on this network (docs/design/pen-lan-off.md): the Pen service applies it, host_status shows it.
+    pub lan: Arc<goat2_host_kit::lan_switch::LanSwitch>,
     /// Live host-wide computer-use emergency stop control state broadcast to UI connections.
     pub computer_use_state: tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
     /// <dataDir>/settings/{client,keybindings}.json (appearance theme, machine color, keybindings).
@@ -1947,6 +1949,7 @@ impl Host {
                 project_clones,
                 project_scripts,
                 settings,
+                lan: Default::default(),
                 computer_use_state,
                 appearance,
                 skills,
@@ -2469,6 +2472,7 @@ impl Host {
         self.spawn_fleet_work();
         self.spawn_sandbox_probe();
         self.spawn_upload_sweep();
+        crate::bot::capabilities::install_vault_policy(self);
         if let Some(secrets) = self.secret_requests() {
             self.inner.screen.set_secret_requests(secrets.clone());
         }
@@ -7099,6 +7103,7 @@ mod shutdown_tests {
         .unwrap();
         card.engine.cwd = repo.to_string_lossy().into_owned();
         let created = goat2_contracts::ThreadCreated {
+            capability_ceiling: None,
             kind: goat2_contracts::ThreadKind::User,
             title: "source".into(),
             project_id: None,
@@ -7428,6 +7433,7 @@ mod shutdown_tests {
             .create(
                 &thread,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "seal".into(),
                     project_id: None,
@@ -7532,6 +7538,7 @@ mod shutdown_tests {
             .create(
                 &ThreadId::new("t"),
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: goat2_contracts::ThreadKind::User,
                     title: "t".into(),
                     project_id: None,
@@ -8037,6 +8044,7 @@ mod tool_output_seal_tests {
             // workspace.worktreePath points to the worktree.
             card.engine.cwd = repo.to_string_lossy().into_owned();
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: title.into(),
                 project_id: None,
@@ -8337,6 +8345,7 @@ mod tool_output_seal_tests {
             .create(
                 &tid,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "removed-wt".into(),
                     project_id: Some(project_id),
@@ -8542,6 +8551,7 @@ mod tool_output_seal_tests {
             .unwrap();
             card.engine.cwd = repo.to_string_lossy().into_owned();
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: title.into(),
                 project_id: None,

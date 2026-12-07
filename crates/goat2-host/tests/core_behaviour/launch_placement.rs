@@ -32,6 +32,7 @@ fn launch(
     project_id: Option<&ProjectId>,
 ) -> ThreadLaunchArgs {
     ThreadLaunchArgs {
+        capabilities: None,
         title: title.into(),
         host: None,
         project_id: project_id.cloned(),
@@ -142,6 +143,7 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 cwd: Some(base.join("other").display().to_string()),
                 ..thread_start_input("work in other")
             },
@@ -162,6 +164,7 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
             .thread_launch(
                 &me,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     cwd: Some("~".into()),
                     ..launch("tilde", None, Some(&user_home))
                 },

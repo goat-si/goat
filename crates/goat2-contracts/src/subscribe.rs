@@ -1460,6 +1460,16 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         keep_awake_while_agents_work: Option<bool>,
+        /// Sets [crate::HostSettings::lan_connections] (docs/design/pen-lan-off.md). Absent leaves it; null is
+        /// invalid. A person's setting: this frame is the only way to change it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        lan_connections: Option<bool>,
         /// Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
         /// A person's setting: this frame is the only way to change it.
         #[serde(
@@ -1909,6 +1919,10 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         exclude_shared_memory: Option<bool>,
+        /// Replaces this bot's session capability selection when present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        capabilities: Option<crate::bot::BotSessionCapabilities>,
         /// `BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.
         /// Narrowing them ends the bot's running work (`run.finished` `stoppedBy:
         /// "tools_changed"`) and replaces its session.
@@ -4194,6 +4208,15 @@ pub enum ClientFrame {
     #[serde(deserialize_with = "closed_fork_thread")]
     #[schemars(extend("additionalProperties" = false))]
     ForkThread {
+        /// Optional ceiling captured on the new fork.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::bot::BotSessionCapabilities")]
+        capabilities: Option<crate::bot::BotSessionCapabilities>,
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         req_id: String,
@@ -8873,6 +8896,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         keep_awake_while_agents_work: bool,
+        /// Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
+        /// switch, as a host before this field sends; the UI shows the switch only when present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        lan_connections: Option<crate::LanConnectionsStatus>,
         /// True when this host runs the real computer-use engine.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
@@ -10844,7 +10872,8 @@ closed_frame!(closed_clone_project, (String, String, crate::ProjectText, crate::
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] title: Option<crate::ProjectText>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] protocol: Option<crate::SourceControlCloneProtocol>
 }, |r: Raw| (r.req_id, r.client_request_id, r.remote_url, r.destination_path, r.title, r.protocol));
-closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<ThreadId>, Option<RunId>, Option<String>, Option<ForkWorktreeOptions>, Option<crate::MachineRef>), {
+closed_frame!(closed_fork_thread, (Option<crate::bot::BotSessionCapabilities>, String, String, ThreadId, Option<ThreadId>, Option<RunId>, Option<String>, Option<ForkWorktreeOptions>, Option<crate::MachineRef>), {
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] capabilities: Option<crate::bot::BotSessionCapabilities>,
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     thread_id: ThreadId,
@@ -10853,7 +10882,7 @@ closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<ThreadId>, O
     #[serde(default, deserialize_with = "fork_title")] title: Option<String>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] worktree: Option<ForkWorktreeOptions>,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.parent, r.run_id, r.title, r.worktree, r.machine));
+}, |r: Raw| (r.capabilities, r.req_id, r.client_request_id, r.thread_id, r.parent, r.run_id, r.title, r.worktree, r.machine));
 closed_frame!(closed_merge_back, (String, String, ThreadId, ThreadId, Option<RunId>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

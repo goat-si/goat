@@ -287,26 +287,28 @@ mod tests {
         };
         // uid 4294967295 has no /run/user dir, so the state dir is used.
         assert_eq!(
-            core_socket(&env(&[]), home, u32::MAX),
+            core_socket_for(&env(&[]), home, u32::MAX, false),
             PathBuf::from("/nonexistent-home/.local/state/herdr-core/default/default.sock")
         );
         assert_eq!(
-            core_socket(
+            core_socket_for(
                 &env(&[("HC_SESSION", "dev"), ("XDG_STATE_HOME", "/s")]),
                 home,
-                u32::MAX
+                u32::MAX,
+                false
             ),
             PathBuf::from("/s/herdr-core/dev/dev.sock")
         );
         assert_eq!(
-            core_socket(&env(&[("XDG_RUNTIME_DIR", "/r")]), home, u32::MAX),
+            core_socket_for(&env(&[("XDG_RUNTIME_DIR", "/r")]), home, u32::MAX, false),
             PathBuf::from("/r/herdr-core/default.sock")
         );
         assert_eq!(
-            core_socket(
+            core_socket_for(
                 &env(&[("HC_SOCKET", "/x.sock"), ("XDG_RUNTIME_DIR", "/r")]),
                 home,
-                u32::MAX
+                u32::MAX,
+                false
             ),
             PathBuf::from("/x.sock")
         );

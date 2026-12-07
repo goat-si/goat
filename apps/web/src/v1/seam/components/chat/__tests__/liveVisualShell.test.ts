@@ -1,18 +1,25 @@
 // @vitest-environment node
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import NodeVM from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
   GOAT_VIZ_CSP,
   GOAT_VIZ_HANDSHAKE_TYPE,
+  GOAT_VIZ_THEME_TYPE,
 } from "@goat/shared/htmlRender";
 import {
   GOAT_LIVE_VISUAL_BOOTSTRAP_HTML,
   GOAT_LIVE_VISUAL_KIT_CSS,
   GOAT_VIZ_VISIBILITY_TYPE,
+  LIVE_VISUAL_SHELL_CSP,
+  LIVE_VISUAL_SHELL_PATH,
   buildLiveVisualShellHtml,
+  buildLiveVisualShellUrl,
   extractCompleteCssPrefix,
   goatVizVisibilityMessage,
   parseLiveHtmlFenceMeta,
+  rewriteMutedTextColorCss,
   sanitizeInlineStyleText,
   stepLiveVisualHeight,
   trimIncompleteHtmlTail,
@@ -136,6 +143,7 @@ function bootLiveShellVm() {
 
   return {
     windowObj,
+    styleEl,
     attrs,
     intervalRawCalls,
     handshake: () => {
@@ -251,5 +259,94 @@ describe("liveVisualShell (dedicated live-only shell)", () => {
     expect(stepLiveVisualHeight(240, 3600, false)).toBeGreaterThanOrEqual(3600);
     expect(stepLiveVisualHeight(240, 3600, true)).toBe(3600);
     expect(stepLiveVisualHeight(240, 25_000, true)).toBe(20_000);
+  });
+
+  it("keeps public/live-visual-shell.html byte-identical to buildLiveVisualShellHtml and enforces cross-file HTTP CSP SSOT + _headers detach", () => {
+    const publicShell = readFileSync(
+      fileURLToPath(new URL("../../../../../../public/live-visual-shell.html", import.meta.url)),
+      "utf8",
+    );
+    expect(publicShell).toBe(buildLiveVisualShellHtml());
+    expect(buildLiveVisualShellUrl(undefined, { compact: true })).toBe(`${LIVE_VISUAL_SHELL_PATH}?compact=1`);
+
+    // <meta> CSP omits frame-ancestors/sandbox; HTTP CSP enforces both + zero-egress.
+    expect(GOAT_VIZ_CSP).not.toContain("frame-ancestors");
+    expect(GOAT_VIZ_CSP).not.toContain("sandbox");
+    expect(LIVE_VISUAL_SHELL_CSP).toBe(
+      `${GOAT_VIZ_CSP}; frame-ancestors 'self'; sandbox allow-scripts allow-forms`,
+    );
+
+    // 1. Cloudflare Pages _headers must detach /* CSP with `! Content-Security-Policy` before setting shell CSP.
+    const headersFile = readFileSync(
+      fileURLToPath(new URL("../../../../../../public/_headers", import.meta.url)),
+      "utf8",
+    );
+    const shellBlockMatch = /\/live-visual-shell\.html\r?\n((?:[ \t]+[^\r\n]+\r?\n?)*)/.exec(headersFile);
+    expect(shellBlockMatch).not.toBeNull();
+    const shellBlockLines = (shellBlockMatch?.[1] ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const detachIdx = shellBlockLines.indexOf("! Content-Security-Policy");
+    const cspIdx = shellBlockLines.indexOf(`Content-Security-Policy: ${LIVE_VISUAL_SHELL_CSP}`);
+    expect(detachIdx).toBeGreaterThanOrEqual(0);
+    expect(cspIdx).toBe(detachIdx + 1);
+
+    // 2. apps/web/vite.config.ts dev middleware must emit the exact same LIVE_VISUAL_SHELL_CSP.
+    const viteConfigSrc = readFileSync(
+      fileURLToPath(new URL("../../../../../../vite.config.ts", import.meta.url)),
+      "utf8",
+    );
+    const viteCspMatch = /const LIVE_VISUAL_SHELL_CSP\s*=\s*"([^"]+)"/.exec(viteConfigSrc);
+    expect(viteCspMatch?.[1]).toBe(LIVE_VISUAL_SHELL_CSP);
+
+    // 3. apps/desktop/src/electron/ElectronProtocol.ts must emit the exact same HTTP CSP.
+    const electronProtocolSrc = readFileSync(
+      fileURLToPath(new URL("../../../../../../../../apps/desktop/src/electron/ElectronProtocol.ts", import.meta.url)),
+      "utf8",
+    );
+    const electronFnMatch = /export function makeLiveVisualShellContentSecurityPolicy\(\): string \{\s*return \[([\s\S]*?)\]\.join\("; "\);/.exec(
+      electronProtocolSrc,
+    );
+    expect(electronFnMatch).not.toBeNull();
+    const electronDirectives = [...(electronFnMatch?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    expect(electronDirectives.join("; ")).toBe(LIVE_VISUAL_SHELL_CSP);
+  });
+
+  it("rewrites mistaken color:var(--muted) (including nested rgb fallback) to var(--muted-foreground) and enforces WCAG AA contrast in applyTheme", () => {
+    const rawCss = [
+      ".sub { color: var(--muted); background-color: var(--muted); border-color: var(--muted); }",
+      ".ok { color: var(--muted-foreground); background: var(--muted); }",
+      ".fallback { color: var(--muted, #999); }",
+      ".nested { color: var(--muted, rgb(120, 120, 120)); }",
+    ].join(" ");
+    const rewritten = rewriteMutedTextColorCss(rawCss);
+    expect(rewritten).toContain(".sub { color:var(--muted-foreground); background-color: var(--muted); border-color: var(--muted); }");
+    expect(rewritten).toContain(".ok { color: var(--muted-foreground); background: var(--muted); }");
+    expect(rewritten).toContain(".fallback { color:var(--muted-foreground); }");
+    expect(rewritten).toContain(".nested { color:var(--muted-foreground); }");
+    expect(sanitizeInlineStyleText(".a{color:var(--muted)}")).toBe("@layer goat-user{.a{color:var(--muted-foreground)}}");
+
+    // Strictly linear O(n) on unclosed streaming `var(--muted, ...` (no catastrophic backtracking / ReDoS)
+    const unclosedPrefix = `color: var(--muted, ${"a".repeat(200)}!`;
+    expect(rewriteMutedTextColorCss(unclosedPrefix)).toBe(unclosedPrefix);
+    const unclosedNested = `color: var(--muted, rgb(1, 2, 3) ${"a".repeat(200)}!`;
+    expect(rewriteMutedTextColorCss(unclosedNested)).toBe(unclosedNested);
+
+    // Low-contrast --muted-foreground in both light & dark themes is promoted to >= 4.5:1 AA
+    const vm = bootLiveShellVm();
+    const port = vm.handshake();
+    port.emit({
+      type: GOAT_VIZ_THEME_TYPE,
+      mode: "light",
+      tokens: { "--background": "#ffffff", "--card": "#ffffff", "--muted": "#f7f7f8", "--muted-foreground": "#f0f0f0" },
+    });
+    expect(vm.styleEl.textContent).toContain("--muted-foreground:#525258;");
+    port.emit({
+      type: GOAT_VIZ_THEME_TYPE,
+      mode: "dark",
+      tokens: { "--background": "#020203", "--card": "#0e0e10", "--muted": "#1c1c1c", "--muted-foreground": "#1c1c1c" },
+    });
+    expect(vm.styleEl.textContent).toContain("--muted-foreground:#b4b4bc;");
   });
 });

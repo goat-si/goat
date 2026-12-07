@@ -6,8 +6,9 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/state"
 )
 
-// The direct listener runs by default on the channel's port and admits private-network peers only; GOAT2_PEN_DIRECT
-// names another address (any peer), and "off" / "none" (or "false" / "0") turns it off.
+// The direct listener runs by default (until pen-lan-off slice 2b) and with "lan" / "on" on the channel's port for
+// private-network peers only; another address listens there for any peer, and "off" / "none" (or "false" / "0") keeps
+// it off.
 func TestDaemonOptionsRunsTheDirectListenerByDefault(t *testing.T) {
 	st := tmpStore(t)
 	if _, _, err := st.EnsureIdentity(); err != nil {
@@ -44,7 +45,11 @@ func TestDaemonOptionsRunsTheDirectListenerByDefault(t *testing.T) {
 	t.Cleanup(func() { state.Channel = old })
 	state.Channel = "dev"
 	t.Setenv(state.Env("DIRECT"), "")
+	if opt := daemonOptions(st); opt.DirectListen != ":47022" || opt.DirectLAN != ":47022" {
+		t.Fatalf("Dev default: listen %q, direct.set opens %q; want :47022 for both", opt.DirectListen, opt.DirectLAN)
+	}
+	t.Setenv(state.Env("DIRECT"), "lan")
 	if opt := daemonOptions(st); opt.DirectListen != ":47022" || !opt.DirectPrivatePeersOnly {
-		t.Fatalf("Dev default: listen %q privateOnly %v, want :47022 true", opt.DirectListen, opt.DirectPrivatePeersOnly)
+		t.Fatalf("Dev lan: listen %q privateOnly %v, want :47022 true", opt.DirectListen, opt.DirectPrivatePeersOnly)
 	}
 }

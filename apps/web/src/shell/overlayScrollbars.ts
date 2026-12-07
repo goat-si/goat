@@ -33,6 +33,7 @@ export function installOverlayScrollbars(doc: Document = document, hideDelayMs =
   // style only, no layout) after either attribute changed.
   const overflowCache = new WeakMap<Element, { key: string; scrolls: boolean }>();
   let hovered: Element[] = [];
+  let lastPointerTarget: EventTarget | null = null;
 
   const scrolls = (el: Element): boolean => {
     const key = `${el.getAttribute("class") ?? ""}|${el.getAttribute("style") ?? ""}`;
@@ -48,16 +49,40 @@ export function installOverlayScrollbars(doc: Document = document, hideDelayMs =
     for (const el of next) if (!el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)) el.setAttribute(SCROLL_HOVER_ATTRIBUTE, "");
     hovered = next;
   };
-  const onPointerOver = (event: Event) => {
+  const clearHovered = () => {
+    lastPointerTarget = null;
+    setHovered([]);
+  };
+  const syncHoveredFromTarget = (target: EventTarget | null) => {
+    lastPointerTarget = target;
     const next: Element[] = [];
-    for (let el = event.target instanceof view.Element ? event.target : null; el; el = el.parentElement) {
+    for (let el = target instanceof view.Element && target.isConnected ? target : null; el; el = el.parentElement) {
       if (scrolls(el)) next.push(el);
     }
     setHovered(next);
   };
+  const onPointerOver = (event: Event) => {
+    syncHoveredFromTarget(event.target);
+  };
+  // O(1) fast path while moving inside the same element; heals missed pointerover (e.g. after native scrollbar
+  // thumb drags, DOM remounts on expand, or Electron drag-region transitions) and prunes detached scroll containers.
+  const onPointerMove = (event: Event) => {
+    if (event.target === lastPointerTarget && !hovered.some((el) => !el.isConnected)) return;
+    syncHoveredFromTarget(event.target);
+  };
+  const onPointerUp = (event: Event) => {
+    syncHoveredFromTarget(event.target);
+  };
   // The pointer left the window (relatedTarget null): nothing holds it any more.
   const onPointerOut = (event: Event) => {
-    if ((event as PointerEvent).relatedTarget === null) setHovered([]);
+    if ((event as PointerEvent).relatedTarget === null) clearHovered();
+  };
+  const root = doc.documentElement;
+  const onRootPointerLeave = (event: Event) => {
+    if (event.target === root) clearHovered();
+  };
+  const onVisibilityChange = () => {
+    if (doc.hidden) clearHovered();
   };
   const markScrolling = (target: Element) => {
     if (!target.hasAttribute(SCROLLING_ATTRIBUTE)) target.setAttribute(SCROLLING_ATTRIBUTE, "");
@@ -79,13 +104,26 @@ export function installOverlayScrollbars(doc: Document = document, hideDelayMs =
   };
 
   const options = { capture: true, passive: true } as const;
+  const passive = { passive: true } as const;
   doc.addEventListener("pointerover", onPointerOver, options);
+  doc.addEventListener("pointermove", onPointerMove, options);
+  doc.addEventListener("pointerup", onPointerUp, options);
   doc.addEventListener("pointerout", onPointerOut, options);
+  doc.addEventListener("pointercancel", clearHovered, options);
+  doc.addEventListener("visibilitychange", onVisibilityChange, passive);
+  root?.addEventListener("pointerleave", onRootPointerLeave, passive);
+  view.addEventListener("blur", clearHovered, passive);
   doc.addEventListener("scroll", onScroll, options);
   doc.addEventListener("keydown", onKeyDown, options);
   return () => {
     doc.removeEventListener("pointerover", onPointerOver, options);
+    doc.removeEventListener("pointermove", onPointerMove, options);
+    doc.removeEventListener("pointerup", onPointerUp, options);
     doc.removeEventListener("pointerout", onPointerOut, options);
+    doc.removeEventListener("pointercancel", clearHovered, options);
+    doc.removeEventListener("visibilitychange", onVisibilityChange);
+    root?.removeEventListener("pointerleave", onRootPointerLeave);
+    view.removeEventListener("blur", clearHovered);
     doc.removeEventListener("scroll", onScroll, options);
     doc.removeEventListener("keydown", onKeyDown, options);
     for (const [el, timer] of hideTimers) {
@@ -93,6 +131,6 @@ export function installOverlayScrollbars(doc: Document = document, hideDelayMs =
       el.removeAttribute(SCROLLING_ATTRIBUTE);
     }
     hideTimers.clear();
-    setHovered([]);
+    clearHovered();
   };
 }

@@ -649,11 +649,29 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   :where(:not(iframe)) {
     scrollbar-color: transparent transparent;
   }
-  :where([data-v1] *, diffs-container, file-tree-container),
+  :where([data-v1], [data-v1] *, diffs-container, file-tree-container),
   :where([data-goat2-scroll-hover], [data-goat2-scrolling]):where(:not(iframe)) {
     scrollbar-color: auto;
   }
 }
+/* [data-v1] boundaries themselves (not only their descendants) use GOAT 1's 6px transparent-track WebKit bar so a
+   scrolling boundary never falls back to a thick classic platform scrollbar track. */
+:where([data-v1]:not(iframe))::-webkit-scrollbar {
+  width: var(--app-scrollbar-width, 6px);
+  height: var(--app-scrollbar-width, 6px);
+}
+:where([data-v1]:not(iframe))::-webkit-scrollbar-track,
+:where([data-v1]:not(iframe))::-webkit-scrollbar-corner {
+  background: transparent;
+}
+:where([data-v1]:not(iframe))::-webkit-scrollbar-thumb {
+  background: var(--app-scrollbar-thumb);
+  border-radius: 3px;
+}
+:where([data-v1]:not(iframe))::-webkit-scrollbar-thumb:hover {
+  background: var(--app-scrollbar-thumb-hover);
+}
+[data-v1]:not(iframe, [data-goat2-scroll-hover], [data-goat2-scrolling])::-webkit-scrollbar-thumb,
 [data-v1] :not(iframe, [data-goat2-scroll-hover], [data-goat2-scrolling])::-webkit-scrollbar-thumb {
   background: transparent;
 }

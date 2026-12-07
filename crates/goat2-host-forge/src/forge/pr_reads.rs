@@ -44,7 +44,7 @@ impl ForgeHost {
         };
         let operation = params.operation();
         let result = if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host))?;
+            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
             service
                 .read_pr_scoped(
                     request,

@@ -5,6 +5,7 @@
 // Settings > General > Language changes) without crossing the @v1/surfaces boundary.
 import { useSyncExternalStore } from "react";
 import en from "./translations/en.json";
+import { machineVars, namesMachine } from "./machine.ts";
 
 export type WebLocale = "en" | "de" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "zh";
 export const DEFAULT_WEB_LOCALE: WebLocale = "en";
@@ -201,7 +202,9 @@ export function t(
   const catalog = catalogs[activeLocale];
   if (!catalog) void ensureWebLocale(activeLocale);
   const template = catalog?.[key] ?? en[key];
-  return formatWebMessage(template, vars);
+  // Strings that name the machine ("this {machineNoun}") get its noun for this language and platform (machine.ts).
+  const withMachine = namesMachine(template) ? { ...machineVars(catalog ? activeLocale : "en"), ...vars } : vars;
+  return formatWebMessage(template, withMachine);
 }
 
 /** Alias for files that already use a local `t` identifier (e.g. typography style helpers). */

@@ -680,7 +680,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       </V1Boundary>
       {/* D5: every bot's running coding work as one collapsed line above the list (BotCodingFold.tsx). */}
       <BotCodingFold activeThreadId={ui.threadId} foldKeys={botFoldKeys} projectNames={projectNames} onOpenThread={open} /></>}
-      list={<><V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflowX: "hidden", overflowY: "auto" }}>
+      list={<><V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
         <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} botFoldKeys={botFoldKeys} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
           sidebarView={effectiveActivityActive ? "activity" : "projects"}

@@ -443,6 +443,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_fleet_usage(&self) -> bool {
         false
     }
+    /// `host_status.lanConnections` (docs/design/pen-lan-off.md): None on a host that does not drive Pen's switch, so
+    /// the UI shows no switch there.
+    fn lan_connections_status(&self) -> Option<goat2_contracts::LanConnectionsStatus> {
+        None
+    }
     /// Remote cards (R-D): what a `subscribe_cards` with `includeRemote` gets besides the local
     /// cards. None = this host holds no remote cards (that subscription then gets local cards only).
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {

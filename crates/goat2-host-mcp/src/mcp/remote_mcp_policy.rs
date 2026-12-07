@@ -902,6 +902,7 @@ mod tests {
         let mut human_res = SurfaceResult::NeedsHuman {
             handoff: api::Handoff {
                 handoff_id: "h1".to_owned(),
+                approval: None,
                 kind: "approval".to_owned(),
                 title: format!("approve {tok_a}"),
                 state: "pending".to_owned(),

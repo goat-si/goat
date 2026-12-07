@@ -3,6 +3,7 @@
 // sending (v1 returns visible: false the same way when no speech grant exists). Listed in docs/PROVENANCE.md.
 import type { EnvironmentId } from "@goat/contracts";
 import type { ReactNode, RefObject } from "react";
+import { thisMachineEn } from "../../../i18n/machine.ts";
 
 const voice = {
   blocksSubmission: () => false,
@@ -16,7 +17,7 @@ export function useCommentSpeech(_input: {
   onTextChange: (text: string) => void;
   disabled?: boolean;
 }) {
-  return { voice, visible: false, destinationLabel: "this Mac" };
+  return { voice, visible: false, destinationLabel: thisMachineEn() };
 }
 
 export function CommentSpeechControls(_props: { speech: ReturnType<typeof useCommentSpeech> }) {

@@ -5,6 +5,7 @@ import type { ApprovedFallback } from "./ApprovedFallback.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
+import type { BotSessionCapabilities } from "./BotSessionCapabilities.ts";
 import type { BotTools } from "./BotTools.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardKey } from "./CardKey.ts";
@@ -228,6 +229,11 @@ autoResumeLimitedThreads?: boolean,
  */
 keepAwakeWhileAgentsWork?: boolean,
 /**
+ * Sets [crate::HostSettings::lan_connections] (docs/design/pen-lan-off.md). Absent leaves it; null is
+ * invalid. A person's setting: this frame is the only way to change it.
+ */
+lanConnections?: boolean,
+/**
  * Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
  * A person's setting: this frame is the only way to change it.
  */
@@ -362,6 +368,10 @@ instructions?: string,
  * bot reads and writes only `bots/<botId>/` memory.
  */
 excludeSharedMemory?: boolean,
+/**
+ * Replaces this bot's session capability selection when present.
+ */
+capabilities?: BotSessionCapabilities,
 /**
  * `BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.
  * Narrowing them ends the bot's running work (`run.finished` `stoppedBy:
@@ -608,7 +618,11 @@ attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy,
  * `not_available`; one that cannot run it refuses with `CommandError.details` a
  * [crate::ModelUnavailable]. The input never steers a running turn: it starts its own run.
  */
-modelOverride?: ReplyModelOverride, } | { "type": "fork_thread", reqId: string, clientRequestId: string, threadId: ThreadId, parent?: ThreadId, runId?: RunId,
+modelOverride?: ReplyModelOverride, } | { "type": "fork_thread",
+/**
+ * Optional ceiling captured on the new fork.
+ */
+capabilities?: BotSessionCapabilities, reqId: string, clientRequestId: string, threadId: ThreadId, parent?: ThreadId, runId?: RunId,
 /**
  * At most 200 Unicode scalars; whitespace-only uses the default, otherwise preserved.
  */

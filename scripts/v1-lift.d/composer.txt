@@ -4,6 +4,6 @@ apps/web/src/components/chat/ComposerFooterControls.tsx
 apps/web/src/components/chat/runtimeModeConfig.ts
 adapted:apps/web/src/components/chat/ComposerSurface.tsx 49755bfd152b4f89fc12be41b34d3e75fce772242d5ec7b1d8e1eb68b9563225  # GOAT 2 desktop redesign adaptation; attached-banner card handoff and drawer inset
 # composer status banners (goat2_composer_status_banners): GOAT 1 attached banner stack, activity banners & tasks drawer
-apps/web/src/components/chat/BackgroundWorkDetails.tsx
+adapted:apps/web/src/components/chat/BackgroundWorkDetails.tsx f37e650caff935fb2eefde824cafde2b7b2f789af33ef392cf9f5b9b669733a1  # GOAT 2: labels through useGT (GOAT 1 catalog)
 apps/web/src/components/chat/ComposerTasksBadge.tsx
 adapted:apps/web/src/components/chat/ThreadActivityBanners.tsx 8483ef88df86620be428970201abf7126737310ed55a0dbddf0bd6d78bb6dd2d  # GOAT 2: visible labels from GOAT 2 catalogs (UX audit i18n)

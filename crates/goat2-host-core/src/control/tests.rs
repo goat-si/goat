@@ -1862,7 +1862,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    assert_eq!(descriptors.len(), 36);
+    assert_eq!(descriptors.len(), 37);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1886,10 +1886,11 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         );
     }
 
-    // Populate optional fields (worktree_cleanup / cli_proxy_endpoint skip when None) to verify exact 1-to-1 parity.
+    // Populate optional fields (worktree_cleanup / cli_proxy_endpoint / lan_connections skip when None) to verify exact 1-to-1 parity.
     let populated = HostSettings {
         worktree_cleanup: Some(WorktreeCleanup::Off),
         cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
+        lan_connections: Some(false),
         ..HostSettings::default()
     };
     let populated_val = serde_json::to_value(populated).unwrap();
@@ -1930,7 +1931,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["description"], desc.description);
     }
     assert_eq!(agent_count, 18);
-    assert_eq!(person_count, 18);
+    assert_eq!(person_count, 19);
 }
 
 #[test]
@@ -2004,6 +2005,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("memoryDreamRequireL1Approval".to_owned(), json!(false));
     patch.insert("memorySemanticEnabled".to_owned(), json!(false));
     patch.insert("automaticGitFetchInterval".to_owned(), json!(60_000));
+    patch.insert("lanConnections".to_owned(), json!(true));
 
     settings::validate_human_patch(&patch).unwrap();
     let frame = settings::build_human_update_frame(
@@ -2026,6 +2028,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             sidebar_auto_settle_on_merge,
             sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
+            lan_connections,
             automatic_runtime_updates,
             automatic_server_updates,
             computer_use_enabled,
@@ -2073,6 +2076,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(sidebar_auto_settle_on_merge, Some(false));
             assert_eq!(sidebar_auto_settle_keep_pull_requests, Some(true));
             assert_eq!(keep_awake_while_agents_work, Some(false));
+            assert_eq!(lan_connections, Some(true));
             assert_eq!(automatic_runtime_updates, None);
             assert_eq!(automatic_server_updates, None);
             assert_eq!(computer_use_enabled, Some(false));
@@ -2900,6 +2904,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         .thread_launch(
             &full_caller,
             ThreadLaunchArgs {
+                capabilities: None,
                 interaction_mode: None,
                 host: Some("remote-worker-1".into()),
                 title: "Outbound to cordoned peer".into(),

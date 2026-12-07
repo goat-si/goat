@@ -515,6 +515,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
 
         let forked = host
             .command(ClientFrame::ForkThread {
+                capabilities: None,
                 req_id: "f1".into(),
                 client_request_id: "b3-fork-thread".into(),
                 thread_id: parent_id.clone(),
@@ -612,6 +613,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
     // 2. ForkThread replay returns same thread_id without creating another fork.
     let replayed_fork = host
         .command(ClientFrame::ForkThread {
+            capabilities: None,
             req_id: "f2".into(),
             client_request_id: "b3-fork-thread".into(),
             thread_id: parent_id.clone(),
@@ -629,6 +631,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
     // ForkThread conflict with different title.
     let fork_conflict = host
         .command(ClientFrame::ForkThread {
+            capabilities: None,
             req_id: "f3".into(),
             client_request_id: "b3-fork-thread".into(),
             thread_id: parent_id.clone(),
@@ -740,6 +743,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
 
         let fork_id = host
             .command(ClientFrame::ForkThread {
+                capabilities: None,
                 req_id: "f1".into(),
                 client_request_id: "b6-fork".into(),
                 thread_id: origin_id.clone(),

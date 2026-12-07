@@ -759,6 +759,29 @@ fn extract_script_src(attrs: &str) -> Option<&str> {
     None
 }
 
+fn muted_text_color_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(^|[\{;\s"'])color\s*:\s*var\(\s*--muted\s*(?:,[^()]*(?:\([^()]*\)[^()]*)*)?\)"#,
+        )
+        .expect("valid muted text color regex")
+    })
+}
+
+/// Rewrite mistaken foreground `color: var(--muted)` declarations (surface background token used as
+/// text color, producing invisible secondary text in both light and dark themes) to
+/// `color:var(--muted-foreground)` while leaving `background`/`background-color`/`border-color`
+/// untouched.
+pub fn rewrite_muted_text_color(html: &str) -> String {
+    if !html.contains("--muted") {
+        return html.to_owned();
+    }
+    muted_text_color_re()
+        .replace_all(html, "${1}color:var(--muted-foreground)")
+        .into_owned()
+}
+
 /// Strip external Chart.js `<script src="...chart(.umd)?(.min)?.js..."></script>` tags offline
 /// so strict `default-src 'none'` CSP emits zero blocked-network console errors while keeping
 /// surrounding HTML and inline `<script>` bodies intact.

@@ -81,6 +81,10 @@
       "max": 0,
       "description": "Production child process creation without Windows console hiding"
     },
+    "windows-readonly-sync": {
+      "max": 0,
+      "description": "Production Rust syncing a read-only File::open handle (a folder) outside cfg(unix): ERROR_ACCESS_DENIED on Windows (docs/design/windows-landmine-audit.md WA-1)"
+    },
     "os-side-effect-apis": {
       "max": 0,
       "description": "OS prompt, window, focus, sound, sleep, background-item and non-loopback listen APIs beyond OS_SIDE_EFFECT_ALLOWLIST (docs/design/os-side-effects.md; scripts/lib/os-side-effects.ts)"

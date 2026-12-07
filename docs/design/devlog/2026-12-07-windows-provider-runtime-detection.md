@@ -80,3 +80,29 @@ Sources: terra source audits A (codex/claude/sdk), B (ACP), C (host surfaces), r
 1. 2026-12-07 `2026-12-07_dUBqXUzW2GlLSBOw` (Windows Server 2022, Node 24 preinstalled in a tool cache, no winget): npm prefix = Node folder; npm shims `codex`, `codex.cmd`, `codex.ps1` (+ claude); `codex.cmd` last line `... "%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`; `claude.cmd` last line `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*`; Codex binary nested at `@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe` (not hoisted); Claude's native installer put `claude.exe` in `%USERPROFILE%\.local\bin`, left it off PATH and removed the npm copy.
 2. 2026-12-07 `2026-12-07_InZxSxOSTloHCNK9` (fresh copy of the same box): the PATH variable is spelled `Path` in the process env, HKCU (REG_EXPAND_SZ), HKLM (REG_SZ) and a scheduled task's env; HOME does not exist in a scheduled task's env; PATHEXT only in HKLM. npm `grok.cmd`/`gemini.cmd` last lines follow the same cmd-shim form (`...\@vibe-kit\grok-cli\dist\index.js`, `...\@google\gemini-cli\bundle\gemini.js`). WindowsApps aliases: `bash.exe`, `wsl.exe`, `wslconfig.exe`, all length 0. Lane W PR #4136 @ `99083bdb8cd` built (23m27s) and run hidden 120 s: no console/Terminal window seen (poll ~125 ms, screenshots at 30/90 s); no provider CLI was launched in that run. Sent to lane W.
 
+
+## Coordinator Devin sweep (2026-12-07, nightly .20261207.2 host via install-goat2-server.ps1, Windows Server 2022)
+
+| # | Finding | Lane P disposition |
+|---|---|---|
+| 1 | Codex `installed=true, state=error`: `C:\npm-global\codex.CMD is a script and GOAT starts no shell` (npm prefix `C:\npm-global`, not `%APPDATA%\npm`) | fixed in `3f4a5f0ed4f`: the shim is followed from its own folder, whatever the prefix |
+| 2 | Claude `not found at claude`; native `claude.exe` in `%USERPROFILE%\.local\bin`, off Path | fixed in `3f4a5f0ed4f` |
+| 3 | grok resolved to `grok.CMD` (npm `@vibe-kit/grok-cli`, a different product from xAI's grok), "Failed to execute Grok CLI health check" with 1 model | forward: ACP probes spawn a `.cmd` path (ledger row "ACP bare names"); the driver should also tell a foreign `grok` from xAI's |
+| 4 | Gemini CLI installed; GOAT 2 has no Gemini provider | recorded only |
+| 5 | PATH inheritance was not the cause (the host saw the npm folder) | consistent with PC1 and the scheduled-task probe |
+| 6 | `goat2 provider list/check` hides binaryPath, installed, cli, version and message | forward (P2): a user cannot see why detection failed |
+| 7 | Desktop first run: `engine unavailable: fx: program not found` (fx missing from `resources\bin`) and a blank `Administrator: ...powershell.exe` console | owned by lane W (fx packaging and the console), not engine resolution |
+
+## Windows and Linux runs
+
+- Pre-merge, PC1 at `c89e42bc22f` (branch head, same tree as the squash apart from goat2's newer commits): `cargo test -p goat2-engine-codex --lib windows_program` 12 passed; `-p goat2-host-service --lib -- runtime_install fleet_updater::install_tests` 19 passed, 1 ignored (live fleet dry run); `-p goat2-engine-codex --lib rejection_tests` 2 passed.
+- Pre-existing Windows test-compile breaks found on PC1 (not touched here; forward, P3): `crates/goat2-engine-claude/src/probe.rs:1590` calls `crate::test_script`, gated `cfg(all(test, unix))` in `lib.rs:29`, so the Claude crate's lib tests do not build on Windows; `crates/goat2-host-core/src/code_join_tests.rs:25` and `tailnet_tests.rs:131` use `tokio::net::UnixListener`.
+
+- Post-merge Linux (lidge) at `3f4a5f0ed4f`, RUST_TEST_THREADS=4: `goat2-engine-codex --lib -- windows_program rejection_tests` 12 passed; `--test auth` 21 passed; `goat2-engine-claude --lib` 96 passed; `goat2-host-service --lib` 386 passed, 1 ignored; `goat2-host-core --lib a_remote_launch_refuses` 1 passed.
+- Post-merge Windows (PC1) at `3f4a5f0ed4f`: `goat2-engine-codex --lib -- windows_program rejection_tests` 14 passed; `goat2-host-service --lib -- runtime_install fleet_updater::install_tests` 19 passed, 1 ignored; `cargo check -p goat2-engine-claude -p goat2-host-core -p goat2-host-service -p goat2-engine-acp --lib` clean.
+
+## Done (2026-12-07)
+
+Landed `3f4a5f0ed4f` (PR #4150). Rejected direction: refreshing a marked sign-in through the proactive-refresh path cleared the mark unconditionally (review r2 P1); the probe now clears it only at its own refresh's close when nothing newer happened. Substring checks on npm shims were replaced by parsing cmd-shim's command line (review r2 P1). What would refute this: an npm or Node release that writes a different `.cmd` shim form, or moves Codex's platform package, would make both resolvers refuse again; the clean-machine probe is the check.
+
+NOT RUN: live fleet update on PC1 (ignored `live_dry_run_prints_detected_install_kinds`; PC1's real npm Codex was not updated); a Windows run of the end-to-end fleet updater test (it is `cfg(unix)`, fake binaries are sh scripts); Claude crate lib tests on Windows (pre-existing test build break above).

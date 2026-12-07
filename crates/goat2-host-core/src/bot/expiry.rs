@@ -51,6 +51,7 @@ pub(crate) fn start(host: &Host) {
         loop {
             every.tick().await;
             sweep(&h).await;
+            Box::pin(super::escalation::sweep(&h)).await;
             if h.options().bot_proposals_enabled
                 && let Err(err) = super::proposals::expire(&h).await
             {

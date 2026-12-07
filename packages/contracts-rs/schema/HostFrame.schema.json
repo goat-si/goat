@@ -642,6 +642,16 @@
         "botId": {
           "$ref": "#/$defs/BotId"
         },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotSessionCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "defaultModelSelection": {
           "$ref": "#/$defs/ModelSelection",
           "description": "v1 `defaultModelSelection`."
@@ -684,6 +694,9 @@
             }
           ],
           "description": "v1 `BotProfile.tools` (`botProfile.ts:46`): the MCP servers and skills this bot may use.\nAbsent means all. GOAT 2 cannot apply a narrower list to an engine yet, so as in v1\n(`channelBotTools.ts:16-22`) a bot whose list is narrower than all does not run: its\nrunning work ends with `run.finished` `stoppedBy: \"tools_changed\"` and later starts are\nrefused until its tools are all again."
+        },
+        "trustOrigin": {
+          "$ref": "#/$defs/BotTrustOrigin"
         }
       },
       "required": [
@@ -776,6 +789,38 @@
       ],
       "type": "string"
     },
+    "BotSessionCapabilities": {
+      "description": "Personal resources available within a bot session.",
+      "properties": {
+        "chats": {
+          "type": "boolean"
+        },
+        "contextAwareness": {
+          "type": "boolean"
+        },
+        "history": {
+          "type": "boolean"
+        },
+        "personalMemory": {
+          "type": "boolean"
+        },
+        "personalSkills": {
+          "type": "boolean"
+        },
+        "personalVaults": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "personalMemory",
+        "history",
+        "contextAwareness",
+        "personalSkills",
+        "personalVaults",
+        "chats"
+      ],
+      "type": "object"
+    },
     "BotToolAllowlist": {
       "anyOf": [
         {
@@ -810,6 +855,17 @@
       "description": "The `\"all\"` of a [BotToolAllowlist].",
       "enum": [
         "all"
+      ],
+      "type": "string"
+    },
+    "BotTrustOrigin": {
+      "description": "Provenance determines the ceiling for access to personal resources.",
+      "enum": [
+        "local_owner",
+        "organization",
+        "installed_template",
+        "shared_external",
+        "unknown"
       ],
       "type": "string"
     },
@@ -7358,6 +7414,10 @@
           "description": "Keep this machine awake while agents work (C5-35, G6 S5; v1 `keepAwakeWhileAgentsWork`,\nsettings.ts:1217 @916b5ccc1b2). Default true, so a settings.json written before reads true.\nA person's setting (v1 agentSurface/settingsAccess.ts:64: \"A person controls whether this\nmachine is allowed to sleep.\"): only the local UI's `update_settings` changes it; no agent\nsurface sets host settings, and the peer router refuses UI commands. R-D's phone command\nrouter is not built yet; its allow list must leave `update_settings` off. The host holds the\nmachine awake only where `host_status.keepAwakeWhileAgentsWork` says it can.",
           "type": "boolean"
         },
+        "lanConnections": {
+          "description": "Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener\nand LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);\na person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.",
+          "type": "boolean"
+        },
         "mcpServers": {
           "additionalProperties": {
             "$ref": "#/$defs/McpServerConfig"
@@ -8160,6 +8220,44 @@
       "required": [
         "command",
         "key"
+      ],
+      "type": "object"
+    },
+    "LanConnectionsStatus": {
+      "description": "Connections on this network as `host_status` shows them (docs/design/pen-lan-off.md). Present only on a host\nthat drives Pen's switch; the UI shows the switch only then.",
+      "properties": {
+        "direct": {
+          "description": "Pen's listener state: \"off\", \"failed\" or its address; absent before Pen answers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "directError": {
+          "description": "Why the listener failed, when `direct` is \"failed\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Pen listens on this network now (the setting, or an open Add a machine dialog).",
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "Why the first start kept it on: `relayless` when this machine has no usable relay and other machines or\nphones reach it directly. Absent otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relayOnly": {
+          "description": "True on Windows: relay only, the switch cannot turn on (rule 3).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
       ],
       "type": "object"
     },
@@ -20429,7 +20527,8 @@
             "person",
             "host",
             "engine",
-            "tools_changed"
+            "tools_changed",
+            "capabilities_changed"
           ],
           "type": "string"
         },
@@ -21874,6 +21973,10 @@
         "botWorkKind": {
           "$ref": "#/$defs/BotWorkKind",
           "description": "What the starting bot dispatched this thread for; the fold copies it to\n`ThreadCard.botWorkKind`. Absent when no bot's thread started it; null is invalid."
+        },
+        "capabilityCeiling": {
+          "$ref": "#/$defs/BotSessionCapabilities",
+          "description": "Immutable ceiling captured when this thread was spawned; absent in legacy records."
         },
         "clientRequestId": {
           "description": "Idempotency key retained for retry reconciliation, 1..=256 UTF-16 units; not user content.",
@@ -26273,6 +26376,17 @@
         "keybindings": {
           "description": "This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,\n`keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to\n`<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
+        },
+        "lanConnections": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LanConnectionsStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's\nswitch, as a host before this field sends; the UI shows the switch only when present."
         },
         "machineIdentity": {
           "description": "True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).\nOmitted when false, as a host before this field sends.",

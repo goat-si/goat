@@ -3914,6 +3914,8 @@ async fn host_status(
                         keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                             std::env::consts::OS,
                         ),
+                        // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
+                        lan_connections: host.lan_connections_status(),
                         // C5-47: true when this host runs the real computer-use engine.
                         computer_use_apps: host.serves_computer_use_apps(),
                         // G37: true when this host answers zero-prompt list_desktop_apps.
@@ -7753,6 +7755,7 @@ mod tests {
     }
     fn created() -> ThreadCreated {
         ThreadCreated {
+            capability_ceiling: None,
             kind: ThreadKind::User,
             title: "test".into(),
             project_id: None,
@@ -8297,6 +8300,8 @@ mod tests {
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
+            capabilities: None,
+            trust_origin: Default::default(),
             tools: None,
         };
         let idle = BotProfile {
@@ -8381,6 +8386,8 @@ mod tests {
             instructions: None,
             archived_at: None,
             exclude_shared_memory: false,
+            capabilities: None,
+            trust_origin: Default::default(),
             approved_fallbacks: Vec::new(),
         };
         host.cards
@@ -12376,6 +12383,8 @@ mod tests {
             instructions,
             archived_at: None,
             exclude_shared_memory: false,
+            capabilities: None,
+            trust_origin: Default::default(),
             approved_fallbacks: Vec::new(),
         }
     }

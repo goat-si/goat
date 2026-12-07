@@ -709,6 +709,7 @@ fn needs_human(id: &RequestId, path: &str, title: &str) -> SurfaceResult {
     SurfaceResult::NeedsHuman {
         handoff: Handoff {
             handoff_id: id.to_string(),
+            approval: None,
             kind: "approval".to_owned(),
             title: title.to_owned(),
             state: "pending".to_owned(),

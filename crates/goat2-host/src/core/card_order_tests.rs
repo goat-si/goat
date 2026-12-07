@@ -26,6 +26,7 @@ const APPENDS: usize = 50;
 
 fn created(title: &str) -> ThreadCreated {
     ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: title.into(),
         project_id: None,

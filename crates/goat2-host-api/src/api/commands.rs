@@ -39,6 +39,9 @@ pub enum Reason {
     RuntimeModeEscalationDenied,
     /// A thread in Plan mode sent instructions to a thread that is not in Plan mode.
     InteractionModeEscalationDenied,
+    CrossContextCapabilityDenied,
+    ReadOnlyWorkerParentOnly,
+    CapabilityDenied,
     SteerRefused,
     /// The thread received another run before settlement.
     StaleRun,
@@ -119,6 +122,9 @@ impl Reason {
             Self::NotAllowed => "not_allowed",
             Self::RuntimeModeEscalationDenied => "runtime_mode_escalation_denied",
             Self::InteractionModeEscalationDenied => "interaction_mode_escalation_denied",
+            Self::CrossContextCapabilityDenied => "cross_context_capability_denied",
+            Self::ReadOnlyWorkerParentOnly => "read_only_worker_parent_only",
+            Self::CapabilityDenied => "capability_denied",
             Self::SteerRefused => "steer_refused",
             Self::StaleRun => "stale_run",
             Self::IdempotencyConflict => "idempotency_conflict",
@@ -173,7 +179,10 @@ impl Reason {
             | Self::ScheduledTaskNotFound => AgentSurfaceErrorCode::NotFound,
             Self::NotAllowed
             | Self::RuntimeModeEscalationDenied
-            | Self::InteractionModeEscalationDenied => AgentSurfaceErrorCode::PermissionDenied,
+            | Self::InteractionModeEscalationDenied
+            | Self::CrossContextCapabilityDenied
+            | Self::ReadOnlyWorkerParentOnly
+            | Self::CapabilityDenied => AgentSurfaceErrorCode::PermissionDenied,
             Self::SteerRefused | Self::RunNotFound | Self::NoActiveRun | Self::BrainFenced => {
                 AgentSurfaceErrorCode::FailedPrecondition
             }
