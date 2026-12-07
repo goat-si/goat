@@ -734,6 +734,7 @@ async fn start_ws_host(
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
             text_generator: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
@@ -3480,6 +3481,7 @@ async fn repository_list_uses_origin_without_project_identity() {
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
             text_generator: None,
             poll: ForgePollCadence::default(),
             git: Default::default(),
@@ -3535,6 +3537,7 @@ async fn repository_list_reports_git_spawn_failure_as_transport() {
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
             text_generator: None,
             poll: ForgePollCadence::default(),
             git: goat2_host::worktree::git::Git::new("/nonexistent/pr-wp1-git"),
@@ -3682,6 +3685,7 @@ async fn p1_4_scoped_forge_service_end_to_end_without_panic() {
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
             text_generator: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
@@ -4132,6 +4136,7 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
             text_generator: None,
             poll: ForgePollCadence::default(),
             git: Default::default(),
@@ -5309,3 +5314,6 @@ mod pr_write_wiring;
 #[cfg(unix)]
 #[path = "forge_wiring/cli_credentials.rs"]
 mod cli_credential_wiring;
+
+#[path = "forge_wiring/github_app.rs"]
+mod github_app_wiring;

@@ -1643,6 +1643,7 @@ mod tests {
             credential_source: None,
             cli_credentials: None,
             gitea_credentials: None,
+            github_app: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
                 checks_pending_interval: Duration::from_secs(600),

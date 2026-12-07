@@ -4646,3 +4646,13 @@ Source: Orca (github.com/stablyai/orca, MIT, Copyright (c) 2026 Lovecast Inc.) a
 |---|---|---|
 | `apps/forge-helper/src/drivers/gitea-branch.ts` | `src/main/gitea/client.ts:91-108,196-246`, `src/main/gitea/pull-request-head-ownership.ts:16-37` @ `1ff2ea4ccf4` | Adapted: head-filtered lookup, unfiltered fallback scan (5 x 50 bounds) and branch / fork matching; reads go through the helper's admitted Forgejo API call, follow `link` pages, keep only same-repository heads and report a capped scan as truncated. Orca copyright header kept. |
 | `crates/goat2-host-forge/src/forge/gitea_credentials.rs` | `src/main/gitea/auth-config.ts:79-95` @ `1ff2ea4ccf4` | Adapted idea: an environment token applies only to the server URL configured beside it. tea config, account verification and the Rust source are new. |
+## Forge lane L2: GitHub App device sign-in (`goat2_forge_github_app_signin`, 2026-12-07)
+
+T3 Code (github.com/pingdotgg/t3code, MIT, Copyright (c) 2026 T3 Tools Inc.) @ `1516df5c74d`; LICENSES/T3-Code-MIT.txt.
+
+| GOAT 2 path | Source path:lines @ pin | Treatment |
+|---|---|---|
+| `crates/goat2-host-forge/src/forge/github_app.rs` | `packages/source-control-github/src/server/GitHubAppSignIn.ts:30-36,154-306,378-465` @ `1516df5c74d` | Ported to Rust (header keeps T3's copyright): session shape, refresh ahead of expiry with a compare on the stored session, serving a still-valid token when a refresh fails, start/replace/cancel. GOAT 2 adds: the token is a stored forge credential with a GET /user account check before it is stored, an AES-256-GCM sealed refresh token, generation-fenced commits and sign-outs, a background refresher and host allowlist checks. |
+| `crates/goat2-host-forge/src/forge/github_app_config.rs` | `GitHubAppSignIn.ts:30-63,88-97` @ `1516df5c74d` | Adapted: token grant and device-code answers parsed as T3 does; GOAT 2 adds bounds on every lifetime and interval, an exact verification-page origin and `github-app.json` / build-time configuration in place of T3's feature flag. |
+| `crates/goat2-host-forge/src/forge/github_app_tasks.rs` | `GitHubAppSignIn.ts:308-376` @ `1516df5c74d` | Ported: the device-code poll (pending, slow_down, expired, denied); GOAT 2 shows only GitHub's error code, never `error_description`. The refresher loop is new. |
+| `crates/goat2-contracts/src/forge_github_app.rs`, `apps/web/src/settings/GithubAppSignInCard.tsx` | `GitHubAppSignIn.ts:92-110` (service shape) @ `1516df5c74d` | Adapted: one Settings frame with status/start/cancel/signOut and a status answer in place of T3's start/wait/cancel service; the card is new GOAT 2 UI. |

@@ -40,6 +40,7 @@ use super::git_actions::{
     read_git_status, resolve_common_dir, run_stacked_action_with_text_options,
 };
 use super::gitea_credentials::{GiteaCredentialConfig, GiteaCredentials};
+use super::github_app::{GithubAppCredentials, GithubAppOptions};
 use super::helper::{GitLabCliCredentialSource, HelperBackend, HelperConfig};
 use super::vcs_broadcaster::{
     VcsBranchSubscription, VcsStatusBroadcaster, VcsStatusSubscription, VcsWatcherEventCounts,
@@ -423,6 +424,9 @@ pub struct ForgeHostConfig {
     /// The user's tea / Gitea environment login for hosts it names (gitea_credentials.rs). Production
     /// builds it on the forge helper; test configs inject one here.
     pub gitea_credentials: Option<Arc<GiteaCredentials>>,
+    /// GitHub App device sign-in (forge/github_app.rs). Production reads github-app.json and the
+    /// build-time client ID; test configs opt in here with a loopback fake GitHub.
+    pub github_app: Option<GithubAppOptions>,
 }
 
 impl std::fmt::Debug for ForgeHostConfig {
@@ -436,6 +440,7 @@ impl std::fmt::Debug for ForgeHostConfig {
             .field("poll", &self.poll)
             .field("cli_credentials", &self.cli_credentials.is_some())
             .field("gitea_credentials", &self.gitea_credentials.is_some())
+            .field("github_app", &self.github_app.is_some())
             .finish()
     }
 }
@@ -686,6 +691,7 @@ pub struct ForgeHost {
     credential_source: Option<Arc<dyn CredentialSource>>,
     cli_credentials: Option<Arc<CliCredentials>>,
     gitea_credentials: Option<Arc<GiteaCredentials>>,
+    github_app: Option<GithubAppCredentials>,
     secret_reader: Option<Arc<dyn ReferenceReader>>,
     pr_driver: Arc<dyn ForgePrDriver>,
     has_explicit_pr_driver: bool,
@@ -735,6 +741,13 @@ impl ForgeHost {
             cfg.cli_credentials.clone()
         }
         .map(CliCredentials::new);
+        let github_app = if allow_env_helper {
+            Some(GithubAppOptions::default())
+        } else {
+            cfg.github_app.clone()
+        }
+        .zip(credentials.clone())
+        .map(|(options, store)| GithubAppCredentials::new(data_dir.clone(), store, options));
         let (service, helper) = match (cfg.service, cfg.helper) {
             (Some(svc), helper) => (Some(svc), helper),
             (None, Some(helper)) => (
@@ -787,6 +800,7 @@ impl ForgeHost {
             credential_source: cfg.credential_source,
             cli_credentials,
             gitea_credentials,
+            github_app,
             secret_reader,
             pr_driver,
             has_explicit_pr_driver,
@@ -975,6 +989,13 @@ impl ForgeHost {
 
     pub fn credentials(&self) -> Option<Arc<CredentialStore>> {
         self.credentials.clone()
+    }
+
+    /// GitHub App sign-in for this host (Settings frame `forge_github_app`; lane F's lookup order
+    /// may use [GithubAppCredentials::source_for_host]). None only when the credential store is
+    /// unavailable or a test config leaves it off.
+    pub fn github_app(&self) -> Option<&GithubAppCredentials> {
+        self.github_app.as_ref()
     }
 
     pub fn subscribe_invalidations(&self) -> broadcast::Receiver<PullRequestRef> {

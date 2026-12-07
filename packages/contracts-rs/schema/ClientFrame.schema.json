@@ -844,6 +844,16 @@
       ],
       "type": "string"
     },
+    "ForgeGithubAppAction": {
+      "description": "What a `forge_github_app` frame asks the host to do.",
+      "enum": [
+        "status",
+        "start",
+        "cancel",
+        "signOut"
+      ],
+      "type": "string"
+    },
     "ForkWorktreeOptions": {
       "additionalProperties": false,
       "description": "Worktree contents to carry into a fork. Omission includes uncommitted changes.",
@@ -8669,6 +8679,41 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "GitHub App device sign-in on this host (forge lane L2): `status`, or `start` / `cancel` /\n`signOut` for one allowed `host`. Answer: `command_result` with `forgeGithubApp`. Local\nmachine only: never forwarded to peers or remote panels, refused on the phone router.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ForgeGithubAppAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 253,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "forge_github_app",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "action"
       ],
       "type": "object"
     },

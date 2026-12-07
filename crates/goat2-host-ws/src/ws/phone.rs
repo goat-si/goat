@@ -1334,6 +1334,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::OpencodexSync { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. }
+        // GitHub App sign-in writes this host's forge credentials (forge lane L2).
+        | ClientFrame::ForgeGithubApp { .. }
         | ClientFrame::LocateThread { .. } => PhoneFramePolicy::LocalUiOnly,
 
         ClientFrame::SlackChannel { request, .. } => slack_channel_policy(request),
@@ -1606,6 +1608,21 @@ mod tests {
         for denied in [&configure, &disconnect] {
             assert_eq!(phone_frame_policy(denied), PhoneFramePolicy::LocalUiOnly);
             assert!(!phone_frame_allowed_for_scopes(denied, &every_scope));
+        }
+    }
+
+    /// GitHub App sign-in writes this host's forge credentials: never from a phone (forge lane L2).
+    #[test]
+    fn github_app_sign_in_is_local_ui_only() {
+        let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
+        for value in [
+            json!({"type":"forge_github_app","reqId":"r","clientRequestId":"c","action":"status"}),
+            json!({"type":"forge_github_app","reqId":"r","clientRequestId":"c","action":"start","host":"github.com"}),
+            json!({"type":"forge_github_app","reqId":"r","clientRequestId":"c","action":"signOut","host":"github.com"}),
+        ] {
+            let frame: ClientFrame = serde_json::from_value(value).unwrap();
+            assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+            assert!(!phone_frame_allowed_for_scopes(&frame, &every_scope));
         }
     }
 

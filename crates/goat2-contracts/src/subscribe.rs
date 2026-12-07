@@ -3287,6 +3287,24 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    /// GitHub App device sign-in on this host (forge lane L2): `status`, or `start` / `cancel` /
+    /// `signOut` for one allowed `host`. Answer: `command_result` with `forgeGithubApp`. Local
+    /// machine only: never forwarded to peers or remote panels, refused on the phone router.
+    #[serde(deserialize_with = "closed_forge_github_app")]
+    #[schemars(extend("additionalProperties" = false))]
+    ForgeGithubApp {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        action: crate::ForgeGithubAppAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 253))]
+        host: Option<String>,
+    },
     #[serde(deserialize_with = "closed_pull_request_list")]
     #[schemars(extend("additionalProperties" = false))]
     PullRequestList {
@@ -7370,6 +7388,9 @@ impl ClientFrame {
             | Self::ForgeProviders {
                 client_request_id, ..
             }
+            | Self::ForgeGithubApp {
+                client_request_id, ..
+            }
             | Self::PullRequestList {
                 client_request_id, ..
             }
@@ -8026,6 +8047,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "Vec<crate::ForgeProviderStatus>")]
     pub forge_providers: Option<Vec<crate::ForgeProviderStatus>>,
+    /// Result of `forge_github_app` (forge lane L2). Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ForgeGithubAppStatus")]
+    pub forge_github_app: Option<Box<crate::ForgeGithubAppStatus>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -12002,6 +12032,40 @@ fn closed_forge_providers<'de, D: serde::Deserializer<'de>>(
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
     Ok((r.req_id, r.client_request_id, r.cwd, r.thread_id, r.machine))
+}
+
+type ForgeGithubAppFields = (String, String, crate::ForgeGithubAppAction, Option<String>);
+/// `host` is required for every action except `status`, and is a bare host name (the host
+/// validates it again against its allowlist).
+fn closed_forge_github_app<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<ForgeGithubAppFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        action: crate::ForgeGithubAppAction,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        host: Option<String>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    let host_ok = match &r.host {
+        Some(host) => {
+            !host.is_empty()
+                && host.len() <= 253
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
+        }
+        None => r.action == crate::ForgeGithubAppAction::Status,
+    };
+    if !host_ok {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((r.req_id, r.client_request_id, r.action, r.host))
 }
 
 #[allow(clippy::type_complexity)]

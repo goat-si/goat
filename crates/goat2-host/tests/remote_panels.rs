@@ -3626,6 +3626,7 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
         credential_source: None,
         gitea_credentials: None,
         cli_credentials: None,
+        github_app: None,
         poll: ForgePollCadence {
             open_interval: Duration::from_secs(600),
             checks_pending_interval: Duration::from_secs(600),

@@ -5028,6 +5028,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PublishRepository { .. }
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
+        | Command::ForgeGithubApp { .. }
         | Command::PullRequestList { .. }
         | Command::PullRequestGet { .. }
         | Command::PullRequestCapabilities { .. }

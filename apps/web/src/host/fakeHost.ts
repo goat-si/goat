@@ -2133,6 +2133,14 @@ export class FakeHost implements Transport {
         if (!this.world.forgePullRequests?.viewedFiles?.[frame.pullRequest.number]) return this.fail("not_available", "Capabilities are unavailable in this demo.");
         return this.ok({ pullRequestCapabilities: { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host", review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } } });
       }
+      case "forge_github_app":
+        return this.ok({
+          forgeGithubApp: {
+            configured: false,
+            unavailableReason: "GitHub App sign-in is not available in this demo.",
+            hosts: [],
+          },
+        });
       case "forge_providers":
         if (this.world.forgePullRequests?.viewedFiles) return this.ok({ forgeProviders: [] });
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
