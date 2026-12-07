@@ -39,6 +39,7 @@
   "rightPanel.shortcutsUnavailable": "Esta conexión no puede modificar los atajos de teclado.",
   "rightPanel.startThreadScriptHelp": "Envía un mensaje para iniciar el hilo y ejecuta los scripts del proyecto en su terminal.",
   "rightPanel.startThreadToRun": "Inicia un hilo para ejecutar «{name}»",
+  "rightPanel.tabSleeping": "En reposo para ahorrar memoria",
   "rightPanel.tabs": "Pestañas del panel",
   "rightPanel.terminalNumber": "Terminal {number}",
   "rightPanel.terminalProjectOnly": "Los terminales solo están disponibles desde un hilo de proyecto.",

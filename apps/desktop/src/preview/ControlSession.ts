@@ -37,8 +37,17 @@ export interface BrowserControlSession {
 
 export type ControlSessions = ReturnType<typeof createControlSessions>;
 
-export const createControlSessions = (deps: { readonly port: PreviewPort; readonly store: TabStore }) => {
+export const createControlSessions = (deps: {
+  readonly port: PreviewPort;
+  readonly store: TabStore;
+  /**
+   * A tab whose guest must keep running while hidden (an agent owns or drives it, or its page shows a dialog): it is
+   * never throttled or frozen here, and its debugger comes back at once after a detach.
+   */
+  readonly mustStayAwake?: (tabId: string) => boolean;
+}) => {
   const { port, store } = deps;
+  const mustStayAwake = (tabId: string | null): boolean => tabId !== null && deps.mustStayAwake?.(tabId) === true;
   const sessions = new Map<number, BrowserControlSession>();
   const lifecycle = new Map<number, { hidden: boolean; frozen: boolean; pending: boolean }>();
   const lock = new AsyncLock();
@@ -53,6 +62,14 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
     } catch { /* unsupported or destroyed */ }
   };
   const resumeIfFrozen = (wc: Electron.WebContents): Promise<void> => lock.run(() => resumeLocked(wc));
+  /** Resumes a frozen guest and throws when it stays frozen: agent input and capture must not reach a frozen page. */
+  const wake = (wc: Electron.WebContents): Promise<void> =>
+    lock.run(async () => {
+      await resumeLocked(wc);
+      if (lifecycle.get(wc.id)?.frozen === true) {
+        throw new PreviewOperationError({ operation: "wakeGuest", webContentsId: wc.id, cause: new Error("the page stayed frozen") });
+      }
+    });
 
   // Closes a session already removed from the map. (The server can only drive a tab while the desktop holds
   // its debugger: v1 detached the relay here; GOAT 2 has no relay yet.)
@@ -235,7 +252,7 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
         const state = lifecycle.get(wc.id);
         const tab = tabId === null ? undefined : store.get().get(tabId);
         if (state) state.frozen = false;
-        if (state?.hidden && tab?.controller === "none" && !tab.capturing) {
+        if (state?.hidden && tab?.controller === "none" && !tab.capturing && !mustStayAwake(tabId)) {
           state.pending = true;
           return "pending";
         }
@@ -282,7 +299,7 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
       if (state.frozen || wc.isDestroyed() || !control || !control.debugger.isAttached() ||
           tab?.webContentsId !== wc.id || tab.controller !== "none" || tab.capturing || tab.audible ||
           wc.isCurrentlyAudible() || tab.downloading || tab.pictureInPicture || tab.navStatus.kind === "Loading" ||
-          wc.isLoadingMainFrame()) return false;
+          wc.isLoadingMainFrame() || mustStayAwake(tabId)) return false;
       try {
         await control.debugger.sendCommand("Page.setWebLifecycleState", { state: "frozen" });
         state.frozen = true;
@@ -298,7 +315,7 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
     let revision = 0;
     const hide = () => {
       if (disposed || wc.isDestroyed()) return;
-      if ((store.get().get(tabId)?.capturing ?? false) === false) {
+      if ((store.get().get(tabId)?.capturing ?? false) === false && !mustStayAwake(tabId)) {
         try { wc.setBackgroundThrottling?.(true); } catch { /* guest was destroyed */ }
       }
       void setTabHidden(tabId, wc, true);
@@ -359,6 +376,7 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
     setTabHidden,
     attachGuestLifecycle,
     resumeIfFrozen,
+    wake,
     /** Test and Screencast (slice 2) access: the live session of a guest, if any. */
     get: (webContentsId: number) => sessions.get(webContentsId),
   };

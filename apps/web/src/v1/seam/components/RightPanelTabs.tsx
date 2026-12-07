@@ -3,6 +3,7 @@
 // "New side chat", unread dots, and an optional bottom-left overlay slot for SpacesChip).
 import { useWebT, webT } from "../../../i18n/index";
 import { sideChatNumber } from "../goat2/sideChat/sideChatTabs";
+import { useSleepingBrowserTabIds } from "../goat2/browser/shownBrowserTabs";
 import {
   LAUNCHER_SHORTCUT_BLOCKING_LAYERS,
   useRightPanelNewShortcut,
@@ -516,6 +517,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
   const browserProfiles = useBrowserDefaults().profiles;
   const { resolvedTheme } = useTheme();
+  const sleepingBrowserTabIds = useSleepingBrowserTabIds();
   const [renamingDevice, setRenamingDevice] = useState<string | null>(null);
   const {
     attachTabList,
@@ -860,6 +862,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                     props.previewSessions,
                     props.desktopByTabId,
                   );
+                  const runtimeTabId = previewTabId ? props.previewRuntimeTabId?.(previewTabId) : undefined;
                   return (
                     <RightPanelTab
                       key={surface.id}
@@ -887,6 +890,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                       audio={tabAudioState(
                         previewTabId ? (props.desktopByTabId[previewTabId] ?? null) : null,
                       )}
+                      sleeping={runtimeTabId !== undefined && sleepingBrowserTabIds.has(runtimeTabId)}
                       canToggleAudio={Boolean(previewTabId && props.desktopByTabId[previewTabId] && props.previewRuntimeTabId)}
                       audioRuntimeTabId={
                         previewTabId ? (props.previewRuntimeTabId?.(previewTabId) ?? null) : null

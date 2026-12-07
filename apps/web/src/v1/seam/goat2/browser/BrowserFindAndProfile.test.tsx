@@ -126,6 +126,7 @@ const {
 } = await import("../../previewStateStore");
 const { rightPanelThreadRef, V1ThreadRightPanel } = await import("../rightPanel/V1ThreadRightPanel");
 const { Goat2BrowserHost, goat2RuntimeTabId } = await import("./Goat2BrowserHost");
+const { DEFAULT_BROWSER_WARM_SOFT_CAP } = await import("./browserWarmSet");
 const { HostProvider } = await import("../../../../host/HostProvider");
 const { PreviewSessionStack } = await import("../preview-sessions/PreviewSessionStack");
 const { useAgentBrowserSessions } = await import("../preview-sessions/agentBrowserSessions");
@@ -330,7 +331,7 @@ describe("V1BrowserTab Cmd+F Find and Ask button", () => {
 });
 
 describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel, and Goat2BrowserHost", () => {
-  it.each([10, 14])("keeps the eight most recently used guests out of %i after the request grace period", async (count) => {
+  it.each([10, 14])("keeps the soft cap of most recently used guests out of %i after the request grace period", async (count) => {
     vi.useFakeTimers();
     const snapshot = { state: { cards: { [THREAD]: { status: "idle", archivedAt: null } } } };
     const client = {
@@ -398,14 +399,14 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     }
 
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
-    await vi.waitFor(() => expect(finishIdleByTab.size).toBe(count - 8));
+    await vi.waitFor(() => expect(finishIdleByTab.size).toBe(count - DEFAULT_BROWSER_WARM_SOFT_CAP));
     const evicted = [...finishIdleByTab.keys()];
-    expect(evicted.toSorted()).toEqual(tabIds.slice(0, count - 8).map((tabId) => goat2RuntimeTabId(ref, tabId)).toSorted());
+    expect(evicted.toSorted()).toEqual(tabIds.slice(0, count - DEFAULT_BROWSER_WARM_SOFT_CAP).map((tabId) => goat2RuntimeTabId(ref, tabId)).toSorted());
     await act(async () => {
       for (const finish of finishIdleByTab.values()) finish();
       await Promise.resolve();
     });
-    await vi.waitFor(() => expect(row.querySelectorAll("webview")).toHaveLength(8));
+    await vi.waitFor(() => expect(row.querySelectorAll("webview")).toHaveLength(DEFAULT_BROWSER_WARM_SOFT_CAP));
     for (const runtime of evicted) {
       const tabId = tabIds.find((candidate) => goat2RuntimeTabId(ref, candidate) === runtime)!;
       expect([...row.querySelectorAll("webview")].some((element) => element.getAttribute("data-preview-tab") === runtime)).toBe(false);

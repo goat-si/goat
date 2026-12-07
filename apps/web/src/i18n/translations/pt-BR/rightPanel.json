@@ -39,6 +39,7 @@
   "rightPanel.shortcutsUnavailable": "Esta conexão não pode alterar os atalhos de teclado.",
   "rightPanel.startThreadScriptHelp": "Envie uma mensagem para iniciar a conversa e execute os scripts do projeto no terminal.",
   "rightPanel.startThreadToRun": "Inicie uma conversa para executar \"{name}\"",
+  "rightPanel.tabSleeping": "Em repouso para economizar memória",
   "rightPanel.tabs": "Abas do painel",
   "rightPanel.terminalNumber": "Terminal {number}",
   "rightPanel.terminalProjectOnly": "Terminais estão disponíveis apenas em conversas de projeto.",
