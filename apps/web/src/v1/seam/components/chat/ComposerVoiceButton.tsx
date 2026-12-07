@@ -257,6 +257,7 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
   const webT = useWebT();
   const tooltipId = useId();
   const [tooltipVisible, setTooltipVisible] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const [modelsOpen, setModelsOpen] = useState(false);
   const state = useComposerSpeechCapability(props.speechStatusOverride);
 
@@ -288,7 +289,10 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
         alignItems: "center",
       }}
       onMouseEnter={() => setTooltipVisible(true)}
-      onMouseLeave={() => setTooltipVisible(false)}
+      onMouseLeave={() => {
+        setTooltipVisible(false);
+        setHovered(false);
+      }}
     >
       <button
         type="button"
@@ -297,8 +301,11 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
         aria-label={webT("composer.voice.ariaLabel")}
         aria-disabled={!isInteractive ? "true" : undefined}
         aria-describedby={tooltipVisible ? tooltipId : undefined}
+        className="outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onFocus={() => setTooltipVisible(true)}
         onBlur={() => setTooltipVisible(false)}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
         onClick={() => {
           if (!isInteractive) {
             setTooltipVisible(true);
@@ -324,12 +331,13 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
           width: 28,
           height: 28,
           borderRadius: 999,
-          border: "1px solid var(--goat2-border, transparent)",
-          backgroundColor: isInteractive
-            ? "var(--goat2-surface-muted, rgba(127, 127, 127, 0.12))"
-            : "transparent",
+          border: "none",
+          backgroundColor: "transparent",
+          appearance: "none",
           color: isInteractive
-            ? "var(--goat2-ink, currentColor)"
+            ? hovered
+              ? "var(--goat2-ink, var(--fg-primary, currentColor))"
+              : "var(--goat2-muted, var(--fg-muted, currentColor))"
             : "var(--goat2-faint, #8F8F8F)",
           opacity: isInteractive ? 1 : 0.6,
           cursor: isInteractive ? "pointer" : "not-allowed",
