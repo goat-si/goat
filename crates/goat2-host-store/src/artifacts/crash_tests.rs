@@ -201,6 +201,33 @@ fn recovery_interrupted_on_either_side_of_an_unlink_finishes_next_time() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn recovery_fails_closed_when_a_tmp_file_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let tmp_dir = {
+        let store = crash_at(dir.path(), FailPoint::BeforeRename);
+        assert!(store.create(create_req("t", "tmp text")).is_err());
+        blobs::tmp_dir(store.root())
+    };
+    assert_eq!(tmp_files(&dir.path().join(ARTIFACTS_DIR)), 1);
+    std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // A file mode cannot stop root; the check only means something for other users.
+    let is_root = std::fs::write(tmp_dir.join("probe"), b"").is_ok();
+    if !is_root {
+        assert_eq!(
+            ArtifactStore::open(config(dir.path())).unwrap_err().code,
+            Code::IoError
+        );
+    }
+    std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = std::fs::remove_file(tmp_dir.join("probe"));
+    let (store, report) = ArtifactStore::open(config(dir.path())).unwrap();
+    assert_eq!(report.tmp_files_removed, 1);
+    assert_exact(&store);
+}
+
 // ---------- child processes ----------
 
 const CHILD_ENV: &str = "GOAT2_ARTIFACTS_TEST_CRASH_CHILD";

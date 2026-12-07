@@ -169,6 +169,8 @@ pub(crate) enum FailPoint {
     AbortUnlink,
     /// GC: the unlink of an unreferenced blob.
     GcUnlink,
+    /// GC: after that unlink, before the row is dropped.
+    GcAfterUnlink,
     /// Recovery, releasing an intent: before its final file is unlinked.
     RecoveryBeforeUnlink,
     /// Recovery, releasing an intent: after the unlink, before its transaction commits.
@@ -571,6 +573,16 @@ impl ArtifactStore {
         sqlite::configure(&writer)?;
         sqlite::migrate(&mut writer)?;
         sqlite::harden_files(&db_path)?;
+        // Every directory entry on the store's path is durable before anything commits, also
+        // when an earlier open created a directory and died before syncing it.
+        for dir in [
+            config.data_dir.as_path(),
+            root.as_path(),
+            blobs::blobs_dir(&root).as_path(),
+        ] {
+            blobs::sync_dir(dir)
+                .map_err(io_err("could not sync the artifact store directories"))?;
+        }
         let limits = config.limits;
         let store = Self {
             inner: Arc::new(Inner {
@@ -907,7 +919,8 @@ impl ArtifactStore {
                 return Ok(self.finish_replay(key, hit)?);
             }
             check_target(&tx, &plan.target, limits)?;
-            let blob_exists = blob_row(&tx, &sha)?.is_some();
+            // A row being deleted is no dedup target: this writer brings its own file.
+            let blob_exists = matches!(blob_row(&tx, &sha)?, Some((_, _, true)));
             let reserve = if blob_exists {
                 0
             } else {
@@ -991,10 +1004,19 @@ impl ArtifactStore {
         }
         let previous = check_target(&tx, &plan.target, limits)?;
         match blob_row(&tx, sha)? {
-            Some(_) => {
+            Some((_, _, true)) => {
                 tx.execute(
                     "UPDATE blobs SET ref_count = ref_count + 1 WHERE blob_sha256 = ?1",
                     params![sha],
+                )
+                .map_err(sql)?;
+            }
+            // GC marked the row deleting and may have unlinked its file; this writer published
+            // its own file after that (publication waits for GC's publish lock), so revive it.
+            Some((_, _, false)) if writes_file => {
+                tx.execute(
+                    "UPDATE blobs SET state = 'live', ref_count = 1, stored_bytes = ?2, raw_bytes = ?3 WHERE blob_sha256 = ?1",
+                    params![sha, to_i64(plan.prepared.compressed.len() as u64), to_i64(plan.prepared.raw_bytes)],
                 )
                 .map_err(sql)?;
             }
@@ -1005,10 +1027,10 @@ impl ArtifactStore {
                 )
                 .map_err(sql)?;
             }
-            // A dedup intent pins its blob row against GC; a missing row breaks that invariant.
-            None => return Err(err(Code::Corrupt, "deduplicated blob row disappeared").into()),
+            // A dedup intent pins its live blob row against GC; anything else breaks that invariant.
+            _ => return Err(err(Code::Corrupt, "deduplicated blob row disappeared").into()),
         }
-        let stored_bytes = blob_row(&tx, sha)?.map_or(0, |(stored, _)| stored);
+        let stored_bytes = blob_row(&tx, sha)?.map_or(0, |(stored, _, _)| stored);
         let (artifact_id, version) = match &plan.target {
             Target::Create {
                 artifact_id,
@@ -1180,10 +1202,13 @@ impl ArtifactStore {
             }
             tx.commit().map_err(sql)?;
         }
-        // Unreferenced blobs.
+        // Unreferenced blobs, in two steps so a row never claims a file that is gone while it
+        // still looks live: mark it `deleting` (still counted, never a dedup target), unlink,
+        // then drop the row. A failure between the steps leaves a counted `deleting` row that
+        // the next pass (or open) finishes, or that a writer of the same text revives.
         let zero: Vec<String> = {
             let mut stmt = conn
-                .prepare("SELECT blob_sha256 FROM blobs WHERE ref_count <= 0 AND NOT EXISTS (SELECT 1 FROM pending_blob_writes p WHERE p.blob_sha256 = blobs.blob_sha256)")
+                .prepare("SELECT blob_sha256 FROM blobs WHERE (ref_count <= 0 OR state = 'deleting') AND NOT EXISTS (SELECT 1 FROM pending_blob_writes p WHERE p.blob_sha256 = blobs.blob_sha256)")
                 .map_err(sql)?;
             stmt.query_map([], |r| r.get(0))
                 .map_err(sql)?
@@ -1195,22 +1220,24 @@ impl ArtifactStore {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql)?;
-            // Recheck inside the transaction.
-            let still: bool = tx
-                .query_row(
-                    "SELECT ref_count <= 0 AND NOT EXISTS (SELECT 1 FROM pending_blob_writes p WHERE p.blob_sha256 = ?1) FROM blobs WHERE blob_sha256 = ?1",
+            let marked = tx
+                .execute(
+                    "UPDATE blobs SET state = 'deleting' WHERE blob_sha256 = ?1 AND (ref_count <= 0 OR state = 'deleting') AND NOT EXISTS (SELECT 1 FROM pending_blob_writes p WHERE p.blob_sha256 = ?1)",
                     params![sha],
-                    |r| r.get(0),
                 )
-                .optional()
-                .map_err(sql)?
-                .unwrap_or(false);
-            if still && self.gc_unlink(&blobs::final_path(root, &sha))? {
-                tx.execute("DELETE FROM blobs WHERE blob_sha256 = ?1", params![sha])
-                    .map_err(sql)?;
-                removed += 1;
-            }
+                .map_err(sql)?;
             tx.commit().map_err(sql)?;
+            if marked == 0 || !self.gc_unlink(&blobs::final_path(root, &sha))? {
+                continue;
+            }
+            self.fail(FailPoint::GcAfterUnlink)?;
+            let dropped = conn
+                .execute(
+                    "DELETE FROM blobs WHERE blob_sha256 = ?1 AND state = 'deleting' AND NOT EXISTS (SELECT 1 FROM pending_blob_writes p WHERE p.blob_sha256 = ?1)",
+                    params![sha],
+                )
+                .map_err(sql)?;
+            removed += dropped as u64;
         }
         Ok(removed)
     }
@@ -1439,12 +1466,12 @@ fn check_target(
     }
 }
 
-/// `(stored_bytes, ref_count)` of a blob row.
-fn blob_row(conn: &Connection, sha: &str) -> Result<Option<(u64, i64)>, ArtifactStoreError> {
+/// `(stored_bytes, ref_count, live)` of a blob row (`live` is false while GC deletes it).
+fn blob_row(conn: &Connection, sha: &str) -> Result<Option<(u64, i64, bool)>, ArtifactStoreError> {
     conn.query_row(
-        "SELECT stored_bytes, ref_count FROM blobs WHERE blob_sha256 = ?1",
+        "SELECT stored_bytes, ref_count, state = 'live' FROM blobs WHERE blob_sha256 = ?1",
         params![sha],
-        |r| Ok((to_u64(r.get(0)?), r.get(1)?)),
+        |r| Ok((to_u64(r.get(0)?), r.get(1)?, r.get(2)?)),
     )
     .optional()
     .map_err(sql)

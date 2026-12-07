@@ -592,7 +592,7 @@ const DELETED_THREADS_DIR: &str = "deleted-threads";
 const RESTORE_BUNDLE_FILE: &str = "restore-bundle.json";
 const RESTORE_BUNDLE_VERSION: u32 = 1;
 
-pub(super) static RECEIPTS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+pub(crate) static RECEIPTS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 static ACTIVE_RECEIPT_OPS: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -2333,7 +2333,7 @@ impl Host {
             )
         })?;
         // The thread is gone for good now: its artifacts stay, detached from it.
-        self.detach_gone_artifact_threads();
+        self.detach_gone_artifact_threads_locked();
         Ok(())
     }
 

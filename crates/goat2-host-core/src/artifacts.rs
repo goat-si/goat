@@ -58,6 +58,20 @@ impl Host {
     /// restore finds them; the artifacts themselves are never deleted. Blocking (SQLite); returns
     /// how many artifacts it detached.
     pub fn detach_gone_artifact_threads(&self) -> u64 {
+        if self.artifact_store().is_none() {
+            return 0;
+        }
+        let _guard = crate::thread_actions::RECEIPTS_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.detach_gone_artifact_threads_locked()
+    }
+
+    /// [Host::detach_gone_artifact_threads] for a caller that already holds `RECEIPTS_LOCK`. The
+    /// lock is what makes the card and receipt reads agree: a soft delete commits its receipt
+    /// under it before it removes the card, and a restore holds it while it brings the card back,
+    /// so a thread without a card here either has a recoverable receipt or is gone for good.
+    pub(crate) fn detach_gone_artifact_threads_locked(&self) -> u64 {
         let Some(store) = self.artifact_store() else {
             return 0;
         };

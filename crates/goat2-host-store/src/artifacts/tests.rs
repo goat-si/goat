@@ -935,3 +935,53 @@ fn gc_removes_pruned_blobs_and_keeps_shared_ones() {
     assert_eq!(shas.len(), 2, "only a2 and b2 remain");
     assert_exact(&store);
 }
+
+#[test]
+fn a_gc_failure_after_unlink_never_lets_a_row_claim_a_missing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let fail_once = Arc::new(AtomicBool::new(true));
+    let mut cfg = config(dir.path());
+    cfg.limits.max_rolling_versions = 1;
+    let f = fail_once.clone();
+    cfg.fail = Some(Arc::new(move |p| {
+        if p == FailPoint::GcAfterUnlink && f.swap(false, Ordering::SeqCst) {
+            FailAction::FailIo
+        } else {
+            FailAction::Continue
+        }
+    }));
+    let store = ArtifactStore::open(cfg).unwrap().0;
+    let a = store
+        .create(create_req("a", "old text"))
+        .unwrap()
+        .artifact
+        .artifact_id;
+    let old_size = blobs::compress(b"old text").unwrap().len() as u64;
+    // Prunes "old text"; GC unlinks its file and then fails before dropping the row.
+    store.update(replace(&a, 1, "new text")).unwrap();
+    let old_sha = sha256_hex(b"old text");
+    assert!(!blobs::final_path(store.root(), &old_sha).exists());
+    let row = blob_row(&store.reader().unwrap(), &old_sha).unwrap();
+    assert_eq!(
+        row,
+        Some((old_size, 0, false)),
+        "the row stays, counted and marked deleting"
+    );
+    // The same text again: no dedup onto the deleting row; a fresh file, the row revived.
+    let b = store
+        .create(create_req("b", "old text"))
+        .unwrap()
+        .artifact
+        .artifact_id;
+    assert_eq!(store.read(&b, None).unwrap().text, "old text");
+    assert_exact(&store);
+    // And without a rewrite, the next pass finishes the deletion.
+    store.update(replace(&b, 1, "b2")).unwrap();
+    store.maintain();
+    assert!(
+        blob_row(&store.reader().unwrap(), &old_sha)
+            .unwrap()
+            .is_none()
+    );
+    assert_exact(&store);
+}

@@ -157,6 +157,7 @@ CREATE TABLE blobs (
     stored_bytes INTEGER NOT NULL,
     raw_bytes INTEGER NOT NULL,
     ref_count INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'live',
     created_at_ms INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX idx_blobs_ref_count ON blobs(ref_count);

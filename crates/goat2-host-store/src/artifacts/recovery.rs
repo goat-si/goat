@@ -38,9 +38,9 @@ pub(super) fn recover(store: &ArtifactStore) -> Result<RecoveryReport, Stop> {
     {
         let is_file = entry.file_type().is_ok_and(|t| t.is_file());
         if is_file && entry.file_name().to_string_lossy().ends_with(".tmp") {
-            if blobs::remove_if_exists(&entry.path()).is_ok() {
-                report.tmp_files_removed += 1;
-            }
+            // Fail closed: a tmp file that stays would be disk use no row accounts for.
+            blobs::remove_if_exists(&entry.path()).map_err(|_| io())?;
+            report.tmp_files_removed += 1;
         } else {
             count_unknown(&mut report, &entry);
         }

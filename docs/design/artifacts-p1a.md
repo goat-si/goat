@@ -74,7 +74,8 @@ artifacts(artifact_id PK, title, kind, status, project_id NULL, thread_id NULL,
           latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms)
 artifact_versions(artifact_id, version, version_id UNIQUE, blob_sha256, raw_bytes, stored_bytes,
           pinned, hold_count, change, created_at_ms, PRIMARY KEY(artifact_id, version))
-blobs(blob_sha256 PK, stored_bytes, raw_bytes, ref_count, created_at_ms)
+blobs(blob_sha256 PK, stored_bytes, raw_bytes, ref_count, state, created_at_ms)
+          -- state: live | deleting
 pending_blob_writes(intent_id PK, blob_sha256, stored_bytes, writes_file, state, created_at_ms)
           -- state: pending | aborted
 request_ledger(host_id, caller_scope, op_kind, client_request_id, payload_sha256, result_json,
@@ -139,10 +140,14 @@ Abort path (a recheck in step 7 fails, or any error after step 4):
    transaction, so a crash leaves the intent (released at startup) and never a committed row
    without its file.
 
-GC of a blob with `ref_count = 0`: blob gate exclusive, publish lock, then one `BEGIN IMMEDIATE`
-transaction: skip the hash if any intent names it, else unlink the file (missing is fine) and delete
-the row. If the unlink fails the row stays, its bytes stay counted, and the next write, `maintain()`
-or open retries. The same sweep retries `aborted` intents.
+GC of a blob with `ref_count = 0`: blob gate exclusive, publish lock, then two steps so a row never
+claims a file that is gone while it still looks live. First one `BEGIN IMMEDIATE` transaction marks
+the row `deleting` if no intent names the hash (the row stays counted and is never a dedup target);
+then GC unlinks the file and drops the row if it is still `deleting` and no intent names it. A
+failure between the steps (unlink error, crash, failed commit) leaves a counted `deleting` row that
+the next pass or open finishes. A writer that meets a `deleting` row treats the hash as new: it
+writes and publishes its own file (publication waits for GC's publish lock, so it lands after the
+unlink) and transaction B revives the row as `live`. The same sweep retries `aborted` intents.
 
 Readers take a read permit (16 host-wide), then hold the shared blob gate while they look up the
 version row, open the file, read the compressed bytes into memory and close the handle; only then
@@ -153,12 +158,15 @@ either sees no row (not found) or has read and closed the file before GC can rem
 
 At open, before any transaction can commit: create `<dataDir>/artifacts/`, `blobs/`, `blobs/tmp/` and
 `blobs/sha256/` as needed and `fsync` every directory that gained an entry (`<dataDir>`,
-`artifacts/`, `blobs/`), so the whole store path is durable before the first version commits. Any
-failure refuses the open (`io_error`); the host then runs without the store.
+`artifacts/`, `blobs/`), so the whole store path is durable before the first version commits. With the
+lock held, every open then syncs `<dataDir>`, `artifacts/` and `blobs/` again, covering a directory an
+earlier open created and died before syncing. Any failure refuses the open (`io_error`); the host
+then runs without the store.
 
 Then, with `store.lock` held (no other writer can exist):
 
-1. Delete every file in `blobs/tmp/`.
+1. Delete every file in `blobs/tmp/`; if one cannot be deleted the open fails (`io_error`), since a
+   tmp file that stays would be disk use no row accounts for.
 2. Recompute `ref_count` from `artifact_versions` and repair mismatches (before any GC, so a wrong
    zero can never delete a referenced blob).
 3. For every `pending_blob_writes` row (pending or aborted): if no `blobs` row and no other intent
@@ -234,7 +242,12 @@ can be retried with the same key. Entries live 24 h; past 10,000 entries the lea
 ## 9. Thread detach, migration, disable path
 
 - `detach_thread(threadId)` sets `thread_id = NULL` on that thread's artifacts and keeps everything
-  else. The host calls it when a thread is deleted permanently, only with the switch on.
+  else. With the switch on, the host detaches every linked thread that has no live card and no
+  unexpired, unrestored delete receipt: after a permanent delete, after a receipt purge, and in the
+  periodic sweep (which also runs at host start and covers receipt expiry). It holds the delete
+  receipts lock while it reads cards and receipts: a soft delete commits its receipt under that
+  lock before it removes the card, and a restore holds it while it brings the card back, so a
+  soft-deleted thread is never detached.
 - Migration is forward-only by `user_version`, each step in one transaction. A database newer than
   this build (`user_version > ARTIFACT_SCHEMA_VERSION`) is refused with `schema_too_new` and left
   untouched.
