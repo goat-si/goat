@@ -13,8 +13,8 @@ import {
 import { useExplicitTakeoverTabs } from "../browser/personHold.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import {
-  browserTakeoverKeyForCard,
   commandFailureMessage,
+  isBrowserCardTakenOver,
   stopBrowserCard,
   stopDesktopComputerUse,
   stopDeviceTarget,
@@ -39,8 +39,7 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   const activeBrowserCards = cards.filter((card) => {
     if (card.kind !== "browser") return false;
     if (card.status === "stopped" && !(card.keepLive === true && !!card.runId)) return false;
-    const takeoverKey = browserTakeoverKeyForCard(card);
-    return !(takeoverKey && explicitTakeovers[takeoverKey]);
+    return !isBrowserCardTakenOver(card, explicitTakeovers);
   });
   const activeDeviceTargets = new Map<
     string,

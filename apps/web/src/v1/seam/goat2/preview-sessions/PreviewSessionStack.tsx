@@ -57,8 +57,8 @@ import {
   deviceSessionsToPreviewCards,
 } from "./DevicePreviewCard.tsx";
 import {
-  browserTakeoverKeyForCard,
   commandFailureMessage,
+  isBrowserCardTakenOver,
   isRealRuntimeTabId,
   resumeBrowserCard,
   resumeDeviceTarget,
@@ -399,12 +399,10 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
         const isDevice = card.kind === "device";
         const large = expanded === card.id;
         const isPinned = isCardPinned(card.id);
-        const takeoverKey = browserTakeoverKeyForCard(card);
         const browserTakenOver =
           card.kind === "browser" &&
           card.status !== "stopped" &&
-          takeoverKey !== null &&
-          Boolean(explicitTakeovers[takeoverKey]);
+          isBrowserCardTakenOver(card, explicitTakeovers);
         const desktopStopped = stopped && card.kind === "desktop";
         const devicePaused = isDevice && card.status === "paused";
         const status = desktopStopped || browserTakenOver || devicePaused ? "paused" : card.status;
@@ -745,9 +743,24 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       return;
     }
     if (card?.kind === "device") {
-      void Promise.resolve()
-        .then(() => resumePhysicalDevice(card, devicePhysicalResume, refreshDevices, deviceAndroidResume, deviceResume))
-        .catch(reportResumeError);
+      try {
+        const pending = resumePhysicalDevice(
+          card,
+          devicePhysicalResume,
+          refreshDevices,
+          deviceAndroidResume,
+          deviceResume,
+        );
+        if (pending) {
+          void Promise.resolve(pending).then((res) => {
+            if (res && typeof res === "object" && "ok" in res && res.ok === false) {
+              reportResumeError(commandFailureMessage(res, "Failed to resume device."));
+            }
+          }, reportResumeError);
+        }
+      } catch (error) {
+        reportResumeError(error);
+      }
       return;
     }
     const targetThreadId = card?.threadId ?? threadId;

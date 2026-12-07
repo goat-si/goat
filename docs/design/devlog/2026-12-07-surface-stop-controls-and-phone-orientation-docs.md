@@ -19,10 +19,15 @@
 - **Host-side uniform device pause/resume outside `physical_ios/`**: Generalize `DeviceServiceInner::android_paused` to `paused_devices`, add operator-only `POST /api/device/pause` and `POST /api/device/resume` routes (bearer + origin checked, 4096 B body cap, `deny_unknown_fields`), and enforce `is_device_paused` inside `AgentDaemonProxy` (`403` JSON-RPC `device_paused`) while keeping `state.sessions` intact so preview cards flip cleanly to `Paused` / `Resume`. Keep `POST /api/device/physical-ios/{udid}/pause|resume` and `POST /api/device/android/resume` fully backwards-compatible.
 - **Orientation docs outside `instructions.rs`**: Add `agent-device orientation <portrait|landscape>` to `agent_device_quick_start`, `references/phone.md`, and `PHONE_USE_SKILL_MD` (L2), leaving `PHONE_USE_SKILL_CORE` (L0) and `crates/goat2-host-core/src/core/instructions.rs` untouched to respect the 4,000 B Codex cap and Bot session fingerprint.
 
+- **Local Independent Review R1 (`6a62f8a3dfb`, Pure Neon)**: `APPROVE` (0 P0/P1). Addressed all 3 P2 polish items before opening the PR:
+  1. Made non-physical-iOS `pause_device` / `resume_device` / `resume_physical_android` atomic under a single `self.inner` lock alongside `agent_proxy.set_device_paused(...)` and SSE broadcast (`crates/goat2-host-device/src/device/mod.rs`).
+  2. Matched `stream_proxy.rs` in physical iOS `pause_device` / `resume_device` (always `sync_physical_ios_policy` even on partial error; call `update_physical_ios_policy` on success to clear `wait_auth`).
+  3. Restricted synthetic `card:` browser takeover fallback keys to cards with zero resolved runtime tab IDs (`isBrowserCardTakenOver`, `stopBrowserCard`, `resumeBrowserCard` in `apps/web/src/v1/seam/goat2/preview-sessions/surfaceStopControls.ts`), and added symmetric `{ ok: false }` reporting on device resume in `PreviewSessionStack.tsx`.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_neon_stop_card_surface_control_and_orientation_guide` | Pure Neon stop-control & orientation lane | `preview-sessions/`, `seam/state/device.ts`, `crates/goat2-host-device/src/device/` (non-`physical_ios`), `crates/goat2-host-skills/` | Pending commit (2026-12-07) |
+| `goat2_neon_stop_card_surface_control_and_orientation_guide` | Pure Neon stop-control & orientation lane | `preview-sessions/`, `seam/state/device.ts`, `crates/goat2-host-device/src/device/` (non-`physical_ios`), `crates/goat2-host-skills/` | R1 `6a62f8a3dfb` + P2 polish commit on branch tip (2026-12-07) |
 
 ## Verification Proofs
 - **Observed (Red-First on `1fcdc7f21af`)**:
@@ -42,4 +47,5 @@
 - **NOT RUN:** Full workspace `cargo test --workspace` (scoped to affected crates `goat2-host-device` and `goat2-host-skills` + full TS typecheck/ratchets/preview-sessions suite); live packaged macOS app manual click-through.
 
 ## Open Gaps
-- Complete local independent review (R1 -> APPROVE), update devlog with final committed SHA, open unmerged PR targeting `goat2`, and wait for 100% green Fast CI.
+- Cross-lane follow-up (outside this lane's disjoint write boundary): `sync_state_to_engine` in `crates/goat2-host-core/src/core/phone_policy.rs` / `crates/goat2-host-screen/src/screen/phone_engine.rs` propagates pause to `PhoneEngine` but has no resume hook yet (pre-existing for physical iOS as well).
+- Complete R2 review confirmation, open unmerged PR targeting `goat2`, and wait for 100% green Fast CI.

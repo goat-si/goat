@@ -55,11 +55,16 @@ export function isRealRuntimeTabId(id: string): boolean {
   return !id.startsWith(CARD_TAKEOVER_PREFIX);
 }
 
-export function browserTakeoverKeyForCard(
-  card: Pick<PreviewCard, "id" | "kind" | "tabId" | "threadId">,
-): string | null {
-  if (card.kind !== "browser") return null;
-  return runtimeTabIdForCard(card) ?? `${CARD_TAKEOVER_PREFIX}${card.id}`;
+export function isBrowserCardTakenOver(
+  card: Pick<PreviewCard, "id" | "kind" | "tabId" | "threadId" | "target">,
+  explicitTakeovers: Readonly<Record<string, string>>,
+): boolean {
+  if (card.kind !== "browser") return false;
+  const realTabIds = resolveBrowserRuntimeTabIds(card);
+  if (realTabIds.length > 0) {
+    return realTabIds.some((id) => Boolean(explicitTakeovers[id]));
+  }
+  return Boolean(explicitTakeovers[`${CARD_TAKEOVER_PREFIX}${card.id}`]);
 }
 
 export function resolveBrowserRuntimeTabIds(
@@ -104,13 +109,12 @@ export function stopBrowserCard(
   onError: (error: unknown) => void,
 ): void {
   const threadId = card.threadId ?? "";
-  const directRuntimeTabId = runtimeTabIdForCard(card);
   const realTabIds = resolveBrowserRuntimeTabIds(card);
   for (const runtimeTabId of realTabIds) {
     noteExplicitBrowserTakeover(threadId, runtimeTabId, true);
     void setDesktopExplicitHumanTakeover(runtimeTabId, true, onError);
   }
-  if (!directRuntimeTabId) {
+  if (realTabIds.length === 0) {
     noteExplicitBrowserTakeover(threadId, `${CARD_TAKEOVER_PREFIX}${card.id}`, true);
   }
   if (client && card.threadId && typeof client.getSnapshot === "function" && typeof client.command === "function") {
@@ -137,13 +141,12 @@ export function resumeBrowserCard(
   onError: (error: unknown) => void,
 ): void {
   const threadId = card.threadId ?? "";
-  const directRuntimeTabId = runtimeTabIdForCard(card);
   const realTabIds = resolveBrowserRuntimeTabIds(card);
   for (const runtimeTabId of realTabIds) {
     noteExplicitBrowserTakeover(threadId, runtimeTabId, false);
     void clearDesktopExplicitHumanTakeover(runtimeTabId, onError);
   }
-  if (!directRuntimeTabId) {
+  if (realTabIds.length === 0) {
     noteExplicitBrowserTakeover(threadId, `${CARD_TAKEOVER_PREFIX}${card.id}`, false);
   }
   if (client && card.threadId && typeof client.getSnapshot === "function" && typeof client.command === "function") {

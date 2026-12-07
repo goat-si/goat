@@ -1277,7 +1277,7 @@ impl DeviceService {
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
         let key = (host.clone(), device_id.to_owned());
-        let (is_physical_ios, canonical_ios_udid, phys) = {
+        let physical_ios_target = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let matched_ios = if host == LOCAL_DEVICE_HOST_ID {
                 guard
@@ -1295,7 +1295,7 @@ impl DeviceService {
                 None
             };
             if let Some(udid) = matched_ios {
-                (true, udid, guard.physical_ios.clone())
+                Some((udid, guard.physical_ios.clone()))
             } else {
                 let known = guard
                     .state
@@ -1311,48 +1311,38 @@ impl DeviceService {
                     return Err(DeviceError::not_found(&host, device_id));
                 }
                 guard.paused_devices.insert(key);
-                (false, String::new(), None)
-            }
-        };
-        if is_physical_ios {
-            if let Some(phys) = phys {
-                phys.pause(&canonical_ios_udid).await.map_err(|err| {
-                    DeviceError::operation_failed(
-                        "pause device",
-                        "command_failed",
-                        err.to_string(),
-                        true,
-                    )
-                })?;
-                self.sync_physical_ios_policy(&phys, &canonical_ios_udid);
-                return Ok(self.state().await);
-            }
-            return Ok(self.publish(false, |cur, _| {
-                let mut next = cur.clone();
-                for d in &mut next.devices {
-                    if d.host_id == LOCAL_DEVICE_HOST_ID
-                        && d.platform == DevicePlatform::Ios
-                        && d.physical
-                        && d.id.eq_ignore_ascii_case(&canonical_ios_udid)
-                    {
+                self.agent_proxy.set_device_paused(&host, device_id, true);
+                for d in &mut guard.state.devices {
+                    if d.host_id == host && d.id == device_id {
                         d.paused = Some(true);
                         d.wait_auth = None;
                     }
                 }
-                next
-            }));
-        }
-        self.agent_proxy.set_device_paused(&host, device_id, true);
-        Ok(self.publish(false, |cur, _| {
-            let mut next = cur.clone();
-            for d in &mut next.devices {
-                if d.host_id == host && d.id == device_id {
-                    d.paused = Some(true);
-                    d.wait_auth = None;
-                }
+                guard.state.revision += 1;
+                let next = guard.state.clone();
+                let _ = self.events_tx.send(next.clone());
+                return Ok(next);
             }
-            next
-        }))
+        };
+        let (canonical_ios_udid, phys) = physical_ios_target.expect("physical iOS branch");
+        if let Some(phys) = phys {
+            let res = phys.pause(&canonical_ios_udid).await;
+            if res.is_ok() {
+                self.update_physical_ios_policy(&canonical_ios_udid, Some(true), None);
+            }
+            self.sync_physical_ios_policy(&phys, &canonical_ios_udid);
+            res.map_err(|err| {
+                DeviceError::operation_failed(
+                    "pause device",
+                    "command_failed",
+                    err.to_string(),
+                    true,
+                )
+            })?;
+            return Ok(self.state().await);
+        }
+        self.update_physical_ios_policy(&canonical_ios_udid, Some(true), None);
+        Ok(self.state().await)
     }
 
     /// Operator-only resume of any paused device session (physical iOS, physical Android,
@@ -1364,7 +1354,7 @@ impl DeviceService {
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
         let key = (host.clone(), device_id.to_owned());
-        let (is_physical_ios, canonical_ios_udid, phys) = {
+        let physical_ios_target = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let matched_ios = if host == LOCAL_DEVICE_HOST_ID {
                 guard
@@ -1382,7 +1372,7 @@ impl DeviceService {
                 None
             };
             if let Some(udid) = matched_ios {
-                (true, udid, guard.physical_ios.clone())
+                Some((udid, guard.physical_ios.clone()))
             } else {
                 let removed = guard.paused_devices.remove(&key);
                 let known = guard
@@ -1398,46 +1388,37 @@ impl DeviceService {
                 if !removed && !known {
                     return Err(DeviceError::not_found(&host, device_id));
                 }
-                (false, String::new(), None)
-            }
-        };
-        if is_physical_ios {
-            if let Some(phys) = phys {
-                phys.resume(&canonical_ios_udid).await.map_err(|err| {
-                    DeviceError::operation_failed(
-                        "resume device",
-                        "command_failed",
-                        err.to_string(),
-                        true,
-                    )
-                })?;
-                self.sync_physical_ios_policy(&phys, &canonical_ios_udid);
-                return Ok(self.state().await);
-            }
-            return Ok(self.publish(false, |cur, _| {
-                let mut next = cur.clone();
-                for d in &mut next.devices {
-                    if d.host_id == LOCAL_DEVICE_HOST_ID
-                        && d.platform == DevicePlatform::Ios
-                        && d.physical
-                        && d.id.eq_ignore_ascii_case(&canonical_ios_udid)
-                    {
-                        d.paused = Some(false);
+                self.agent_proxy.set_device_paused(&host, device_id, false);
+                for d in &mut guard.state.devices {
+                    if d.host_id == host && d.id == device_id {
+                        d.paused = None;
                     }
                 }
-                next
-            }));
-        }
-        self.agent_proxy.set_device_paused(&host, device_id, false);
-        Ok(self.publish(false, |cur, _| {
-            let mut next = cur.clone();
-            for d in &mut next.devices {
-                if d.host_id == host && d.id == device_id {
-                    d.paused = None;
-                }
+                guard.state.revision += 1;
+                let next = guard.state.clone();
+                let _ = self.events_tx.send(next.clone());
+                return Ok(next);
             }
-            next
-        }))
+        };
+        let (canonical_ios_udid, phys) = physical_ios_target.expect("physical iOS branch");
+        if let Some(phys) = phys {
+            let res = phys.resume(&canonical_ios_udid).await;
+            if res.is_ok() {
+                self.update_physical_ios_policy(&canonical_ios_udid, Some(false), None);
+            }
+            self.sync_physical_ios_policy(&phys, &canonical_ios_udid);
+            res.map_err(|err| {
+                DeviceError::operation_failed(
+                    "resume device",
+                    "command_failed",
+                    err.to_string(),
+                    true,
+                )
+            })?;
+            return Ok(self.state().await);
+        }
+        self.update_physical_ios_policy(&canonical_ios_udid, Some(false), None);
+        Ok(self.state().await)
     }
 
     /// Operator-only resume of a physical Android device halted by emergency stop.
@@ -1448,28 +1429,26 @@ impl DeviceService {
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
         let key = (host.clone(), serial.to_owned());
-        {
-            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let known = guard.state.devices.iter().any(|d| {
-                d.host_id == host
-                    && d.id == serial
-                    && d.platform == DevicePlatform::Android
-                    && d.physical
-            });
-            if !guard.paused_devices.remove(&key) && !known {
-                return Err(DeviceError::not_found(&host, serial));
-            }
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let known = guard.state.devices.iter().any(|d| {
+            d.host_id == host
+                && d.id == serial
+                && d.platform == DevicePlatform::Android
+                && d.physical
+        });
+        if !guard.paused_devices.remove(&key) && !known {
+            return Err(DeviceError::not_found(&host, serial));
         }
         self.agent_proxy.set_device_paused(&host, serial, false);
-        Ok(self.publish(false, |cur, _| {
-            let mut next = cur.clone();
-            for d in &mut next.devices {
-                if d.host_id == host && d.id == serial && d.platform == DevicePlatform::Android {
-                    d.paused = None;
-                }
+        for d in &mut guard.state.devices {
+            if d.host_id == host && d.id == serial && d.platform == DevicePlatform::Android {
+                d.paused = None;
             }
-            next
-        }))
+        }
+        guard.state.revision += 1;
+        let next = guard.state.clone();
+        let _ = self.events_tx.send(next.clone());
+        Ok(next)
     }
 
     async fn should_poll_physical_ios_on_list(&self) -> bool {
