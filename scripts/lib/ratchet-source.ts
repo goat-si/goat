@@ -94,7 +94,7 @@ function maskRust(text: string, keepStrings = false): string {
   return out.join("");
 }
 
-function rustProductionMask(text: string, keepStrings = false): string {
+export function rustProductionMask(text: string, keepStrings = false): string {
   const code = maskRust(text);
   const out = maskRust(text, keepStrings).split("");
   const cfg = /#\s*\[\s*(?:cfg\s*\(\s*(?:test|all\s*\([^()]*\btest\b[^()]*\))\s*\)|(?:\w+::)*test)\s*\]\s*(?:(?:#\s*\[[^\]]*\]\s*)*)(?:(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:mod|fn)\s+\w+[^;{]*)([;{])/gu;

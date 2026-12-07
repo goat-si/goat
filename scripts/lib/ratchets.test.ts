@@ -2,6 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeRustSource, analyzePlaceholderSource } from './ratchets.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
+import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
+
+test('Windows child process ratchet detects missing hide settings in each language', () => {
+  const check = (file: string, source: string) => windowsSpawnFindings(file, source).map(x => x.line);
+  assert.deepEqual(check('crates/a/src/lib.rs', 'fn good() { let mut c = Command::new("x"); c.no_console_window(); }\nfn bad() { Command::new("x"); }\n#[cfg(test)] mod t { fn t() { Command::new("x"); } }'), [2]);
+  assert.deepEqual(check('apps/desktop/src/a.ts', 'import { spawn as run } from "node:child_process";\nrun("x", [], { windowsHide: true });\nrun("x");'), [3]);
+  assert.deepEqual(check('pen/internal/cli/a.go', 'package cli\nfunc good() { c := exec.Command("x"); hideWindow(c) }\nfunc bad() { exec.Command("x") }'), [3]);
+  assert.deepEqual(check('pen/internal/cli/a_linux.go', 'package cli\nfunc f() { exec.Command("x") }'), []);
+});
+
+test('Windows scan excludes Unix cfg items, test fixtures and recognizes Go function literals', () => {
+  const check = (file: string, source: string) => windowsSpawnFindings(file, source).map(x => x.line);
+  assert.deepEqual(check('crates/a/src/lib.rs', '#[cfg(unix)]\nmod unix { fn f() { Command::new("x"); } }\n#[cfg(any(unix, windows))]\nfn both() { Command::new("x"); }'), [4]);
+  assert.deepEqual(check('crates/a/src/unix.rs', '#![cfg(target_os = "linux")]\nfn f() { Command::new("x"); }'), []);
+  assert.deepEqual(check('pen/internal/cli/a.go', 'package cli\nvar run = func() { c := exec.Command("x"); hideWindow(c) }\nvar bad = func() { exec.Command("x") }'), [3]);
+  assert.deepEqual(check('pen/internal/cli/a.go', '//go:build !windows\npackage cli\nfunc f() { exec.Command("x") }'), []);
+  assert.deepEqual(check('apps/desktop/src/test-fixtures/x.js', 'import {spawn} from "node:child_process"; spawn("x");'), []);
+});
 
 test('Rust size boundary and test paths', () => {
   assert.equal(analyzeRustSource('crates/a/src/lib.rs', 'x\n'.repeat(1000)).length, 0);
