@@ -122,7 +122,7 @@ impl CliCredentialProblem {
             ),
             Self::NotSignedIn { host } if host == "github.com" => "GitHub CLI is not signed in to github.com on this host. Run `gh auth login --hostname github.com`, then retry.".to_owned(),
             Self::NotSignedIn { host } => format!(
-                "No forge credential is configured for {host}. For GitHub Enterprise, run `gh auth login --hostname {host}` on this host, then retry."
+                "No forge credential is configured for {host}. For GitHub Enterprise, run `gh auth login --hostname {host}` on this host; for a self-hosted GitLab, set GITLAB_HOST={host} and run `glab auth login --hostname {host}`. Then retry."
             ),
             Self::Rejected { host } => format!(
                 "GitHub rejected the login for {host}. Run `gh auth refresh --hostname {host}` (or `gh auth login --hostname {host}`), then retry."
@@ -204,6 +204,23 @@ impl CliCredentials {
 
     fn timeout(&self) -> Duration {
         self.config.timeout.unwrap_or(CLI_TIMEOUT)
+    }
+
+    /// A GitLab host for the glab login: gitlab.com, or the host GITLAB_HOST names unless that is a
+    /// GitHub host (github.com, *.ghe.com or the host GH_HOST names).
+    pub(super) fn is_gitlab_host(&self, host: &str) -> bool {
+        if host == "gitlab.com" {
+            return true;
+        }
+        let named = |key: &str| {
+            self.var(key)
+                .and_then(|value| value.into_string().ok())
+                .and_then(|value| normalize_host(&value))
+        };
+        let github = host == "github.com"
+            || host.ends_with(".ghe.com")
+            || named("GH_HOST").as_deref() == Some(host);
+        !github && named("GITLAB_HOST").as_deref() == Some(host)
     }
 
     fn var(&self, key: &str) -> Option<OsString> {
