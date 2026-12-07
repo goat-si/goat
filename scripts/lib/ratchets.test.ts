@@ -29,8 +29,9 @@ test('Windows scan binds hide settings to each child and respects cfg blocks and
   assert.deepEqual(check('apps/a/src/a.js', 'const cp = require("child_process");\nlet opts = {windowsHide: true};\nopts = {};\ncp.spawn("bad", [], opts);\ncp.spawn("bad", [], {windowsHide: true, ...opts});'), [4, 5]);
   assert.deepEqual(check('apps/a/src/a.js', 'const cp = require("child_process");\ncp.exec("bad", () => {}, {windowsHide:true});\ncp.spawn("bad", [], () => {}, {windowsHide:true});'), [2, 3]);
   assert.deepEqual(check('crates/a/src/lib.rs', 'fn f() {\nlet mut c = Command::new("x");\nc.arg("x").creation_flags(CREATE_NO_WINDOW);\nlet mut d = Command::new("y"); d.no_console_window_with(5);\n}'), []);
+  assert.deepEqual(check('crates/a/src/lib.rs', 'fn f() {\nlet mut c = Command::new("x");\nc.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);\n}'), [3]);
   assert.deepEqual(check('crates/a/src/lib.rs', 'fn f() {\nlet mut c = Command::new("x");\nc = Command::new("y");\nc.no_console_window();\n}'), [2]);
-  assert.deepEqual(check('crates/goat2-host-core/src/sandbox.rs', 'fn prepare_sandboxed_std_command() {\nCommand::new(program);\nCommand::new("other");\n}'), [3]);
+  assert.deepEqual(check('crates/goat2-host-core/src/sandbox.rs', 'fn prepare_sandboxed_std_command() {\nCommand::new(program).no_console_window();\nCommand::new("other");\n}'), [3]);
   assert.deepEqual(check('pen/internal/cli/up.go', 'package p\nfunc spawnDetached() {\nstartDetachedCmd(func() { exec.Command(exe, "up", "--foreground") });\nexec.Command("other")\n}'), [4]);
 });
 

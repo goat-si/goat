@@ -1057,18 +1057,15 @@ pub fn start_detached_server_update(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis())
     );
-    let mut cmd = if in_unit {
-        let mut c = Command::new("systemd-run");
-        c.args(["--user", "--collect", "--quiet", "--unit"])
+    let mut cmd = Command::new(if in_unit { "systemd-run" } else { &argv[0] });
+    if in_unit {
+        cmd.args(["--user", "--collect", "--quiet", "--unit"])
             .arg(&unit)
             .arg("--")
             .args(&argv);
-        c
     } else {
-        let mut c = Command::new(&argv[0]);
-        c.args(&argv[1..]);
-        c
-    };
+        cmd.args(&argv[1..]);
+    }
     cmd.stdin(Stdio::null()).stdout(out).stderr(err);
     #[cfg(unix)]
     {
@@ -1078,11 +1075,10 @@ pub fn start_detached_server_update(
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+        cmd.no_console_window_with(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
     }
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
     let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())

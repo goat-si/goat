@@ -131,7 +131,9 @@ async fn dispatch_via_host_binary(
 }
 
 async fn dispatch_via_host_binary_exe(host_bin: &Path, verb: &str, abs_dir: &Path) -> CliOutcome {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
     let mut cmd = tokio::process::Command::new(host_bin);
+    cmd.no_console_window();
     cmd.args(["service", verb, "--data-dir"])
         .arg(abs_dir)
         .stdin(std::process::Stdio::null())

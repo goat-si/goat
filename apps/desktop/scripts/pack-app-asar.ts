@@ -225,28 +225,29 @@ export function stampAsarIntegrityPlist(
   const plistBuddy = "/usr/libexec/PlistBuddy";
   try {
     execFileSync(plistBuddy, ["-c", "Delete :ElectronAsarIntegrity", infoPlistPath], {
+      windowsHide: true,
       stdio: "ignore",
     });
   } catch {
     // Key may not exist yet.
   }
-  execFileSync(plistBuddy, ["-c", "Add :ElectronAsarIntegrity dict", infoPlistPath]);
+  execFileSync(plistBuddy, ["-c", "Add :ElectronAsarIntegrity dict", infoPlistPath], { windowsHide: true });
   execFileSync(plistBuddy, [
     "-c",
     `Add :ElectronAsarIntegrity:${relativeArchiveKey} dict`,
     infoPlistPath,
-  ]);
+  ], { windowsHide: true });
   execFileSync(plistBuddy, [
     "-c",
     `Add :ElectronAsarIntegrity:${relativeArchiveKey}:algorithm string ${ASAR_INTEGRITY_ALGORITHM}`,
     infoPlistPath,
-  ]);
+  ], { windowsHide: true });
   execFileSync(plistBuddy, [
     "-c",
     `Add :ElectronAsarIntegrity:${relativeArchiveKey}:hash string ${headerHash}`,
     infoPlistPath,
-  ]);
-  execFileSync("/usr/bin/plutil", ["-lint", infoPlistPath], { stdio: "ignore" });
+  ], { windowsHide: true });
+  execFileSync("/usr/bin/plutil", ["-lint", infoPlistPath], { windowsHide: true, stdio: "ignore" });
 }
 
 function isMainModule(): boolean {

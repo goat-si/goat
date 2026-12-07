@@ -16,10 +16,10 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
 // Narrow function exceptions: these constructors return a command for an interactive
 // pseudo-console or sandbox, whose caller controls Windows creation attributes.
 const FUNCTION_EXCEPTIONS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  "crates/goat2-host-core/src/sandbox.rs": { prepare_sandboxed_std_command: "Sandbox command preparation, creation is controlled by its caller" },
+
   "crates/goat2-host-terminal/src/terminal/tui.rs": { cli_command: "Interactive terminal child inherits the pseudo-console" },
   "apps/forge-helper/src/host/process.ts": { waitGroupGone: "Unix process group wait, used only by Unix termination path" },
-  "crates/goat2-host-service/src/service/auto_update.rs": { start_detached_server_update: "Updater is detached using DETACHED_PROCESS", wait_for_unit_end: "systemd unit watcher only used when systemd-run was selected" },
+  "crates/goat2-host-service/src/service/auto_update.rs": { wait_for_unit_end: "systemd unit watcher only used when systemd-run was selected" },
 };
 const id = "windows-visible-child" as const;
 const line = (text: string, offset: number) => text.slice(0, offset).split("\n").length;
@@ -64,12 +64,12 @@ function hiddenForCommand(body: string, offset: number, flavor: "rust" | "go"): 
   const tail = body.slice(offset);
   const end = tail.indexOf(";");
   const direct = end < 0 ? tail : tail.slice(0, end);
-  if (flavor === "rust" && /\.\s*no_console_window(?:_with)?\s*\(|\.\s*creation_flags\s*\([^)]*\b(?:CREATE_NO_WINDOW|DETACHED_PROCESS|0x08000000|0x0800_0000)\b/u.test(direct)) return true;
+  if (flavor === "rust" && /\.\s*no_console_window(?:_with)?\s*\(|\.\s*creation_flags\s*\([^)]*\b(?:CREATE_NO_WINDOW|0x08000000|0x0800_0000)\b/u.test(direct)) return true;
   if (!name) return false;
   const escaped = name.replace(/[$]/gu, "\\$");
   const matcher = flavor === "go"
     ? new RegExp(`\\bhideWindow\\s*\\(\\s*${escaped}\\s*\\)`, "u")
-    : new RegExp(`(?:\\b${escaped}\\s*(?:\\.[^;{}]*?)?\\.\\s*no_console_window(?:_with)?\\s*\\(|\\bno_console_window(?:_with)?\\s*\\(\\s*&(?:mut\\s+)?${escaped}\\b|\\b${escaped}\\s*(?:\\.[^;{}]*?)?\\.\\s*creation_flags\\s*\\([^)]*\\b(?:CREATE_NO_WINDOW|DETACHED_PROCESS|0x08000000|0x0800_0000)\\b)`, "u");
+    : new RegExp(`(?:\\b${escaped}\\s*(?:\\.[^;{}]*?)?\\.\\s*no_console_window(?:_with)?\\s*\\(|\\bno_console_window(?:_with)?\\s*\\(\\s*&(?:mut\\s+)?${escaped}\\b|\\b${escaped}\\s*(?:\\.[^;{}]*?)?\\.\\s*creation_flags\\s*\\([^)]*\\b(?:CREATE_NO_WINDOW|0x08000000|0x0800_0000)\\b)`, "u");
   const match = matcher.exec(tail);
   if (!match) return false;
   return !new RegExp(`\\b${escaped}\\s*(?::=|=(?!=))`, "u").test(tail.slice(0, match.index));
@@ -100,7 +100,8 @@ function functionRanges(code: string, pattern: RegExp): Array<[number, number]> 
 }
 
 export function windowsSpawnFindings(file: string, text: string): RatchetFinding[] {
-  if (EXCEPTIONS[file]) return [];
+  // This crate drives comparison scenarios and fixtures for both generations of GOAT.
+  if (file.startsWith("crates/goat2-parity/") || EXCEPTIONS[file]) return [];
   const findings: RatchetFinding[] = [];
   const exceptionCounts = new Map<string, number>();
   const allowSite = (range: [number, number] | undefined, code: string, offset: number): boolean => {
@@ -120,6 +121,9 @@ export function windowsSpawnFindings(file: string, text: string): RatchetFinding
   const add = (offset: number, detail: string) => findings.push({ ratchet: id, file, line: line(text, offset), detail });
   if (isProductionRust(file)) {
     const code = maskUnixRustItems(text, rustProductionMask(text));
+    for (const flag of code.matchAll(/\b(?:creation_flags|no_console_window_with)\s*\([^)]*\b(?:DETACHED_PROCESS|CREATE_NEW_CONSOLE)\b/gu)) {
+      add(flag.index, "flag overrides CREATE_NO_WINDOW");
+    }
     if (!/\bCommand\s*::\s*new\s*\(/u.test(code)) return findings;
     const ranges = functionRanges(code, /\bfn\s+\w+/gu);
     for (const m of code.matchAll(/\bCommand\s*::\s*new\s*\(/gu)) {

@@ -8715,7 +8715,9 @@ mod keys_status_tests {
         assert!(host.keys().durable().is_some());
         // Closed (its pins released), as a stopped host's is; reopened on the next use.
         host.inner.keys.lock().unwrap().take();
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let out = std::process::Command::new("icacls")
+            .no_console_window()
             .arg(dir.path().join("mcp-keys"))
             .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
             .output()

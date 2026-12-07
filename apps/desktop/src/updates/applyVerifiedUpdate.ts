@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { access, chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
-import { startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
+import { resolveWindowsPowerShell, startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
 
 /**
  * Applies a verified desktop update in place: stage and check the new app while GOAT still runs, then hand a
@@ -562,17 +562,60 @@ export function createNodeInPlaceUpdateDeps(): InPlaceUpdateDeps {
           else resolvePromise({ stdout: String(stdout), stderr: String(stderr) });
         });
       }),
-    spawnDetached: (file, args, env) =>
-      new Promise((resolvePromise, reject) => {
+    spawnDetached: (file, args, env) => {
+      if (process.platform === "win32") return startIndependentWindowsHelper(file, args, env);
+      return new Promise((resolvePromise, reject) => {
         const child = nodeSpawn(file, [...args], { detached: true, stdio: "ignore", env, windowsHide: true });
         child.once("error", reject);
         child.once("spawn", () => {
           child.unref();
           resolvePromise(child.pid);
         });
-      }),
+      });
+    },
     killProcess: (pid) => {
       process.kill(pid);
     },
   };
+}
+
+// A non-detached libuv child gets a hidden console, then starts the long-lived helper outside
+// libuv's kill-on-close job. Return the helper PID used by the installer's ready-file check.
+function startIndependentWindowsHelper(file: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
+  // ProcessStartInfo.Arguments uses Windows argv quoting. Keep data out of PowerShell source.
+  const argv = args.map((arg) => '"' + arg.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\+)$/u, "$1$1") + '"').join(" ");
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    "$p=New-Object Diagnostics.ProcessStartInfo",
+    "$p.FileName=$env:GOAT_UPDATE_PROGRAM",
+    "$p.Arguments=$env:GOAT_UPDATE_ARGUMENTS",
+    "Remove-Item Env:GOAT_UPDATE_PROGRAM,Env:GOAT_UPDATE_ARGUMENTS",
+    "$p.UseShellExecute=$false",
+    "$p.CreateNoWindow=$true",
+    "$p.RedirectStandardInput=$true",
+    "$p.RedirectStandardOutput=$true",
+    "$p.RedirectStandardError=$true",
+    "$child=[Diagnostics.Process]::Start($p)",
+    "$child.StandardInput.Close()",
+    "[Console]::WriteLine($child.Id)",
+  ].join("\n");
+  return new Promise((resolvePid, reject) => {
+    const launcher = nodeSpawn(resolveWindowsPowerShell(env), ["-NoProfile", "-NonInteractive", "-Command", script], {
+      windowsHide: true, timeout: 15_000, stdio: ["ignore", "pipe", "ignore"],
+      env: { ...env, GOAT_UPDATE_PROGRAM: file, GOAT_UPDATE_ARGUMENTS: argv },
+    });
+    let output = "";
+    launcher.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      output += chunk;
+      if (!output.includes("\n")) return;
+      const pid = Number(output.trim());
+      if (!Number.isSafeInteger(pid) || pid < 1) reject(new UpdateDiagnostic("updateDiagnostic77", { v1: "invalid update helper PID" }));
+      else resolvePid(pid);
+      launcher.stdout.destroy();
+    });
+    launcher.once("error", reject);
+    launcher.once("close", () => {
+      reject(new UpdateDiagnostic("updateDiagnostic77", { v1: "the Windows launcher exited without reporting an update helper PID" }));
+    });
+  });
 }

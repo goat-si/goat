@@ -170,7 +170,7 @@ export const runCommandOutput: CommandRunner = (command, args, options) =>
     };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, [...args], { env: options.env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+      child = spawn(command, [...args], { windowsHide: true, env: options.env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
     } catch {
       resolve("");
       return;

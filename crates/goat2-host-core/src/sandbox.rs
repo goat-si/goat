@@ -720,7 +720,9 @@ where
     #[cfg(windows)]
     {
         let _ = launcher_bin;
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut cmd = std::process::Command::new(program);
+        cmd.no_console_window();
         cmd.args(args).current_dir(cwd);
         for (k, v) in env_overrides {
             if !is_dangerous_env_key(k) {

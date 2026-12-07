@@ -95,12 +95,12 @@ impl Context<'_> {
             self.remaining()?.min(Duration::from_secs(10)),
         )
     }
-    fn run(&self, program: &str, args: &[&str]) -> Result<String, String> {
+    fn checked_output(&self, program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
         let out = self.raw(program, args)?;
         if out.code != Some(0) {
             return Err(format!("{program} failed with exit {:?}", out.code));
         }
-        task::decode_output(&out.stdout)
+        Ok(out.stdout)
     }
     fn verify_owned(&self) -> Result<bool, String> {
         let Some(xml) = self.xml()? else {
@@ -175,11 +175,11 @@ impl Context<'_> {
             self.name.replace('\'', "''")
         );
         let encoded = encode_script(&script);
-        let out = self.run(
+        let out = self.checked_output(
             "powershell.exe",
             &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
         )?;
-        task::parse_task_state(&out)
+        task::parse_task_state(&task::decode_output(&out)?)
     }
     fn report(&self) -> Result<Value, String> {
         let installed = self.verify_owned()?;
@@ -240,7 +240,7 @@ impl Context<'_> {
     }
     fn start(&self) -> Result<(), String> {
         self.ensure_idle()?;
-        self.run("schtasks.exe", &["/Run", "/TN", &self.name])?;
+        self.checked_output("schtasks.exe", &["/Run", "/TN", &self.name])?;
         Ok(())
     }
     fn stop(&self) -> Result<Option<u32>, String> {
@@ -324,7 +324,7 @@ impl Context<'_> {
                 if exists != self.verify_owned()? {
                     return Err("task changed before creation".into());
                 }
-                self.run(
+                self.checked_output(
                     "schtasks.exe",
                     &[
                         "/Create",
@@ -356,7 +356,7 @@ impl Context<'_> {
                 }
                 self.stop()?;
                 self.ensure_idle()?;
-                self.run("schtasks.exe", &["/Delete", "/TN", &self.name, "/F"])?;
+                self.checked_output("schtasks.exe", &["/Delete", "/TN", &self.name, "/F"])?;
                 Ok(json!({"installed":false,"running":false}))
             }
         }
@@ -733,7 +733,7 @@ fn update_with(
         }
         ctx.ensure_stopped()?;
         runner.ensure_host_absent(dir)?;
-        ctx.run(
+        ctx.checked_output(
             "schtasks.exe",
             &[
                 "/Create",
@@ -801,7 +801,7 @@ fn update_with(
                 }
                 ctx.ensure_stopped()?;
                 runner.ensure_host_absent(dir)?;
-                ctx.run(
+                ctx.checked_output(
                     "schtasks.exe",
                     &[
                         "/Create",
@@ -1045,7 +1045,12 @@ mod tests {
             };
             Ok(task::CommandOutput {
                 code: Some(0),
-                stdout: text.into_bytes(),
+                // Successful schtasks mutations can print a localized OEM-code-page message.
+                stdout: if matches!(verb, "/Create" | "/Run" | "/Delete") {
+                    vec![0xbc, 0xba, 0xb0, 0xf8] // "success" in CP949
+                } else {
+                    text.into_bytes()
+                },
                 stderr: Vec::new(),
             })
         }

@@ -436,7 +436,9 @@ pub(crate) async fn execute_with_options(
             Err(outcome) => return outcome,
         };
 
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
     let mut cmd = Command::new(&args.command[0]);
+    cmd.no_console_window();
     cmd.args(&args.command[1..])
         .current_dir(&work_dir)
         .env("GOAT_SLOT_ID", lease.slot_id())

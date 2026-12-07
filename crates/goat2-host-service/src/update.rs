@@ -1876,13 +1876,10 @@ impl UnmanagedHost for LiveUnmanaged {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-            cmd.creation_flags(
-                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
-            );
+            cmd.no_console_window_with(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
         }
         // Only the spawn runs under the spawn lock (goat2_engine_api::spawn_guard).
         goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
@@ -2137,7 +2134,9 @@ mod tests {
         )
         .unwrap();
         let pieces = write_server_pieces(&source);
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut command = std::process::Command::new("tar");
+        command.no_console_window();
         if malicious {
             fs::write(source.join("escape"), b"bad").unwrap();
             #[cfg(target_os = "linux")]
@@ -2242,7 +2241,9 @@ mod tests {
             }
         }
         edit(&stem);
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let status = std::process::Command::new("tar")
+            .no_console_window()
             .arg("-czf")
             .arg(path)
             .arg("-C")
@@ -2396,7 +2397,9 @@ mod tests {
                 members.push(name);
             }
             let file = dir.path().join(format!("release-{missing}.tar.gz"));
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
             let status = std::process::Command::new("tar")
+                .no_console_window()
                 .arg("-czf")
                 .arg(&file)
                 .arg("-C")
@@ -2431,7 +2434,9 @@ mod tests {
         fs::write(source.join("goat2-host"), b"fake").unwrap();
         symlink("goat2-host", source.join("link")).unwrap();
         let archive = dir.path().join("release.tar.gz");
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let ok = std::process::Command::new("tar")
+            .no_console_window()
             .arg("-czf")
             .arg(&archive)
             .arg("-C")
@@ -2611,7 +2616,9 @@ mod tests {
         fs::create_dir_all(&source).unwrap();
         fs::write(source.join("goat2-host"), script).unwrap();
         let pieces = write_server_pieces(&source);
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let st = std::process::Command::new("tar")
+            .no_console_window()
             .arg("-czf")
             .arg(path)
             .arg("-C")
@@ -3174,7 +3181,9 @@ mod tests {
             fs::write(stem.join("goat2"), b"#!/bin/sh\necho cli\n").unwrap();
             fs::write(stem.join("goat2-acp-mcp-bridge"), bridge_body).unwrap();
             fs::write(stem.join("goat2-screen-cell"), b"#!/bin/sh\necho screen\n").unwrap();
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
             let status = std::process::Command::new("tar")
+                .no_console_window()
                 .args([
                     "-czf",
                     out.to_str().unwrap(),
