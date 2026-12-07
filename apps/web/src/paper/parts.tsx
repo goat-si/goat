@@ -663,7 +663,7 @@ export function ComposerSend({ button }: { button: El }) {
 /** 2R-1 0.0.1.1.1.0.1 */
 export function Panel({ children }: { children: ReactNode }) {
   return (
-    <div style={{ borderLeftColor: 'var(--goat2-border, #ECECEC)', borderLeftStyle: 'solid', borderLeftWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '16px', minWidth: '0px', overflow: 'clip', paddingBlock: '18px', paddingInline: '16px', width: '320px' }}>
+    <div style={{ borderLeftColor: 'var(--goat2-border, #ECECEC)', borderLeftStyle: 'solid', borderLeftWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '16px', minWidth: '0px', overflow: 'clip', paddingBlock: '18px', paddingInline: '16px', width: 'var(--goat2-bot-panel-width, 320px)' }}>
       {children}
     </div>
   );

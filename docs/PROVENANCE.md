@@ -4665,3 +4665,9 @@ T3 Code (github.com/pingdotgg/t3code, MIT, Copyright (c) 2026 T3 Tools Inc.) @ `
 | `crates/goat2-host-forge/src/forge/github_app_tasks.rs` | `GitHubAppSignIn.ts:308-376` @ `1516df5c74d` | Ported: the device-code poll (pending, slow_down, expired, denied); GOAT 2 shows only GitHub's error code, never `error_description`. The refresher loop is new. |
 | `crates/goat2-contracts/src/forge_github_app.rs`, `apps/web/src/settings/GithubAppSignInCard.tsx` | `GitHubAppSignIn.ts:92-110` (service shape) @ `1516df5c74d` | Adapted: one Settings frame with status/start/cancel/signOut and a status answer in place of T3's start/wait/cancel service; the card is new GOAT 2 UI. |
 | `apps/forge-helper/src/drivers/azure-devops-writes.ts` | T3 `packages/source-control-azure-devops/src/server/AzureDevOpsPullRequestCli.ts:780-929` (`az repos pr update` actions and fields) @ `1516df5c74da` | Ported (lane L3 slice 2): each action as one repository-scoped REST write on the snapshot-bound transport, never retried or redirected; completion carries the exact source commit; comment and approve/request-changes votes added (T3 had none). |
+
+## Issue #4245 bot UI and background text (`goat2_fix_4245_bot_ui`, 2026-12-07)
+
+| GOAT 2 path | v1 source | Treatment |
+|---|---|---|
+| `apps/web/src/bot-home/BotPanelDock.tsx` | `apps/web/src/components/goatBot/GoatBotTaskPane.tsx:69-74,198` @ `916b5ccc1b2` | Adapted: v1's resizable bot task pane (useResizableWidth, 320-900 px, left-edge handle). GOAT 2 opens at the paper board's 320 px, keeps the chat at least 480 px wide, and uses the keyboard-capable handle of `SplitThreadLayout.tsx`. |

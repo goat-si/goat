@@ -71,6 +71,7 @@
   "botHome.reply": "回复",
   "botHome.replyLabel": "回复此消息",
   "botHome.replyingTo": "正在回复",
+  "botHome.resizePanel": "调整机器人面板大小",
   "botHome.routineFailed": "上次运行失败",
   "botHome.routineNeverRun": "尚未运行",
   "botHome.routinePaused": "已暂停",

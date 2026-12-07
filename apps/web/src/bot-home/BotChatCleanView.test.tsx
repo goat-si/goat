@@ -5,7 +5,8 @@
 import { act, createElement } from "react";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { writeFoldLongBotAnswers } from "../ui-state/botAnswerFold.ts";
 
 // jsdom has no layout, so the virtualized list draws every row (as BotChatPolish.test.tsx does).
 vi.mock("@legendapp/list/react", () => ({
@@ -150,6 +151,9 @@ describe("web bot chat leaves out the turn memory bar", () => {
 
 
 describe("web bot chat Show more / Show less (owner 2026-12-06 polish)", () => {
+  // Long answers show whole by default (#4245); these tests turn "Fold long bot answers" on.
+  beforeEach(() => { writeFoldLongBotAnswers(true); });
+  afterEach(() => { writeFoldLongBotAnswers(false); });
   it("is a borderless ghost toggle with a 12px chevron tucked on the bubble's bottom edge, keeping aria-expanded", async () => {
     teardown.push(installTimelineDomShims());
     const card = makeBotCard(THREAD);

@@ -289,6 +289,21 @@
   padding: 10px 14px;
   width: fit-content;
 }
+/* Reading width (#4245): a bot bubble follows Settings > Appearance > Reading width, as the thread's lane does
+   (v1-entry.css --chat-content-max-width), so Wide and Full widen the answers themselves, not only the empty lane. */
+:root[data-chat-width="wide"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text] {
+  max-width: min(88%, 60rem);
+}
+:root[data-chat-width="full"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text] {
+  max-width: 88%;
+}
+/* An answer holding a table or a code block takes the lane's width at every reading width, so columns and code lines
+   are not wrapped inside the text bubble's cap (#4245). The :root[data-chat-width] form outranks the two caps above. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre),
+:root[data-chat-width] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre) {
+  max-width: 100%;
+  width: 100%;
+}
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="first"] > :not([data-bot-slot]) > [data-thread-find-text] {
   border-radius: 18px 18px 18px 6px;
 }

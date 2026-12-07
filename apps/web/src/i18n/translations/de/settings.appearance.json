@@ -9,6 +9,8 @@
   "settings.appearance.agentThemes.saveError": "Host-Einstellung konnte nicht aktualisiert werden: {reason}",
   "settings.appearance.agentThemes.saving": "Wird gespeichert…",
   "settings.appearance.agentThemes.title": "Designänderungen durch Agenten",
+  "settings.appearance.botFold.description": "Zeigt lange Bot-Antworten gekürzt, mit „Mehr anzeigen“ zum Öffnen. Aus zeigt jede Antwort vollständig.",
+  "settings.appearance.botFold.title": "Lange Bot-Antworten einklappen",
   "settings.appearance.chatWidth.comfortable": "Komfortabel",
   "settings.appearance.chatWidth.description": "Maximale Spaltenbreite für Thread-Verläufe und Nachrichten.",
   "settings.appearance.chatWidth.full": "Volle Breite",
