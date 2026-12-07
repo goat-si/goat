@@ -231,6 +231,19 @@ impl Pinned {
         self.volume == other.volume && self.index == other.index
     }
 
+    /// True when `file` (another handle, e.g. a std write handle) holds the pinned object.
+    pub fn same_file(&self, file: &std::fs::File) -> std::io::Result<bool> {
+        use std::os::windows::io::AsRawHandle as _;
+        // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid; the handle is open.
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: file's handle is open for the call; info is a valid out pointer.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        Ok(self.volume == info.dwVolumeSerialNumber && self.index == index)
+    }
+
     /// The pinned object's descriptor, read on the handle.
     pub fn verdict(&self) -> std::io::Result<Verdict> {
         let user = TokenUser::current()?;
