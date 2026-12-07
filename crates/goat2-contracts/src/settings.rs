@@ -27,6 +27,9 @@ pub const MAX_AUTOMATIC_GIT_FETCH_INTERVAL_MS: u32 = 86_400_000;
 /// (no-downgrade rule).
 pub const HOST_SETTINGS_FILE_VERSION: u32 = 1;
 
+/// Most provider instance ids [HostSettings::provider_order] may hold (goat-si/goat#4257).
+pub const MAX_PROVIDER_ORDER: usize = 128;
+
 /// When the bot name badge is shown beside the agent cursor.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
@@ -310,6 +313,16 @@ pub struct HostSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cli_proxy_endpoint: Option<String>,
+    /// Provider instance ids in the order the person put them in Settings > Providers
+    /// (goat-si/goat#4257); the model picker's provider rail follows the same order. An instance
+    /// not listed (a new one) comes after the listed ones in the built-in order; a listed id the
+    /// host no longer reports is skipped. Default empty (the built-in order). A person's setting:
+    /// only the local UI's `update_settings` changes it. `update_settings` takes at most
+    /// [MAX_PROVIDER_ORDER] distinct instance ids ([provider_order::clean]).
+    #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    #[schemars(length(max = 128))]
+    pub provider_order: Vec<String>,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -445,6 +458,7 @@ impl Default for HostSettings {
             tailscale_proxy_routing: false,
             cli_proxy_enabled: false,
             cli_proxy_endpoint: None,
+            provider_order: Vec::new(),
         }
     }
 }
@@ -553,6 +567,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cli_proxy_enabled: bool,
         #[serde(default)]
         cli_proxy_endpoint: Option<String>,
+        #[serde(default, deserialize_with = "provider_order::deserialize_file")]
+        provider_order: Vec<String>,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -595,7 +611,72 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         tailscale_proxy_routing: f.tailscale_proxy_routing,
         cli_proxy_enabled: f.cli_proxy_enabled,
         cli_proxy_endpoint: f.cli_proxy_endpoint,
+        provider_order: f.provider_order,
     })
+}
+
+/// [HostSettings::provider_order] as `update_settings` takes it (goat-si/goat#4257).
+pub mod provider_order {
+    use serde::{Deserialize, Deserializer, de};
+
+    /// v1 `ProviderInstanceId` (contracts providerInstance.ts slug): a letter, then letters,
+    /// digits, `_` or `-`, at most 64 characters.
+    fn is_instance_id(id: &str) -> bool {
+        let mut chars = id.chars();
+        id.len() <= 64
+            && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    }
+
+    /// At most [super::MAX_PROVIDER_ORDER] provider instance ids, each listed once. The error
+    /// names no id.
+    pub fn clean(ids: Vec<String>) -> Result<Vec<String>, &'static str> {
+        if ids.len() > super::MAX_PROVIDER_ORDER {
+            return Err("provider order lists more than 128 providers");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for id in &ids {
+            if !is_instance_id(id) {
+                return Err("provider order holds an invalid provider instance id");
+            }
+            if !seen.insert(id.as_str()) {
+                return Err("provider order lists a provider twice");
+            }
+        }
+        Ok(ids)
+    }
+
+    /// For the `update_settings` field: absent stays absent, null is refused.
+    pub fn deserialize_present<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Vec<String>>, D::Error> {
+        clean(Vec::<String>::deserialize(d)?)
+            .map(Some)
+            .map_err(de::Error::custom)
+    }
+
+    /// The stored list as `clean` would take it: an invalid id or a repeat is dropped and the list is cut to
+    /// [super::MAX_PROVIDER_ORDER], so a hand-edited settings.json still reads and never broadcasts a bad list.
+    pub fn keep_valid(ids: Vec<String>) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out: Vec<String> = Vec::new();
+        for id in ids {
+            if out.len() == super::MAX_PROVIDER_ORDER {
+                break;
+            }
+            if is_instance_id(&id) && seen.insert(id.clone()) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// For `settings.json`: see [keep_valid].
+    pub(crate) fn deserialize_file<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<String>, D::Error> {
+        Vec::<String>::deserialize(d).map(keep_valid)
+    }
 }
 
 mod host_settings_file_version {
@@ -620,6 +701,21 @@ mod host_settings_file_version {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_file_keeps_only_valid_distinct_provider_order_ids() {
+        let mut ids: Vec<String> = ["omo", "../etc", "omo", "", "pi"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        ids.extend((0..200).map(|i| format!("p{i}")));
+        let file = serde_json::json!({ "version": 1, "settings": { "providerOrder": ids } });
+        let read: HostSettingsFile = serde_json::from_value(file).expect("settings file reads");
+        let order = read.settings.provider_order;
+        assert_eq!(order.len(), MAX_PROVIDER_ORDER);
+        assert_eq!(&order[..3], ["omo", "pi", "p0"]);
+        assert!(provider_order::clean(order).is_ok());
+    }
 
     #[test]
     fn legacy_v1_settings_file_defaults_routing_fields() {

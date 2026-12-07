@@ -2,7 +2,7 @@
 // dot and next step, the catalog's sections and actions, the first-run list.
 import { describe, expect, it } from "vitest";
 import { DEMO_REGISTRY, demoProviderEntries, firstRunProviderEntries } from "../host/fakeProviders.ts";
-import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, customAcpInstanceId, detected, enableBody, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
+import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, customAcpInstanceId, detected, enableBody, moveProvider, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const AT = "2026-11-29T00:00:00.000Z";
@@ -19,6 +19,20 @@ describe("added providers", () => {
     expect(addedProviders(kimiOff, [], ["acp-kimi-code"]).map((e) => e.instanceId)).not.toContain("acp-kimi-code"); // removed here
     expect(addedProviders(demo(), [], ["acp-kimi-code"]).map((e) => e.instanceId)).toContain("acp-kimi-code"); // switched on elsewhere: back
     expect(catalog(kimiOff, [], DEMO_REGISTRY, "all", "", ["acp-kimi-code"]).find((i) => i.key === "acp:kimi-code")).toMatchObject({ action: { kind: "registry" } });
+  });
+
+  it("follows the person's provider order: listed ones first, new ones after in the built-in order, removed ones skipped (#4257)", () => {
+    const ids = addedProviders(demo(), [], [], ["omo", "pi", "gone-instance", "claudeAgent"]).map((e) => e.instanceId);
+    expect(ids).toEqual(["omo", "pi", "claudeAgent", "codex", "codex-2", "cursor", "opencode", "antigravity", "acp-kimi-code", "acp-kilo"]);
+    // A listed provider that is not added stays out.
+    expect(addedProviders(demo(), [], [], ["muse", "omo"]).map((e) => e.instanceId).slice(0, 2)).toEqual(["omo", "codex"]);
+  });
+
+  it("moves one provider to a new position and leaves an unknown one alone", () => {
+    expect(moveProvider(["a", "b", "c", "d"], "a", 2)).toEqual(["b", "c", "a", "d"]);
+    expect(moveProvider(["a", "b", "c"], "c", 0)).toEqual(["c", "a", "b"]);
+    expect(moveProvider(["a", "b", "c"], "b", 9)).toEqual(["a", "c", "b"]);
+    expect(moveProvider(["a", "b"], "x", 0)).toEqual(["a", "b"]);
   });
 });
 

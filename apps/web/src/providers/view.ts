@@ -119,10 +119,26 @@ const KIND_ORDER = ["codex", "claudeAgent", "cursor", "opencode", "antigravity",
 /** The mark of an entry: the driver's, or a registry agent's icon from the registry CDN (v1 acpRegistry.ts icon URL). */
 export const iconOf = (e: ServerProviderEntry): { driver: string } | { url: string } =>
   e.acpAgentId ? { url: `https://cdn.agentclientprotocol.com/registry/v1/latest/${e.acpAgentId}.svg` } : { driver: e.driver };
-export function addedProviders(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>, hidden: ReadonlyArray<string> = []): ServerProviderEntry[] {
+/**
+ * The providers you added, in your order (host setting `providerOrder`, goat-si/goat#4257): listed instances first in
+ * that order, then every other one in the board's kind order (a new provider lands at the end); a listed id the host no
+ * longer reports is skipped. Settings > Providers and the model picker's rail both list them this way.
+ */
+export function addedProviders(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>, hidden: ReadonlyArray<string> = [], order: ReadonlyArray<string> = []): ServerProviderEntry[] {
+  const position = new Map(order.map((id, i) => [id, i] as const));
+  const placed = (e: ServerProviderEntry) => position.get(e.instanceId) ?? order.length;
   const rank = (e: ServerProviderEntry) => { const i = KIND_ORDER.indexOf(e.driver); return i < 0 ? KIND_ORDER.length : i; };
   return entries.map((e, i) => ({ e, i })).filter(({ e }) => isAdded(e, keptOff, hidden))
-    .sort((a, b) => rank(a.e) - rank(b.e) || a.i - b.i).map(({ e }) => e);
+    .sort((a, b) => placed(a.e) - placed(b.e) || rank(a.e) - rank(b.e) || a.i - b.i).map(({ e }) => e);
+}
+
+/** `ids` with `id` moved to `toIndex` (clamped to the list); an id not in the list leaves it as it is. */
+export function moveProvider(ids: ReadonlyArray<string>, id: string, toIndex: number): string[] {
+  const from = ids.indexOf(id);
+  if (from < 0) return [...ids];
+  const rest = ids.filter((other) => other !== id);
+  const to = Math.max(0, Math.min(rest.length, toIndex));
+  return [...rest.slice(0, to), id, ...rest.slice(to)];
 }
 
 export function matches(e: ServerProviderEntry, query: string): boolean {

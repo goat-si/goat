@@ -61,6 +61,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   keepAwakeWhileAgentsWork: true,
   automaticRuntimeUpdates: true,
   automaticServerUpdates: true,
+  providerOrder: [],
 };
 
 export type ScopedSettingsFeedStatus = "loading" | "live" | "unavailable";

@@ -1354,6 +1354,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             github_account_choice_patch: None,
             req_id: "local-b-after-downgrade".into(),
             client_request_id: "local-b-after-downgrade".into(),
+            provider_order: None,
             machine: None,
             goat_bot_alerts: None,
             storage_cleanup: None,

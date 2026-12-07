@@ -343,6 +343,13 @@ enableAgentThemeWrites?: boolean,
  */
 disabledBuiltInSkills?: Array<string>,
 /**
+ * Sets [crate::HostSettings::provider_order] (goat-si/goat#4257): at most
+ * [crate::MAX_PROVIDER_ORDER] provider instance ids, each listed once; `[]` returns to the
+ * built-in order. Absent leaves it; null is invalid. A person's setting: this frame is the
+ * only way to change it.
+ */
+providerOrder?: Array<string>,
+/**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
 machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput, } | { "type": "remove_mcp_server", reqId: string, clientRequestId: string, name: string, } | { "type": "rescan_global_skills", reqId: string, clientRequestId: string,

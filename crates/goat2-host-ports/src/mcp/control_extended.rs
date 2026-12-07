@@ -371,7 +371,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 39] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 40] = [
     // Agent-writable keys match control/settings.rs.
     SettingSchemaSpec {
         key: "computerUseEnabled",
@@ -732,6 +732,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 39] = [
         reason: Some(
             "Secondary CLI proxy endpoint is person-only via the local Fleet/Settings UI.",
         ),
+    },
+    SettingSchemaSpec {
+        key: "providerOrder",
+        value_type: "array",
+        description: "Provider instance ids in the order Settings > Providers and the model picker's provider rail show them; unlisted providers follow in the built-in order.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("The order of providers is chosen by a person in Settings > Providers."),
     },
 ];
 
