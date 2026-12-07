@@ -113,7 +113,7 @@ fn map_list_error(err: super::ForgeError) -> CommandError {
         super::ForgeError::Unauthenticated => CommandError {
             code: AgentSurfaceErrorCode::Unauthenticated,
             reason: "authentication_required".into(),
-            message: "Forge authentication required".into(),
+            message: "Forge authentication required. Sign in with `gh auth login` on this host (or set GH_TOKEN), then retry.".into(),
             retryable: false,
             details: None,
         },
@@ -885,7 +885,7 @@ pub async fn serve_pull_request_subscription(
         repository: pull_request.repository,
         number: pull_request.number,
     };
-    let lease = match forge.open_pr_surface(pr_ref.clone()) {
+    let lease = match forge.open_pr_surface(pr_ref.clone()).await {
         Ok(lease) => lease,
         Err(err) => {
             let mapped = map_forge_error(err);

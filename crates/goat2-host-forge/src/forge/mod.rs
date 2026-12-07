@@ -22,6 +22,7 @@ use goat2_contracts::{PullRequestState, PullRequestSummary};
 use tokio::sync::watch;
 
 pub mod checkout_info;
+pub mod cli_credentials;
 pub mod credentials;
 pub mod git_actions;
 pub mod helper;
