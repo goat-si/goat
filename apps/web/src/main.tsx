@@ -5,7 +5,7 @@ import "./app.css";
 import "./v1/index.css";
 import "./v1/seam/v1-entry.css";
 import "./popup/popupPolish.css";
-import { initializeAppearance, V1I18n } from "@v1/surfaces";
+import { initializeAppearance, V1I18n, V1TooltipProvider } from "@v1/surfaces";
 import { App } from "./App.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { HostProvider, createHostFromLocation } from "./host/HostProvider.tsx";
@@ -33,7 +33,9 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
     <StrictMode>
       <RootErrorBoundary>
         <HostProvider value={host}>
-          <V1I18n><App ui={ui} scene={scene} /></V1I18n>
+          <V1TooltipProvider delay={120} closeDelay={0} timeout={400}>
+            <V1I18n><App ui={ui} scene={scene} /></V1I18n>
+          </V1TooltipProvider>
         </HostProvider>
       </RootErrorBoundary>
     </StrictMode>,

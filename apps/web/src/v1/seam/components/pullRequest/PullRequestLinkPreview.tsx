@@ -85,7 +85,7 @@ export function PullRequestLinkPreview({
       <Tooltip open={open && !showCard ? undefined : false}>
         <PreviewCardTrigger
           render={<TooltipTrigger render={link as PullRequestLinkElement} />}
-          delay={350}
+          delay={120}
           closeDelay={120}
         />
         <TooltipPopup side="top">{originalUrl}</TooltipPopup>

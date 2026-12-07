@@ -3335,3 +3335,136 @@ async fn https_source_enforces_timeouts_and_validates_redirects() {
     assert!(matches!(err, ModelDownloadError::SourceError(_)));
     accept_task.abort();
 }
+
+#[test]
+fn speech_service_auto_discovers_tools_speech_helper_when_env_unset() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let entry = tmp
+        .path()
+        .join("tools")
+        .join("speech-helper")
+        .join("dist")
+        .join("main.js");
+    std::fs::create_dir_all(entry.parent().unwrap()).expect("create speech-helper dir");
+    std::fs::write(&entry, "console.log('ok');").expect("write speech-helper entry");
+
+    let service = SpeechService::new(tmp.path().to_path_buf(), "tok-auto".to_owned());
+    assert!(
+        service.is_backend_attached(),
+        "SpeechService::new must auto-discover <data_dir>/tools/speech-helper/dist/main.js when env is unset"
+    );
+}
+
+#[test]
+fn speech_helper_discovery_supports_bundled_server_archive_and_honors_env_override_and_symlink_guards()
+ {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let exe_dir = tmp.path().join("server-archive");
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&exe_dir).expect("create exe_dir");
+    std::fs::create_dir_all(&data_dir).expect("create data_dir");
+    // Mark as packaged server archive with runtime-manifest.json.
+    std::fs::write(exe_dir.join("runtime-manifest.json"), b"{}").expect("write manifest");
+
+    let bundled_entry = exe_dir.join("speech-helper").join("dist").join("main.js");
+    std::fs::create_dir_all(bundled_entry.parent().unwrap()).expect("create speech-helper dir");
+    std::fs::write(&bundled_entry, "console.log('bundled');").expect("write bundled entry");
+
+    let bundled_node = if cfg!(windows) {
+        exe_dir.join("node").join("node.exe")
+    } else {
+        exe_dir.join("node").join("bin").join("node")
+    };
+    std::fs::create_dir_all(bundled_node.parent().unwrap()).expect("create node dir");
+    std::fs::write(&bundled_node, "fake-node").expect("write bundled node");
+
+    // 1. Auto-discovers bundled speech-helper/dist/main.js + bundled node when env vars are unset.
+    let launch = resolve_speech_helper_from(&data_dir, Some(&exe_dir), None, None, None)
+        .expect("expected bundled speech-helper discovery");
+    assert_eq!(launch.entry, bundled_entry);
+    assert_eq!(launch.node, bundled_node);
+    assert!(!launch.run_as_node);
+
+    let service = SpeechService::new_with_env(
+        data_dir.clone(),
+        "tok-bundled".to_owned(),
+        Some(&exe_dir),
+        None,
+        None,
+        None,
+        None,
+    );
+    assert!(service.is_backend_attached());
+
+    // 2. Explicit GOAT2_SPEECH_HELPER_ENTRY / NODE / RUN_AS_NODE override still wins over bundled.
+    let override_launch = resolve_speech_helper_from(
+        &data_dir,
+        Some(&exe_dir),
+        Some("/custom/speech-helper/dist/main.js".into()),
+        Some("/custom/Electron".into()),
+        Some("1".into()),
+    )
+    .expect("expected explicit env override");
+    assert_eq!(
+        override_launch.entry,
+        PathBuf::from("/custom/speech-helper/dist/main.js")
+    );
+    assert_eq!(override_launch.node, PathBuf::from("/custom/Electron"));
+    assert!(override_launch.run_as_node);
+
+    // 3. Explicit GOAT2_SPEECH_HELPER_NODE with auto-discovered bundled entry is honored when regular.
+    let custom_node = tmp.path().join("custom-node");
+    std::fs::write(&custom_node, "custom-node").expect("write custom node");
+    let custom_node_launch = resolve_speech_helper_from(
+        &data_dir,
+        Some(&exe_dir),
+        None,
+        Some(custom_node.clone().into_os_string()),
+        Some("1".into()),
+    )
+    .expect("expected custom node override with bundled entry");
+    assert_eq!(custom_node_launch.entry, bundled_entry);
+    assert_eq!(custom_node_launch.node, custom_node);
+    assert!(custom_node_launch.run_as_node);
+
+    // 4. Fallback to <data_dir>/tools/speech-helper/dist/main.js when bundled speech-helper is absent,
+    //    still using bundled node beside goat2-host.
+    std::fs::remove_dir_all(exe_dir.join("speech-helper")).expect("remove bundled speech-helper");
+    let tools_entry = data_dir
+        .join("tools")
+        .join("speech-helper")
+        .join("dist")
+        .join("main.js");
+    std::fs::create_dir_all(tools_entry.parent().unwrap()).expect("create tools speech-helper");
+    std::fs::write(&tools_entry, "console.log('pack');").expect("write pack entry");
+    let pack_launch = resolve_speech_helper_from(&data_dir, Some(&exe_dir), None, None, None)
+        .expect("expected capability-pack fallback");
+    assert_eq!(pack_launch.entry, tools_entry);
+    assert_eq!(pack_launch.node, bundled_node);
+
+    // 5. Security invariant on packaged hosts: symlinked bundled entry or symlinked node fails closed.
+    #[cfg(unix)]
+    {
+        let outside = tmp.path().join("outside-helper.js");
+        std::fs::write(&outside, "evil").expect("write outside");
+        std::fs::create_dir_all(bundled_entry.parent().unwrap()).expect("recreate dir");
+        std::os::unix::fs::symlink(&outside, &bundled_entry).expect("symlink entry");
+        assert_eq!(
+            resolve_speech_helper_from(&data_dir, Some(&exe_dir), None, None, None),
+            None,
+            "symlinked bundled speech-helper entry must fail closed on packaged host"
+        );
+        std::fs::remove_file(&bundled_entry).expect("remove symlink entry");
+        std::fs::write(&bundled_entry, "console.log('ok');").expect("restore regular entry");
+
+        let outside_node = tmp.path().join("outside-node");
+        std::fs::write(&outside_node, "evil-node").expect("write outside node");
+        std::fs::remove_file(&bundled_node).expect("remove regular node");
+        std::os::unix::fs::symlink(&outside_node, &bundled_node).expect("symlink node");
+        assert_eq!(
+            resolve_speech_helper_from(&data_dir, Some(&exe_dir), None, None, None),
+            None,
+            "symlinked bundled node must fail closed on packaged host"
+        );
+    }
+}

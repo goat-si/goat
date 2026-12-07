@@ -1,3 +1,4 @@
+import { useWebLocale } from "~/seam/goat2/timeline/webI18n";
 import { TurnFoldLabel } from "./TurnFoldLabel";
 import { useDisclosureReveal } from "./useDisclosureReveal";
 import { keyExtractor, getItemType, timelineListStateFor } from "./timelineListItems";
@@ -368,6 +369,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   topFadeEnabled = false,
   historyControls,
 }: MessagesTimelineProps) {
+  const webLocale = useWebLocale();
   const canvas = useChatCanvas();
   const contentInsetEndAdjustment = resolveTimelineEndInset(composerInsetEnd, canvas);
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
@@ -651,7 +653,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     activeFindAttemptId && !paintedExpandedAttemptIds.has(activeFindAttemptId)
       ? new Set(paintedExpandedAttemptIds).add(activeFindAttemptId)
       : paintedExpandedAttemptIds;
-  const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
+  const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}\0${webLocale}`, {
     timelineEntries,
     latestRun,
     usageLimitRunId,

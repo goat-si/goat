@@ -101,7 +101,7 @@ export function ActionButton({ label, className, onClick, children, disabledReas
   const disabled = disabledReason !== null;
   return (
     <Popover>
-      <PopoverTrigger openOnHover render={<button type="button" className={disabled ? `${className} opacity-50` : className}
+      <PopoverTrigger openOnHover delay={100} render={<button type="button" className={disabled ? `${className} opacity-50` : className}
         onClick={disabled ? undefined : onClick} aria-label={label} aria-disabled={disabled || undefined}
         {...(disabled ? { "aria-description": disabledReason } : {})} {...data} />}>
         {children}

@@ -42,6 +42,7 @@ import { BOT_HOME_MACHINES_SETTINGS_PATH } from "./bot-home/BotOverviewComputers
 import { BotSidebar } from "./bot-home/BotSidebar.tsx";
 import { HostConnectHub } from "./bot-home/ConnectHub.tsx";
 import { BotInspector } from "./bot-home/BotInspector.tsx";
+import { BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "./bot-home/botPanelLayout.ts";
 import { cardNeedsYouCount, needsYouCount } from "./requests/needsYouCount.ts";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "./shell/TopBar.tsx";
 import { RailThreadsButton } from "./shell/RailThreadsButton.tsx";
@@ -331,8 +332,17 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const responsiveSidebar = useResponsiveSidebar(ui.sidebarOpen, toggleDesktopSidebar);
   const toggleSidebar = responsiveSidebar.toggle;
   const closeSidebarOverlay = responsiveSidebar.closeOverlay;
+  const globalNeedsYouCount = useHostSelector((s) => needsYouCount(Object.values(s.state.cards)), Object.is);
+  const sharedSidebarWidth = useThreadSidebarWidth({
+    insetLeft: TITLEBAR_INSET_LEFT,
+    railWidth: RAIL_WIDTH,
+    bellCount: globalNeedsYouCount,
+  });
+  const modeHasSidebar = ui.mode !== "fleet";
   const toggleDesktopRightPanel = useCallback(() => { setBotDiffThreadId(null); setUi((s) => ({ panelOpen: !s.panelOpen })); }, [setUi]);
-  const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel, () => setUi({ panelOpen: true }));
+  // UX audit R13: the bot's right panel is a sheet below 1024 px, or wherever docking it would leave the chat under 480 px.
+  const botPanelQuery = botPanelSheetQuery(responsiveSidebar.inlineOpen && modeHasSidebar ? sharedSidebarWidth.width : 0);
+  const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel, () => setUi({ panelOpen: true }), { query: botPanelQuery, sheetSelector: BOT_PANEL_SHEET_SELECTOR });
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
   const splitThreadId = ui.splitThreadId;
@@ -342,17 +352,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   useEffect(() => {
     if (splitThreadId && splitPanelOpen) openSplitOverlay();
   }, [splitThreadId, splitPanelOpen, openSplitOverlay]);
-  const modeHasSidebar = ui.mode !== "fleet";
   useEffect(() => {
     if (ui.mode !== "bots") closeRightPanelOverlay();
     if (!modeHasSidebar) closeSidebarOverlay();
   }, [closeRightPanelOverlay, closeSidebarOverlay, modeHasSidebar, ui.mode]);
-  const globalNeedsYouCount = useHostSelector((s) => needsYouCount(Object.values(s.state.cards)), Object.is);
-  const sharedSidebarWidth = useThreadSidebarWidth({
-    insetLeft: TITLEBAR_INSET_LEFT,
-    railWidth: RAIL_WIDTH,
-    bellCount: globalNeedsYouCount,
-  });
   const sidebarActivity = useSidebarActivityToggle();
   const sidebarActivityShortcutLabel = useSidebarActivityShortcutLabel();
   const sidebarActivityRef = useRef(sidebarActivity);
@@ -868,6 +871,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       /> : null}
       <div
         data-right-panel-overlay={botPanelSheet ? "true" : undefined}
+        {...(botPanelSheet && bot ? { role: "dialog", "aria-modal": true, "aria-label": bot.name, tabIndex: -1 } : {})}
         hidden={!botPanelShown}
         style={!botPanelShown ? { display: "none" } : !botPanelSheet ? { display: "contents" } : {
           backgroundColor: "var(--goat2-canvas, #FFFFFF)",

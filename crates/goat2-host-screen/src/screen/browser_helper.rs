@@ -49,9 +49,12 @@ pub const ENV_BROWSER_HELPER_NODE: &str = "GOAT2_BROWSER_HELPER_NODE";
 pub const ENV_BROWSER_HELPER_RUN_AS_NODE: &str = "GOAT2_BROWSER_HELPER_RUN_AS_NODE";
 /// Optional explicit path to a Chrome/Chromium executable forwarded to the helper.
 pub const ENV_BROWSER_HELPER_EXECUTABLE: &str = "GOAT2_BROWSER_HELPER_EXECUTABLE";
+/// Optional path to GOAT's verified `chrome-headless-shell` cache root
+/// (`<data_dir>/tools/chrome-headless-shell`).
+pub const ENV_CHROME_HEADLESS_SHELL_DIR: &str = "GOAT2_CHROME_HEADLESS_SHELL_DIR";
 
 /// User-facing hint returned when no Chromium/Chrome binary is installed on the host.
-pub const INSTALL_HINT: &str = "Install Chromium via `npx playwright install chromium` or install Google Chrome/Chromium, or set GOAT2_BROWSER_HELPER_EXECUTABLE.";
+pub const INSTALL_HINT: &str = "Install Google Chrome or Chromium, let GOAT download its verified chrome-headless-shell cache, or set GOAT2_BROWSER_HELPER_EXECUTABLE.";
 
 /// Protocol version spoken by `@goat2/browser-helper`.
 const PROTOCOL_VERSION: u64 = 1;
@@ -117,6 +120,7 @@ pub struct BrowserHelperConfig {
     pub args: Vec<OsString>,
     pub run_as_node: bool,
     pub executable_path: Option<PathBuf>,
+    pub chrome_headless_shell_dir: Option<PathBuf>,
     pub max_tabs_per_thread: Option<u32>,
     pub max_tabs_total: Option<u32>,
     pub idle_timeout_ms: Option<u64>,
@@ -193,6 +197,9 @@ impl BrowserHelperConfig {
             args: helper_args(entry_path.into_os_string()),
             run_as_node: run_as_node.as_deref() == Some(OsStr::new("1")),
             executable_path: executable_path.filter(|v| !v.is_empty()).map(PathBuf::from),
+            chrome_headless_shell_dir: std::env::var_os(ENV_CHROME_HEADLESS_SHELL_DIR)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
             max_tabs_per_thread: None,
             max_tabs_total: None,
             idle_timeout_ms: None,
@@ -251,6 +258,9 @@ impl BrowserHelperConfig {
             args: helper_args(found_entry.into_os_string()),
             run_as_node: effective_run_as_node,
             executable_path: executable_path.filter(|v| !v.is_empty()).map(PathBuf::from),
+            chrome_headless_shell_dir: std::env::var_os(ENV_CHROME_HEADLESS_SHELL_DIR)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
             max_tabs_per_thread: None,
             max_tabs_total: None,
             idle_timeout_ms: None,
@@ -258,12 +268,24 @@ impl BrowserHelperConfig {
         })
     }
 
+    /// Sets the fallback `<data_dir>/tools/chrome-headless-shell` cache root when not already set.
+    pub fn with_default_data_dir(mut self, data_dir: &Path) -> Self {
+        self.chrome_headless_shell_dir
+            .get_or_insert_with(|| data_dir.join("tools").join("chrome-headless-shell"));
+        self
+    }
+
     /// Fast synchronous probe for an installed Chrome/Chromium binary before spawning Node.
     pub fn has_browser_binary(&self) -> bool {
         if let Some(path) = &self.executable_path {
             return path.is_file();
         }
-        has_playwright_chromium_in_env() || has_system_browser_binary()
+        has_playwright_chromium_in_env()
+            || has_system_browser_binary()
+            || self
+                .chrome_headless_shell_dir
+                .as_deref()
+                .is_some_and(has_verified_chrome_headless_shell_in_dir)
     }
 
     fn helper_files_present(&self) -> bool {
@@ -658,6 +680,87 @@ fn has_system_browser_binary() -> bool {
         }
         false
     }
+}
+
+fn chrome_headless_shell_platform_spec() -> Option<(&'static str, &'static str)> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => Some(("linux64", "chrome-headless-shell")),
+        ("linux", "aarch64") => Some(("linux-arm64", "chrome-headless-shell")),
+        ("macos", "aarch64") => Some(("mac-arm64", "chrome-headless-shell")),
+        ("macos", "x86_64") => Some(("mac-x64", "chrome-headless-shell")),
+        ("windows", "x86") => Some(("win32", "chrome-headless-shell.exe")),
+        ("windows", "x86_64" | "aarch64") => Some(("win64", "chrome-headless-shell.exe")),
+        _ => None,
+    }
+}
+
+fn is_regular_non_symlink_executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn has_verified_chrome_headless_shell_in_dir(cache_root: &Path) -> bool {
+    let Some((platform_key, binary_name)) = chrome_headless_shell_platform_spec() else {
+        return false;
+    };
+    let Ok(root_meta) = std::fs::symlink_metadata(cache_root) else {
+        return false;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return false;
+    }
+    let Ok(real_root) = std::fs::canonicalize(cache_root) else {
+        return false;
+    };
+    let platform_dir = cache_root.join(platform_key);
+    let Ok(platform_meta) = std::fs::symlink_metadata(&platform_dir) else {
+        return false;
+    };
+    if platform_meta.file_type().is_symlink() || !platform_meta.file_type().is_dir() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(&platform_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.is_empty() || name_str.starts_with('.') {
+            continue;
+        }
+        let version_dir = entry.path();
+        let Ok(ver_meta) = std::fs::symlink_metadata(&version_dir) else {
+            continue;
+        };
+        if ver_meta.file_type().is_symlink() || !ver_meta.file_type().is_dir() {
+            continue;
+        }
+        let candidate = version_dir.join(binary_name);
+        if !is_regular_non_symlink_executable(&candidate) {
+            continue;
+        }
+        if std::fs::canonicalize(&candidate)
+            .is_ok_and(|real_candidate| real_candidate.starts_with(&real_root))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Lazily spawned client supervising a single `@goat2/browser-helper` Node process at a time.
@@ -1183,6 +1286,9 @@ impl Inner {
         if let Some(exe) = &self.config.executable_path {
             command.env(ENV_BROWSER_HELPER_EXECUTABLE, exe);
         }
+        if let Some(shell_dir) = &self.config.chrome_headless_shell_dir {
+            command.env(ENV_CHROME_HEADLESS_SHELL_DIR, shell_dir);
+        }
         command
     }
 
@@ -1193,6 +1299,11 @@ impl Inner {
             && let Some(s) = exe.to_str().filter(|s| !s.is_empty())
         {
             obj.insert("executablePath".to_owned(), json!(s));
+        }
+        if let Some(shell_dir) = &self.config.chrome_headless_shell_dir
+            && let Some(s) = shell_dir.to_str().filter(|s| !s.is_empty())
+        {
+            obj.insert("chromeHeadlessShellDir".to_owned(), json!(s));
         }
         if let Some(max_per_thread) = self.config.max_tabs_per_thread {
             obj.insert("maxTabsPerThread".to_owned(), json!(max_per_thread));
@@ -2279,6 +2390,7 @@ mod tests {
             args: vec![script.into_os_string()],
             run_as_node: false,
             executable_path,
+            chrome_headless_shell_dir: None,
             max_tabs_per_thread: Some(8),
             max_tabs_total: Some(16),
             idle_timeout_ms: Some(60_000),
@@ -3998,6 +4110,7 @@ rl.on("line", (line) => {
             args: vec![entry.into_os_string()],
             run_as_node: false,
             executable_path: None,
+            chrome_headless_shell_dir: None,
             max_tabs_per_thread: Some(4),
             max_tabs_total: Some(8),
             idle_timeout_ms: Some(60_000),
@@ -4168,5 +4281,67 @@ rl.on("line", (line) => {
                 "missing Windows env key {key} in ALLOWED_ENV_VARS"
             );
         }
+    }
+
+    #[test]
+    fn verified_chrome_headless_shell_cache_is_detected_and_wired_to_child() {
+        let Some((platform_key, binary_name)) = chrome_headless_shell_platform_spec() else {
+            return;
+        };
+        let dir = TempDir::new().expect("tempdir");
+        let cache_root = dir.path().join("tools").join("chrome-headless-shell");
+        let version_dir = cache_root.join(platform_key).join("157.0.8103.78");
+        fs::create_dir_all(&version_dir).expect("create cache version dir");
+
+        // Empty cache is not ready.
+        assert!(!has_verified_chrome_headless_shell_in_dir(&cache_root));
+
+        // Symlinked binary must be rejected.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let outside = dir.path().join("outside-chrome");
+            fs::write(&outside, "#!/bin/sh\nexit 0\n").expect("write outside");
+            fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).expect("chmod");
+            std::os::unix::fs::symlink(&outside, version_dir.join(binary_name)).expect("symlink");
+            assert!(
+                !has_verified_chrome_headless_shell_in_dir(&cache_root),
+                "symlinked chrome-headless-shell must be rejected"
+            );
+            fs::remove_file(version_dir.join(binary_name)).expect("remove symlink");
+        }
+
+        // Regular executable binary is detected.
+        let bin = version_dir.join(binary_name);
+        fs::write(&bin, "#!/bin/sh\nexit 0\n").expect("write binary");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).expect("chmod 644");
+            assert!(
+                !has_verified_chrome_headless_shell_in_dir(&cache_root),
+                "non-executable binary must be rejected"
+            );
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("chmod 755");
+        }
+        assert!(has_verified_chrome_headless_shell_in_dir(&cache_root));
+
+        // Client forwards GOAT2_CHROME_HEADLESS_SHELL_DIR env and chromeHeadlessShellDir init param.
+        let mut cfg = make_config(dir.path().join("helper.js"), None);
+        cfg.chrome_headless_shell_dir = Some(cache_root.clone());
+        let client = BrowserHelperClient::new(cfg);
+        let cmd = client.inner.build_std_command_with_env(|_| None);
+        let has_env = cmd.get_envs().any(|(k, v)| {
+            k == OsStr::new(ENV_CHROME_HEADLESS_SHELL_DIR) && v == Some(cache_root.as_os_str())
+        });
+        assert!(
+            has_env,
+            "expected GOAT2_CHROME_HEADLESS_SHELL_DIR on child command"
+        );
+        let init = client.inner.init_params();
+        assert_eq!(
+            init.get("chromeHeadlessShellDir").and_then(Value::as_str),
+            cache_root.to_str()
+        );
     }
 }
