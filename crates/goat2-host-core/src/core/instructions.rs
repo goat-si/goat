@@ -136,20 +136,20 @@ const RULE_VISUALS_NO_PREVIEW: &str = "- Visuals: lightest format first (table -
 /// Canonical ~350-token inline visual specification (Part 12 Visualize).
 /// Combined with `RULE_VISUALS_WITH_PREVIEW`, stays well under 2,500 bytes (and Codex's 4,000-byte cap).
 pub const INLINE_VISUALS_SPEC_WITH_PREVIEW: &str = "## Inline Live Visuals (`chart-json` / `live-html` / `html.render`)
-For visualizations, always use GOAT Live Visuals (`mermaid`, `chart-json`, or `live-html`) rather than external visualizer skills, standalone HTML files, or screenshot preview loops.
+Always use GOAT Live Visuals (`mermaid`, `chart-json`, `live-html`) for visuals, never external visualizer skills, standalone HTML files or screenshot preview loops.
 
 1. **Lightest first**: table -> `mermaid` -> `chart-json` -> `live-html`; no duplicate data. `chart-json`: `{type:\"bar|grouped-bar|stacked-bar|line|area|pie|donut|scatter\",title?,labels?,values?,series?:[{name,values|points,color?}],unit?}`.
 2. **One-pass, zero-preview**: Check math/IDs/syntax offline. Do NOT call `html.preview` unless debugging/asked.
-3. **Fragment only**: Omit `<!doctype>`/`<html>`/`<head>`/`<body>` (<256 KiB). Strictly 0ms Zero-Egress: never call `fetch`/XHR/WS or external URLs (strict CSP). Offline `window.GoatViz` & `new Chart(ctx, cfg)` lazy-load.
+3. **Fragment only**: Omit `<!doctype>`/`<html>`/`<head>`/`<body>` (<256 KiB). Zero-Egress: never call `fetch`/XHR/WS or external URLs (strict CSP). Offline `window.GoatViz` & `new Chart(ctx, cfg)` lazy-load.
 4. **Tokens & kit**: No hex, gradients, `border-left` stripes, `backdrop-filter`, shadows, `will-change`; neutral chrome. Prefer kit; put compact custom `<style>` FIRST. Tokens: text `--foreground`, `--muted-foreground`, `--card-foreground` (NEVER `color:var(--muted)`: a surface bg); surfaces `--card`, `--muted`, `--border`; status `--accent`, `--success`, `--warning`, `--destructive`; data `--chart-1`..`6`; `--font-mono`. Presets: `.viz-editorial`, `.viz-console`, `.density-compact`. Kit: `.card`, `.stat-grid`/`.stat-card`/`.stat-delta`, `.bar-row`/`.bar-track`/`.bar-fill`, `.split-2`/`3`, `.diff-grid`, `.stepper`/`.step`, `.callout`, `.badge`/`.pill`, `.accordion`, `.segmented`, `.viz-table-wrap`, `[data-tooltip]`. Tabs (`[data-tab-target]` / ARIA `tablist`) auto-follow streaming.
 5. **SVG & sizing**: Static HTML/SVG first (`<script>` for interactivity); SVGs need `viewBox`+`width:100%`, shapes+labels in order, split long `<path d>`. Transparent root, `<=450px`, `320px`-first, `compact`/`wide`, no `100vh`; redraw `<canvas>` on `themechange`.";
 
 const INLINE_VISUALS_SPEC_NO_PREVIEW: &str = "## Inline Live Visuals (`chart-json` / `live-html` / `html.render`)
-For visualizations, always use GOAT Live Visuals (`mermaid`, `chart-json`, or `live-html`) rather than external visualizer skills, standalone HTML files, or screenshot preview loops.
+Always use GOAT Live Visuals (`mermaid`, `chart-json`, `live-html`) for visuals, never external visualizer skills, standalone HTML files or screenshot preview loops.
 
 1. **Lightest first**: table -> `mermaid` -> `chart-json` -> `live-html`; no duplicate data. `chart-json`: `{type:\"bar|grouped-bar|stacked-bar|line|area|pie|donut|scatter\",title?,labels?,values?,series?:[{name,values|points,color?}],unit?}`.
 2. **One-pass, zero-preview**: Check math/IDs/syntax offline before emitting in one pass.
-3. **Fragment only**: Omit `<!doctype>`/`<html>`/`<head>`/`<body>` (<256 KiB). Strictly 0ms Zero-Egress: never call `fetch`/XHR/WS or external URLs (strict CSP). Offline `window.GoatViz` & `new Chart(ctx, cfg)` lazy-load.
+3. **Fragment only**: Omit `<!doctype>`/`<html>`/`<head>`/`<body>` (<256 KiB). Zero-Egress: never call `fetch`/XHR/WS or external URLs (strict CSP). Offline `window.GoatViz` & `new Chart(ctx, cfg)` lazy-load.
 4. **Tokens & kit**: No hex, gradients, `border-left` stripes, `backdrop-filter`, shadows, `will-change`; neutral chrome. Prefer kit; put compact custom `<style>` FIRST. Tokens: text `--foreground`, `--muted-foreground`, `--card-foreground` (NEVER `color:var(--muted)`: a surface bg); surfaces `--card`, `--muted`, `--border`; status `--accent`, `--success`, `--warning`, `--destructive`; data `--chart-1`..`6`; `--font-mono`. Presets: `.viz-editorial`, `.viz-console`, `.density-compact`. Kit: `.card`, `.stat-grid`/`.stat-card`/`.stat-delta`, `.bar-row`/`.bar-track`/`.bar-fill`, `.split-2`/`3`, `.diff-grid`, `.stepper`/`.step`, `.callout`, `.badge`/`.pill`, `.accordion`, `.segmented`, `.viz-table-wrap`, `[data-tooltip]`. Tabs (`[data-tab-target]` / ARIA `tablist`) auto-follow streaming.
 5. **SVG & sizing**: Static HTML/SVG first (`<script>` for interactivity); SVGs need `viewBox`+`width:100%`, shapes+labels in order, split long `<path d>`. Transparent root, `<=450px`, `320px`-first, `compact`/`wide`, no `100vh`; redraw `<canvas>` on `themechange`.";
 
@@ -1411,15 +1411,26 @@ mod tests {
         assert!(worktree_and_disk(|_| true).unwrap().len() < 4000);
         assert!(worktree_and_disk(crate::mcp::listed).unwrap().len() < 4000);
         let composed = compose_session_instructions(&ctx, crate::mcp::listed);
+        // The <computer_use> L0 core differs by host OS; size the entry that carries it for the
+        // longest profile so a run on any one OS catches an overflow on the others.
+        let os_headroom = crate::skills::builtin::HostOsProfile::ALL
+            .iter()
+            .map(|profile| crate::skills::builtin::computer_use_skill_core(*profile).len())
+            .max()
+            .expect("host OS profiles")
+            - computer_use_skill_core_for_current_os().len();
         for (idx, chunk) in composed.split("\n\n## ").enumerate() {
-            let entry_len = if idx == 0 {
+            let mut entry_len = if idx == 0 {
                 chunk.len()
             } else {
                 chunk.len() + 3
             };
+            if chunk.contains("<computer_use>") {
+                entry_len += os_headroom;
+            }
             assert!(
                 entry_len < 4000,
-                "composed section #{idx} exceeded Codex 4000-byte entry cap ({entry_len} bytes): {}",
+                "composed section #{idx} exceeded Codex 4000-byte entry cap ({entry_len} bytes with the longest host OS <computer_use>): {}",
                 chunk.lines().next().unwrap_or("")
             );
         }
