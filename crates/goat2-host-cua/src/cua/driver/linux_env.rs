@@ -1,0 +1,184 @@
+//! The Linux display environment the driver inherits: systemd user-session hydration and the Wayland opt-in.
+
+use super::*;
+
+/// Allowlisted Linux display/session/a11y variables hydrated from `systemctl --user
+/// show-environment` when running under SSH or a `systemd --user` service without `DISPLAY` or
+/// `WAYLAND_DISPLAY`. Never includes credentials or arbitrary environment variables.
+#[cfg(any(target_os = "linux", test))]
+pub(super) const LINUX_SYSTEMD_HYDRATED_ENV: &[&str] = &[
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "CUA_DRIVER_RS_ENABLE_WAYLAND",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_DESKTOP",
+    "DESKTOP_SESSION",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_DATA_DIRS",
+    "SWAYSOCK",
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "NIRI_SOCKET",
+    "KDE_FULL_SESSION",
+    "GNOME_SHELL_SESSION_MODE",
+    "AT_SPI_BUS_ADDRESS",
+    "QT_ACCESSIBILITY",
+    "GTK_MODULES",
+];
+
+/// Parses `KEY=VALUE` lines from `systemctl --user show-environment` and fills ONLY missing
+/// allowlisted display/session/a11y keys into `env` when both `WAYLAND_DISPLAY` and `DISPLAY` are
+/// absent. Existing keys in `env` are never overwritten.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn merge_linux_systemd_display_env(
+    env: &mut Vec<(String, String)>,
+    systemd_output: &str,
+) {
+    let has_display = env
+        .iter()
+        .any(|(k, v)| (k == "WAYLAND_DISPLAY" || k == "DISPLAY") && !v.trim().is_empty());
+    if has_display {
+        return;
+    }
+    for line in systemd_output.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if value.is_empty() || !LINUX_SYSTEMD_HYDRATED_ENV.contains(&key) {
+            continue;
+        }
+        if env
+            .iter()
+            .any(|(existing, val)| existing == key && !val.is_empty())
+        {
+            continue;
+        }
+        env.retain(|(existing, _)| existing != key);
+        env.push((key.to_owned(), value.to_owned()));
+    }
+}
+
+/// Returns whether `CUA_DRIVER_RS_ENABLE_WAYLAND=1` should be injected for a Linux session
+/// (`WL-204`): pure Wayland (`WAYLAND_DISPLAY` set, `DISPLAY` unset), not already set explicitly,
+/// and not running GNOME Shell 50+ (where `winrects@cua` is unsupported for session safety).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn should_inject_wayland_opt_in(
+    env: &[(String, String)],
+    gnome_shell_major: Option<u32>,
+) -> bool {
+    let lookup = |name: &str| {
+        env.iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty())
+    };
+    if lookup("CUA_DRIVER_RS_ENABLE_WAYLAND").is_some() {
+        return false;
+    }
+    let has_wayland = lookup("WAYLAND_DISPLAY").is_some();
+    let has_x11 = lookup("DISPLAY").is_some();
+    if !has_wayland || has_x11 {
+        return false;
+    }
+    let is_gnome = lookup("XDG_CURRENT_DESKTOP")
+        .or_else(|| lookup("XDG_SESSION_DESKTOP"))
+        .or_else(|| lookup("DESKTOP_SESSION"))
+        .is_some_and(|d| d.to_ascii_lowercase().contains("gnome"));
+    if is_gnome && gnome_shell_major.is_some_and(|major| major >= 50) {
+        return false;
+    }
+    true
+}
+
+/// Conditionally injects `CUA_DRIVER_RS_ENABLE_WAYLAND=1` on pure Wayland sessions (`WL-204`).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn apply_linux_wayland_env(
+    env: &mut Vec<(String, String)>,
+    gnome_shell_major: Option<u32>,
+) {
+    if should_inject_wayland_opt_in(env, gnome_shell_major) {
+        env.push(("CUA_DRIVER_RS_ENABLE_WAYLAND".into(), "1".into()));
+    }
+}
+
+/// Blocking bounded (<= 500 ms) `systemctl --user show-environment` hydration shared with
+/// `permissions::probe_linux_preflight` so preflight checks and driver launches agree (`WL-209`).
+#[cfg(target_os = "linux")]
+pub(crate) fn hydrate_linux_display_env_sync(env: &mut Vec<(String, String)>) {
+    use std::io::Read;
+    let has_display = env
+        .iter()
+        .any(|(k, v)| (k == "WAYLAND_DISPLAY" || k == "DISPLAY") && !v.trim().is_empty());
+    if has_display {
+        return;
+    }
+    let mut cmd = std::process::Command::new("systemctl");
+    cmd.args(["--user", "show-environment"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let Ok(mut child) = spawn_locked(|| cmd.spawn()) else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return;
+                }
+                let mut buf = Vec::new();
+                if let Some(stdout) = child.stdout.take() {
+                    let _ = stdout.take(64 * 1024).read_to_end(&mut buf);
+                }
+                let text = String::from_utf8_lossy(&buf);
+                merge_linux_systemd_display_env(env, &text);
+                return;
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+}
+
+/// Bounded (<= 500 ms), read-only `systemctl --user show-environment` probe used on Linux when
+/// `WAYLAND_DISPLAY` and `DISPLAY` are both unset (e.g. SSH or `systemd --user` service shells).
+#[cfg(target_os = "linux")]
+pub(super) async fn hydrate_linux_display_env_if_needed(env: &mut Vec<(String, String)>) {
+    let has_display = env
+        .iter()
+        .any(|(k, v)| (k == "WAYLAND_DISPLAY" || k == "DISPLAY") && !v.trim().is_empty());
+    if has_display {
+        return;
+    }
+    let mut cmd = tokio::process::Command::new("systemctl");
+    cmd.args(["--user", "show-environment"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let Ok(child) = spawn_locked(|| cmd.spawn()) else {
+        return;
+    };
+    let Ok(Ok(output)) =
+        tokio::time::timeout(Duration::from_millis(500), child.wait_with_output()).await
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    merge_linux_systemd_display_env(env, &text);
+}

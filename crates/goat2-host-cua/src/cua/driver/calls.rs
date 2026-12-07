@@ -1,0 +1,408 @@
+//! Tool calls on a [CuaDriver]: typed calls, raw calls, envelopes and the reply they build.
+
+use super::*;
+
+impl CuaDriver {
+    /// One typed call: the contract's tool name, input validation and output record.
+    pub async fn call<I: ToolInput, O: ToolOutput>(&self, input: &I) -> Result<O, CuaError> {
+        input.validate().map_err(|reason| CuaError::Invalid {
+            tool: I::TOOL_NAME.into(),
+            reason,
+        })?;
+        let args = serde_json::to_value(input).map_err(|e| CuaError::Invalid {
+            tool: I::TOOL_NAME.into(),
+            reason: e.to_string(),
+        })?;
+        self.call_raw(I::TOOL_NAME, args).await?.typed()
+    }
+
+    /// [CuaDriver::call] that also returns the answer's images (get_window_state with
+    /// `include_screenshot`, zoom): the typed record and the pictures it describes.
+    pub async fn call_with_images<I: ToolInput, O: ToolOutput>(
+        &self,
+        input: &I,
+    ) -> Result<(O, Vec<ToolImage>), CuaError> {
+        input.validate().map_err(|reason| CuaError::Invalid {
+            tool: I::TOOL_NAME.into(),
+            reason,
+        })?;
+        let args = serde_json::to_value(input).map_err(|e| CuaError::Invalid {
+            tool: I::TOOL_NAME.into(),
+            reason: e.to_string(),
+        })?;
+        let mut reply = self.call_raw(I::TOOL_NAME, args).await?;
+        let images = std::mem::take(&mut reply.images);
+        Ok((reply.typed()?, images))
+    }
+
+    /// A tool outside the contract's typed slice (`check_permissions`, `launch_app`, ...).
+    /// Refused here, before anything is sent, when the manifest does not allow it.
+    pub async fn call_raw(&self, tool: &str, args: Value) -> Result<ToolReply, CuaError> {
+        if !manifest::manifest_allows_tool(&self.manifest, tool) {
+            return Err(CuaError::NotAllowed { tool: tool.into() });
+        }
+        if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
+            return Err(CuaError::NotAllowed { tool: tool.into() });
+        }
+        let Value::Object(arguments) = args else {
+            return Err(CuaError::Invalid {
+                tool: tool.into(),
+                reason: "arguments must be a JSON object".into(),
+            });
+        };
+        match &self.backend {
+            DriverBackend::McpStdio(client) => {
+                let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+                let result =
+                    match tokio::time::timeout(CALL_TIMEOUT, client.call_tool(params)).await {
+                        Ok(Ok(result)) => result,
+                        Ok(Err(e)) => {
+                            return Err(CuaError::Unverifiable {
+                                tool: tool.into(),
+                                reason: e.to_string(),
+                            });
+                        }
+                        Err(_) => {
+                            return Err(CuaError::Unverifiable {
+                                tool: tool.into(),
+                                reason: format!("no answer within {}s", CALL_TIMEOUT.as_secs()),
+                            });
+                        }
+                    };
+                let content = serde_json::to_value(&result.content).unwrap_or(Value::Null);
+                reply_from_parts(
+                    tool,
+                    content,
+                    result.structured_content,
+                    result.is_error == Some(true),
+                )
+            }
+            DriverBackend::EmbeddedDaemon(daemon) => {
+                let session_id = arguments
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| HOST_CURSOR_SESSION.to_owned());
+                let req = DaemonRequest {
+                    method: "call".into(),
+                    name: Some(tool.to_owned()),
+                    args: Some(Value::Object(arguments)),
+                    session_id: Some(session_id),
+                    observation_origin: Some(DaemonObservationOrigin::Direct),
+                };
+                let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
+                let mut abort_rx = self.abort_rx.clone();
+                let mut eof_rx = daemon.eof_rx.clone();
+                let resp = daemon_exchange_cancellable(
+                    &daemon.endpoint,
+                    &req,
+                    deadline,
+                    &mut abort_rx,
+                    &mut eof_rx,
+                )
+                .await
+                .map_err(|err| match err {
+                    DaemonExchangeError::TimedOut => CuaError::Unverifiable {
+                        tool: tool.into(),
+                        reason: format!("no answer within {}s", CALL_TIMEOUT.as_secs()),
+                    },
+                    DaemonExchangeError::Aborted => CuaError::Unverifiable {
+                        tool: tool.into(),
+                        reason: "driver stopped".into(),
+                    },
+                    DaemonExchangeError::Transport(reason)
+                    | DaemonExchangeError::Protocol(reason) => CuaError::Unverifiable {
+                        tool: tool.into(),
+                        reason,
+                    },
+                })?;
+                if !resp.ok {
+                    return Err(CuaError::Tool {
+                        tool: tool.into(),
+                        code: None,
+                        message: resp.error.unwrap_or_else(|| "daemon call failed".into()),
+                        structured: None,
+                    });
+                }
+                let result = resp.result.unwrap_or(Value::Null);
+                let content = result.get("content").cloned().unwrap_or(Value::Null);
+                let structured = result.get("structuredContent").cloned();
+                let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
+                reply_from_parts(tool, content, structured, is_error)
+            }
+        }
+    }
+}
+
+impl CuaDriver {
+    /// One call answered as a structured driver envelope; never an Err: every outcome is an
+    /// envelope the engine classifies consistently.
+    pub async fn call_envelope(
+        &self,
+        tool: &str,
+        args: Value,
+        deadline: tokio::time::Instant,
+    ) -> EnvelopeReply {
+        use base64::Engine as _;
+        let refused = |detail: &str, message: String| EnvelopeReply {
+            envelope: serde_json::json!({
+                "status": "not_started",
+                "result": {
+                    "isError": true,
+                    "content": [{"type": "text", "text": message}],
+                    "structuredContent": {"refused": "unsupported", "detail": detail, "message": message},
+                },
+            }),
+            images: Vec::new(),
+        };
+        if !manifest::manifest_allows_tool(&self.manifest, tool) {
+            return refused(
+                "outside_manifest",
+                format!("{tool} is not in GOAT's capability manifest; nothing was sent."),
+            );
+        }
+        if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
+            return refused(
+                "outside_manifest",
+                "menu_bar_extras is restricted to read-only system/list operations; nothing was sent."
+                    .to_owned(),
+            );
+        }
+        let sent_args = args.clone();
+        let Value::Object(arguments) = args else {
+            return refused(
+                "invalid_target",
+                format!("{tool} arguments must be a JSON object; nothing was sent."),
+            );
+        };
+        let lost = |reason: String, transport_lost: bool, timed_out: bool| EnvelopeReply {
+            envelope: serde_json::json!({
+                "status": "unknown_outcome",
+                "error": {
+                    "code": -32000,
+                    "message": reason,
+                    "transportLost": transport_lost,
+                    "timedOut": timed_out,
+                },
+            }),
+            images: Vec::new(),
+        };
+        let mut abort_rx = self.abort_rx.clone();
+        if *abort_rx.borrow() {
+            return lost(format!("{tool}: driver stopped"), true, false);
+        }
+
+        let (content, structured_content, is_error) = match &self.backend {
+            DriverBackend::McpStdio(client) => {
+                let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+                #[cfg(target_os = "macos")]
+                let mut eof_rx = self
+                    .child_lifecycle
+                    .as_ref()
+                    .map(|lifecycle| lifecycle.subscribe_transport_eof());
+                #[cfg(not(target_os = "macos"))]
+                let mut eof_rx = self.transport_eof.clone();
+                if eof_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                    return lost(format!("{tool}: driver stdout closed"), true, false);
+                }
+                let call_fut = client.call_tool(params);
+                let wait_eof = async {
+                    if let Some(rx) = eof_rx.as_mut() {
+                        let _ = rx.wait_for(|closed| *closed).await;
+                        return;
+                    }
+                    std::future::pending::<()>().await;
+                };
+                let result = tokio::select! {
+                    biased;
+                    _ = abort_rx.wait_for(|stopped| *stopped) => {
+                        return lost(format!("{tool}: stopped by person"), true, false);
+                    }
+                    _ = wait_eof => {
+                        return lost(format!("{tool}: driver stdout closed"), true, false);
+                    }
+                    timed = tokio::time::timeout_at(deadline, call_fut) => {
+                        match timed {
+                            Ok(Ok(result)) => result,
+                            Ok(Err(e)) => {
+                                let transport_lost = matches!(
+                                    &e,
+                                    rmcp::ServiceError::TransportClosed
+                                        | rmcp::ServiceError::TransportSend(_)
+                                        | rmcp::ServiceError::Cancelled { .. }
+                                ) || self.is_connection_lost();
+                                return lost(
+                                    format!("{tool}: no answer from the driver ({e})"),
+                                    transport_lost,
+                                    false,
+                                );
+                            }
+                            Err(_) => {
+                                let transport_lost = self.is_connection_lost();
+                                return lost(
+                                    format!("{tool}: no answer before the call's deadline"),
+                                    transport_lost,
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                };
+                (
+                    serde_json::to_value(&result.content).unwrap_or(Value::Null),
+                    result.structured_content,
+                    result.is_error == Some(true),
+                )
+            }
+            DriverBackend::EmbeddedDaemon(daemon) => {
+                let session_id = arguments
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| HOST_CURSOR_SESSION.to_owned());
+                let req = DaemonRequest {
+                    method: "call".into(),
+                    name: Some(tool.to_owned()),
+                    args: Some(Value::Object(arguments)),
+                    session_id: Some(session_id),
+                    observation_origin: Some(DaemonObservationOrigin::Direct),
+                };
+                let mut eof_rx = daemon.eof_rx.clone();
+                if *eof_rx.borrow() {
+                    return lost(format!("{tool}: embedded daemon closed"), true, false);
+                }
+                let resp = match daemon_exchange_cancellable(
+                    &daemon.endpoint,
+                    &req,
+                    deadline,
+                    &mut abort_rx,
+                    &mut eof_rx,
+                )
+                .await
+                {
+                    Ok(resp) => resp,
+                    Err(DaemonExchangeError::Aborted) => {
+                        return lost(format!("{tool}: stopped by person"), true, false);
+                    }
+                    Err(DaemonExchangeError::TimedOut) => {
+                        return lost(
+                            format!("{tool}: no answer before the call's deadline"),
+                            self.is_connection_lost(),
+                            true,
+                        );
+                    }
+                    Err(DaemonExchangeError::Transport(reason)) => {
+                        return lost(
+                            format!("{tool}: no answer from the driver ({reason})"),
+                            true,
+                            false,
+                        );
+                    }
+                    Err(DaemonExchangeError::Protocol(reason)) => {
+                        return lost(
+                            format!("{tool}: invalid daemon reply ({reason})"),
+                            self.is_connection_lost(),
+                            false,
+                        );
+                    }
+                };
+                if !resp.ok {
+                    let message = resp.error.unwrap_or_else(|| "daemon call failed".into());
+                    let body = serde_json::json!({
+                        "content": [{"type": "text", "text": message}],
+                        "isError": true,
+                    });
+                    return EnvelopeReply {
+                        envelope: crate::cua::driver_outcome::mark_unverified(
+                            Some(tool),
+                            serde_json::json!({"status": "settled", "result": body}),
+                            Some(&sent_args),
+                        ),
+                        images: Vec::new(),
+                    };
+                }
+                let result = resp.result.unwrap_or(Value::Null);
+                (
+                    result.get("content").cloned().unwrap_or(Value::Null),
+                    result.get("structuredContent").cloned(),
+                    result.get("isError").and_then(Value::as_bool) == Some(true),
+                )
+            }
+        };
+        let mut texts = Vec::new();
+        let mut images = Vec::new();
+        for item in content.as_array().into_iter().flatten() {
+            match item.get("type").and_then(Value::as_str) {
+                Some("image") => {
+                    let (Some(mime), Some(data)) = (
+                        item.get("mimeType").and_then(Value::as_str),
+                        item.get("data").and_then(Value::as_str),
+                    ) else {
+                        texts.push(serde_json::json!({
+                            "type": "text",
+                            "text": "GOAT withheld a screenshot from this result: its image fields are missing.",
+                        }));
+                        continue;
+                    };
+                    if let Some(reason) = withheld_screenshot_reason(mime, data) {
+                        texts.push(serde_json::json!({
+                            "type": "text",
+                            "text": format!("GOAT withheld a screenshot from this result: {reason}."),
+                        }));
+                        continue;
+                    }
+                    let size = base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .ok()
+                        .and_then(|bytes| image_size(&bytes));
+                    if let Some((width, height)) = size {
+                        images.push(SizedImage {
+                            mime_type: mime.to_owned(),
+                            data_base64: data.to_owned(),
+                            width,
+                            height,
+                        });
+                    } else {
+                        texts.push(serde_json::json!({
+                            "type": "text",
+                            "text": "GOAT withheld a screenshot from this result: its image header is incomplete.",
+                        }));
+                    }
+                }
+                _ => texts.push(item.clone()),
+            }
+        }
+        let mut body = serde_json::Map::new();
+        body.insert("content".into(), Value::Array(texts));
+        if let Some(structured) = structured_content {
+            body.insert("structuredContent".into(), structured);
+        }
+        body.insert("isError".into(), Value::Bool(is_error));
+        // Mark unverified replies: an input error that may have acted becomes effect
+        // "unverifiable", so it reads back as unknown_outcome.
+        let mut envelope = crate::cua::driver_outcome::mark_unverified(
+            Some(tool),
+            serde_json::json!({"status": "settled", "result": body}),
+            Some(&sent_args),
+        );
+        let holder = if cfg!(target_os = "macos") {
+            Some(if self.helper.is_some() {
+                AutomationHolder::Helper
+            } else {
+                AutomationHolder::App
+            })
+        } else {
+            None
+        };
+        let arg_bundle = sent_args
+            .get("bundle_id")
+            .or_else(|| sent_args.get("bundleId"))
+            .or_else(|| sent_args.get("app"))
+            .and_then(Value::as_str);
+        type_automation_refusal(&mut envelope, holder, arg_bundle);
+        type_manifest_refusal(&mut envelope);
+        EnvelopeReply { envelope, images }
+    }
+}

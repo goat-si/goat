@@ -1,0 +1,221 @@
+//! How the driver is launched: [DriverLaunch] and the choice of the driver executable for a host.
+
+use super::*;
+
+/// Where the driver is and where its private state goes.
+#[derive(Debug, Clone)]
+pub struct DriverLaunch {
+    pub executable: PathBuf,
+    /// Private directory (0700): the capability manifest and the driver's home.
+    pub state_dir: PathBuf,
+    /// Run through this helper (its executable is [DriverLaunch::executable]) instead of the
+    /// driver directly.
+    pub helper: Option<HelperApp>,
+}
+
+impl DriverLaunch {
+    /// Full async resolution for a host ([crate::cua::helper::resolve_helper]): GOAT 2's atomic managed
+    /// helper install at `<data_dir>/computer-use-helper/GOAT Computer Use.app` or its bundled
+    /// helper in `Contents/Helpers/` (zero legacy fallback), backed by the in-memory
+    /// stat-fingerprint cache (`DF-102`). Returns the resolved launch (if any) and an optional
+    /// diagnostic note.
+    pub async fn resolve_for_host(
+        data_dir: &Path,
+        state_dir: impl Into<PathBuf>,
+        busy: bool,
+    ) -> (Option<Self>, Option<String>) {
+        let state_dir = state_dir.into();
+        let host_exe = std::env::current_exe().ok();
+        let helper_env = std::env::var_os(HELPER_ENV);
+        let driver_env = std::env::var_os(DRIVER_ENV);
+        let cached = crate::cua::helper::resolve_launch_cached(
+            data_dir,
+            host_exe.as_deref(),
+            helper_env.as_deref(),
+            driver_env.as_deref(),
+            busy,
+        )
+        .await;
+        if let Some(helper) = cached.helper.helper {
+            return (
+                Some(Self::through(helper, state_dir)),
+                cached.helper.diagnostic_reason,
+            );
+        }
+        let launch = cached.direct_driver.map(|executable| Self {
+            executable,
+            state_dir,
+            helper: None,
+        });
+        (launch, cached.helper.diagnostic_reason)
+    }
+
+    /// The driver this host uses: the one shipped beside goat2-host when there is one; a host in
+    /// an app bundle never runs a driver an inherited environment names; any other host may use
+    /// [DRIVER_ENV] ([choose_executable]). None when computer use has no driver here.
+    pub fn for_host(state_dir: impl Into<PathBuf>) -> Option<Self> {
+        let host_exe = std::env::current_exe().ok();
+        Self::plan(
+            host_exe.as_deref(),
+            std::env::var_os(HELPER_ENV),
+            std::env::var_os(DRIVER_ENV),
+            state_dir.into(),
+        )
+    }
+
+    /// [DriverLaunch::for_host]'s rule for a host at `host_exe`: its helper; else, for a
+    /// packaged host, nothing (the grants belong to the helper, never to the app: a packaged build
+    /// runs computer use only through its helper), so it answers `driver_unavailable` and never
+    /// runs a bare or inherited driver; else an unpackaged host's driver ([choose_executable]).
+    pub(super) fn plan(
+        host_exe: Option<&Path>,
+        helper_env: Option<std::ffi::OsString>,
+        driver_env: Option<std::ffi::OsString>,
+        state_dir: PathBuf,
+    ) -> Option<Self> {
+        if let Some(helper) = find_helper(host_exe, helper_env) {
+            return Some(Self::through(helper, state_dir));
+        }
+        if host_exe.and_then(enclosing_bundle).is_some() {
+            return None;
+        }
+        Some(Self {
+            executable: choose_executable(host_exe, driver_env)?,
+            state_dir,
+            helper: None,
+        })
+    }
+
+    /// Through `helper`, which runs the driver as its child.
+    pub fn through(helper: HelperApp, state_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            executable: helper.executable.clone(),
+            state_dir: state_dir.into(),
+            helper: Some(helper),
+        }
+    }
+
+    /// The driver named by [DRIVER_ENV]; None when computer use is not configured.
+    pub fn from_env(state_dir: impl Into<PathBuf>) -> Option<Self> {
+        let executable = std::env::var_os(DRIVER_ENV).filter(|v| !v.is_empty())?;
+        Some(Self {
+            executable: executable.into(),
+            state_dir: state_dir.into(),
+            helper: None,
+        })
+    }
+
+    /// The helper named by [HELPER_ENV] (the live tests); None when unset or not a GOAT 2 helper.
+    pub fn from_helper_env(state_dir: impl Into<PathBuf>) -> Option<Self> {
+        let app = std::env::var_os(HELPER_ENV).filter(|v| !v.is_empty())?;
+        Some(Self::through(HelperApp::at(Path::new(&app))?, state_dir))
+    }
+
+    pub fn manifest_path(&self) -> PathBuf {
+        self.state_dir.join(MANIFEST_FILE)
+    }
+
+    /// Recommended transport for this launch: macOS `.app` helpers run over `McpStdio` with their
+    /// fd-3 overlay channel; direct launches (Windows, Linux, unpackaged macOS) use `EmbeddedDaemon`.
+    pub fn default_transport(&self) -> DriverTransport {
+        if self.helper.is_some() {
+            DriverTransport::McpStdio
+        } else {
+            DriverTransport::EmbeddedDaemon
+        }
+    }
+
+    /// The exact environment the driver gets, from `host_env`.
+    pub fn environment(
+        &self,
+        host_env: impl IntoIterator<Item = (String, String)>,
+    ) -> Vec<(String, String)> {
+        self.environment_with_extra(host_env, &[])
+    }
+
+    /// The exact environment the driver gets, from `host_env`, plus allowlisted display-mask
+    /// environment entries (`CUA_DRIVER_ALLOWED_PIDS`, `CUA_DRIVER_EXCLUDED_BUNDLES`).
+    pub fn environment_with_extra(
+        &self,
+        host_env: impl IntoIterator<Item = (String, String)>,
+        extra_env: &[(String, String)],
+    ) -> Vec<(String, String)> {
+        let mut env: Vec<(String, String)> = host_env
+            .into_iter()
+            .filter(|(name, _)| PASSED_ENV.iter().any(|p| p.eq_ignore_ascii_case(name)))
+            .collect();
+        let path = |p: PathBuf| p.to_string_lossy().into_owned();
+        for (name, value) in [
+            ("CUA_DRIVER_RS_HOME", path(self.state_dir.join("home"))),
+            ("CUA_DRIVER_RS_TELEMETRY_ENABLED", "false".into()),
+            ("CUA_TELEMETRY_ENABLED", "false".into()),
+            ("CUA_DRIVER_RS_UPDATE_CHECK", "false".into()),
+            ("CUA_DRIVER_PERMISSION_MODE", "standard".into()),
+            ("CUA_DRIVER_DISABLE_UNRESTRICTED", "1".into()),
+            (
+                "CUA_DRIVER_CAPABILITY_MANIFEST_FILE",
+                path(self.manifest_path()),
+            ),
+            ("CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED", "1".into()),
+        ] {
+            env.push((name.into(), value));
+        }
+        for (name, value) in extra_env {
+            if matches!(
+                name.as_str(),
+                crate::cua::private_mode::DRIVER_ALLOWED_PIDS_ENV
+                    | crate::cua::private_mode::DRIVER_EXCLUDED_BUNDLES_ENV
+            ) {
+                env.push((name.clone(), value.clone()));
+            }
+        }
+        env
+    }
+}
+
+/// True when `host_exe` resides inside a packaged GOAT 2 install on any supported OS (`WL-103` /
+/// `WL-205`):
+/// - macOS `.app` bundle (`<X>.app/Contents/...`),
+/// - Windows or Linux packaged Electron app (`.../resources/bin/<exe>`, case-insensitive),
+/// - Linux ephemeral AppImage mount (`/tmp/.mount_*` or `/var/tmp/.mount_*`),
+/// - Packaged server core archive (`runtime-manifest.json` regular file beside `host_exe`).
+pub fn is_packaged_executable(host_exe: &Path) -> bool {
+    if crate::cua::provision::is_packaged_host(host_exe)
+        || crate::cua::provision::is_ephemeral_appimage_mount(host_exe)
+    {
+        return true;
+    }
+    let Some(parent) = host_exe.parent() else {
+        return false;
+    };
+    parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+        && parent
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("resources"))
+}
+
+/// [DriverLaunch::for_host]'s rule: a bundled driver that is a regular file wins; a host inside a
+/// packaged install (macOS `.app/Contents/`, Windows/Linux `resources/bin/`, Linux AppImage mount,
+/// or packaged server archive with `runtime-manifest.json`) runs its bundled driver or none, never
+/// one an inherited [DRIVER_ENV] names (a broken package answers `driver_unavailable`); any other
+/// host may use a non-empty [DRIVER_ENV] (cargo runs, the live tests). An unknown host path counts
+/// as packaged.
+pub(crate) fn choose_executable(
+    host_exe: Option<&std::path::Path>,
+    env: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let host_exe = host_exe?;
+    let beside = host_exe.parent()?.join(BUNDLED_DRIVER);
+    if std::fs::symlink_metadata(&beside).is_ok_and(|meta| meta.file_type().is_file()) {
+        return Some(beside);
+    }
+    if is_packaged_executable(host_exe) {
+        return None;
+    }
+    env.filter(|v| !v.is_empty()).map(PathBuf::from)
+}
