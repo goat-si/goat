@@ -10,7 +10,7 @@
 //! granted to the token's own project, and the RPC is pinned to that session's device. The grant
 //! ends when the thread's device session closes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock as StdRwLock};
 use std::time::Duration;
 
@@ -38,6 +38,7 @@ const SESSION_COMMAND_METHODS: [&str; 2] = ["agent_device.command", "agent-devic
 const NOT_OPEN_FOR_PROJECT: &str = "This agent-device session is not open for this project. Call device.open and pass its --config and --session flags.";
 const NOT_THIS_PROJECTS_ARTIFACT: &str =
     "This artifact was not produced by this project's agent-device session.";
+const DEVICE_PAUSED_MESSAGE: &str = "device_paused: The person paused this device: stop device actions and wait until they resume it from the Device panel.";
 
 type AuthCheckFn = Arc<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 
@@ -66,6 +67,7 @@ struct AgentProxyState {
     proxy_base_url: StdRwLock<Option<String>>,
     tokens: StdRwLock<HashMap<String, ProxyTokenScope>>,
     sessions: StdRwLock<HashMap<String, SessionGrant>>,
+    paused_devices: StdRwLock<HashSet<(String, String)>>,
     artifacts: std::sync::Mutex<ArtifactGrants>,
     http: reqwest::Client,
     auth_check: AuthCheckFn,
@@ -108,6 +110,7 @@ impl AgentDaemonProxy {
                 proxy_base_url: StdRwLock::new(None),
                 tokens: StdRwLock::new(HashMap::new()),
                 sessions: StdRwLock::new(HashMap::new()),
+                paused_devices: StdRwLock::new(HashSet::new()),
                 artifacts: std::sync::Mutex::new(ArtifactGrants::default()),
                 http,
                 auth_check: Arc::new(auth_check),
@@ -225,6 +228,26 @@ impl AgentDaemonProxy {
             .write()
             .unwrap_or_else(|p| p.into_inner())
             .insert(session.to_owned(), grant);
+    }
+
+    /// Pause or resume agent-device RPCs for `(host_id, device_id)` without dropping its session grant.
+    pub fn set_device_paused(&self, host_id: &str, device_id: &str, paused: bool) {
+        let mut guard = self
+            .state
+            .paused_devices
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        let key = (host_id.to_owned(), device_id.to_owned());
+        if paused {
+            guard.insert(key);
+        } else {
+            guard.remove(&key);
+        }
+    }
+
+    /// Whether agent-device RPCs for `(host_id, device_id)` are currently paused by the operator.
+    pub fn is_device_paused(&self, host_id: &str, device_id: &str) -> bool {
+        self.state.is_device_paused(host_id, device_id)
     }
 
     /// End the grants of device sessions present in `previous` and absent from `next`.
@@ -357,6 +380,13 @@ impl AgentProxyState {
             .get(session)
             .filter(|grant| grant.scope == *scope)
             .cloned()
+    }
+
+    fn is_device_paused(&self, host_id: &str, device_id: &str) -> bool {
+        self.paused_devices
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&(host_id.to_owned(), device_id.to_owned()))
     }
 }
 
@@ -680,6 +710,9 @@ async fn handle_proxy_request(
             let Some(grant) = state.owned_session(&scope, &session) else {
                 return forbidden_response(true, rpc_id, NOT_OPEN_FOR_PROJECT);
             };
+            if state.is_device_paused(&grant.scope.host_id, &grant.device_id) {
+                return forbidden_response(true, rpc_id, DEVICE_PAUSED_MESSAGE);
+            }
             if let Err(message) = pin_session_request(params, &session, &grant) {
                 return forbidden_response(true, rpc_id, message);
             }
