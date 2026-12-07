@@ -1,0 +1,258 @@
+use std::ffi::c_void;
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+type Handle = *mut c_void;
+
+const STILL_ACTIVE: u32 = 259;
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const PROCESS_TERMINATE: u32 = 0x0001;
+const PROCESS_SET_QUOTA: u32 = 0x0100;
+
+#[repr(C)]
+struct IoCounters {
+    read_operation_count: u64,
+    write_operation_count: u64,
+    other_operation_count: u64,
+    read_transfer_count: u64,
+    write_transfer_count: u64,
+    other_transfer_count: u64,
+}
+
+#[repr(C)]
+struct JobObjectBasicLimitInformation {
+    per_process_user_time_limit: i64,
+    per_job_user_time_limit: i64,
+    limit_flags: u32,
+    minimum_working_set_size: usize,
+    maximum_working_set_size: usize,
+    active_process_limit: u32,
+    affinity: usize,
+    priority_class: u32,
+    scheduling_class: u32,
+}
+
+#[repr(C)]
+struct JobObjectExtendedLimitInformation {
+    basic_limit_information: JobObjectBasicLimitInformation,
+    io_info: IoCounters,
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory_used: usize,
+    peak_job_memory_used: usize,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> Handle;
+    fn SetInformationJobObject(
+        h_job: Handle,
+        job_object_information_class: u32,
+        lp_job_object_information: *const c_void,
+        cb_job_object_information_length: u32,
+    ) -> i32;
+    fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> i32;
+    fn TerminateJobObject(h_job: Handle, u_exit_code: u32) -> i32;
+    fn GetExitCodeProcess(h_process: Handle, lp_exit_code: *mut u32) -> i32;
+    fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> Handle;
+    fn GetCurrentProcess() -> Handle;
+    fn DuplicateHandle(
+        h_source_process_handle: Handle,
+        h_source_handle: Handle,
+        h_target_process_handle: Handle,
+        lp_target_handle: *mut Handle,
+        dw_desired_access: u32,
+        b_inherit_handle: i32,
+        dw_options: u32,
+    ) -> i32;
+    fn CloseHandle(h_object: Handle) -> i32;
+}
+
+struct OwnedWinHandle(Handle);
+
+// SAFETY: Windows kernel process and job handles are process-global and thread-safe.
+unsafe impl Send for OwnedWinHandle {}
+unsafe impl Sync for OwnedWinHandle {}
+
+impl Drop for OwnedWinHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is a live kernel handle uniquely owned by this guard.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn create_kill_on_close_job() -> io::Result<OwnedWinHandle> {
+    // SAFETY: anonymous Job Object with default security attributes.
+    let raw = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let job = OwnedWinHandle(raw);
+    let mut info: JobObjectExtendedLimitInformation = unsafe { std::mem::zeroed() };
+    info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: `job.0` is an open Job Object and `info` has exact Win32 ABI size.
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.0,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
+            std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(job)
+}
+
+pub(super) struct WinChildLifecycle {
+    job: OwnedWinHandle,
+    process: OwnedWinHandle,
+    liveness_stdin: Arc<Mutex<Option<tokio::process::ChildStdin>>>,
+    endpoint: Option<String>,
+}
+
+impl WinChildLifecycle {
+    pub(super) fn attach_raw_handle(
+        raw_process: Handle,
+        liveness_stdin: Arc<Mutex<Option<tokio::process::ChildStdin>>>,
+        endpoint: Option<String>,
+    ) -> io::Result<Arc<Self>> {
+        if raw_process.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "null Windows process handle",
+            ));
+        }
+        let mut dup: Handle = std::ptr::null_mut();
+        // SAFETY: duplicates our child process handle in the current process.
+        let ok = unsafe {
+            let current = GetCurrentProcess();
+            DuplicateHandle(
+                current,
+                raw_process,
+                current,
+                &mut dup,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        if ok == 0 || dup.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let process = OwnedWinHandle(dup);
+        let job = create_kill_on_close_job()?;
+        // SAFETY: `job.0` and `process.0` are valid owned kernel handles.
+        if unsafe { AssignProcessToJobObject(job.0, process.0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Arc::new(Self {
+            job,
+            process,
+            liveness_stdin,
+            endpoint,
+        }))
+    }
+
+    pub(super) fn attach_pid(
+        pid: u32,
+        liveness_stdin: Arc<Mutex<Option<tokio::process::ChildStdin>>>,
+        endpoint: Option<String>,
+    ) -> io::Result<Arc<Self>> {
+        // SAFETY: opens our own direct child process for job assignment and exit-code polling.
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SET_QUOTA,
+                0,
+                pid,
+            )
+        };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let process = OwnedWinHandle(raw);
+        let job = create_kill_on_close_job()?;
+        // SAFETY: `job.0` and `process.0` are valid owned kernel handles.
+        if unsafe { AssignProcessToJobObject(job.0, process.0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Arc::new(Self {
+            job,
+            process,
+            liveness_stdin,
+            endpoint,
+        }))
+    }
+
+    pub(super) fn is_alive(&self) -> bool {
+        let mut exit_code: u32 = 0;
+        // SAFETY: `self.process.0` is an open owned process handle.
+        let queried = unsafe { GetExitCodeProcess(self.process.0, &mut exit_code) } != 0;
+        queried && exit_code == STILL_ACTIVE
+    }
+
+    pub(super) fn close_liveness_stdin(&self) {
+        let _ = self
+            .liveness_stdin
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+    }
+
+    pub(super) fn terminate_job(&self) {
+        // SAFETY: `self.job.0` is an owned Job Object handle containing only our driver tree.
+        unsafe {
+            let _ = TerminateJobObject(self.job.0, 1);
+        }
+    }
+
+    pub(super) fn kill_with_grace(self: &Arc<Self>, grace: Duration) {
+        self.close_liveness_stdin();
+        if !self.is_alive() {
+            return;
+        }
+        let lifecycle = Arc::clone(self);
+        let endpoint = self.endpoint.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                if let Some(ep) = endpoint.as_deref() {
+                    super::send_daemon_shutdown(ep, grace.min(Duration::from_millis(100))).await;
+                }
+                let deadline = tokio::time::Instant::now() + grace;
+                while tokio::time::Instant::now() < deadline {
+                    if !lifecycle.is_alive() {
+                        return;
+                    }
+                    tokio::time::sleep(super::SIGTERM_POLL).await;
+                }
+                if lifecycle.is_alive() {
+                    lifecycle.terminate_job();
+                }
+            });
+        } else {
+            let _ = std::thread::Builder::new()
+                .name("cua-win-job-terminate".into())
+                .spawn(move || {
+                    let deadline = std::time::Instant::now() + grace;
+                    while std::time::Instant::now() < deadline {
+                        if !lifecycle.is_alive() {
+                            return;
+                        }
+                        std::thread::sleep(super::SIGTERM_POLL);
+                    }
+                    if lifecycle.is_alive() {
+                        lifecycle.terminate_job();
+                    }
+                });
+        }
+    }
+}

@@ -1,0 +1,416 @@
+//! The client for one helper service connection: bounded reads and in-flight RPCs.
+
+use super::*;
+
+/// Timeout for service-mode `hello`, `openSession`, `stopSession`, `closeSession` RPCs.
+pub(super) const SHARED_SERVICE_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Bounded timeout for best-effort `closeSession` when sibling sessions remain active.
+pub(super) const SHARED_SERVICE_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Maximum bytes read for a single `SessionSocket` handshake line (`challenge` / `attached`).
+#[cfg(unix)]
+pub(super) const SESSION_SOCKET_HANDSHAKE_LINE_MAX: usize = 4096;
+
+/// Session attachment coordinates returned by `openSession` on a shared `GOAT Computer Use.app`
+/// service process (`DF-106`, matching `AgentSessions.swift` + `SessionSocket.swift`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSessionDescriptor {
+    pub session_id: String,
+    pub socket_path: PathBuf,
+    pub launch: String,
+    pub token: String,
+    pub service_pid: u32,
+    pub generation: u64,
+    pub executable: PathBuf,
+    pub bundle_id: String,
+    pub features: Vec<String>,
+}
+
+/// Metadata returned in `{"type":"attached",...}` after authenticating a session socket channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachedSessionInfo {
+    pub channel: String,
+    pub service_pid: u32,
+    pub driver_pid: Option<u32>,
+    pub generation: u64,
+    pub bundle_id: Option<String>,
+}
+
+/// Reads one `\n`-terminated UTF-8 line from `reader` bounded to `max_bytes` so a misbehaving
+/// helper can never cause unbounded memory allocation (`MAX_LINE` guard).
+pub(super) async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, String> {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    let mut limited = reader.take((max_bytes + 1) as u64);
+    let n = limited
+        .read_until(b'\n', &mut buf)
+        .await
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_bytes || (!buf.ends_with(b"\n") && buf.len() >= max_bytes) {
+        return Err(format!("response line exceeded {max_bytes} bytes"));
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|e| format!("response line was not valid UTF-8: {e}"))
+}
+
+/// Live stdio JSON-RPC connection to a single service-mode helper process.
+pub(super) struct HelperServiceClient {
+    pub(super) executable: PathBuf,
+    pub(super) bundle_id: String,
+    pub(super) generation: u64,
+    pub(super) hello: HelperHello,
+    pub(super) child: tokio::process::Child,
+    pub(super) stdin: Option<tokio::process::ChildStdin>,
+    pub(super) stdout: BufReader<tokio::process::ChildStdout>,
+    pub(super) stderr_task: Option<tokio::task::JoinHandle<Option<String>>>,
+    pub(super) next_id: u64,
+    pub(super) invalidated: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(super) service_alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(super) _peer_lock: Option<HelperPeerLockGuard>,
+}
+
+/// RAII guard armed across an in-flight stdio JSON-RPC request. If the request future is dropped
+/// or cancelled mid-await (after writing to stdin and before reading the matching reply), the
+/// guard marks the stdio connection invalidated so subsequent callers never reuse a desynced pipe
+/// or block on `closeSession` against a stalled helper (C-Gate R3).
+pub(super) struct InFlightRpcGuard {
+    pub(super) invalidated: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(super) service_alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(super) armed: bool,
+}
+
+impl InFlightRpcGuard {
+    pub(super) fn arm(
+        invalidated: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        service_alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            invalidated,
+            service_alive,
+            armed: true,
+        }
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for InFlightRpcGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.invalidated
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.service_alive
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for HelperServiceClient {
+    fn drop(&mut self) {
+        self.service_alive
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Some(task) = self.stderr_task.take() {
+            task.abort();
+        }
+    }
+}
+
+impl HelperServiceClient {
+    pub(super) async fn spawn(
+        app: &HelperApp,
+        generation: u64,
+        service_alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Self, String> {
+        let peer_lock = if app.source == HelperSource::Installed {
+            app.app.parent().and_then(|root| {
+                acquire_helper_peer_lock(root, None, Some("goat2-host-service")).ok()
+            })
+        } else {
+            None
+        };
+        let mut command = helper_command(&app.executable);
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            .map_err(|e| format!("failed to start shared helper service: {e}"))?;
+        // Drain stderr continuously from spawn so the OS pipe buffer never fills and deadlocks
+        // the shared helper service (C-Gate P1).
+        let stderr_task = spawn_stderr_drain(child.stderr.take());
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            let _ = finish_stderr_drain(stderr_task).await;
+            return Err("shared helper stdin unavailable".to_owned());
+        };
+        let Some(stdout) = child.stdout.take() else {
+            drop(stdin);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            let _ = finish_stderr_drain(stderr_task).await;
+            return Err("shared helper stdout unavailable".to_owned());
+        };
+        let mut reader = BufReader::new(stdout);
+        let deadline = tokio::time::Instant::now() + SHARED_SERVICE_RPC_TIMEOUT;
+        let greeting_res =
+            tokio::time::timeout_at(deadline, read_bounded_line(&mut reader, MAX_LINE)).await;
+        let greeting_line = match greeting_res {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) => {
+                drop(stdin);
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                let _ = finish_stderr_drain(stderr_task).await;
+                return Err("shared helper service closed stdout before hello".to_owned());
+            }
+            Ok(Err(e)) => {
+                drop(stdin);
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                let _ = finish_stderr_drain(stderr_task).await;
+                return Err(format!("shared helper service hello read failed: {e}"));
+            }
+            Err(_) => {
+                drop(stdin);
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                let _ = finish_stderr_drain(stderr_task).await;
+                return Err("shared helper service hello timed out".to_owned());
+            }
+        };
+        let hello = match parse_greeting_line(greeting_line.trim(), &app.bundle_id)
+            .map_err(|e| e.to_string())
+            .and_then(|h| {
+                require_goat2_helper_features(&h)?;
+                Ok(h)
+            }) {
+            Ok(h) => h,
+            Err(err) => {
+                drop(stdin);
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                let _ = finish_stderr_drain(stderr_task).await;
+                return Err(err);
+            }
+        };
+        service_alive.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(Self {
+            executable: app.executable.clone(),
+            bundle_id: app.bundle_id.clone(),
+            generation,
+            hello,
+            child,
+            stdin: Some(stdin),
+            stdout: reader,
+            stderr_task: Some(stderr_task),
+            next_id: 0,
+            invalidated: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            service_alive,
+            _peer_lock: peer_lock,
+        })
+    }
+
+    pub(super) fn is_invalidated(&self) -> bool {
+        self.invalidated.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(super) fn is_alive(&mut self) -> bool {
+        if self.is_invalidated() {
+            self.service_alive
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            return false;
+        }
+        let alive = matches!(self.child.try_wait(), Ok(None));
+        if !alive {
+            self.service_alive
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        alive
+    }
+
+    pub(super) async fn request_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        if self.is_invalidated() {
+            return Err(format!("shared helper client invalidated before {method}"));
+        }
+        self.next_id = self.next_id.saturating_add(1);
+        let req_id = format!("svc-{}", self.next_id);
+        let line = json!({
+            "id": req_id,
+            "method": method,
+            "params": params,
+        });
+        let payload = format!("{line}\n");
+        let deadline = tokio::time::Instant::now() + timeout;
+        // Arm before writing to stdin so dropping/cancelling this future mid-await marks the
+        // client invalidated and `service_alive = false` immediately.
+        let mut in_flight =
+            InFlightRpcGuard::arm(self.invalidated.clone(), self.service_alive.clone());
+        let outcome = tokio::time::timeout_at(deadline, async {
+            let stdin = self
+                .stdin
+                .as_mut()
+                .ok_or_else(|| (true, format!("shared helper stdin closed before {method}")))?;
+            stdin
+                .write_all(payload.as_bytes())
+                .await
+                .map_err(|e| (true, format!("shared helper write {method}: {e}")))?;
+            stdin
+                .flush()
+                .await
+                .map_err(|e| (true, format!("shared helper flush {method}: {e}")))?;
+            loop {
+                let raw = match read_bounded_line(&mut self.stdout, MAX_LINE).await {
+                    Ok(Some(line)) => line,
+                    Ok(None) => {
+                        return Err((
+                            true,
+                            format!("shared helper closed stdout while awaiting {method}"),
+                        ));
+                    }
+                    Err(e) => {
+                        return Err((true, format!("shared helper read {method}: {e}")));
+                    }
+                };
+                let Ok(value) = serde_json::from_str::<Value>(raw.trim()) else {
+                    continue;
+                };
+                if value.get("id").and_then(Value::as_str) != Some(req_id.as_str()) {
+                    // Unsolicited notification (e.g. `sessionDriverExited`); keep reading.
+                    continue;
+                }
+                if let Some(err) = value.get("error") {
+                    let msg = err
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("helper service error");
+                    // Structured JSON-RPC error keeps stream framing intact (do not invalidate).
+                    return Err((false, format!("{method} failed: {msg}")));
+                }
+                return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+            }
+        })
+        .await;
+        match outcome {
+            Ok(Ok(val)) => {
+                in_flight.disarm();
+                Ok(val)
+            }
+            Ok(Err((fatal, msg))) => {
+                if !fatal {
+                    in_flight.disarm();
+                }
+                Err(msg)
+            }
+            Err(_) => {
+                // Keep `in_flight` armed so dropping it invalidates the client and prevents a late
+                // reply from desynchronizing subsequent RPCs.
+                Err(format!("shared helper RPC {method} timed out"))
+            }
+        }
+    }
+
+    pub(super) async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.request_with_timeout(method, params, SHARED_SERVICE_RPC_TIMEOUT)
+            .await
+    }
+
+    pub(super) async fn open_session(
+        &mut self,
+        session_id: &str,
+        token: &str,
+        manifest_path: &Path,
+        environment: &[(String, String)],
+    ) -> Result<AgentSessionDescriptor, String> {
+        let env_list: Vec<Value> = environment
+            .iter()
+            .map(|(name, value)| json!({ "name": name, "value": value }))
+            .collect();
+        let result = self
+            .request(
+                "openSession",
+                json!({
+                    "sessionId": session_id,
+                    "token": token,
+                    "capabilityManifestPath": manifest_path.to_string_lossy(),
+                    "environment": env_list,
+                }),
+            )
+            .await?;
+        let socket_path = result
+            .get("socketPath")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "openSession reply missing socketPath".to_owned())?;
+        let launch = result
+            .get("launch")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "openSession reply missing launch token".to_owned())?;
+        let service_pid = result
+            .get("servicePid")
+            .and_then(Value::as_u64)
+            .and_then(|p| u32::try_from(p).ok())
+            .unwrap_or(self.hello.pid);
+        Ok(AgentSessionDescriptor {
+            session_id: session_id.to_owned(),
+            socket_path: PathBuf::from(socket_path),
+            launch: launch.to_owned(),
+            token: token.to_owned(),
+            service_pid,
+            generation: self.generation,
+            executable: self.executable.clone(),
+            bundle_id: self.bundle_id.clone(),
+            features: self.hello.features.clone(),
+        })
+    }
+
+    pub(super) async fn stop_session(&mut self, session_id: &str) -> Result<bool, String> {
+        let result = self
+            .request("stopSession", json!({ "sessionId": session_id }))
+            .await?;
+        Ok(result
+            .get("stopped")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
+    }
+
+    pub(super) async fn close_session_with_timeout(
+        &mut self,
+        session_id: &str,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let _ = self
+            .request_with_timeout("closeSession", json!({ "sessionId": session_id }), timeout)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn shutdown(mut self) {
+        self.service_alive
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.stdin.take();
+        if self.is_invalidated()
+            || tokio::time::timeout(Duration::from_millis(500), self.child.wait())
+                .await
+                .is_err()
+        {
+            let _ = self.child.kill().await;
+            let _ = self.child.wait().await;
+        }
+        if let Some(task) = self.stderr_task.take() {
+            let _ = finish_stderr_drain(task).await;
+        }
+    }
+}
