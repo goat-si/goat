@@ -1,0 +1,532 @@
+//! Interrupts, held and late turns, direct goal control, request answers and inbound routing.
+
+use super::*;
+
+impl Actor {
+    pub(super) fn interrupt(&mut self, turn_id: &str) -> Result<(), EngineError> {
+        // A run held for its goal's next turn has no Codex turn running: it ends interrupted now,
+        // and the goal is paused so Codex does not continue it (v1 resolveGoalStopTarget,
+        // CodexAdapterV2.ts:6365-6435). A continuation turn that starts anyway is an orphan.
+        if self
+            .owned
+            .as_ref()
+            .is_some_and(|o| o.hold.is_some() && (o.host_turn == turn_id || o.turn_id == turn_id))
+        {
+            if self.goal_activating {
+                self.goal_activation_stopped = true;
+                self.stopped_goal_activations
+                    .insert(self.goal_activation_generation);
+            }
+            if self.goal_active {
+                self.spawn_goal_pause(Vec::new());
+            }
+            self.settle_hold(Some(TurnOutcome::Interrupted));
+            return Ok(());
+        }
+        if let Some(owned) = self.owned.as_mut()
+            && (owned.turn_id == turn_id || owned.host_turn == turn_id)
+        {
+            if self.goal_activating {
+                self.goal_activation_stopped = true;
+                self.stopped_goal_activations
+                    .insert(self.goal_activation_generation);
+            }
+            owned.interrupting = true;
+            let turn = owned.turn_id.clone();
+            self.stopped_turns.insert(turn.clone());
+            self.stop_deadline = Some(Instant::now() + self.options.stop_grace);
+            // v1 Stop interrupts the turn's descendants too (codexSubagents.ts, #1636).
+            let mut targets = vec![(self.codex_thread.clone(), turn.clone())];
+            targets.extend(self.subagents.stop(&turn));
+            if self.goal_active {
+                // The goal is paused first, so Codex does not continue it after the stop; the
+                // stop's grace counts from when the interrupt can go out (review r2 P2).
+                self.stop_deadline =
+                    Some(Instant::now() + GOAL_PAUSE_BOUND + self.options.stop_grace);
+                self.spawn_goal_pause(targets);
+            } else {
+                self.spawn_interrupts(targets);
+            }
+            return Ok(());
+        }
+        // A start that waits behind a turn GOAT did not start: the stop interrupts that turn too.
+        if let Some(foreign) = self.native_running.clone()
+            && self.owned.is_none()
+            && matches!(
+                self.dispatch.as_ref().map(|d| &d.phase),
+                Some(DispatchPhase::Guarding { .. })
+            )
+        {
+            self.stopped_turns.insert(foreign.clone());
+            let targets = vec![(self.codex_thread.clone(), foreign)];
+            if self.goal_active {
+                self.spawn_goal_pause(targets);
+            } else {
+                self.spawn_interrupts(targets);
+            }
+        }
+        match self.dispatch.as_ref().map(|d| &d.phase) {
+            // Nothing was sent yet: the stop cancels the start; there is nothing to kill.
+            Some(
+                DispatchPhase::Guarding { .. }
+                | DispatchPhase::Configuring
+                | DispatchPhase::GoalRead { .. },
+            ) => {
+                self.finish_dispatch(TurnStartResult::Declined {
+                    reason: "GOAT stopped this before it was sent to Codex".into(),
+                });
+            }
+            Some(DispatchPhase::GoalMutation { .. }) => {
+                self.finish_dispatch(TurnStartResult::Unknown {
+                    reason: "Goal change was sent before Stop; its result is unknown".into(),
+                });
+            }
+            // turn/start (or the adopting steer) is out: stop the turn once Codex answers, or end
+            // the process if it does not answer within the stop grace (the turn may be running).
+            Some(_) => {
+                self.interrupt_pending = true;
+                self.stop_deadline = Some(Instant::now() + self.options.stop_grace);
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// Stops only the named unowned native turn currently holding a guarded start, without
+    /// cancelling the pending `dispatch` (so the held message starts once Codex finishes that
+    /// turn, matching GOAT 1 `CodexHeldTurnStop.ts`).
+    pub(super) fn stop_held_turn(
+        &mut self,
+        native_turn_id: &str,
+    ) -> Result<goat2_contracts::StopHeldTurnOutcome, EngineError> {
+        let holding_named_unowned = self.owned.is_none()
+            && matches!(
+                self.dispatch.as_ref().map(|d| &d.phase),
+                Some(DispatchPhase::Guarding { .. })
+            )
+            && self.start_hold.as_ref().is_some_and(|hold| {
+                hold.reason == goat2_contracts::RunStartHoldReason::UnownedTurn
+                    && hold.native_turn_id.as_deref() == Some(native_turn_id)
+            })
+            && self.native_running.as_deref() == Some(native_turn_id);
+        if !holding_named_unowned {
+            return Ok(goat2_contracts::StopHeldTurnOutcome::None);
+        }
+        // Do NOT insert into `self.stopped_turns`: that set turns the guard into
+        // `RestartSurvivor` (re-interrupting and declining this run after `stop_grace`).
+        // Here we only interrupt the foreign turn while keeping `self.dispatch` alive in
+        // `UnownedTurn` hold so the held message starts as soon as Codex ends that turn.
+        let targets = vec![(self.codex_thread.clone(), native_turn_id.to_owned())];
+        if self.goal_active {
+            self.spawn_goal_pause(targets);
+        } else {
+            self.spawn_interrupts(targets);
+        }
+        Ok(goat2_contracts::StopHeldTurnOutcome::Stopping)
+    }
+
+    /// Direct non-chat 1-click goal control (`thread/goal/set` / `thread/goal/clear` with
+    /// `origin: "user"`), matching ChatGPT.app without injecting chat messages, without empty
+    /// `turn/start`, and without synthetic assistant turns.
+    pub(super) fn direct_goal_control(
+        &mut self,
+        action: goat2_contracts::GoalControlAction,
+        run_id: Option<goat2_contracts::RunId>,
+        reply: oneshot::Sender<Result<goat2_engine_api::EngineGoalControlResult, EngineError>>,
+    ) {
+        use goat2_contracts::GoalControlAction;
+        self.goal_revision = self.goal_revision.wrapping_add(1);
+        match action {
+            GoalControlAction::Resume => {
+                if self.owned.is_some()
+                    || self.dispatch.is_some()
+                    || self.thread_active
+                    || self.native_running.is_some()
+                    || self.resume_busy
+                {
+                    let _ = reply.send(Err(EngineError::NotAllowed(
+                        "Codex is already running a turn; wait for it to finish before resuming the goal."
+                            .into(),
+                    )));
+                    return;
+                }
+                if self.goal_activating || self.goal_pausing > 0 {
+                    let _ = reply.send(Err(EngineError::NotAllowed(
+                        "The previous goal change is still settling; try again in a moment.".into(),
+                    )));
+                    return;
+                }
+                self.next_direct_goal += 1;
+                let id = self.next_direct_goal;
+                let host_turn = format!("goal-resume-{}-{id}", self.process_generation);
+                // Arm a run-hold slot before sending `thread/goal/set { status: "active" }` so
+                // Codex's server-side `continue_if_idle()` -> `start_goal_turn_if_idle()` turn
+                // is adopted into this run instead of being killed as an unsolicited orphan.
+                self.owned = Some(Owned {
+                    turn_id: host_turn.clone(),
+                    host_turn: host_turn.clone(),
+                    hold: Some((TurnOutcome::Done, far_future())),
+                    started: false,
+                    interrupting: false,
+                    ordinal: 0,
+                    ticket: self.rejected.ticket(),
+                    run_id,
+                    retry_attempt: None,
+                    announced: std::cell::Cell::new(false),
+                    positions: HashMap::new(),
+                    outputs: HashMap::new(),
+                    completed: HashSet::new(),
+                    accepted_steers: HashMap::new(),
+                    consumed_client_ids: HashSet::new(),
+                });
+                self.goal_activating = true;
+                self.goal_activation_stopped = false;
+                self.last_finished_host_turn = None;
+                self.goal_activation_generation += 1;
+                let generation = self.goal_activation_generation;
+                let goal_rev = self.goal_revision;
+                self.direct_goals.insert(id, reply);
+                let conn = self.conn.clone();
+                let internal = self.internal.clone();
+                let thread = self.codex_thread.clone();
+                tokio::spawn(async move {
+                    // P0-01.8: ungated on purpose; goal set carries only the goal's status.
+                    let result = conn
+                        .request_value(
+                            methods::THREAD_GOAL_SET,
+                            &json!({ "threadId": thread, "origin": "user", "status": "active" }),
+                        )
+                        .await;
+                    let _ = internal.send(Internal::DirectGoalControlAnswered {
+                        id,
+                        generation,
+                        goal_rev,
+                        action,
+                        host_turn: Some(host_turn),
+                        result,
+                    });
+                });
+            }
+            GoalControlAction::Pause | GoalControlAction::Clear => {
+                if self.goal_activating {
+                    self.goal_activation_stopped = true;
+                    self.stopped_goal_activations
+                        .insert(self.goal_activation_generation);
+                }
+                self.next_direct_goal += 1;
+                let id = self.next_direct_goal;
+                self.direct_goals.insert(id, reply);
+                let conn = self.conn.clone();
+                let internal = self.internal.clone();
+                let thread = self.codex_thread.clone();
+                tokio::spawn(async move {
+                    // P0-01.8: ungated on purpose; goal set/clear carry no GOAT context.
+                    let (method, params) = match action {
+                        GoalControlAction::Pause => (
+                            methods::THREAD_GOAL_SET,
+                            json!({ "threadId": thread, "origin": "user", "status": "paused" }),
+                        ),
+                        GoalControlAction::Clear => (
+                            methods::THREAD_GOAL_CLEAR,
+                            json!({ "threadId": thread, "origin": "user" }),
+                        ),
+                        GoalControlAction::Resume => unreachable!(),
+                    };
+                    let result = conn.request_value(method, &params).await;
+                    let _ = internal.send(Internal::DirectGoalControlAnswered {
+                        id,
+                        generation: 0,
+                        goal_rev: 0,
+                        action,
+                        host_turn: None,
+                        result,
+                    });
+                });
+            }
+        }
+    }
+
+    pub(super) fn spawn_interrupt(&self, turn_id: &str) {
+        self.spawn_interrupts(vec![(self.codex_thread.clone(), turn_id.to_string())]);
+    }
+
+    pub(super) fn spawn_interrupt_on(&self, thread_id: &str, turn_id: &str) {
+        self.spawn_interrupts(vec![(thread_id.to_string(), turn_id.to_string())]);
+    }
+
+    /// turn/interrupt for each (thread, turn), written in this order (a request is written when
+    /// first polled, so polling them together keeps the order without waiting for answers).
+    pub(super) fn spawn_interrupts(&self, targets: Vec<(String, String)>) {
+        self.spawn_ordered(None, targets);
+    }
+
+    /// thread/goal/set paused, then, once it answered, turn/interrupt for each target (v1 pauses
+    /// the goal before it stops a goal turn, CodexAdapterV2.ts:4068-4095, 6401-6412). The pause is
+    /// bounded at 10 s (v1 CodexAdapterV2.ts:5604-5610); until it answers, a turn Codex starts
+    /// counts as continuing the goal.
+    pub(super) fn spawn_goal_pause(&mut self, targets: Vec<(String, String)>) {
+        self.goal_revision = self.goal_revision.wrapping_add(1);
+        self.goal_pausing += 1;
+        self.spawn_ordered(Some(self.internal.clone()), targets);
+    }
+
+    pub(super) fn spawn_ordered(
+        &self,
+        pause: Option<mpsc::UnboundedSender<Internal>>,
+        targets: Vec<(String, String)>,
+    ) {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::Poll;
+        let conn = self.conn.clone();
+        let thread = self.codex_thread.clone();
+        tokio::spawn(async move {
+            let mut calls: Vec<Pin<Box<dyn Future<Output = ()> + Send>>> = Vec::new();
+            if let Some(internal) = pause {
+                let conn = conn.clone();
+                // The pause is answered (or times out at 500 ms, ChatGPT.app parity) before any
+                // interrupt goes out, so Codex never sees a goal turn stopped while its goal
+                // still reads active (v1 awaits it, CodexAdapterV2.ts:4080-4090, 5605-5620).
+                let params = json!({ "threadId": thread, "origin": "user", "status": "paused" });
+                // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
+                // goal set carries only the goal's status (and the person's objective).
+                let call = conn.request_value(methods::THREAD_GOAL_SET, &params);
+                let goal = tokio::time::timeout(GOAL_PAUSE_BOUND, call)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|v| v.get("goal").cloned());
+                let _ = internal.send(Internal::GoalPaused { goal });
+            }
+            calls.extend(targets.into_iter().map(|(thread_id, turn_id)| {
+                let conn = conn.clone();
+                Box::pin(async move {
+                    let params = TurnInterruptParams { thread_id, turn_id };
+                    let _ = conn.request_value(methods::TURN_INTERRUPT, &params).await;
+                }) as Pin<Box<dyn Future<Output = ()> + Send>>
+            }));
+            std::future::poll_fn(|cx| {
+                calls.retain_mut(|call| call.as_mut().poll(cx).is_pending());
+                if calls.is_empty() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+        });
+    }
+
+    pub(super) fn answer(&mut self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
+        let generation = key
+            .strip_prefix("codex:")
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|g| g.parse::<u64>().ok());
+        if generation != Some(self.process_generation) {
+            return Err(EngineError::Transport(format!(
+                "request {key} belongs to another Codex process"
+            )));
+        }
+        let Some(pending) = self.pending.get(key) else {
+            return Err(EngineError::Transport(format!("no open request {key}")));
+        };
+        let outcome = answer.outcome;
+        let mode = self.runtime_mode.clone();
+        let body: Result<Value, String> = match &pending.kind {
+            PendingKind::Command => approvals::command_decision(outcome.clone())
+                .map(|decision| json!({ "decision": decision.to_value() }))
+                .map_err(|e| e.to_string()),
+            PendingKind::FileChange => approvals::file_change_decision(outcome.clone())
+                .map(|decision| json!({ "decision": decision }))
+                .map_err(|e| e.to_string()),
+            PendingKind::Permissions { requested } => {
+                approvals::permissions_response(outcome.clone(), requested)
+                    .map_err(|e| e.to_string())
+            }
+            PendingKind::UserInput { ids } => match outcome {
+                RequestOutcome::Answered => Ok(approvals::user_input_answers(
+                    &answer.answers.clone().unwrap_or_default(),
+                    ids,
+                )),
+                RequestOutcome::Cancel => Ok(approvals::user_input_answers(&Map::new(), ids)),
+                ref other => Err(format!("a question is answered, not {other:?}")),
+            },
+            PendingKind::Elicitation { raw } => {
+                approvals::elicitation::response(raw, outcome.clone()).map_err(|e| e.to_string())
+            }
+            PendingKind::ElicitationUrl => {
+                Ok(approvals::elicitation::url_response(outcome.clone()))
+            }
+            PendingKind::ElicitationForm { raw } => Ok(approvals::elicitation::form_response(
+                raw,
+                outcome.clone(),
+                answer.answers.as_ref(),
+            )),
+        };
+        let body = body.map_err(EngineError::Transport)?;
+        let allowance_kind = match pending.kind {
+            PendingKind::Command => Some(ProviderRequestKind::Command),
+            PendingKind::FileChange => Some(ProviderRequestKind::FileChange),
+            _ => None,
+        };
+        self.conn
+            .respond(&pending.rpc_id, body)
+            .map_err(|e| EngineError::Transport(e.to_string()))?;
+        if let Some(kind) = allowance_kind
+            && approvals::records_session_allowance(outcome)
+            && pending.allowance_epoch == self.allowance_epoch
+        {
+            let thread = pending.subagent_thread.clone();
+            self.allowance_for(thread.as_deref())
+                .kinds_for(mode)
+                .insert(kind);
+        }
+        self.pending.remove(key);
+        Ok(())
+    }
+
+    // ---- inbound ----
+
+    pub(super) async fn on_inbound(&mut self, inbound: Inbound) {
+        if let Some(Dispatch {
+            phase: DispatchPhase::CompactWaiting { ticket, .. },
+            ..
+        }) = &self.dispatch
+            && let Inbound::Notification(Notification::TurnStarted(n)) = &inbound
+            && n.thread_id == self.codex_thread
+        {
+            let ticket = *ticket;
+            let turn = n.turn.id.clone();
+            let attempt = self.dispatch.as_ref().unwrap().attempt;
+            self.early.push(inbound);
+            self.on_turn_start_answer(
+                attempt,
+                ticket,
+                Ok(json!({"turn":{"id":turn,"status":"inProgress"}})),
+            )
+            .await;
+            return;
+        }
+        // While turn/start (or a steer that adopts a turn) is unanswered, frames for turns not
+        // yet claimed wait for the answer.
+        if matches!(
+            self.dispatch,
+            Some(Dispatch {
+                phase: DispatchPhase::Sending | DispatchPhase::Adopting { .. },
+                ..
+            })
+        ) && self.is_unclaimed(&inbound)
+        {
+            self.early.push(inbound);
+            return;
+        }
+        self.handle_inbound(inbound).await;
+    }
+
+    pub(super) fn is_unclaimed(&self, inbound: &Inbound) -> bool {
+        // v1 awaits the registered turn for an elicitation that names none
+        // (CodexAdapterV2.ts:5061-5066): hold it until the start answer registers ours.
+        if let Inbound::Request {
+            request: ServerRequest::Elicitation(p),
+            ..
+        } = inbound
+            && p.turn_id.is_none()
+        {
+            return self.owned.is_none();
+        }
+        let turn = match inbound {
+            Inbound::Notification(n) => n.turn_id().map(str::to_string),
+            Inbound::Request { request, .. } => request.turn_id().map(str::to_string),
+            _ => None,
+        };
+        turn.is_some_and(|t| self.owned.as_ref().is_none_or(|o| o.turn_id != t))
+    }
+
+    pub(super) async fn handle_inbound(&mut self, inbound: Inbound) {
+        match inbound {
+            Inbound::Notification(notification) => self.on_notification(notification).await,
+            Inbound::Request { id, request } => self.on_request(id, request),
+            Inbound::LateResponse { method, result, .. } => {
+                if method == methods::TURN_START {
+                    self.on_late_turn_start(result);
+                }
+            }
+            Inbound::Retired { .. } | Inbound::Closed | Inbound::Diagnostic(_) => {}
+        }
+    }
+
+    /// v1 CodexAdapterV2.ts:6611-6640: stop a turn Codex started after its start timed out,
+    /// unless a run owns it or a newer start is on its way.
+    pub(super) fn on_late_turn_start(&mut self, result: Result<Value, RpcError>) {
+        let Some(turn) = result.ok().and_then(|v| {
+            v.pointer("/turn/id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        }) else {
+            return;
+        };
+        let owned = self.owned.as_ref().is_some_and(|o| o.turn_id == turn);
+        if owned || self.settled.contains(&turn) {
+            return;
+        }
+        // A newer start is on its way and may adopt this turn (v1 CodexAdapterV2.ts:6622-6628);
+        // once it settles without owning it, the turn is stopped ([Self::stop_deferred_late_turns]).
+        if self.dispatch.is_some() {
+            self.late_deferred.insert(turn);
+            return;
+        }
+        self.stop_late_turn(turn);
+    }
+
+    /// Interrupts a late turn no run owns and bounds it with the stop grace: Codex may accept the
+    /// interrupt and keep the turn running (v1 #3444), and the thread reads idle, so no Stop can
+    /// reach it.
+    pub(super) fn stop_late_turn(&mut self, turn: String) {
+        self.stopped_turns.insert(turn.clone());
+        self.late_stops
+            .insert(turn.clone(), Instant::now() + self.options.stop_grace);
+        self.spawn_interrupt(&turn);
+    }
+
+    pub(super) fn publish_goal(&mut self, goal: Option<goat2_contracts::ProviderGoal>) {
+        let redacted = redact_goal(&self.redact, goal.clone());
+        let publish = self
+            .goal_delivery
+            .lock()
+            .expect("goal delivery")
+            .should_publish(&redacted);
+        if publish {
+            self.emit(EngineEvent::GoalUpdated { goal });
+        }
+    }
+
+    pub(super) fn observe_goal(&mut self, goal: Option<goat2_contracts::ProviderGoal>) {
+        if self.goal_updates_held() {
+            self.held_goal = Some(goal);
+        } else {
+            self.publish_goal(goal);
+        }
+    }
+
+    pub(super) fn flush_goal(&mut self) {
+        if let Some(goal) = self.held_goal.take() {
+            self.publish_goal(goal);
+        }
+    }
+
+    pub(super) fn goal_updates_held(&self) -> bool {
+        self.goal_activating || self.dispatch.as_ref().is_some_and(|d| d.activate_goal)
+    }
+
+    /// After a start settled: each late turn that arrived meanwhile and that this start did not
+    /// adopt is stopped as a late turn.
+    pub(super) fn stop_deferred_late_turns(&mut self, adopted: Option<&str>) {
+        for turn in std::mem::take(&mut self.late_deferred) {
+            let owned = self.owned.as_ref().is_some_and(|o| o.turn_id == turn);
+            if owned || adopted == Some(turn.as_str()) || self.settled.contains(&turn) {
+                continue;
+            }
+            self.stop_late_turn(turn);
+        }
+    }
+}

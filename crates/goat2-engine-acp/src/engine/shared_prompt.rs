@@ -1,0 +1,524 @@
+//! Prompt blocks, `session/prompt`, settings and config writes.
+
+use super::*;
+
+impl Shared {
+    /// The prompt's content blocks, and whether `preamble` went in front of them.
+    pub(super) fn prompt_blocks(
+        &self,
+        inputs: &[EngineInput],
+        preamble: Option<String>,
+    ) -> Result<(Vec<ContentBlock>, bool), String> {
+        let init = self.init.get().cloned().unwrap_or_default();
+        let resolve =
+            |a: &ChatAttachment| self.resolver.as_ref().and_then(|r| r(&self.thread_id, a));
+        let mut text = inputs
+            .iter()
+            .map(|i| i.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        text = self.flavor.rewrite_user_text(text);
+        let attachments: Vec<&ChatAttachment> =
+            inputs.iter().flat_map(|i| i.attachments.iter()).collect();
+        // v1 providerMessageTextWithAttachmentPaths (attachmentPrompt.ts:154-176).
+        for attachment in &attachments {
+            let kind = match attachment.kind {
+                ChatAttachmentType::Image => "image",
+                ChatAttachmentType::File => "file",
+                ChatAttachmentType::Unknown(ref kind) => {
+                    return Err(format!("Unsupported attachment type: {kind}"));
+                }
+            };
+            let context = match resolve(attachment) {
+                Some(path) => format!(
+                    "[Attached {kind} \"{}\" is saved at: {}]",
+                    attachment.name,
+                    path.display()
+                ),
+                None => format!(
+                    "[Attached {kind} \"{}\" is unavailable: could not resolve a saved path for attachment '{}'.]",
+                    attachment.name, attachment.id
+                ),
+            };
+            text = if text.is_empty() {
+                context
+            } else {
+                format!("{text}\n\n{context}")
+            };
+        }
+        let mut blocks = Vec::new();
+        // Slash commands must stay first: v1 acpAppContext.ts:63-64 skips the context for them and
+        // does not commit it, so the next prompt still carries it (final review finding 10).
+        let mut sent_preamble = false;
+        if let Some(preamble) = preamble.filter(|p| !p.trim().is_empty())
+            && !text.trim_start().starts_with('/')
+        {
+            blocks.push(ContentBlock::Text(TextContent::new(preamble)));
+            sent_preamble = true;
+        }
+        if !text.is_empty() {
+            blocks.push(ContentBlock::Text(TextContent::new(text)));
+        }
+        let resolved: Vec<(&ChatAttachment, Option<PathBuf>)> =
+            attachments.iter().map(|a| (*a, resolve(a))).collect();
+        {
+            // The agent may read what was attached to it, and no other saved file.
+            let mut files = self.attachment_files.lock().expect("attachments");
+            for path in resolved.iter().filter_map(|(_, path)| path.clone()) {
+                if !files.contains(&path) {
+                    files.push(path);
+                }
+            }
+            let excess = files.len().saturating_sub(MAX_READABLE_ATTACHMENTS);
+            files.drain(..excess);
+        }
+        let prompt_attachments: Vec<PromptAttachment<'_>> = resolved
+            .iter()
+            .map(|(attachment, path)| PromptAttachment {
+                attachment,
+                path: path.as_deref(),
+            })
+            .collect();
+        let config_options = self.state.lock().expect("state").config_options.clone();
+        if let Some(result) =
+            self.flavor
+                .prompt_attachment_blocks(&init, &config_options, &prompt_attachments)
+        {
+            for value in result? {
+                blocks.push(
+                    serde_json::from_value::<ContentBlock>(value)
+                        .map_err(|e| format!("Invalid attachment content: {e}"))?,
+                );
+            }
+        } else if self.flavor.supports_image_prompts(&init) {
+            for attachment in attachments.iter().filter(|a| {
+                a.kind == ChatAttachmentType::Image
+                    && ["image/gif", "image/jpeg", "image/png", "image/webp"]
+                        .contains(&a.mime_type.as_str())
+            }) {
+                let path = resolve(attachment)
+                    .ok_or_else(|| format!("Invalid attachment id '{}'", attachment.id))?;
+                let bytes = std::fs::read(&path)
+                    .map_err(|_| format!("Failed to read attachment '{}'", attachment.id))?;
+                use base64::Engine as _;
+                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                blocks.push(ContentBlock::Image(ImageContent::new(
+                    data,
+                    attachment.mime_type.clone(),
+                )));
+            }
+        }
+        if blocks.is_empty() {
+            return Err("A turn requires text or supported attachments.".into());
+        }
+        Ok((blocks, sent_preamble))
+    }
+
+    /// Send one `session/prompt` for `turn_id`; its answer settles the turn in the background.
+    /// With a gate (P0-01.8: the prompt carries the session's preamble or recalled memory) the
+    /// prompt is written only under a permit of it, and this waits for the writer's verdict: a
+    /// refused prompt is never written ([PromptNotSent::Refused]) and its answer is never awaited.
+    pub(super) async fn send_prompt(
+        self: &Arc<Self>,
+        turn_id: String,
+        prompt_seq: u64,
+        blocks: Vec<ContentBlock>,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<(), PromptNotSent> {
+        let failed = |e: &dyn std::fmt::Display| PromptNotSent::Failed(e.to_string());
+        let conn = self.conn().map_err(|e| failed(&e))?.clone();
+        self.flavor.prompt_sent(&self.session_id());
+        let mut request = PromptRequest::new(self.session_id(), blocks);
+        if let Some(meta) = meta_of(self.flavor.prompt_meta(&prompt_id_of(&turn_id, prompt_seq))) {
+            request = request.meta(meta);
+        }
+        let message = UntypedMessage::new("session/prompt", request).map_err(|e| failed(&e))?;
+        // v1 `watchPromptOutcome` (adapter.ts:6812-6830) starts before the prompt is sent.
+        let watch = self
+            .flavor
+            .watch_prompt_outcome(&self.session_id(), &self.agent_env);
+        let prepared = conn.prepare_request(message);
+        let gated = gate.map(|gate| {
+            let id = serde_json::to_string(prepared.raw_id()).unwrap_or_default();
+            let verdict = self.gated.register(id.clone(), gate);
+            (id, verdict)
+        });
+        let mut response = Box::pin(prepared.block_task());
+        let mut answered = None;
+        if let Some((id, mut verdict)) = gated {
+            tokio::select! {
+                biased;
+                sent = &mut verdict => match sent {
+                    Ok(crate::send_gate::Sent::Written) => {}
+                    Ok(crate::send_gate::Sent::Refused) => return Err(PromptNotSent::Refused),
+                    Ok(crate::send_gate::Sent::WriteFailed) => {
+                        return Err(PromptNotSent::Failed(
+                            "the session/prompt write to the agent failed".into(),
+                        ));
+                    }
+                    Err(_) => return Err(PromptNotSent::NotWritten),
+                },
+                // An answer means the prompt was written. A failure before the writer's
+                // verdict (the connection closed, or the prompt was never published) counts as
+                // written only when the writer already said so; otherwise the prompt is dropped
+                // unwritten (the writer never writes a line whose caller stopped waiting).
+                answer = &mut response => {
+                    if answer.is_err() {
+                        self.gated.forget(&id);
+                        if let Some(not_sent) = failed_before_verdict(verdict.try_recv()) {
+                            return Err(not_sent);
+                        }
+                    }
+                    answered = Some(answer);
+                }
+            }
+        }
+        let shared = Arc::clone(self);
+        let task_turn_id = turn_id.clone();
+        let handle = tokio::spawn(async move {
+            let answer = match answered {
+                Some(answer) => answer,
+                None => response.await,
+            };
+            match answer {
+                Ok(response) => {
+                    let failure = match watch {
+                        Some(check) => {
+                            let seen = response.clone();
+                            tokio::task::spawn_blocking(move || check.check(&seen))
+                                .await
+                                .ok()
+                                .flatten()
+                        }
+                        None => None,
+                    };
+                    match failure {
+                        // A failure the stop reason hid restarts the agent before the next turn.
+                        Some(message) => {
+                            if shared.settle(&task_turn_id, prompt_seq, Err(message)) {
+                                shared.terminate("restart after a failed prompt outcome".into());
+                            }
+                        }
+                        None => {
+                            shared
+                                .capture_transcript_usage_before_settle(&task_turn_id, prompt_seq)
+                                .await;
+                            shared.settle(&task_turn_id, prompt_seq, Ok(response));
+                        }
+                    }
+                }
+                Err(error) => {
+                    let prompt_error = PromptError {
+                        code: error.code.into(),
+                        message: error.message.clone(),
+                        data: error.data.clone(),
+                    };
+                    if let Some(sign_in_message) = shared.flavor.is_prompt_auth_error(&prompt_error)
+                    {
+                        shared.auth_required(None, Some(sign_in_message));
+                    }
+                    // v1 `restartRuntimeAfterPromptError` (adapter.ts:6982-6989).
+                    let restart = shared.flavor.restart_after_prompt_error(&prompt_error);
+                    if shared.settle(&task_turn_id, prompt_seq, Err(error.to_string())) && restart {
+                        shared.terminate("restart after a prompt error".into());
+                    }
+                }
+            }
+        });
+        let mut state = self.state.lock().expect("state");
+        if let Some(turn) = state.turn.as_mut()
+            && turn.turn_id == turn_id
+            && turn.prompt_seq == prompt_seq
+            && let Some(prev) = turn.prompt_abort.replace(handle.abort_handle())
+        {
+            prev.abort();
+        }
+        Ok(())
+    }
+
+    pub(super) async fn apply_settings(&self, settings: &TurnSettings) -> Result<(), String> {
+        let (mode_changed, first_mode_write, model_changed) = {
+            let state = self.state.lock().expect("state");
+            (
+                state.runtime_mode != Some(settings.runtime_mode.clone()),
+                state.runtime_mode.is_none(),
+                state.model_selection.as_ref() != Some(&settings.model_selection),
+            )
+        };
+        if mode_changed {
+            self.policy.lock().expect("policy").runtime_mode = settings.runtime_mode.clone();
+            let (modes, config_options, current_mode, before_full_access) = {
+                let state = self.state.lock().expect("state");
+                let (_, current) = crate::registry::modes::mode_choices(
+                    state.modes.as_ref(),
+                    &state.config_options,
+                );
+                let before = state
+                    .full_access_write
+                    .as_ref()
+                    .filter(|(_, written)| current.as_deref() == Some(written.as_str()))
+                    .map(|(before, _)| before.clone());
+                (
+                    state.modes.clone(),
+                    state.config_options.clone(),
+                    current,
+                    before,
+                )
+            };
+            let context = ModeContext {
+                modes: modes.as_ref(),
+                config_options: &config_options,
+                first_write: first_mode_write,
+                before_full_access: before_full_access.as_deref(),
+            };
+            let written = match self
+                .flavor
+                .mode_write(settings.runtime_mode.clone(), &context)
+            {
+                ModeWrite::Keep => None,
+                ModeWrite::Unavailable(message) => return Err(message),
+                ModeWrite::SetMode(mode_id) => {
+                    let request = SetSessionModeRequest::new(self.session_id(), mode_id.clone());
+                    self.request(
+                        "session/set_mode",
+                        json_or_null(&request),
+                        self.timeouts.request,
+                    )
+                    .await
+                    .map_err(|e| format!("session/set_mode {mode_id}: {e}"))?;
+                    if let Some(modes) = self.state.lock().expect("state").modes.as_mut() {
+                        modes.current_mode_id = mode_id.clone();
+                    }
+                    Some(mode_id)
+                }
+                ModeWrite::Config(write) => {
+                    self.write_config(&write).await?;
+                    if let (Some(modes), Some(mode_id)) = (
+                        self.state.lock().expect("state").modes.as_mut(),
+                        write.value.as_str(),
+                    ) {
+                        modes.current_mode_id = mode_id.to_owned();
+                    }
+                    write.value.as_str().map(str::to_owned)
+                }
+            };
+            let mut state = self.state.lock().expect("state");
+            state.full_access_write = match (&settings.runtime_mode, current_mode, written) {
+                (goat2_contracts::RuntimeMode::FullAccess, Some(before), Some(written))
+                    if before != written =>
+                {
+                    Some((before, written))
+                }
+                _ => None,
+            };
+            state.runtime_mode = Some(settings.runtime_mode.clone());
+        }
+        if model_changed {
+            let setup = {
+                let state = self.state.lock().expect("state");
+                let mut setup = state.setup.clone();
+                setup.config_options = state.config_options.clone();
+                setup
+            };
+            let init = self.init.get().cloned().unwrap_or_default();
+            let write = self
+                .flavor
+                .model_write_for(&settings.model_selection, &setup, &init);
+            self.apply_model_write(write).await?;
+            let mut state = self.state.lock().expect("state");
+            // Another model has another window: the agent's last reported size no longer holds
+            // until it reports again (the model table answers meanwhile).
+            if state
+                .model_selection
+                .as_ref()
+                .is_some_and(|m| m.model != settings.model_selection.model)
+            {
+                state.context_size = None;
+            }
+            state.model_selection = Some(settings.model_selection.clone());
+        }
+        Ok(())
+    }
+
+    /// Run one [ModelWrite].
+    pub(super) fn apply_model_write(&self, write: ModelWrite) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            match write {
+                ModelWrite::Keep => {}
+                ModelWrite::Unavailable { message } => return Err(message),
+                ModelWrite::ConfigOption { config_id, value } => {
+                    let request = json!({
+                        "sessionId": self.session_id(),
+                        "configId": config_id,
+                        "value": value,
+                    });
+                    let response = self
+                        .request("session/set_config_option", request, self.timeouts.request)
+                        .await
+                        .map_err(|e| {
+                            format!("session/set_config_option {config_id}={value}: {e}")
+                        })?;
+                    if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
+                        self.state.lock().expect("state").config_options = options.clone();
+                        if self.probe || self.suppress_instance_notifications {
+                            self.flavor.config_options_updated(options);
+                        } else {
+                            self.flavor.config_options_updated_for_instance(
+                                &self.provider_instance_key,
+                                options,
+                            );
+                        }
+                    }
+                }
+                ModelWrite::SetModel { model_id, meta } => {
+                    let mut params = json!({"sessionId": self.session_id(), "modelId": model_id});
+                    if let Some(meta) = meta {
+                        params["_meta"] = Value::Object(meta);
+                    }
+                    self.request("session/set_model", params, self.timeouts.request)
+                        .await
+                        .map_err(|e| format!("session/set_model {model_id}: {e}"))?;
+                }
+                ModelWrite::ConfigOptions(writes) => {
+                    for write in &writes {
+                        self.write_config(write).await?;
+                    }
+                }
+                ModelWrite::Sequence(writes) => {
+                    for write in writes {
+                        self.apply_model_write(write).await?;
+                    }
+                }
+                ModelWrite::OrElse(first, second) => {
+                    if self.apply_model_write(*first).await.is_err() {
+                        self.apply_model_write(*second).await?;
+                    }
+                }
+                ModelWrite::OptionalConfigByCategory { category, value } => {
+                    let option = self
+                        .state
+                        .lock()
+                        .expect("state")
+                        .config_options
+                        .iter()
+                        .find(|o| {
+                            str_field(o, "type") == Some("select")
+                                && str_field(o, "category") == Some(category.as_str())
+                        })
+                        .cloned();
+                    let Some(option) = option else {
+                        return Ok(());
+                    };
+                    let offered = select_values(&option).iter().any(|(v, _)| *v == value);
+                    if !offered || str_field(&option, "currentValue") == Some(value.as_str()) {
+                        return Ok(());
+                    }
+                    let Some(config_id) = config_option_id(&option).map(str::to_owned) else {
+                        return Ok(());
+                    };
+                    // A rejected effort is skipped and the agent's default applies.
+                    let _ = self
+                        .apply_model_write(ModelWrite::ConfigOption { config_id, value })
+                        .await;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// v1 runtime `setConfigOption` (AcpSessionRuntime.ts:1023-1075, 1363-1420) and the
+    /// `configureSession` option loop's skips (adapter.ts:6076-6113).
+    pub(super) async fn write_config(&self, write: &ConfigWrite) -> Result<(), String> {
+        let shown = match &write.value {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let options = self.state.lock().expect("state").config_options.clone();
+        let option = options
+            .iter()
+            .find(|o| crate::wire::config_option_id(o) == Some(write.config_id.as_str()));
+        match option {
+            None if write.optional => return Ok(()),
+            None => {}
+            Some(option) => {
+                let kind = option.get("type").and_then(Value::as_str);
+                if kind == Some("boolean") && !write.value.is_boolean() {
+                    if write.optional {
+                        return Ok(());
+                    }
+                    return Err(format!(
+                        "Invalid value \"{shown}\" for session config option \"{}\": expected boolean",
+                        write.config_id
+                    ));
+                }
+                if kind != Some("boolean") {
+                    let Some(value) = write.value.as_str() else {
+                        if write.optional {
+                            return Ok(());
+                        }
+                        return Err(format!(
+                            "Invalid value {shown} for session config option \"{}\": expected string",
+                            write.config_id
+                        ));
+                    };
+                    let allowed: Vec<String> = crate::wire::select_values(option)
+                        .into_iter()
+                        .map(|(value, _)| value)
+                        .collect();
+                    if kind == Some("select") && !allowed.iter().any(|a| a == value) {
+                        if write.optional {
+                            return Ok(());
+                        }
+                        if !write.allow_unlisted {
+                            return Err(format!(
+                                "Invalid value \"{value}\" for session config option \"{}\": expected one of {}",
+                                write.config_id,
+                                allowed.join(", ")
+                            ));
+                        }
+                    }
+                }
+                if !write.resend_current && option.get("currentValue") == Some(&write.value) {
+                    return Ok(());
+                }
+            }
+        }
+        let mut request = json!({
+            "sessionId": self.session_id(),
+            "configId": write.config_id,
+            "value": write.value,
+        });
+        if write.value.is_boolean() {
+            request["type"] = json!("boolean");
+        }
+        match self
+            .request("session/set_config_option", request, self.timeouts.request)
+            .await
+        {
+            Ok(response) => {
+                if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
+                    self.state.lock().expect("state").config_options = options.clone();
+                    if self.probe || self.suppress_instance_notifications {
+                        self.flavor.config_options_updated(options);
+                    } else {
+                        self.flavor.config_options_updated_for_instance(
+                            &self.provider_instance_key,
+                            options,
+                        );
+                    }
+                }
+                Ok(())
+            }
+            Err(error)
+                if write.optional
+                    && error.code == agent_client_protocol::ErrorCode::INVALID_PARAMS =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(format!(
+                "session/set_config_option {}={shown}: {error}",
+                write.config_id
+            )),
+        }
+    }
+}
