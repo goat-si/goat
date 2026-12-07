@@ -317,7 +317,17 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       verifyUrl(key, detail.url);
       if (!detail.headSha) throw new ForgeError("transport");
       return readCheckLog({ host: key.host, repository: key.repository, checkUrl: key.checkUrl, headSha: detail.headSha, signal,
-        rest: (path) => read(instance.rest.rest({ host: key.host, operation: "readCheckJob", method: "GET", path }), key, credential, signal),
+        rest: async (path) => {
+          const metadata = path.includes("/check-runs/");
+          const mapRestFailure = (error: { readonly reason?: string; readonly retryAt?: number }) => {
+            const tag = (error as { _tag?: string })._tag;
+            if (tag === "GitHubApiRateLimitError" || tag === "SourceControlRateLimitPausedError") return new ForgeError("rate_limited", error.retryAt);
+            return fixedFailure(error);
+          };
+          const result = await read(instance.rest.rest({ host: key.host, operation: "readCheckJob", method: "GET", path, ...(metadata ? { maxResponseBytes: 1024 * 1024 } : {}) }), key, credential, signal, mapRestFailure, metadata);
+          if (metadata && result.truncated) throw new ForgeError("transport");
+          return result;
+        },
         location: async (path) => {
           const pinned = await read(instance.rest.credential(key.host), key, credential, signal);
           const response = await fetchLogLocation(gitHubApiUrls(key.host).rest, path, Redacted.value(pinned.token), signal);

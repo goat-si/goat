@@ -597,6 +597,44 @@ test("quota reserve and rate-limit backoff are separate and scoped to the admitt
   } finally { await h.runtime.dispose(); }
 });
 
+test("missing check log metadata respects exhausted core quota", async () => {
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  const h = harness((request) => {
+    if (request.query.includes("PullRequestCore")) return { body: coreResponse() };
+    if (request.url.includes("/actions/runs?")) return { body: { workflow_runs: [] } };
+    if (request.url.endsWith("/actions/jobs/2")) return { body: { head_sha: "abc123", run_id: 1 }, headers: { "x-ratelimit-resource": "core", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) } };
+    throw new Error("metadata must not be fetched with exhausted quota");
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, { status: 404 });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await assert.rejects(adapter.getPullRequestCheckLog!({ ...key, checkUrl: "https://github.com/acme/web/actions/runs/1/job/2" }, credential("synthetic-quota-check"), signal()), { code: "rate_limited" });
+    assert.equal(h.requests.filter((request) => request.url.includes("/check-runs/")).length, 0);
+  } finally { globalThis.fetch = originalFetch; await h.runtime.dispose(); }
+});
+
+test("missing log metadata uses pinned policy with redirect refusal", async () => {
+  const h = harness((request) => {
+    if (request.query.includes("PullRequestCore")) return { body: coreResponse() };
+    if (request.url.includes("/actions/runs?")) return { body: { workflow_runs: [] } };
+    if (request.url.endsWith("/actions/jobs/2")) return { body: { head_sha: "abc123", run_id: 1 } };
+    if (request.url.endsWith("/check-runs/2")) return { body: { output: { title: "Failure" } } };
+    if (request.url.endsWith("/check-runs/2/annotations?per_page=50")) return { body: [] };
+    throw new Error("unexpected request");
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, { status: 404 });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.getPullRequestCheckLog!({ ...key, checkUrl: "https://github.com/acme/web/actions/runs/1/job/2" }, credential("synthetic-check"), signal());
+    assert.match(result.log ?? "", /Failure/);
+    assert.deepEqual(h.noReplay.slice(-2), [true, true]);
+    assert.equal(h.requests.filter((r) => r.url.includes("/check-runs/")).length, 2);
+    assert.ok(h.requests.every((r) => r.authorization === "Bearer synthetic-check"));
+  } finally { globalThis.fetch = originalFetch; await h.runtime.dispose(); }
+});
+
 test("rejects wrong provider, origin, returned PR identity and non-TLS snapshot before disclosure", async () => {
   const h = harness((request) => {
     const result = response(request) as { body: { data: { repository: { pullRequest: { url: string } } } } };
