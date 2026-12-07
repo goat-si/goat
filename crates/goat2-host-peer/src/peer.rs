@@ -172,7 +172,7 @@ pub const MESH_CAP_REMOTE_ATTACHMENTS: &str = "remote_dispatch.attachments/1";
 /// [MESH_CAP_REMOTE_ATTACHMENTS]: `DeliverOriginReport` is `deny_unknown_fields`, so a peer that
 /// takes files only for sends and launches is never sent the fields.
 pub const MESH_CAP_REMOTE_REPORT_ATTACHMENTS: &str = "remote_dispatch.report_attachments/1";
-pub const MESH_CAPABILITIES: [&str; 52 + cfg!(unix) as usize] = [
+pub const MESH_CAPABILITIES: [&str; 53 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
