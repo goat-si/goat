@@ -22,3 +22,36 @@ it("loads runs and then jobs only when opened", async () => {
   await expect.element(page.getByText("Showing the first 50 jobs")).toBeVisible();
   expect(load).toHaveBeenLastCalledWith(1);
 });
+
+it("requires a second click to cancel and hides cancellation without permission", async () => {
+  const load = async () => ({ runs: [{ id: 3, name: "Pending CI", runNumber: 13, attempt: 1, status: "queued", conclusion: null, event: "push", startedAt: null, updatedAt: null, url: null }], jobs: [], truncated: false });
+  const cancel = vi.fn(async () => true);
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<WorkflowRuns load={load} />);
+  await page.getByText("Workflow runs", { exact: true }).click();
+  await expect.element(page.getByText(/Pending CI/)).toBeVisible();
+  expect(document.body.textContent).not.toContain("Cancel run");
+  root.render(<WorkflowRuns load={load} cancel={cancel} />);
+  await page.getByRole("button", { name: "Cancel run" }).click();
+  expect(cancel).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "Confirm cancellation" }).click();
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledWith(3);
+  await expect.element(page.getByText("Cancellation requested")).toBeVisible();
+});
+
+it("does not offer cancellation for completed runs and disables it while an action is pending", async () => {
+  const load = async () => ({ runs: [
+    { id: 4, name: "Finished CI", runNumber: 14, attempt: 1, status: "completed", conclusion: "success", event: "push", startedAt: null, updatedAt: null, url: null },
+    { id: 5, name: "Active CI", runNumber: 15, attempt: 1, status: "in_progress", conclusion: null, event: "push", startedAt: null, updatedAt: null, url: null },
+  ], jobs: [], truncated: false });
+  const cancel = vi.fn(async () => true);
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<WorkflowRuns load={load} cancel={cancel} disabled />);
+  await page.getByText("Workflow runs", { exact: true }).click();
+  await expect.element(page.getByText(/Finished CI/)).toBeVisible();
+  const buttons = page.getByRole("button", { name: "Cancel run" });
+  await expect.element(buttons).toBeDisabled();
+  expect(document.querySelectorAll("button")).toHaveLength(1);
+  expect(cancel).not.toHaveBeenCalled();
+});

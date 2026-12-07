@@ -1,8 +1,9 @@
 import type { GitPreparePullRequestThreadResult } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../../host/client.ts";
 
-export type CheckoutSnapshot = { pending: boolean; uncertain: boolean; unavailable: boolean; message: string | null; prepared: GitPreparePullRequestThreadResult | null; mode: "local" | "worktree" | null; startedThreadId: string | null };
-const EMPTY: CheckoutSnapshot = { pending: false, uncertain: false, unavailable: false, message: null, prepared: null, mode: null, startedThreadId: null };
+/** `worktreeUnavailable`: the owning machine refused a worktree checkout as unsupported; Local stays usable. */
+export type CheckoutSnapshot = { pending: boolean; uncertain: boolean; unavailable: boolean; worktreeUnavailable: boolean; message: string | null; prepared: GitPreparePullRequestThreadResult | null; mode: "local" | "worktree" | null; startedThreadId: string | null };
+const EMPTY: CheckoutSnapshot = { pending: false, uncertain: false, unavailable: false, worktreeUnavailable: false, message: null, prepared: null, mode: null, startedThreadId: null };
 type State = { values: Map<string, CheckoutSnapshot>; listeners: Map<string, Set<() => void>> };
 const stores = new WeakMap<HostClient, State>();
 export function checkoutStore(client: HostClient) {

@@ -10,4 +10,9 @@ export type MachineNewThreadOptions = { projects: Array<Project>, providers: Arr
 /**
  * Projects whose folders are inside a Git working tree.
  */
-worktreeProjectIds: Array<ProjectId>, };
+worktreeProjectIds: Array<ProjectId>,
+/**
+ * The machine prepares a pull request checkout in a new worktree of its own for a person on
+ * another machine. Set by the host that asked, from the machine's own capability; omitted when false.
+ */
+prWorktreeCheckout?: boolean, };

@@ -38,8 +38,39 @@ const MAX_NEAREST_CHARS: usize = 200;
 
 const NONE_NEXT_HINT: &str = "No path shares a word with this query, which does not mean GOAT lacks the capability. Try other words, a path from nearest, or goat_describe without arguments for every resource.";
 
-fn availability(entry: &Value, caller: &api::Caller, proposals_enabled: bool) -> Value {
-    if !proposals_enabled
+/// Host switches that turn whole groups of paths on or off for every caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Switches {
+    /// `bot.propose` / `bot.proposals`.
+    pub proposals: bool,
+    /// `artifact.{create,update,read,list,delete,promote}` (GOAT Artifacts P1-B; the store switch).
+    pub artifacts: bool,
+}
+
+impl Switches {
+    #[cfg(test)]
+    pub(crate) const ALL: Self = Self {
+        proposals: true,
+        artifacts: true,
+    };
+
+    pub(crate) fn of(host: &dyn crate::api::McpHost) -> Self {
+        Self {
+            proposals: host.bot_proposals_enabled(),
+            artifacts: host.artifacts_enabled(),
+        }
+    }
+}
+
+fn availability(entry: &Value, caller: &api::Caller, switches: Switches) -> Value {
+    if !switches.artifacts
+        && entry["path"]
+            .as_str()
+            .is_some_and(super::artifacts::handles)
+    {
+        return json!({"now": false, "reason": "Artifacts are not turned on on this host."});
+    }
+    if !switches.proposals
         && matches!(
             entry["path"].as_str(),
             Some("bot.propose" | "bot.proposals")
@@ -86,8 +117,8 @@ fn availability(entry: &Value, caller: &api::Caller, proposals_enabled: bool) ->
     }
 }
 
-fn is_available_to_caller(entry: &Value, caller: &api::Caller, proposals_enabled: bool) -> bool {
-    availability(entry, caller, proposals_enabled)["now"] == true
+fn is_available_to_caller(entry: &Value, caller: &api::Caller, switches: Switches) -> bool {
+    availability(entry, caller, switches)["now"] == true
 }
 
 fn visible_in_describe(e: &Value, screen_capable: bool, code_mode_exposed: bool) -> bool {
@@ -100,7 +131,7 @@ fn described(
     detail: &str,
     path: bool,
     caller: &api::Caller,
-    proposals_enabled: bool,
+    switches: Switches,
     include_output_schema: bool,
     topic: Option<&str>,
 ) -> Value {
@@ -126,10 +157,7 @@ fn described(
             apply_screen_topic(obj);
             obj.entry("signature".to_owned())
                 .or_insert_with(|| json!(signature(e)));
-            obj.insert(
-                "available".to_owned(),
-                availability(e, caller, proposals_enabled),
-            );
+            obj.insert("available".to_owned(), availability(e, caller, switches));
             if let Some(shapes) = goat2_host_mcp_catalog::shapes::argument_shapes(e) {
                 obj.insert("argumentShapes".to_owned(), shapes);
             }
@@ -143,7 +171,7 @@ fn described(
                 result[key] = value.clone();
             }
         }
-        result["available"] = availability(e, caller, proposals_enabled);
+        result["available"] = availability(e, caller, switches);
         result["signature"] = json!(signature(e));
         if path {
             for key in ["guide", "examples"] {
@@ -443,7 +471,7 @@ pub(super) fn describe_with_proposals(
     caller: &api::Caller,
     screen_capable: bool,
     code_mode_exposed: bool,
-    proposals_enabled: bool,
+    switches: Switches,
 ) -> SurfaceResult {
     let describe_entry = entry("surface.describe").expect("registry has surface.describe");
     let Some(obj) = args.as_object() else {
@@ -589,7 +617,7 @@ pub(super) fn describe_with_proposals(
                         path_detail,
                         true,
                         caller,
-                        proposals_enabled,
+                        switches,
                         include_output_schema,
                         topic,
                     ));
@@ -722,7 +750,7 @@ pub(super) fn describe_with_proposals(
         };
         let unavailable_to_caller = ranked
             .iter()
-            .filter(|m| !is_available_to_caller(m.entry, caller, proposals_enabled))
+            .filter(|m| !is_available_to_caller(m.entry, caller, switches))
             .count();
 
         let total = ranked.len();
@@ -758,15 +786,7 @@ pub(super) fn describe_with_proposals(
             .skip(offset)
             .take(limit)
             .map(|m| {
-                let mut item = described(
-                    m.entry,
-                    detail,
-                    false,
-                    caller,
-                    proposals_enabled,
-                    false,
-                    None,
-                );
+                let mut item = described(m.entry, detail, false, caller, switches, false, None);
                 item["match"] = json!(match m.tier {
                     0 => "exact",
                     1 => "all",
@@ -843,7 +863,7 @@ pub(super) fn describe_with_proposals(
             }
             return SurfaceResult::ok(json!({
                 "depth": "path",
-                "entry": described(e, path_detail, true, caller, proposals_enabled, include_output_schema, topic)
+                "entry": described(e, path_detail, true, caller, switches, include_output_schema, topic)
             }));
         }
         if topic.is_some() {
@@ -871,12 +891,12 @@ pub(super) fn describe_with_proposals(
                 caller,
                 screen_capable,
                 code_mode_exposed,
-                proposals_enabled,
+                switches,
             );
         }
         let selected: Vec<_> = selected
             .into_iter()
-            .map(|e| described(e, detail, false, caller, proposals_enabled, false, None))
+            .map(|e| described(e, detail, false, caller, switches, false, None))
             .collect();
         return SurfaceResult::ok(
             json!({"depth": "resource", "resource": path, "entries": selected}),
@@ -911,7 +931,13 @@ pub(super) fn describe(
     screen_capable: bool,
     code_mode_exposed: bool,
 ) -> SurfaceResult {
-    describe_with_proposals(args, caller, screen_capable, code_mode_exposed, true)
+    describe_with_proposals(
+        args,
+        caller,
+        screen_capable,
+        code_mode_exposed,
+        Switches::ALL,
+    )
 }
 
 #[cfg(test)]
@@ -1081,7 +1107,10 @@ mod tests {
                         &caller,
                         true,
                         false,
-                        enabled,
+                        Switches {
+                            proposals: enabled,
+                            artifacts: true,
+                        },
                     ))
                     .unwrap();
                     assert_eq!(result["value"]["entry"]["available"]["now"], enabled);
@@ -1100,7 +1129,10 @@ mod tests {
             &caller,
             true,
             false,
-            false,
+            Switches {
+                proposals: false,
+                artifacts: true,
+            },
         ))
         .unwrap();
         assert!(

@@ -261,6 +261,7 @@ async fn backend(m: &Machine) -> LiveFleetBackend {
         .with_runtime_app_dirs(vec![m.root.join("Applications")])
 }
 
+#[cfg(unix)]
 fn local() -> FleetTarget {
     mk_target("local", "local", "This machine", true, &[])
 }

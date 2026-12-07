@@ -22,7 +22,7 @@ const fields = {
   "pr.capabilities": [],
   "pr.routing_identity": [],
   "pr.merge_hold": [],
-  "pr.run_action": ["action", "headSha", "mergeMethod", "updateMethod", "stackNumber", "expectedStackHeads", "replyWithSummary"],
+  "pr.run_action": ["action", "headSha", "mergeMethod", "updateMethod", "stackNumber", "expectedStackHeads", "replyWithSummary", "runId"],
   "pr.update": ["title", "body", "maintainerCanModify"],
   "pr.comment": ["body"],
   "pr.update_comment": ["commentId", "kind", "body"],
@@ -115,11 +115,11 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
   let valid = true;
   switch (method) {
     case "pr.run_action":
-      valid = oneOf(input.action, ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows", "rerun-failed-checks"]) &&
+      valid = oneOf(input.action, ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows", "rerun-failed-checks", "cancel-workflow-run"]) &&
         optional(input, "headSha", nonempty) && optional(input, "mergeMethod", (v) => oneOf(v, ["merge", "squash", "rebase", "fast-forward"])) &&
         optional(input, "updateMethod", (v) => oneOf(v, ["merge", "rebase"])) && optional(input, "stackNumber", positive) &&
         optional(input, "expectedStackHeads", (v) => Array.isArray(v) && v.every((item) => isObject(item) && hasOnlyKeys(item, ["number", "headSha"]) && positive(item.number) && nonempty(item.headSha))) &&
-        optional(input, "replyWithSummary", (v) => v === true); break;
+        optional(input, "replyWithSummary", (v) => v === true) && optional(input, "runId", (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0); break;
     case "pr.update": valid = optional(input, "title", (v) => nonempty(v, 1024)) && optional(input, "body", (v) => text(v, 65_536)) && optional(input, "maintainerCanModify", bool) && Object.keys(input).length > 0; break;
     case "pr.comment": valid = comment(input.body); break;
     case "pr.update_comment": valid = nonempty(input.commentId) && oneOf(input.kind, ["issue-comment", "review-comment"]) && comment(input.body); break;
@@ -133,6 +133,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
     case "pr.set_labels": valid = Array.isArray(input.labels) && input.labels.length >= 1 && input.labels.length <= 25 && input.labels.every((v) => nonempty(v)) && bool(input.applied); break;
   }
   if (!valid) throw new ForgeError("bad_request");
+  if (method === "pr.run_action" && (input.action === "cancel-workflow-run" ? !nonempty(input.headSha) || typeof input.runId !== "number" || Object.keys(input).some((key) => !["action", "headSha", "runId"].includes(key)) : Object.hasOwn(input, "runId"))) throw new ForgeError("bad_request");
   // Re-running checks names the head the viewer saw; without it the helper could re-run a newer head.
   if (method === "pr.run_action" && input.action === "rerun-failed-checks" &&
       (!nonempty(input.headSha) || Object.hasOwn(input, "stackNumber") || Object.hasOwn(input, "mergeMethod") || Object.hasOwn(input, "updateMethod"))) {
@@ -140,7 +141,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
   }
   // v1 PullRequestService.ts:1667-1681 refuses head guards on other actions or stacks.
   if (method === "pr.run_action" && Object.hasOwn(input, "headSha") &&
-      (!oneOf(input.action, ["merge", "enable-auto-merge", "rerun-failed-checks"]) || Object.hasOwn(input, "stackNumber"))) {
+      (!oneOf(input.action, ["merge", "enable-auto-merge", "rerun-failed-checks", "cancel-workflow-run"]) || Object.hasOwn(input, "stackNumber"))) {
     throw new ForgeError("write_precondition");
   }
   // v1 PullRequestService.ts:2019 refuses revision-specific reviews outside GitHub.

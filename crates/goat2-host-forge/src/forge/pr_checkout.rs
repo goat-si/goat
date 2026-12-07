@@ -842,6 +842,17 @@ async fn checkout_worktree(
             "The worktree allocation is unavailable.".into(),
         ));
     }
+    // A new worktree needs room; refuse at the critical level before fetching anything, so a
+    // request (from this machine or another) writes no refs or objects on a full disk. Reusing a
+    // PR worktree is never refused, as in create_worktree.
+    if record.is_none()
+        && let Some(crate::worktree::space::SpaceLevel::Critical(detail)) =
+            crate::worktree::space::disk_space(&path).map(crate::worktree::space::level)
+    {
+        return Err(ForgeHostError::Precondition(format!(
+            "Not enough free disk space for a new worktree: {detail}. Free up space or run it on another machine."
+        )));
+    }
     let lease = crate::worktree::lease::try_lease(&path)
         .ok_or_else(|| ForgeHostError::Precondition("The worktree is in use.".into()))?;
     if !valid_target(&path) {
