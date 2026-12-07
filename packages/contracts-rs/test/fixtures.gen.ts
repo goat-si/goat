@@ -7213,6 +7213,7 @@ export const host_frame__settings = {
     "automaticServerUpdates": true,
     "cliProxyEnabled": false,
     "computerUseEnabled": true,
+    "cuaStrictInputGuards": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
     "disabledBuiltInSkills": [],
@@ -7834,6 +7835,7 @@ export const host_settings_file__example = {
     "automaticServerUpdates": true,
     "cliProxyEnabled": false,
     "computerUseEnabled": true,
+    "cuaStrictInputGuards": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
     "disabledBuiltInSkills": [],
@@ -7913,6 +7915,7 @@ export const host_settings_file__future_values = {
     "automaticServerUpdates": true,
     "cliProxyEnabled": false,
     "computerUseEnabled": true,
+    "cuaStrictInputGuards": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
     "disabledBuiltInSkills": [

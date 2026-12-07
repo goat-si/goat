@@ -1501,6 +1501,16 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         computer_use_enabled: Option<bool>,
+        /// Sets [crate::HostSettings::cua_strict_input_guards]. Absent leaves it; null is invalid.
+        /// A person's setting (`DF-411`): controls whether strict input guards restrict agents.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        cua_strict_input_guards: Option<bool>,
         /// Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.
         #[serde(
             default,

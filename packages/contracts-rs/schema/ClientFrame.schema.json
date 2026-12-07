@@ -5866,6 +5866,10 @@
           "description": "Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.\nA person's setting: when false, computer use fails closed on the host.",
           "type": "boolean"
         },
+        "cuaStrictInputGuards": {
+          "description": "Sets [crate::HostSettings::cua_strict_input_guards]. Absent leaves it; null is invalid.\nA person's setting (`DF-411`): controls whether strict input guards restrict agents.",
+          "type": "boolean"
+        },
         "cursorNameLabel": {
           "$ref": "#/$defs/CursorNameLabel",
           "description": "Sets [crate::HostSettings::cursor_name_label]. Absent leaves it; null is invalid."

@@ -238,6 +238,11 @@ pub trait LaunchDriver: Send + Sync {
     async fn sleep_ms(&self, ms: i64);
 }
 
+/// Bounded poll duration on macOS before returning a windowless app handle (`window_id: 0`,
+/// `hasWindow: false`, C2) so `app.menu(['File', 'New'])` works immediately on windowless apps.
+pub const DARWIN_WINDOW_POLL_MS: i64 = 2_000;
+const DEFAULT_WINDOW_POLL_MS: i64 = 5_000;
+
 /// v1 makeLaunch. The driver's launch_app retains the desktop input lease (goat-cu #338);
 /// its returned ui_tree_revision can be rejected by type_text (goat-cu #339).
 pub async fn make_launch(
@@ -311,14 +316,19 @@ pub async fn make_launch(
         .or(bundle_id.as_deref())
         .or(path.as_deref())
         .unwrap_or("The app");
-    let pid = value.get("pid").and_then(Value::as_u64).filter(|p| *p > 0 && *p <= 9_007_199_254_740_991).ok_or_else(|| after_launch(fail("target_missing", ""), format!("{label} launched, but the driver named no pid: in a new cell, screen.discover() and pass window_id.")))?;
+    let pid = value.get("pid").and_then(Value::as_u64).filter(|p| *p > 0 && *p <= 9_007_199_254_740_991).ok_or_else(|| after_launch(fail("target_missing", ""), format!("{label} launched, but the driver named no pid: in a new cell, screen.discover() and pass windowId.")))?;
     let started = driver.now_ms();
+    let window_poll_ms = if platform == "darwin" {
+        DARWIN_WINDOW_POLL_MS
+    } else {
+        DEFAULT_WINDOW_POLL_MS
+    };
     let last_start = deadline_ms - 1500 - 250 - 2000;
     let mut windows = windows_of(&Value::Object(value.clone()), pid);
     let mut cut = false;
     while windows.is_empty() {
         let now = driver.now_ms();
-        if now - started >= 5000 {
+        if now - started >= window_poll_ms {
             break;
         }
         if now > last_start {
@@ -327,7 +337,7 @@ pub async fn make_launch(
         }
         driver.sleep_ms(100).await;
         let now = driver.now_ms();
-        if now - started >= 5000 {
+        if now - started >= window_poll_ms {
             break;
         }
         if now > last_start {
@@ -349,19 +359,6 @@ pub async fn make_launch(
         }
         windows = windows_of(listed.expect("checked"), pid);
     }
-    let Some(window) = windows.first() else {
-        let seconds = (driver.now_ms() - started) as f64 / 100.0;
-        let seconds = seconds.round() / 10.0;
-        let reason = if cut {
-            "The cell had no time left to keep waiting: in a new cell, screen.discover() and pass window_id."
-        } else {
-            "It may be a menu bar or background app with no window to bind: call screen.app again once it opens one, or hand it to the person."
-        };
-        return Err(after_launch(
-            fail("target_missing", ""),
-            format!("{label} launched (pid {pid}); no window appeared in {seconds} s. {reason}"),
-        ));
-    };
     let launched_bundle = value
         .get("bundle_id")
         .and_then(Value::as_str)
@@ -372,12 +369,39 @@ pub async fn make_launch(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let (bound_window_id, window_title, window_bounds, has_window) = if let Some(window) =
+        windows.first()
+    {
+        (
+            window.window_id,
+            window.title.clone(),
+            window.bounds.clone(),
+            true,
+        )
+    } else if platform == "darwin" && !cut {
+        // macOS apps (e.g. TextEdit, Preview, Finder) commonly run with zero open windows;
+        // return a windowless app handle (`window_id: 0`, `hasWindow: false`, C2) after the
+        // bounded 2s poll so `app.menu(['File', 'New'])` can open a document directly.
+        (0, None, None, false)
+    } else {
+        let seconds = (driver.now_ms() - started) as f64 / 100.0;
+        let seconds = seconds.round() / 10.0;
+        let reason = if cut {
+            "The cell had no time left to keep waiting: in a new cell, screen.discover() and pass windowId."
+        } else {
+            "It may be a menu bar or background app with no window to bind: call screen.app again once it opens one, or hand it to the person."
+        };
+        return Err(after_launch(
+            fail("target_missing", ""),
+            format!("{label} launched (pid {pid}); no window appeared in {seconds} s. {reason}"),
+        ));
+    };
     let target_ref = bind(WindowBinding {
         pid,
-        window_id: window.window_id,
+        window_id: bound_window_id,
         bundle_id: launched_bundle.clone(),
         name: launched_name.clone(),
-        window_title: window.title.clone(),
+        window_title,
         app_id: launched_bundle
             .clone()
             .or_else(|| launched_name.clone())
@@ -385,15 +409,20 @@ pub async fn make_launch(
             .or(name.clone())
             .unwrap_or_else(|| label.to_owned()),
         icon_bundle_id: launched_bundle.clone().or(bundle_id.clone()),
-        bounds: window.bounds.clone(),
+        bounds: window_bounds,
         connection_generation: generation,
         control_id,
     });
-    let mut output =
-        json!({"targetRef":target_ref,"launched":true,"windowId":window.window_id,"pid":pid})
-            .as_object()
-            .cloned()
-            .unwrap();
+    let mut output = json!({
+        "targetRef": target_ref,
+        "launched": true,
+        "windowId": bound_window_id,
+        "hasWindow": has_window,
+        "pid": pid,
+    })
+    .as_object()
+    .cloned()
+    .unwrap();
     if let Some(v) = launched_bundle {
         output.insert("bundle_id".into(), json!(v));
     }
@@ -508,7 +537,7 @@ mod launch_driver_tests {
             self.now.fetch_add(ms, Ordering::SeqCst);
         }
     }
-    // v1 DesktopTargetHost.launch.test.ts:504.
+    // v1 DesktopTargetHost.launch.test.ts:504 (5s wait on non-darwin).
     #[tokio::test]
     async fn slow_poll_started_within_wait_can_bind() {
         let driver = TimedFake {
@@ -518,14 +547,16 @@ mod launch_driver_tests {
         };
         let result = make_launch(
             &driver,
-            "darwin",
+            "linux",
             &json!({"name":"Editor","bind":true}),
             20000,
             |_| json!({}),
         )
         .await
         .unwrap();
-        assert_eq!(result.value.unwrap()["windowId"], 7);
+        let value = result.value.unwrap();
+        assert_eq!(value["windowId"], 7);
+        assert_eq!(value["hasWindow"], true);
         assert_eq!(driver.polls.load(Ordering::SeqCst), 3);
     }
     // v1 DesktopTargetHost.launch.test.ts:536.
@@ -565,16 +596,17 @@ mod launch_driver_tests {
         let value = result.value.unwrap();
         assert_eq!(value["launched"], true);
         assert_eq!(value["windowId"], 7);
+        assert_eq!(value["hasWindow"], true);
         assert_eq!(value["pid"], 42);
         assert_eq!(driver.polls.load(Ordering::SeqCst), 3);
     }
-    // v1 DesktopTargetHost.launch.test.ts:437, 522.
+    // v1 DesktopTargetHost.launch.test.ts:437, 522 (non-darwin still fails after 5s wait).
     #[tokio::test]
     async fn no_window_fails_after_wait() {
         let driver = fake(usize::MAX);
         let error = make_launch(
             &driver,
-            "darwin",
+            "linux",
             &json!({"name":"Editor","bind":true}),
             20000,
             |_| json!({}),
@@ -586,6 +618,33 @@ mod launch_driver_tests {
         assert!(error.next_step.contains("in 5 s"));
         assert!(error.next_step.contains("menu bar"));
         assert_eq!(driver.polls.load(Ordering::SeqCst), 49);
+    }
+
+    // C2: macOS app launched with zero windows polls for a bounded 2s and binds a windowless handle.
+    #[tokio::test]
+    async fn darwin_launch_without_window_binds_windowless_handle_after_2s_poll() {
+        let driver = fake(usize::MAX);
+        let mut bound_window_id = None;
+        let result = make_launch(
+            &driver,
+            "darwin",
+            &json!({"bundle_id":"com.apple.TextEdit","name":"TextEdit","bind":true}),
+            20000,
+            |binding| {
+                bound_window_id = Some(binding.window_id);
+                json!({"pid": binding.pid, "windowId": binding.window_id})
+            },
+        )
+        .await
+        .expect("darwin launch without window should return windowless handle");
+        let value = result.value.unwrap();
+        assert_eq!(bound_window_id, Some(0));
+        assert_eq!(value["launched"], true);
+        assert_eq!(value["windowId"], 0);
+        assert_eq!(value["hasWindow"], false);
+        assert_eq!(value["pid"], 42);
+        assert_eq!(driver.now_ms(), DARWIN_WINDOW_POLL_MS);
+        assert_eq!(driver.polls.load(Ordering::SeqCst), 19);
     }
 }
 

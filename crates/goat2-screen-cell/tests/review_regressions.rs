@@ -2181,3 +2181,78 @@ fn discover_unwraps_collection_shapes_and_two_arg_drag_accepts_xy_points() {
         })
     );
 }
+
+#[test]
+fn c2_windowless_app_handle_and_dx_error_hints() {
+    let mut p = ChildProcess::new();
+    let reference = json!({"kind":"app","environmentId":"e","runId":"r","turnId":"t","id":"a-wl","generation":1});
+
+    // 1. Running app with 0 windows binds window_id: 0 and exposes hasWindow === false (C2),
+    // and DX hints guide observe({ query: { text } }) and app.bringToFront().
+    p.cell(
+        "windowless-bind",
+        r#"
+          const app = await screen.app({ bundleId: 'com.apple.TextEdit' });
+          let textHint = null;
+          try { await app.observe({ text: 'Hello' }); } catch (e) { textHint = e.message; }
+          let fgHint = null;
+          try { await app.click(1, { foreground: true }); } catch (e) { fgHint = e.message; }
+          return { windowId: app.windowId, hasWindow: app.hasWindow, textHint, fgHint };
+        "#,
+    );
+    let la = p.next_work();
+    assert_eq!(la["method"], "list_apps");
+    p.send(json!({"t":"reply","cellId":"windowless-bind","callId":la["callId"],"result":{"v":{"apps":[{"bundle_id":"com.apple.TextEdit","name":"TextEdit","pid":42,"running":true}]}}}));
+    let lw = p.next_work();
+    assert_eq!(lw["method"], "list_windows");
+    p.send(json!({"t":"reply","cellId":"windowless-bind","callId":lw["callId"],"result":{"v":{"windows":[]}}}));
+    let bind = p.next_work();
+    assert_eq!(bind["method"], "bind_app");
+    assert_eq!(bind["args"][0]["bundle_id"], "com.apple.TextEdit");
+    assert_eq!(bind["args"][0]["window_id"], 0);
+    p.send(json!({"t":"reply","cellId":"windowless-bind","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":0,"hasWindow":false}}}));
+    let res = p.next_work();
+    assert_eq!(res["status"], "completed", "{res}");
+    assert_eq!(res["value"]["windowId"], 0);
+    assert_eq!(res["value"]["hasWindow"], false);
+    assert!(
+        res["value"]["textHint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("observe({ query: { text } })"),
+        "expected observe({{ query: {{ text }} }}) hint: {res}"
+    );
+    assert!(
+        res["value"]["fgHint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("app.bringToFront()"),
+        "expected app.bringToFront() hint: {res}"
+    );
+
+    // 2. Ambiguous multi-window error says "pass windowId" (camelCase JS API, thr_2f1197e5).
+    p.cell(
+        "ambiguous-window-id",
+        r#"
+          try { await screen.app({ bundleId: 'com.apple.TextEdit' }); return null; }
+          catch (e) { return e.message; }
+        "#,
+    );
+    let la2 = p.next_work();
+    assert_eq!(la2["method"], "list_apps");
+    p.send(json!({"t":"reply","cellId":"ambiguous-window-id","callId":la2["callId"],"result":{"v":{"apps":[{"bundle_id":"com.apple.TextEdit","name":"TextEdit","pid":42,"running":true}]}}}));
+    let lw2 = p.next_work();
+    assert_eq!(lw2["method"], "list_windows");
+    p.send(json!({"t":"reply","cellId":"ambiguous-window-id","callId":lw2["callId"],"result":{"v":{"windows":[{"window_id":10,"pid":42,"title":"A"},{"window_id":11,"pid":42,"title":"B"}]}}}));
+    let res2 = p.next_work();
+    assert_eq!(res2["status"], "completed", "{res2}");
+    let msg = res2["value"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("pass windowId"),
+        "expected camelCase 'pass windowId': {msg}"
+    );
+    assert!(
+        !msg.contains("pass window_id"),
+        "must not emit snake_case 'pass window_id': {msg}"
+    );
+}

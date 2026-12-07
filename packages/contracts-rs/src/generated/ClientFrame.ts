@@ -249,6 +249,11 @@ automaticServerUpdates?: boolean,
  */
 computerUseEnabled?: boolean,
 /**
+ * Sets [crate::HostSettings::cua_strict_input_guards]. Absent leaves it; null is invalid.
+ * A person's setting (`DF-411`): controls whether strict input guards restrict agents.
+ */
+cuaStrictInputGuards?: boolean,
+/**
  * Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.
  */
 showAgentCursor?: boolean,
