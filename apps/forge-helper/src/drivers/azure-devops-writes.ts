@@ -10,7 +10,7 @@ import { parseConnectionData, type AzureViewer } from "./azure-devops-pr-rest.ts
 
 const ACTIONS = ["merge", "close", "reopen", "ready", "draft"] as const;
 const MERGE_METHODS = ["merge", "squash"] as const;
-const VERDICTS = ["approve", "request-changes"] as const;
+const VERDICTS = ["comment", "approve", "request-changes"] as const;
 /** Azure reviewer votes: 10 approved, -5 waiting for the author (its request-changes). */
 const VOTES: Readonly<Record<string, number>> = { approve: 10, "request-changes": -5 };
 
@@ -58,17 +58,28 @@ const pullRequestPath = (ref: AzureDevOpsRepoRef, number: number) =>
 const write = (target: AzureWriteTarget, key: PullRequestKey, suffix: string, method: "POST" | "PATCH" | "PUT", body: object, signal: AbortSignal) =>
   call(target, { kind: "project", path: pullRequestPath(target.ref, key.number) + suffix }, { method, body: JSON.stringify(body), mutation: true }, signal);
 
-/** The PR's current source commit and status, read right before a head-bound write. */
-async function current(target: AzureWriteTarget, key: PullRequestKey, signal: AbortSignal): Promise<{ commit: string; status: string }> {
+const FULL_COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+
+/**
+ * The PR's status and both of Azure's names for its head, read right before a head-bound write:
+ * the latest pushed iteration (what the provider calls headSha) and lastMergeSourceCommit (which can
+ * lag a push). A write proceeds only when both equal the full commit the viewer saw.
+ */
+async function current(target: AzureWriteTarget, key: PullRequestKey, signal: AbortSignal): Promise<{ status: string; heads: [string, string] }> {
   const raw = await call(target, { kind: "project", path: pullRequestPath(target.ref, key.number) }, {}, signal) as
     { pullRequestId?: unknown; status?: unknown; lastMergeSourceCommit?: { commitId?: unknown } } | null;
-  const commit = raw?.lastMergeSourceCommit?.commitId;
-  if (raw?.pullRequestId !== key.number || typeof commit !== "string" || !/^[0-9a-f]{40,64}$/i.test(commit) || typeof raw.status !== "string") throw new ForgeError("transport");
-  return { commit: commit.toLowerCase(), status: raw.status.toLowerCase() };
+  const merge = raw?.lastMergeSourceCommit?.commitId;
+  if (raw?.pullRequestId !== key.number || typeof merge !== "string" || !FULL_COMMIT.test(merge) || typeof raw.status !== "string") throw new ForgeError("transport");
+  const iterations = await call(target, { kind: "project", path: pullRequestPath(target.ref, key.number) + "/iterations" }, {}, signal) as { value?: unknown } | null;
+  const rows = Array.isArray(iterations?.value) ? iterations.value as Array<{ id?: unknown; sourceRefCommit?: { commitId?: unknown } }> : null;
+  const latest = rows?.filter((row) => Number.isSafeInteger(row.id)).sort((a, b) => (a.id as number) - (b.id as number)).at(-1)?.sourceRefCommit?.commitId;
+  if (typeof latest !== "string" || !FULL_COMMIT.test(latest)) throw new ForgeError("transport");
+  return { status: raw.status.toLowerCase(), heads: [latest.toLowerCase(), merge.toLowerCase()] };
 }
 
-function sameHead(expected: unknown, actual: string): boolean {
-  return typeof expected === "string" && /^[0-9a-f]{7,64}$/i.test(expected) && actual.startsWith(expected.toLowerCase());
+/** Exact, full commits only: a prefix could name a commit pushed after the viewer looked. */
+function sameHead(expected: unknown, heads: readonly string[]): expected is string {
+  return typeof expected === "string" && FULL_COMMIT.test(expected) && heads.every((head) => head === expected.toLowerCase());
 }
 
 /** One write; null when the method is answered elsewhere (capabilities, merge hold). */
@@ -92,26 +103,29 @@ export async function azureDirectWrite(method: WriteMethod, key: PullRequestKey,
     }
     case "pr.submit_review": {
       const verdict = String(input.verdict);
+      const body = typeof input.body === "string" && input.body.trim() ? input.body : null;
       if ((Array.isArray(input.comments) && input.comments.length > 0) || input.revision !== undefined) throw new WritePreconditionError();
       const vote = VOTES[verdict];
-      // Resolve the viewer and head before anything is posted, so a refusal leaves nothing behind.
+      // Azure has no single call for a vote with a message: a body and a vote would be two writes,
+      // and a refused second one would leave half a review. Only one of the two is accepted.
+      if ((vote === undefined) === (body === null)) throw new WritePreconditionError();
+      // Resolve the viewer and check the head before the write, so a refusal leaves nothing behind.
       const viewer = vote === undefined ? null : await azureViewer(target, signal);
-      if (input.expectedHeadSha !== undefined && !sameHead(input.expectedHeadSha, (await current(target, key, signal)).commit)) throw new WritePreconditionError();
-      if (typeof input.body === "string" && input.body.trim()) {
-        await write(target, key, "/threads", "POST", { comments: [{ parentCommentId: 0, content: input.body, commentType: 1 }], status: "active" }, signal);
-      } else if (vote === undefined) throw new ForgeError("bad_request");
-      if (viewer !== null && vote !== undefined) await write(target, key, `/reviewers/${encodeURIComponent(viewer.id)}`, "PUT", { vote }, signal);
+      if (input.expectedHeadSha !== undefined && !sameHead(input.expectedHeadSha, (await current(target, key, signal)).heads)) throw new WritePreconditionError();
+      if (body !== null) await write(target, key, "/threads", "POST", { comments: [{ parentCommentId: 0, content: body, commentType: 1 }], status: "active" }, signal);
+      else if (viewer !== null && vote !== undefined) await write(target, key, `/reviewers/${encodeURIComponent(viewer.id)}`, "PUT", { vote }, signal);
       return {};
     }
     case "pr.run_action": {
       const action = input.action;
       if (action === "merge") {
         const strategy = input.mergeMethod === "squash" ? "squash" : input.mergeMethod === "merge" ? "noFastForward" : null;
-        if (strategy === null || typeof input.headSha !== "string") throw new WritePreconditionError();
-        // Complete with the exact source commit the viewer saw; Azure refuses it once the source moved.
+        if (strategy === null || typeof input.headSha !== "string" || !FULL_COMMIT.test(input.headSha)) throw new WritePreconditionError();
+        // Complete with the exact source commit the viewer saw, as Azure's guard; both of Azure's
+        // heads must still be that commit.
         const head = await current(target, key, signal);
-        if (head.status !== "active" || !sameHead(input.headSha, head.commit)) throw new WritePreconditionError();
-        await write(target, key, "", "PATCH", { status: "completed", lastMergeSourceCommit: { commitId: head.commit }, completionOptions: { mergeStrategy: strategy } }, signal);
+        if (head.status !== "active" || !sameHead(input.headSha, head.heads)) throw new WritePreconditionError();
+        await write(target, key, "", "PATCH", { status: "completed", lastMergeSourceCommit: { commitId: input.headSha.toLowerCase() }, completionOptions: { mergeStrategy: strategy } }, signal);
         return {};
       }
       const patch = action === "close" ? { status: "abandoned" } : action === "reopen" ? { status: "active" }

@@ -149,12 +149,12 @@ followed, no API version retry for a mutation, no retry at all). The host's writ
 
 | Method | Azure REST (repository-scoped) |
 |---|---|
-| pr.capabilities | static: comment, verdicts approve / request-changes, actions merge, close, reopen, ready, draft; merge methods merge, squash, both head-bound (`expectedHeadMergeMethods`); title/body edit. Azure states no per-user permission cheaply (T3 note), so the forge's 403 is the final word. |
+| pr.capabilities | static: comment, verdicts comment / approve / request-changes, actions merge, close, reopen, ready, draft; merge methods merge, squash, both head-bound (`expectedHeadMergeMethods`); title/body edit. Azure states no per-user permission cheaply (T3 note), so the forge's 403 is the final word. |
 | pr.routing_identity | connectionData: account id and sign-in name |
 | pr.merge_hold | pinned provider detail + v1 hold rule (runProviderWrite) |
 | pr.comment | `POST .../pullRequests/<n>/threads` one comment, status active |
-| pr.submit_review | body (if any) as a thread, then `PUT .../pullRequests/<n>/reviewers/<viewer id>` vote 10 (approve) or -5 (wait for author, Azure's request-changes); a verdict "comment" only posts the body; inline comments refused (capability says none); `expectedHeadSha` re-checked against the PR's source commit right before the vote |
-| pr.run_action merge | needs `headSha` and merge/squash: GET the PR, its `lastMergeSourceCommit` must start with `headSha` and the PR must be active, then `PATCH {status: completed, lastMergeSourceCommit: {commitId: <that full id>}, completionOptions: {mergeStrategy: noFastForward or squash}}`; Azure itself refuses completion when the source moved past that commit |
+| pr.submit_review | either a body (verdict comment: one thread) or a vote (\`PUT .../reviewers/<viewer id>\` 10 approve, -5 wait for author = Azure's request-changes), never both: Azure has no single call for both, and a refused second write would leave half a review (writes review R1 P1); inline comments refused; \`expectedHeadSha\` must be the full commit and equal both the latest iteration head and \`lastMergeSourceCommit\` right before the write |
+| pr.run_action merge | needs the full \`headSha\` and merge/squash; the PR must be active and both the latest iteration head and \`lastMergeSourceCommit\` must equal \`headSha\` (a prefix or a lagging field could name a later push, writes review R1 P1), then \`PATCH {status: completed, lastMergeSourceCommit: {commitId: headSha}, completionOptions: {mergeStrategy: noFastForward or squash}}\`, Azure's own guard against a moved source. Residual: a push in the milliseconds between the check and the PATCH is left to Azure's guard; a vote has no commit guard on Azure. |
 | pr.run_action close / reopen / ready / draft | `PATCH` status abandoned / active, isDraft false / true |
 | pr.update | `PATCH {title, description}` |
 | anything else | `unavailable` before any request |

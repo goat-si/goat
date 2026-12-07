@@ -61,7 +61,7 @@ test("capabilities, routing identity and merge hold answer in the host's write s
     assert.ok(isWriteResult("pr.capabilities", capabilities), JSON.stringify(capabilities));
     assert.equal(capabilities.accountId, userId);
     assert.deepEqual(capabilities.capabilities.expectedHeadMergeMethods, ["merge", "squash"]);
-    assert.deepEqual(capabilities.viewerPermissions.verdicts, ["approve", "request-changes"]);
+    assert.deepEqual(capabilities.viewerPermissions.verdicts, ["comment", "approve", "request-changes"]);
     const identity = await adapter.writePullRequest!("pr.routing_identity", key, {}, credential, signal());
     assert.ok(isWriteResult("pr.routing_identity", identity));
     assert.deepEqual(identity, { accountId: userId, viewer: "alice@example.com" });
@@ -72,9 +72,13 @@ test("capabilities, routing identity and merge hold answer in the host's write s
 
 test("merge completes with the exact source commit the viewer saw, and refuses a moved or closed head", async () => {
   let pr = pullRequest();
-  const { fetcher, writes } = fake((method, path) => method === "GET" && path === prefix ? json(pr) : undefined);
+  let latest = head;
+  const { fetcher, writes } = fake((method, path) => method === "GET" && path === prefix ? json(pr)
+    : method === "GET" && path === `${prefix}/iterations` ? json({ value: [{ id: 2, sourceRefCommit: { commitId: latest } }, { id: 1, sourceRefCommit: { commitId: "b".repeat(40) } }] }) : undefined);
   await withAdapter(fetcher, async (adapter) => {
-    await adapter.writePullRequest!("pr.run_action", key, { action: "merge", mergeMethod: "squash", headSha: head.slice(0, 12) }, credential, signal());
+    // A prefix could name a commit pushed later: only the full commit is accepted.
+    await assert.rejects(adapter.writePullRequest!("pr.run_action", key, { action: "merge", mergeMethod: "squash", headSha: head.slice(0, 12) }, credential, signal()), refused);
+    await adapter.writePullRequest!("pr.run_action", key, { action: "merge", mergeMethod: "squash", headSha: head }, credential, signal());
     assert.deepEqual(writes().map((call) => [call.method, call.path, call.body, call.redirect]), [
       ["PATCH", prefix, { status: "completed", lastMergeSourceCommit: { commitId: head }, completionOptions: { mergeStrategy: "squash" } }, "manual"],
     ]);
@@ -82,6 +86,11 @@ test("merge completes with the exact source commit the viewer saw, and refuses a
     assert.deepEqual((writes()[1]?.body as { completionOptions: unknown }).completionOptions, { mergeStrategy: "noFastForward" });
     pr = pullRequest({ lastMergeSourceCommit: { commitId: "c".repeat(40) } });
     await assert.rejects(adapter.writePullRequest!("pr.run_action", key, { action: "merge", mergeMethod: "squash", headSha: head }, credential, signal()), refused);
+    // A push Azure has not merged yet: lastMergeSourceCommit lags, the latest iteration does not.
+    pr = pullRequest();
+    latest = "d".repeat(40);
+    await assert.rejects(adapter.writePullRequest!("pr.run_action", key, { action: "merge", mergeMethod: "squash", headSha: head }, credential, signal()), refused);
+    latest = head;
     pr = pullRequest({ status: "abandoned" });
     await assert.rejects(adapter.writePullRequest!("pr.run_action", key, { action: "merge", mergeMethod: "squash", headSha: head }, credential, signal()), refused);
     pr = pullRequest();
@@ -109,7 +118,7 @@ test("comments, reviews, state changes and edits send one repository-scoped writ
   await withAdapter(fetcher, async (adapter) => {
     await adapter.writePullRequest!("pr.comment", key, { body: "Looks good" }, credential, signal());
     await adapter.writePullRequest!("pr.submit_review", key, { verdict: "approve", body: "", comments: [], expectedHeadSha: head }, credential, signal());
-    await adapter.writePullRequest!("pr.submit_review", key, { verdict: "request-changes", body: "Please fix", comments: [] }, credential, signal());
+    await adapter.writePullRequest!("pr.submit_review", key, { verdict: "request-changes", body: "", comments: [] }, credential, signal());
     await adapter.writePullRequest!("pr.submit_review", key, { verdict: "comment", body: "Note", comments: [] }, credential, signal());
     for (const action of ["close", "reopen", "ready", "draft"]) await adapter.writePullRequest!("pr.run_action", key, { action }, credential, signal());
     await adapter.writePullRequest!("pr.update", key, { title: "New title", body: "New body" }, credential, signal());
@@ -118,7 +127,6 @@ test("comments, reviews, state changes and edits send one repository-scoped writ
   assert.deepEqual(writes().map((call) => [call.method, call.path.replace(prefix, ""), call.body]), [
     ["POST", "/threads", thread("Looks good")],
     ["PUT", `/reviewers/${userId}`, { vote: 10 }],
-    ["POST", "/threads", thread("Please fix")],
     ["PUT", `/reviewers/${userId}`, { vote: -5 }],
     ["POST", "/threads", thread("Note")],
     ["PATCH", "", { status: "abandoned" }],
@@ -129,10 +137,16 @@ test("comments, reviews, state changes and edits send one repository-scoped writ
   ]);
 });
 
-test("unsupported writes and stale reviews are refused before anything is sent", async () => {
-  const { fetcher, writes } = fake((method, path) => method === "GET" && path === prefix ? json(pullRequest({ lastMergeSourceCommit: { commitId: "c".repeat(40) } })) : undefined);
+test("unsupported writes, half reviews and stale reviews are refused before anything is sent", async () => {
+  let latest = head;
+  const { fetcher, writes } = fake((method, path) => method === "GET" && path === `${prefix}/iterations` ? json({ value: [{ id: 1, sourceRefCommit: { commitId: latest } }] }) : undefined);
   await withAdapter(fetcher, async (adapter) => {
-    await assert.rejects(adapter.writePullRequest!("pr.submit_review", key, { verdict: "approve", body: "ok", comments: [], expectedHeadSha: head }, credential, signal()), refused);
+    // A vote with a message would be two writes; a refused second one would leave half a review.
+    await assert.rejects(adapter.writePullRequest!("pr.submit_review", key, { verdict: "approve", body: "ok", comments: [] }, credential, signal()), refused);
+    await assert.rejects(adapter.writePullRequest!("pr.submit_review", key, { verdict: "comment", body: " ", comments: [] }, credential, signal()), refused);
+    await assert.rejects(adapter.writePullRequest!("pr.submit_review", key, { verdict: "approve", body: "", comments: [], expectedHeadSha: head.slice(0, 12) }, credential, signal()), refused);
+    latest = "d".repeat(40);
+    await assert.rejects(adapter.writePullRequest!("pr.submit_review", key, { verdict: "approve", body: "", comments: [], expectedHeadSha: head }, credential, signal()), refused);
     await assert.rejects(adapter.writePullRequest!("pr.submit_review", key, { verdict: "comment", body: "x", comments: [{ path: "a", position: { kind: "added", newLine: 1 }, body: "y" }] }, credential, signal()), refused);
     for (const action of ["delete-branch", "update-branch", "enable-auto-merge", "revert"]) {
       await assert.rejects(adapter.writePullRequest!("pr.run_action", key, { action }, credential, signal()), code("unavailable"));

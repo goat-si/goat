@@ -55,6 +55,10 @@ Writes slice (2026-12-07): helper azure-devops-writes.ts, plan section 5. \`pnpm
 -> 117 + 128 pass (5 new write tests: exact-commit completion, moved/closed head refused with no write, a
 redirected or version-refused write sent once, every write's method/path/body, unsupported writes refused
 before any request); typecheck pass; check-discipline 0 findings.
+Writes review terra xhigh R1 CHANGES (3 P1: body posted before a refusable vote; head checked against the
+lagging lastMergeSourceCommit; abbreviated merge head) -> a review is a body or a vote, never both; full
+commits only, equal to both the latest iteration head and lastMergeSourceCommit right before the write;
+P2 verdict comment advertised. Tests cover each (moved iteration with a lagging lastMergeSourceCommit refused).
 
 ## Open Gaps
 
