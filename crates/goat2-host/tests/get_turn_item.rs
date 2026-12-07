@@ -163,7 +163,10 @@ async fn returns_the_latest_kept_item() {
     f.append(f.item("item", body("old")), None);
     let expected = f.item("item", body("new"));
     f.append(expected.clone(), None);
-    assert_eq!(f.get("item").await.unwrap().turn_item, Some(expected));
+    assert_eq!(
+        f.get("item").await.unwrap().turn_item,
+        Some(Box::new(expected))
+    );
 }
 
 #[tokio::test]
@@ -181,7 +184,10 @@ async fn restores_the_full_body_from_a_blob() {
     let lines = f.host.store().read_after(&f.thread, 0).unwrap();
     assert!(lines.iter().any(|line| matches!(&line.event,
         LogEvent::ItemCompleted(item) if item.item.id.as_str() == "blob" && item.blob.is_some())));
-    assert_eq!(f.get("blob").await.unwrap().turn_item, Some(expected));
+    assert_eq!(
+        f.get("blob").await.unwrap().turn_item,
+        Some(Box::new(expected))
+    );
 }
 
 /// A line written before tool output was kept (no blob) can only be re-read from a live session.
@@ -307,7 +313,7 @@ async fn a_repeated_read_reads_again() {
     );
     f.append(item.clone(), None);
     let again = f.get_keyed("later", "same-key").await.unwrap();
-    assert_eq!(again.turn_item, Some(item));
+    assert_eq!(again.turn_item, Some(Box::new(item)));
     assert_ne!(again.deduped, Some(true));
 }
 
@@ -555,10 +561,10 @@ async fn a_run_addressed_read_returns_that_runs_item() {
         let got = f
             .get_in("acp-turn-s-2:assistant:2", Some(run), &format!("k{n}"))
             .await;
-        assert_eq!(got.unwrap().turn_item.as_ref(), Some(&items[n]), "{run}");
+        assert_eq!(got.unwrap().turn_item.as_deref(), Some(&items[n]), "{run}");
     }
     let newest = f.get_in("acp-turn-s-2:assistant:2", None, "k-none").await;
-    assert_eq!(newest.unwrap().turn_item.as_ref(), Some(&items[2]));
+    assert_eq!(newest.unwrap().turn_item.as_deref(), Some(&items[2]));
     let missing = f
         .get_in("acp-turn-s-2:assistant:2", Some("run-other"), "k-other")
         .await
@@ -643,7 +649,7 @@ async fn a_run_addressed_read_asks_the_engine_with_that_runs_locator() {
         for attempt in 0..100 {
             match f.get_in(id, run, &format!("k{n}-{attempt}")).await {
                 Ok(v) => {
-                    got = v.turn_item;
+                    got = v.turn_item.map(|item| *item);
                     break;
                 }
                 Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
@@ -1172,7 +1178,7 @@ async fn repeated_item_id_prefers_live_run_and_respects_run_id_filter() {
 
     // run: Some(run1) -> run 1's completed item across page boundary, without run 2's live activity.
     let explicit_run1 = f.get_in(shared_id, Some("run-1"), "k-run1").await.unwrap();
-    assert_eq!(explicit_run1.turn_item, Some(run1_item));
+    assert_eq!(explicit_run1.turn_item, Some(Box::new(run1_item)));
     assert!(explicit_run1.subagent_activity.is_none());
 
     // run: Some(run-missing) -> request_not_found.

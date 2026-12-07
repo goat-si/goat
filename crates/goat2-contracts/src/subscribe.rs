@@ -8482,7 +8482,7 @@ pub struct CommandValue {
     pub bot_work: Option<Vec<crate::bot::BotWorkRow>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub turn_item: Option<TurnItem>,
+    pub turn_item: Option<Box<TurnItem>>,
     /// Reply-only get_turn_item detail; absent unless a subagent transcript can be read. Never logged or live.
     #[serde(
         default,
@@ -8603,7 +8603,7 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     #[schemars(with = "crate::GitStatusResult")]
-    pub git_status: Option<crate::GitStatusResult>,
+    pub git_status: Option<Box<crate::GitStatusResult>>,
     /// Result of `git_run_action` (P3-G). Absent-only; null is invalid.
     #[serde(
         default,
@@ -8848,7 +8848,7 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     #[schemars(with = "crate::Project")]
-    pub project: Option<crate::Project>,
+    pub project: Option<Box<crate::Project>>,
     /// `open_project_folder`: the folder's project and whether this command created it.
     #[serde(
         default,

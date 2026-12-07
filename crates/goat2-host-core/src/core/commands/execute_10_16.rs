@@ -782,7 +782,7 @@ pub(super) async fn project_frame(host: &Host, frame: &Command) -> Executed {
     let mut value = CommandValue::default();
     match answer {
         FrameAnswer::Created(created) => value.project_created = Some(Box::new(created)),
-        FrameAnswer::Project(project) => value.project = Some(project),
+        FrameAnswer::Project(project) => value.project = Some(Box::new(project)),
         FrameAnswer::Opened(opened) => value.project_opened = Some(Box::new(opened)),
     }
     Ok(value)

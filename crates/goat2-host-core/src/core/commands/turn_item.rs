@@ -393,7 +393,7 @@ pub(super) async fn get_turn_item(
         }
     }
     Ok(CommandValue {
-        turn_item: Some(item),
+        turn_item: Some(Box::new(item)),
         subagent_activity,
         ..Default::default()
     })
