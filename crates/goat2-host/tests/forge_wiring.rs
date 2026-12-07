@@ -3735,9 +3735,16 @@ async fn repository_list_uses_origin_without_project_identity() {
             "{result}"
         );
     }
-    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"filtered","clientRequestId":"filtered","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","draft":false})).await;
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"filtered","clientRequestId":"filtered","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","draft":false,"review":"approved","checks":"passing","labels":["bug","needs review"]})).await;
     let filtered = recv_until(&mut ws, |v| v["reqId"] == "filtered").await;
     assert_eq!(filtered["ok"], true, "{filtered}");
+    assert_eq!(
+        filtered["value"]["pullRequestList"]["serverFilteredFields"],
+        json!(["review", "checks", "labels"])
+    );
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"pending","clientRequestId":"pending","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","checks":"pending"})).await;
+    let pending = recv_until(&mut ws, |v| v["reqId"] == "pending").await;
+    assert_eq!(pending["ok"], true, "{pending}");
     host.shutdown().await;
     server.abort();
 }
@@ -3816,7 +3823,17 @@ impl ScopedForgeBackend for MockScopedBackend {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if request.author.is_some() {
             assert_eq!(request.author.as_deref(), Some("alice"));
-            assert_eq!(request.draft, Some(false));
+            if request.draft.is_some() {
+                assert_eq!(request.draft, Some(false));
+                assert_eq!(request.review.as_deref(), Some("approved"));
+                assert_eq!(request.checks.as_deref(), Some("passing"));
+                assert_eq!(
+                    request.labels.as_deref(),
+                    Some(["bug".to_owned(), "needs review".to_owned()].as_slice())
+                );
+            } else {
+                assert_eq!(request.checks.as_deref(), Some("pending"));
+            }
         }
         assert_eq!(context.operation, ForgeOperation::PullRequestList);
         assert_eq!(
@@ -3830,6 +3847,18 @@ impl ScopedForgeBackend for MockScopedBackend {
             items: vec![],
             truncated: false,
             continues: false,
+            server_filtered_fields: {
+                let fields: Vec<String> = [
+                    request.review.as_ref().map(|_| "review"),
+                    request.checks.as_ref().map(|_| "checks"),
+                    request.labels.as_ref().map(|_| "labels"),
+                ]
+                .into_iter()
+                .flatten()
+                .map(str::to_owned)
+                .collect();
+                (!fields.is_empty()).then_some(fields)
+            },
             next_cursor: None,
         };
         Ok(Box::pin(async move {
@@ -4135,6 +4164,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "pull_request_diff_file_contents",
         "pull_request_linked_threads",
         "pull_request_list_filters",
+        "pull_request_list_advanced_filters_v2",
     ] {
         assert!(
             hs_on["pullRequestMethods"]

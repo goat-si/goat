@@ -169,6 +169,7 @@ export interface ForgePort extends PrActionsPort {
   getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
   supportsPullRequestLabels?(): boolean;
   supportsPullRequestListFilters?(): boolean;
+  supportsPullRequestAdvancedListFilters?(): boolean;
   listPullRequestLabels?(input: {
     readonly cwd: string;
     readonly pullRequest: PullRequestRef;
@@ -624,13 +625,14 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       // Host status describes the connected host, not an independently versioned peer.
-      const { author, draft, ...base } = input;
+      const { author, draft, review, checks, labels, ...base } = input;
       const forwardFilters = machineNodeId === undefined && prWriteMethods.has("pull_request_list_filters");
-      const wireInput = { ...base, ...(forwardFilters && author !== undefined ? { author } : {}),
+      const forwardAdvanced = machineNodeId === undefined && prWriteMethods.has("pull_request_list_advanced_filters_v2");
+      const wireInput = { ...base, ...(forwardAdvanced && review !== undefined ? { review } : {}), ...(forwardAdvanced && checks !== undefined ? { checks } : {}), ...(forwardAdvanced && labels !== undefined ? { labels } : {}), ...(forwardFilters && author !== undefined ? { author } : {}),
         ...(forwardFilters && draft !== undefined ? { draft } : {}) };
       const cursor = wireInput.cursor;
       const key = JSON.stringify([machineNodeId ?? null, wireInput.threadId ?? null, wireInput.cwd, wireInput.host ?? null, wireInput.repository ?? null, wireInput.query ?? null,
-        wireInput.author ?? null, wireInput.draft ?? null, wireInput.state, wireInput.involvement, wireInput.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
+        wireInput.author ?? null, wireInput.draft ?? null, wireInput.review ?? null, wireInput.checks ?? null, wireInput.labels ?? null, wireInput.state, wireInput.involvement, wireInput.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
       return coalesced(`pull_request_list:${key}`, async () => {
         const result = await client.pullRequestList(wireInput);
         if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
@@ -694,6 +696,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     supportsPullRequestTimeline: () => enabled && timelineSupported,
     supportsPullRequestLabels: () => enabled && prWriteMethods.has("pull_request_label_candidates"),
     supportsPullRequestListFilters: () => enabled && prWriteMethods.has("pull_request_list_filters"),
+    supportsPullRequestAdvancedListFilters: () => enabled && prWriteMethods.has("pull_request_list_advanced_filters_v2"),
     async listPullRequestLabels(input) {
       if (!enabled || !prWriteMethods.has("pull_request_label_candidates")) return [];
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);

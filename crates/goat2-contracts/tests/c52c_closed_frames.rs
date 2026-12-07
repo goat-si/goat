@@ -62,6 +62,13 @@ fn pull_request_list_validates_its_closed_inputs() {
         ("author", json!("bad--login")),
         ("author", json!("a".repeat(40))),
         ("draft", json!(null)),
+        ("review", json!("unknown")),
+        ("checks", json!("unknown")),
+        ("labels", json!(["bug\" is:open"])),
+        ("labels", json!(["a".repeat(101)])),
+        ("labels", json!([])),
+        ("labels", json!(vec!["bug"; 11])),
+        ("labels", json!(["bug\u{2028}is:open"])),
     ] {
         let mut frame = base.clone();
         frame[key] = value;
@@ -74,6 +81,11 @@ fn pull_request_list_validates_its_closed_inputs() {
     let mut filtered = base.clone();
     filtered["author"] = json!("alice");
     filtered["draft"] = json!(false);
+    filtered["review"] = json!("approved");
+    filtered["checks"] = json!("passing");
+    filtered["labels"] = json!(["bug", "needs review"]);
+    assert!(serde_json::from_value::<ClientFrame>(filtered.clone()).is_ok());
+    filtered["checks"] = json!("pending");
     assert!(serde_json::from_value::<ClientFrame>(filtered).is_ok());
     invalid["cursor"] =
         json!({"updatedBefore":"not-a-timestamp","delivered":1,"scopeHash":"not-a-hash"});
@@ -94,6 +106,10 @@ fn pull_request_list_validates_its_closed_inputs() {
         ("query", json!("x".repeat(201))),
         ("repository", json!("bad")),
         ("query", json!(null)),
+        ("labels", json!(["bug\" is:open"])),
+        ("labels", json!([])),
+        ("labels", json!(vec!["bug"; 11])),
+        ("labels", json!(["bug\u{2028}is:open"])),
     ] {
         let mut frame = base.clone();
         frame[key] = value;

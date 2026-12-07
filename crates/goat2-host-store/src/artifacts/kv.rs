@@ -43,6 +43,8 @@ pub enum KvErrorCode {
     ValueTooLarge,
     QuotaExceeded,
     RateLimited,
+    /// The caller's guard refused the write once the writer lock was held (P1-C review r2).
+    Refused,
     Io,
     Corrupt,
     Sqlite,
@@ -55,6 +57,7 @@ impl KvErrorCode {
             Self::ValueTooLarge => "value_too_large",
             Self::QuotaExceeded => "quota_exceeded",
             Self::RateLimited => "rate_limited",
+            Self::Refused => "refused",
             Self::Io => "io_error",
             Self::Corrupt => "corrupt",
             Self::Sqlite => "sqlite_error",
@@ -281,12 +284,27 @@ impl ArtifactKv {
     }
 
     pub fn set(&self, id: &ArtifactId, key: &str, value: &str) -> Result<(), KvError> {
+        self.set_guarded(id, key, value, &|| true)
+    }
+
+    /// [Self::set] that asks `guard` once the writer lock is held, right before the write: a
+    /// caller whose right to write ended while it waited for the lock writes nothing (`Refused`).
+    pub fn set_guarded(
+        &self,
+        id: &ArtifactId,
+        key: &str,
+        value: &str,
+        guard: &dyn Fn() -> bool,
+    ) -> Result<(), KvError> {
         let path = self.path(id)?;
         self.validate_key(key)?;
         if value.len() as u64 > self.inner.limits.max_value_bytes {
             return Err(error(KvErrorCode::ValueTooLarge, "storage value too large"));
         }
         let mut rates = self.lock()?;
+        if !guard() {
+            return Err(error(KvErrorCode::Refused, "storage write refused"));
+        }
         let now = (self.inner.clock)();
         self.rate_check(&mut rates, id, now)?;
         let mut conn = self
@@ -310,9 +328,22 @@ impl ArtifactKv {
     }
 
     pub fn delete(&self, id: &ArtifactId, key: &str) -> Result<bool, KvError> {
+        self.delete_guarded(id, key, &|| true)
+    }
+
+    /// [Self::delete] that asks `guard` once the writer lock is held (see [Self::set_guarded]).
+    pub fn delete_guarded(
+        &self,
+        id: &ArtifactId,
+        key: &str,
+        guard: &dyn Fn() -> bool,
+    ) -> Result<bool, KvError> {
         let path = self.path(id)?;
         self.validate_key(key)?;
         let mut rates = self.lock()?;
+        if !guard() {
+            return Err(error(KvErrorCode::Refused, "storage write refused"));
+        }
         let now = (self.inner.clock)();
         self.rate_check(&mut rates, id, now)?;
         let removed = if let Some(mut conn) = self.open(&path, false)? {
@@ -466,6 +497,29 @@ mod tests {
         assert_eq!(reopened.get(&id, "é").unwrap().as_deref(), Some("🌟"));
         assert!(reopened.delete(&id, "é").unwrap());
         assert!(!reopened.delete(&id, "é").unwrap());
+    }
+
+    /// P1-C review r2: a writer whose right ended while it waited for the lock writes nothing and
+    /// spends no rate budget.
+    #[test]
+    fn a_refused_guard_writes_nothing() {
+        let limits = KvLimits {
+            max_writes_per_minute: 1,
+            ..KvLimits::default()
+        };
+        let (dir, kv, _, id) = fixture(limits);
+        let refused = |e: KvError| e.code;
+        assert_eq!(
+            kv.set_guarded(&id, "k", "v", &|| false).map_err(refused),
+            Err(KvErrorCode::Refused)
+        );
+        assert_eq!(
+            kv.delete_guarded(&id, "k", &|| false).map_err(refused),
+            Err(KvErrorCode::Refused)
+        );
+        assert!(!dir.path().join("kv").exists(), "nothing was created");
+        kv.set_guarded(&id, "k", "v", &|| true).unwrap();
+        assert_eq!(kv.get(&id, "k").unwrap().as_deref(), Some("v"));
     }
 
     #[test]

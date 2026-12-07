@@ -82,3 +82,27 @@ predicate change inside the existing two-step GC).
   in-flight operation of a frame whose version is being pruned can finish; (c)
   `a_delete_waits_for_an_in_flight_storage_write_and_leaves_no_file` proves the delete waited with a fixed
   sleep, not that it was attempted.
+
+- Fix-forward `827af50f73` (branch `goat2_artifacts_p1c_ff`): writes ask the handle again under the KV writer
+  lock (`set_guarded` / `delete_guarded`); transaction B of an update takes the KV gate (KV gate, then writer,
+  as delete); the delete race test proves the delete asked for the gate. Store 69 passed, render 17, host
+  render 3, clippy and fmt clean. Light check (terra xhigh, task thr_dbe53dd49b65e1e12ed6fbb606918768):
+  APPROVE. Accepted by design: the guard is the write's linearization point; a newer open or disconnect
+  that lands after it does not undo the write (holding the render state lock across the KV commit would
+  invert the lock order). Noted: the two race tests are negative checks that cannot fail with a working
+  gate but could pass vacuously if the deleting or updating thread is not yet scheduled.
+
+## Post-merge (2026-12-07)
+
+- #4313 landed as squash `9670363a95` (merged with `--match-head-commit 63689e591d` after fast CI green).
+- goat2 compile break: #4369 and #4313 each added a mesh capability and bumped the fixed
+  `MESH_CAPABILITIES` length on their own; both squashes together had one entry too many. Fixed for good
+  by #4376 `d2b4ac46cf` (the list is a slice now; another lane).
+- macOS (Mac mini, coordinator task thr_152664e8c3c946b7b4a29602b13e1738, at `9670363a95`): 9 KV unit tests
+  failed with a value-free SQLite error under the default macOS TMPDIR (below `/var -> /private/var`); all
+  67 passed with TMPDIR=/private/tmp. `ArtifactKv` opened its files with SQLite no-follow without resolving
+  its folder's ancestors (production paths were canonical through `ArtifactStore::open`). Fixed by #4378
+  `4424d4bb13`: red first on Linux with `a_kv_folder_below_a_symlinked_ancestor_works`, store 68 passed.
+- Windows (DESKTOP-7ITA50E, task thr_6369bb2791034d9e833ec6596af25d96, at `9670363a95`): store artifacts 62
+  passed, assets artifact_render 17 passed; host targets did not compile (the break above). Rerun at
+  `4424d4bb13`: task thr_93562d848775492e86c38bd4c95e0bb3.

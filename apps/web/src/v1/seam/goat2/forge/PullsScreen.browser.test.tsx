@@ -103,14 +103,43 @@ afterEach(() => {
 });
 
 describe("PullsScreen (Chromium browser)", () => {
+  it.each(["old GitHub host", "non-GitHub provider"])("shows unavailable label filtering for %s when summaries omit labels", async (kind) => {
+    await page.viewport(1440, 900);
+    const { labels: _labels, ...bare } = PR_BROWSER;
+    const item = kind === "old GitHub host" ? bare : { ...bare, host: "codeberg.org", url: "https://codeberg.org/goat-si/goat/pulls/901" };
+    const base = makeBrowserForgePort();
+    installForgePort({ ...base, supportsPullRequestAdvancedListFilters: () => kind !== "old GitHub host", listPullRequests: async () => ({
+      scopeId: "browser:scope", host: item.host, repository: item.repository, items: [item], truncated: false, continues: false,
+    }) });
+    window.localStorage.setItem("goat2.pullRequests.preferences", JSON.stringify({ label: "bug" }));
+    const world = demoWorld();
+    world.projects = [PROJECT_GOAT];
+    const fakeHost = new FakeHost(world);
+    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: null });
+    const store = new UiStore({ mode: "bots", botId: "main", threadId: null, sidebarOpen: true }, null);
+    const mount = document.createElement("div");
+    document.body.append(mount);
+    const root = createRoot(mount);
+    try {
+      flushSync(() => root.render(<HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-03T12:05:00Z") }}><App ui={store} scene={null} /></HostProvider>));
+      await expect.poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]')).not.toBeNull();
+      mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
+      await expect.poll(() => mount.querySelector('[data-pulls-label-unavailable]')?.textContent ?? "").toContain("Label filtering is unavailable");
+      expect(mount.querySelector('[data-pulls-empty]')).toBeNull();
+    } finally {
+      root.unmount(); client.close(); fakeHost.close(); mount.remove();
+      window.localStorage.removeItem("goat2.pullRequests.preferences");
+    }
+  });
+
   it("opens Pulls in the full main area from the rail, opens inline PR detail on row click, and leaves cleanly via Escape/Back", async () => {
     await page.viewport(1440, 900);
     let labelReads = 0;
     let supportsFilters = false;
-    const requests: Array<{ author?: string; draft?: boolean }> = [];
+    const requests: Array<{ author?: string; draft?: boolean; review?: string; checks?: string; labels?: string[] }> = [];
     const base = makeBrowserForgePort();
-    installForgePort({ ...base, supportsPullRequestListFilters: () => supportsFilters,
-      listPullRequests: async (input) => { requests.push(input); return base.listPullRequests!(input); },
+    installForgePort({ ...base, supportsPullRequestListFilters: () => supportsFilters, supportsPullRequestAdvancedListFilters: () => supportsFilters,
+      listPullRequests: async (input) => { requests.push(input); const page = await base.listPullRequests!(input); const serverFilteredFields = (["review", "checks", "labels"] as const).filter((field) => input[field] !== undefined); return { ...page, ...(serverFilteredFields.length ? { serverFilteredFields } : {}) }; },
       listPullRequestLabels: async () => { labelReads++; return []; } });
     const world = demoWorld();
     world.projects = [PROJECT_GOAT];
@@ -198,10 +227,22 @@ describe("PullsScreen (Chromium browser)", () => {
       await page.getByRole("option", { name: "@jun" }).click();
       await page.getByRole("combobox", { name: "Draft status" }).click();
       await page.getByRole("option", { name: "Hide drafts" }).click();
-      expect(requests.every((request) => request.author === undefined && request.draft === undefined)).toBe(true);
+      await page.getByRole("combobox", { name: "Review status" }).click();
+      await page.getByRole("option", { name: "Approved" }).click();
+      await page.getByRole("combobox", { name: "Checks" }).click();
+      await page.getByRole("option", { name: "Passing" }).click();
+      await page.getByRole("textbox", { name: "Labels" }).fill('bug" is:open');
+      await expect.poll(() => document.body.textContent ?? "").toContain("without quotes or backslashes");
+      await page.getByRole("textbox", { name: "Labels" }).fill("bug\nneeds review");
+      expect(requests.every((request) => request.author === undefined && request.draft === undefined && request.review === undefined && request.checks === undefined && request.labels === undefined)).toBe(true);
       supportsFilters = true;
       await page.getByRole("button", { name: "Refresh pull requests" }).click();
-      await expect.poll(() => requests.some((request) => request.author === "jun" && request.draft === false)).toBe(true);
+      await expect.poll(() => requests.some((request) => request.author === "jun" && request.draft === false && request.review === "approved" && request.checks === "passing" && request.labels?.join("|") === "bug|needs review")).toBe(true);
+      await expect.poll(() => mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"]')).not.toBeNull();
+      await page.getByRole("button", { name: "Filter pull requests" }).click();
+      await page.getByRole("combobox", { name: "Checks" }).click();
+      await page.getByRole("option", { name: "Pending" }).click();
+      await expect.poll(() => requests.some((request) => request.checks === "pending")).toBe(true);
     } finally {
       root.unmount();
       client.close();

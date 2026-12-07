@@ -1,0 +1,342 @@
+//! Peer RPC entry points and the UI request handlers they route to.
+//!
+//! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
+
+use super::*;
+
+// ------------------------------------------------------------------ Peer RPC Server Handlers
+
+/// Dispatch one authenticated Pen 2 peer RPC request arriving on `ws/peer.rs` `/mesh/rpc`.
+///
+/// `peer` is ALWAYS the Pen-authenticated caller identity from `ConnectInfo(PeerAddr(peer))`.
+pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> PeerRpcResponse {
+    handle_peer_rpc_with_access(host, peer, req, None).await
+}
+
+#[inline(never)]
+pub(super) async fn handle_peer_rpc_ui_settings(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    frame: Box<goat2_contracts::ClientFrame>,
+) -> PeerRpcResponse {
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to manage settings on this machine",
+            false,
+        );
+    }
+    let reply = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
+        host, frame,
+    ))
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The settings result could not be encoded",
+            true,
+        ),
+    }
+}
+
+/// Owner side of `PeerRpcBody::UiProviderFlow`: a person on the Pen-proved `peer` runs a provider
+/// install, sign-in, sign-out or registry step on this machine. Needs the same trust as starting
+/// a thread here ([PeerCapability::ControlThreads]); the step runs with this machine's own CLI and
+/// credential store, and its request key is scoped to the sending machine.
+#[inline(never)]
+pub(super) async fn handle_peer_rpc_ui_provider_flow(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    frame: Box<goat2_contracts::ClientFrame>,
+) -> PeerRpcResponse {
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to set up providers on this machine",
+            false,
+        );
+    }
+    let reply = Box::pin(
+        crate::ws::remote_settings::execute_peer_provider_flow_frame(host, frame, &peer.node_id),
+    )
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The provider step result could not be encoded",
+            true,
+        ),
+    }
+}
+
+/// A person's Add project on this machine from another machine's UI (lane RP): the same trust as
+/// starting a thread here ([PeerCapability::ControlThreads]), refused for every narrower role.
+pub(super) async fn handle_peer_rpc_ui_projects(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    frame: Box<goat2_contracts::ClientFrame>,
+) -> PeerRpcResponse {
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to add projects on this machine",
+            false,
+        );
+    }
+    let reply = Box::pin(crate::ws::remote_projects::execute_peer_projects_frame(
+        host,
+        frame,
+        &peer.node_id,
+    ))
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The project result could not be encoded",
+            true,
+        ),
+    }
+}
+
+// Keep the person-control state machine out of the shared peer RPC stack frame.
+#[inline(never)]
+pub(super) fn boxed_ui_thread_control<'a>(
+    host: &'a Host,
+    peer: &'a Peer,
+    access: Option<&'a Arc<PeerAccess>>,
+    req_id: String,
+    mut frame: goat2_contracts::ClientFrame,
+    from_phone: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
+    Box::pin(async move {
+        if matches!(&frame, goat2_contracts::ClientFrame::ResolveRequest { request_id, .. } if crate::bot::escalation::is_request(request_id))
+        {
+            return PeerRpcResponse::err(
+                req_id,
+                ErrorCode::PermissionDenied,
+                "human_required",
+                "This approval must be resolved in the local app.",
+                false,
+            );
+        }
+        if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+            return PeerRpcResponse::err(
+                req_id,
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Peer is not permitted to control threads on this machine",
+                false,
+            );
+        }
+        if from_phone
+            && !matches!(
+                frame,
+                goat2_contracts::ClientFrame::GetThreadWorkspaceStatus { .. }
+                    | goat2_contracts::ClientFrame::RestoreThreadWorkspace { .. }
+                    | goat2_contracts::ClientFrame::ChangeThreadWorkspace { .. }
+                    | goat2_contracts::ClientFrame::HandoffWorktree { .. }
+            )
+        {
+            return PeerRpcResponse::err(
+                req_id,
+                ErrorCode::InvalidRequest,
+                "invalid_request",
+                "Phone origin is only supported for workspace controls",
+                false,
+            );
+        }
+        let workspace_binding = match Box::pin(validate_peer_workspace_control(host, &frame)).await
+        {
+            Ok(binding) => binding,
+            Err(error) => return encode_ui_reply(req_id, Err(error)),
+        };
+        // Keep each owner's receipts and fresh-read reservations separate from its local UI
+        // and from every other authenticated peer. Inputs are length framed before hashing.
+        match &mut frame {
+            goat2_contracts::ClientFrame::GetThreadWorkspaceStatus {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::RestoreThreadWorkspace {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::ChangeThreadWorkspace {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::HandoffWorktree {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::MergeBack {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::MemoryTurnReceipt {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::HandoffTakeOver {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::StopComputerUse {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::ResumeComputerUse {
+                client_request_id, ..
+            } => {
+                *client_request_id = peer_workspace_request_id(&peer.node_id, client_request_id);
+            }
+            _ => {}
+        }
+        // Delete and archive: owner-trusted (full) peers only (D-2026-12-03-B). Fails closed
+        // without an access policy too.
+        if goat2_host_peer::thread_commands::requires_manage_threads(&frame)
+            && !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageThreads))
+        {
+            return PeerRpcResponse::err(
+                req_id,
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                goat2_host_peer::thread_commands::MANAGE_THREADS_DENIED,
+                false,
+            );
+        }
+        if matches!(frame, goat2_contracts::ClientFrame::RemoveWorktree { .. }) {
+            return Box::pin(ui_remove_worktree(host, peer, frame, req_id)).await;
+        }
+        // ui_thread_control.side_chat_fork/1: a side chat start goes through the durable,
+        // peer-scoped start receipt (as a person's launch does), and a fork's key is scoped
+        // to this peer, so neither replays or conflicts with another sender's or a local key.
+        let frame = match frame {
+            goat2_contracts::ClientFrame::StartThread {
+                client_request_id,
+                title,
+                side_chat_of: Some(parent),
+                ..
+            } => {
+                let reply = Box::pin(ui_side_chat_start(
+                    host,
+                    peer,
+                    client_request_id,
+                    title,
+                    parent,
+                ))
+                .await;
+                return encode_ui_reply(req_id, reply);
+            }
+            goat2_contracts::ClientFrame::ForkThread {
+                req_id: fork_req,
+                client_request_id,
+                capabilities,
+                thread_id,
+                parent,
+                run_id,
+                title,
+                worktree,
+                machine,
+            } => goat2_contracts::ClientFrame::ForkThread {
+                req_id: fork_req,
+                client_request_id: format!("{}:ui-fork:{client_request_id}", peer.node_id),
+                capabilities,
+                thread_id,
+                parent,
+                run_id,
+                title,
+                worktree,
+                machine,
+            },
+            other => other,
+        };
+        let run = Box::pin(async {
+            if from_phone {
+                Box::pin(crate::core::commands::handle_remote_phone_workspace(
+                    host, frame,
+                ))
+                .await
+            } else {
+                Box::pin(WsHost::command(host, frame)).await
+            }
+        });
+        let reply = match workspace_binding {
+            Some(binding) => Box::pin(PEER_WORKSPACE_BINDING.scope(Box::new(binding), run)).await,
+            None => run.await,
+        };
+        encode_ui_reply(req_id, reply)
+    })
+}
+
+pub async fn handle_peer_rpc_with_access(
+    host: &Host,
+    peer: &Peer,
+    req: PeerRpcRequest,
+    access: Option<&Arc<PeerAccess>>,
+) -> PeerRpcResponse {
+    let PeerRpcRequest {
+        req_id,
+        body,
+        brain_fence,
+    } = req;
+    // From the Pool's main bot an agent write runs only when this machine's Pool record confirms
+    // the sender's brain fence now, and then inside that confirmation's deadline (a request
+    // without one runs as before).
+    let mut deadline = None;
+    if body.is_agent_write() {
+        use crate::bot::pool_brain::PeerFenceRefusal;
+        let refusal = match crate::bot::pool_brain::verify_peer_fence(
+            host,
+            &peer.node_id,
+            brain_fence.as_ref(),
+        )
+        .await
+        {
+            Ok(confirmed) => {
+                deadline = confirmed;
+                None
+            }
+            Err(refusal) => Some(refusal),
+        };
+        if let Some(refusal) = refusal {
+            let (code, reason, retryable) = match &refusal {
+                PeerFenceRefusal::Mismatch { .. } => {
+                    (ErrorCode::PermissionDenied, "brain_fence_mismatch", false)
+                }
+                PeerFenceRefusal::PoolOff => {
+                    (ErrorCode::FailedPrecondition, "brain_unverified", false)
+                }
+                PeerFenceRefusal::Unverified(_) => {
+                    (ErrorCode::Unavailable, "brain_unverified", true)
+                }
+                PeerFenceRefusal::Fenced { .. } => {
+                    (ErrorCode::FailedPrecondition, "brain_fenced", false)
+                }
+            };
+            return PeerRpcResponse::err(req_id, code, reason, refusal.to_string(), retryable);
+        }
+    }
+    let handled = Box::pin(handle_peer_rpc_body(host, peer, req_id, body, access));
+    match deadline {
+        Some(deadline) => {
+            goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+                .scope(deadline, handled)
+                .await
+        }
+        None => handled.await,
+    }
+}

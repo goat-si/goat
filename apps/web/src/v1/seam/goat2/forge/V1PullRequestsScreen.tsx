@@ -38,14 +38,14 @@ import {
   extractPullRequestHosts,
   filterPullRequests,
   groupPullRequests,
-  hasAnyNonDefaultFilter,
+  hasAnyNonDefaultFilter, hasUnavailableLabelFilter,
   isNoRepositoryError,
   mergeExternalPullRequestFilters,
   mergeListedPullRequests,
   partitionPullRequestsByInvolvement,
   PULL_REQUEST_LIST_PAGE_LIMIT,
   readPullRequestScreenFilters,
-  serverListFilterArgs,
+  serverListFilterArgs, serverAdvancedListFilterArgs, serverFilterSnapshot,
   sortPullRequests,
   writePullRequestScreenFilters,
   type ListedPullRequest,
@@ -96,8 +96,6 @@ const INVOLVEMENT_GROUP_LABEL_KEYS = {
 } as const satisfies Record<PullRequestInvolvementGroupKey, string>;
 
 type PartitionPage = ProjectPullRequestPageState & { involvement: "authored" | "reviewing" };
-
-
 export interface V1PullRequestsScreenProps {
   readonly projects: ReadonlyArray<Pick<Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">>;
   readonly projectsUnavailable: string | null;
@@ -436,6 +434,7 @@ export function V1PullRequestsScreen({
           limit: PULL_REQUEST_LIST_PAGE_LIMIT,
           ...(submittedQuery ? { query: submittedQuery } : {}),
           ...serverListFilterArgs(filters, port.supportsPullRequestListFilters?.() === true),
+          ...serverAdvancedListFilterArgs(filters, port.supportsPullRequestAdvancedListFilters?.() === true),
         };
         const result = await listPullRequests({ ...base, involvement: filters.involvement });
         const partitions = wantInvolvementGroups
@@ -466,11 +465,11 @@ export function V1PullRequestsScreen({
         if (outcome.status === "fulfilled") {
           repoProjectCount += 1;
           const { result, partitions } = outcome.value;
-          batches.push(buildListedPullRequests(project, result.items));
+          batches.push(buildListedPullRequests(project, result.items, serverFilterSnapshot(filters, result.serverFilteredFields)));
           const [authored, reviewing] = partitions ?? [];
           if (authored?.status === "fulfilled" && reviewing?.status === "fulfilled") {
-            const authoredEntries = buildListedPullRequests(project, authored.value.items);
-            const reviewingEntries = buildListedPullRequests(project, reviewing.value.items);
+            const authoredEntries = buildListedPullRequests(project, authored.value.items, serverFilterSnapshot(filters, authored.value.serverFilteredFields));
+            const reviewingEntries = buildListedPullRequests(project, reviewing.value.items, serverFilterSnapshot(filters, reviewing.value.serverFilteredFields));
             batches.push(authoredEntries, reviewingEntries);
             for (const entry of authoredEntries) authoredKeys.add(entry.key);
             for (const entry of reviewingEntries) reviewingKeys.add(entry.key);
@@ -558,7 +557,7 @@ export function V1PullRequestsScreen({
     filters.state,
     filters.involvement,
     filters.author,
-    filters.draft,
+    filters.draft, filters.review, filters.checks, filters.label,
     submittedQuery,
     refreshTick,
     version,
@@ -590,6 +589,7 @@ export function V1PullRequestsScreen({
             limit: PULL_REQUEST_LIST_PAGE_LIMIT,
             ...(submittedQuery ? { query: submittedQuery } : {}),
             ...serverListFilterArgs(filters, port.supportsPullRequestListFilters?.() === true),
+          ...serverAdvancedListFilterArgs(filters, port.supportsPullRequestAdvancedListFilters?.() === true),
             ...(page.nextCursor ? { cursor: page.nextCursor } : {}),
           });
           return { page, result };
@@ -612,7 +612,7 @@ export function V1PullRequestsScreen({
           const { result } = outcome.value;
           const newEntries = buildListedPullRequests(
               { id: page.projectId, title: page.projectTitle, workspaceRoot: page.cwd },
-              result.items,
+              result.items, serverFilterSnapshot(filters, result.serverFilteredFields),
             );
           appendedBatches.push(newEntries);
           if (page.partition) {
@@ -662,6 +662,7 @@ export function V1PullRequestsScreen({
   });
   // GitHub already matched the typed text, and search rows belong to no project.
   const listFilters = search.active ? { ...scopedFilters, query: "", projectId: "" } : scopedFilters;
+  const labelsUnavailable = hasUnavailableLabelFilter(enrichedEntries, listFilters);
   const visibleEntries = sortPullRequests(filterPullRequests(enrichedEntries, listFilters), filters.sort);
   const displayGroups =
     involvementKeys !== null && filters.involvement === "all"
@@ -733,6 +734,7 @@ export function V1PullRequestsScreen({
               scope={search.scope}
               onScopeChange={search.setScope}
             />
+            {labelsUnavailable ? <p data-pulls-label-unavailable="" role="status" className="text-sm text-muted-foreground">{webT("pulls.filter.labelUnavailable")}</p> : null}
             {search.unresolved.length > 0 ? (
               <p data-pulls-search-unresolved="" className="text-xs text-muted-foreground">
                 {webT("pulls.search.unresolved", { repositories: search.unresolved.join(", ") })}
@@ -800,7 +802,7 @@ export function V1PullRequestsScreen({
                   </Button>
                 </EmptyContent>
               </Empty>
-            ) : visibleEntries.length === 0 ? (
+            ) : visibleEntries.length === 0 && labelsUnavailable ? null : visibleEntries.length === 0 ? (
               <Empty data-pulls-empty="">
                 <EmptyMedia variant="icon">
                   <PullRequestGlyph.pullRequest />

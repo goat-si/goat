@@ -52,6 +52,7 @@ export interface PullRequestScreenFilters {
   readonly draft: PullRequestDraftFilter;
   readonly review: PullRequestReviewFilter;
   readonly checks: PullRequestChecksFilter;
+  readonly label: string;
   readonly density: PullRequestRowDensity;
 }
 
@@ -96,6 +97,34 @@ export function serverListFilterArgs(
   };
 }
 
+/** Each line is one label; GitHub requires every selected label. */
+export function labelFilterValues(text: string): string[] | null {
+  const labels = text.split("\n").map((value) => value.trim()).filter(Boolean);
+  if (labels.length > 10 || labels.some((value) => value.length > 100 || /["\\\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(value))) return null;
+  return labels;
+}
+
+/** Advanced search arguments are optional and never sent to an older host. */
+export function serverAdvancedListFilterArgs(filters: Pick<PullRequestScreenFilters, "review" | "checks" | "label">, supported: boolean): { review?: string; checks?: string; labels?: string[] } {
+  if (!supported) return {};
+  const labels = labelFilterValues(filters.label);
+  return {
+    ...(filters.review === "all" ? {} : { review: filters.review }),
+    ...(filters.checks === "all" ? {} : { checks: filters.checks }),
+    ...(labels && labels.length > 0 ? { labels } : {}),
+  };
+}
+
+/** Keep the values the provider actually applied with each result page. */
+export function serverFilterSnapshot(filters: PullRequestScreenFilters, fields: ReadonlyArray<string> | undefined): { review?: string; checks?: string; labels?: string[] } {
+  const requested = serverAdvancedListFilterArgs(filters, true);
+  return {
+    ...(fields?.includes("review") && requested.review !== undefined ? { review: requested.review } : {}),
+    ...(fields?.includes("checks") && requested.checks !== undefined ? { checks: requested.checks } : {}),
+    ...(fields?.includes("labels") && requested.labels !== undefined ? { labels: requested.labels } : {}),
+  };
+}
+
 export const DEFAULT_PULL_REQUEST_FILTERS: PullRequestScreenFilters = {
   state: "open",
   involvement: "all",
@@ -107,6 +136,7 @@ export const DEFAULT_PULL_REQUEST_FILTERS: PullRequestScreenFilters = {
   draft: "all",
   review: "all",
   checks: "all",
+  label: "",
   density: "detailed",
 };
 
@@ -160,6 +190,7 @@ export function readPullRequestScreenFilters(storage?: FilterStorage): PullReque
     draft: pickValue(stored.draft, DRAFT_VALUES, d.draft),
     review: pickValue(stored.review, REVIEW_VALUES, d.review),
     checks: pickValue(stored.checks, CHECKS_VALUES, d.checks),
+    label: typeof stored.label === "string" && stored.label.length <= 1009 ? stored.label : "",
     density: pickValue(stored.density, DENSITY_VALUES, d.density),
   };
 }
@@ -186,6 +217,7 @@ export interface ListedPullRequest {
   readonly cwd: string;
   readonly bodyExcerpt?: string | undefined;
   readonly labels?: ReadonlyArray<PullRequestLabel> | undefined;
+  readonly serverFilters?: { readonly review?: string; readonly checks?: string; readonly labels?: ReadonlyArray<string> } | undefined;
 }
 
 /** Strips Markdown syntax, HTML comments/tags, fenced blocks, and badges into a clean 1-line ~160 char excerpt. */
@@ -343,6 +375,7 @@ export function mergeListedPullRequests(
 export function buildListedPullRequests(
   project: WorkspacePullRequestProject,
   items: ReadonlyArray<PullRequestSummary>,
+  serverFilters?: ListedPullRequest["serverFilters"],
 ): ReadonlyArray<ListedPullRequest> {
   return items.map((summary) => {
     const optional = readSummaryOptionalFields(summary);
@@ -352,6 +385,7 @@ export function buildListedPullRequests(
       projectId: project.id,
       projectTitle: project.title,
       cwd: project.workspaceRoot,
+      ...(serverFilters ? { serverFilters } : {}),
       ...(optional.bodyExcerpt ? { bodyExcerpt: optional.bodyExcerpt } : {}),
       ...(optional.labels ? { labels: optional.labels } : {}),
     };
@@ -365,7 +399,8 @@ export function hasSecondaryFilters(filters: PullRequestScreenFilters): boolean 
     filters.author !== "" ||
     filters.draft !== "all" ||
     filters.review !== "all" ||
-    filters.checks !== "all"
+    filters.checks !== "all" ||
+    filters.label.trim() !== ""
   );
 }
 
@@ -415,16 +450,28 @@ export function filterPullRequests(
     if (filters.author && summary.author?.login.toLowerCase() !== filters.author.toLowerCase()) return false;
     if (filters.draft === "only" && !summary.isDraft) return false;
     if (filters.draft === "hide" && summary.isDraft) return false;
-    if (filters.review !== "all") {
+    if (filters.review !== "all" && entry.serverFilters?.review !== filters.review) {
       if (filters.review === "none") {
         if (summary.reviewDecision !== undefined) return false;
       } else if (summary.reviewDecision !== filters.review) {
         return false;
       }
     }
-    if (filters.checks !== "all" && summary.checksState !== filters.checks) return false;
+    if (filters.checks !== "all" && entry.serverFilters?.checks !== filters.checks && summary.checksState !== filters.checks) return false;
+    const labels = labelFilterValues(filters.label);
+    if (labels === null || (JSON.stringify(labels) !== JSON.stringify(entry.serverFilters?.labels) && !labels.every((name) => entry.labels?.some((label) => label.name.toLowerCase() === name.toLowerCase())))) return false;
     return matchesPullRequestQuery(entry, filters.query);
   });
+}
+
+/** Missing label data cannot prove a non-match unless the provider applied this filter. */
+export function hasUnavailableLabelFilter(entries: ReadonlyArray<ListedPullRequest>, filters: PullRequestScreenFilters): boolean {
+  const labels = labelFilterValues(filters.label);
+  if (!labels?.length) return false;
+  const requested = JSON.stringify(labels);
+  return filterPullRequests(entries, { ...filters, label: "" }).some((entry) =>
+    entry.labels === undefined && JSON.stringify(entry.serverFilters?.labels) !== requested,
+  );
 }
 
 function readinessScore(summary: PullRequestSummary): number {

@@ -203,6 +203,7 @@ fn page(items: Vec<PullRequestSummary>, truncated: bool) -> PullRequestListResul
         items,
         truncated,
         continues: false,
+        server_filtered_fields: None,
         next_cursor: None,
     }
 }
