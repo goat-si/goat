@@ -2,24 +2,94 @@
 
 ## Goal
 A severity-ordered ledger of UX bugs a person sees in the GOAT 2 web and desktop renderer, with the safe UI-only
-ones fixed in small PRs. Plan: [ux-bug-audit-plan.md](../ux-bug-audit-plan.md).
+ones fixed in small PRs and the rest handed to the coordinator. Plan: [ux-bug-audit-plan.md](../ux-bug-audit-plan.md)
+(terra plan review: round 1 FAIL on four P1s, round 2 PASS at `974cb6807d`).
 
 ## Baseline & Audit Evidence
-Baseline `48779df28a` (goat2), 2026-12-07. Captures through the fake host with Playwright chromium; screenshots kept
-outside the repository.
+Baseline `48779df28a` (goat2), 2026-12-07. Observed: fake-host captures (`/?fake=<scene>`) with Playwright 1.65
+chromium in Light and Dark at 1440, 1024, 768 and 390 px, English and Korean (Korean chosen in Settings > General >
+Language; a `ko-KR` browser alone stays English, see R2), axe-core 4 (WCAG 2.2 A/AA tags) per scene. Lead audit of
+sidebar, rail and topbar; terra audits per surface: U2 composer and thread, U3 Settings, Update dialog and onboarding,
+U4 panels, terminal and Fleet, U5 copy and states. Every unit returned a partial matrix (listed under NOT RUN).
+Screenshots stay outside the repository; PR screenshots are on `pr-assets` under `pr/<number>/`.
 
-- Aside research (coordinator request): NOT RUN, the Aside CLI on the lane machine reports account u0 signed out.
+Dropped as fake-host artifacts: the "Demo" tag contrast; three spinning-looking rings in the project popover (static
+CPU / memory / disk load rings, `ThreadDetailsTelemetry.tsx:299-325`); "Project details unavailable" on `1NEM-1`
+(scene names a project the fake fleet does not seed); "Working for 48h" (fixed test clock).
+
+## Ledger
+Severity: S1 blocks a task or fails WCAG 2.2 A/AA, S2 clearly wrong and common, S3 minor, S4 polish.
+Disposition: fixed (PR, squash), open (fix in progress), report (product decision or not UI, for the coordinator).
+
+| ID | Sev | Where | What a person sees | Why wrong | Source | Disposition |
+|---|---|---|---|---|---|---|
+| F1 | S1 | Sidebar and right-panel splitters while typing (owner report) | The split stops following the pointer until typing stops | Each drag frame rewrote an inherited custom property, restyling the whole app (594 of 602 elements per frame) while keystrokes compete for the main thread | `SidebarResizeHandle.tsx:50`, `useResizableWidth.ts:82` | fixed #4137 `285ce85b28` |
+| F2 | S1 | Thread timeline, Light and Dark | "Working for …" and tool lines at 3.69:1 / 4.26:1 | WCAG 1.4.3 | `WorkLog.tsx:81`, `TimelineWorkGroupRows.tsx:362` (85% opacity, as GOAT 1) | fixed #4132 `1b19b5160e` |
+| F3 | S1 | Planned badge (Machines, Files, right panel) | 10.5px text at 4.48:1 | WCAG 1.4.3, DESIGN.md 12px floor | `planned/Planned.tsx:38` | fixed #4138 `3038d135f1` |
+| F4 | S1 | Decision card in the composer dock | Dismiss (x) is a button nested inside the collapse button | WCAG 4.1.2 (axe nested-interactive) | `ComposerPendingUserInputPanel.tsx:203-258` (as GOAT 1) | open, branch `goat2_ux_fix_nested_controls` |
+| F5 | S1 | Right panel tabs | Close button nested inside role=tab | WCAG 4.1.2 (nested-interactive, aria-required-children) | `RightPanelTab.tsx:501,523`, `RightPanelTabs.tsx:832` | open, same branch |
+| F6 | S1 | Terminal floating actions and sidebar header | Split / new / close / move are 21x21 px | WCAG 2.5.8 | `ThreadTerminalDrawer.tsx:1678-1792`, `terminalMove.tsx:129-135` | open #4140 |
+| F7 | S1 | Settings > Providers refresh | Shows "Checked just now", named "Check all providers again" | WCAG 2.5.3 | `ProvidersMode.tsx:195-199` | open #4140 |
+| F8 | S2 | Worktree restore banner at 390 / 768 | Explanation squeezed to a 38 px column (245 px at 768) | Unreadable recovery state (UX-STATE-01) | `WorkspaceRestoreBanner.tsx:157` | open #4140 |
+| F9 | S2 | Thread timeline in any non-English language | "Working for", "Compacting for", "Setting up worktree…" in English | Untranslated UI | `TimelineWorkGroupRows.tsx:349-424` | fixed #4132 |
+| F10 | S2 | Settings > General > Snooze, Korean | "This evening", "Tomorrow", "Next week" in English | Regression from GOAT 1 (`useSnoozePresetLabel.ts:40-56`) | `generalSnoozePrefs.ts:289-303` | fixed #4139 `d5d5abdb4d` |
+| F11 | S2 | Decision dock, sidebar header, background banner, Korean | "Submit answer", "New chat", "Priority (5)", "Show", "Stop" in English | Untranslated UI | `ComposerPrimaryActions.tsx:69-84`, `SidebarThreadHeader.tsx:51`, `SidebarPriorityHeader.tsx:23`, `ThreadActivityBanners.tsx:278-301` | fixed #4139 |
+| R1 | S2 | Thread timeline, any non-English language | Work summaries ("Used 1 tool, changed 1 file, and ran 2 commands", "Running bun") stay English | Untranslated, but built as English grammar by GOAT 1's client runtime | `client-runtime/src/work-log/presentation.ts:726,902`, `goatToolSummary.ts:564-567` | report: needs a localization design for the phrase builder |
+| R2 | S2 | First run with a Korean (or other) OS language | UI stays English; the Language row says "System default follows your browser or OS language" while showing English | Default `language: "en"` (same in GOAT 1) | `v1/packages/contracts/src/settings.ts:428` (GOAT 1 `:429`) | report: product decision on the default |
+| R3 | S2 | Bot home in Korean | Still English: "Details", "Choose an option above", "Waiting · …", "This device", "Yesterday", "Next 7:00 AM", "Quiet for 2h", "Asked: … · waiting" | Untranslated UI | `BackgroundWorkDetails.tsx:21`, `composerPlaceholder.ts:22` (gt msg without a GOAT 1 translation), `BranchToolbar.logic.ts:38`, `seam/goat2/timeline/projectThread.ts:357` | open: next i18n slice |
+| R4 | S2 | Settings > Providers at 390 px | 280 px non-shrinking provider list leaves the detail a few characters wide | No narrow layout | `ProvidersMode.tsx:118-136,192` | report: narrow Providers layout (list/detail drill-down) is a design decision |
+| R5 | S2 | Sidebar rows at 236 px and at 768 | Titles cut to 4-6 characters ("Revie…", "Fix fl…") beside status chips ("Needs you", "Approval") | Chip wins over the title | `SidebarThreadRow.tsx:239,635` and the bot sidebar row | report: chip vs title priority (GOAT 1 parity to check) |
+| R6 | S3 | Settings > Machines, "Let other devices connect" (Planned) | "Reachable from" and route chips at 2.2-2.5:1 (60% opacity) | Contrast, but the dimming marks a not-yet-available control (WCAG exempts inactive controls) | `settings/machines/MachineControls.tsx:305-309` | report: keep dimming or show availability another way |
+| R7 | S3 | Thread rows and composer | Amber "Approval" chip, amber "Full access" chip, amber restore banner fill | Hue outside FE-COLOR-RESTRAINT-01's allowed signals (needs blue, danger red) | `SidebarThreadRow.tsx` (`text-warning`), `runtimeModeConfig.ts`, `WorkspaceRestoreBanner.tsx` | report: confirm a warning signal is allowed |
+| R8 | S3 | Composer while running | Filled red Stop button | DESIGN.md: primary controls are neutral ink; red is for destructive / needs repair | `ComposerPrimaryActions.tsx:172` (`bg-composer-stop`) | report |
+| R9 | S3 | Terminal list with two or more terminals | Per-row close buttons are 16 px in 22 px rows | WCAG 2.5.8 | `ThreadTerminalDrawer.tsx:1247` | report: enlarging changes the row height |
+| R10 | S3 | Settings > Machines at 768 | Layout overflow (seen before and after F3) | Overflow at the DESIGN.md pre-ship width | `settings/MachinesSettingsPage.tsx` | open: not yet traced |
+| R11 | S4 | Settings > General > Snooze, Korean | Time inputs read "06:00 PM" beside the preview "오후 6:00" | Mixed time formats | native time input in `GeneralSettingsScreen.tsx` | report |
+| R12 | S4 | Thread topbar at 390, Dark | A stray divider glyph after the logo when the breadcrumb is hidden | Orphan separator | topbar breadcrumb | open: not yet traced |
 
 ## Decisions
-- Lead model renders and triages; terra auditors take one surface each and report ledger rows (read-only).
+- Lead model renders and triages; terra audits per surface (read-only) and implements disjoint fix slices; each PR
+  gets a light terra check on its exact head; only P0/P1 block (AGENTS.md review rules).
+- Landing per the coordinator brief: PR to goat2, light check without open P0/P1 on the exact head, fast CI green on
+  that head, `gh pr merge --squash --match-head-commit`.
+- Lifted GOAT 1 files changed by a fix are recorded as adaptations in `scripts/v1-lift.d` and `docs/PROVENANCE.md`.
+- New catalog keys instead of borrowing other screens' keys (a borrowed key read "저장하는 중..." / "Saving" for
+  "Submitting").
+- jun's MacBook Pro (terra host) reached load ~79 on 18 cores during the audit; heavy runs moved to this lane's Mac.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_ux_bug_audit | lane UX | plan, ledger, UI fixes | (pending) |
+| goat2_ux_bug_audit | lane UX | plan, devlog, ledger | this branch |
+| goat2_ux_fix_resize_typing | lane UX | F1 | landed `285ce85b28` (#4137, 2026-12-07) |
+| goat2_ux_fix_worklog | lane UX | F2, F9 | landed `1b19b5160e` (#4132, 2026-12-07) |
+| goat2_ux_fix_planned_badge | lane UX | F3 | landed `3038d135f1` (#4138, 2026-12-07) |
+| goat2_ux_fix_i18n | lane UX (terra + lead) | F10, F11 | landed `d5d5abdb4d` (#4139, 2026-12-07) |
+| goat2_ux_fix_targets_labels | lane UX | F6, F7, F8 | #4140 at `80e3d756c0` |
+| goat2_ux_fix_nested_controls | lane UX (terra) | F4, F5 | in progress |
 
 ## Verification Proofs
-NOT RUN: all (audit in progress).
+Each fix PR carries a regression test that failed before the fix and passes after, on that PR's head:
+`e2e/resize-while-typing.spec.ts` (3 failed / 3 passed), `e2e/timeline-worklog-contrast.spec.ts` (2/2) and
+`threadView.i18n.test.tsx` (2 new), `e2e/planned-badge-contrast.spec.ts` (4/4), `uxLabels.i18n.test.tsx` (4) and
+the snooze preview test, `e2e/ux-targets-labels.spec.ts` (4 failed / 5 passed). Local gate on each head:
+`pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm check:i18n`, `scripts/v1-lift.py --check`,
+`scripts/check-discipline.ts`. Fast CI green on every landed head.
+
+Pre-existing failures on this lane's Mac, identical on unmodified goat2: `e2e/baseline.spec.ts` (darwin snapshots
+are mac-studio only), 20 tests in `e2e/providers.spec.ts`, `terminal-drawer.spec.ts` :94 and :424,
+`boards.spec.ts` :1271 (looks for "New thread"; the button says "New chat"), and 14 tests across
+`shared-topbar`, `thread-header`, `side-chat`, `settings-nav-persistence`.
+
+NOT RUN: Aside research (Aside on the lane Mac: account u0 signed out; with `-m opencodex/anthropic/claude-opus-5-5`
+"Model ... is not available for this account"; the OpenCodex client integration must be enabled on the Home);
+the packaged desktop app with a real host; the full audit matrix per unit (every unit reported partial coverage:
+loading, offline, permission and error-with-input states in Settings, full keyboard traversal, Update dialog at 390,
+real Korean IME); mobile (out of scope, Phase 2); full CI.
 
 ## Open Gaps
-Ledger in progress.
+1. F4, F5: land `goat2_ux_fix_nested_controls` after its light check.
+2. F6-F8: land #4140 after its light check.
+3. R3: next i18n slice for the remaining bot-home strings.
+4. R10, R12: trace and fix if UI-only.
+5. R1, R2, R4-R9, R11: coordinator decisions.
