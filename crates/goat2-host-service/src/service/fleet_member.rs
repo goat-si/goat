@@ -117,7 +117,7 @@ pub(super) async fn probe_member(
     if let MemberReport::Answered(result) = &report
         && reports_windows(result)
     {
-        return answered(target, result.clone(), &NotFromHere::Windows);
+        return answered(target, result.clone(), &NotFromHere::Windows, None);
     }
     if matches!(report, MemberReport::NotMember) {
         // An SSH host: checked as before, under the check's own per-machine bound.
@@ -130,21 +130,41 @@ pub(super) async fn probe_member(
         Some(done) => Some(done),
         None => tokio::time::timeout_at(ssh_deadline, ssh).await.ok(),
     };
-    let ssh_failure = match ssh {
-        Some(TargetProbeOutcome::Completed {
-            ref servers,
-            ref errors,
-            ..
-        }) if servers.is_empty() => errors
-            .first()
-            .map_or_else(|| "it reported nothing".to_owned(), |e| e.error.clone()),
-        Some(outcome @ TargetProbeOutcome::Completed { .. }) => return outcome,
-        Some(TargetProbeOutcome::Error { error, .. }) => error.error,
-        Some(TargetProbeOutcome::TimedOut { .. } | TargetProbeOutcome::Slow { .. }) | None => {
-            format!("it did not finish in {} s", secs(timing.ssh_budget))
+    let ssh_failure = match (ssh, report) {
+        (
+            Some(TargetProbeOutcome::Completed {
+                servers, errors, ..
+            }),
+            report,
+        ) if servers.is_empty() => (
+            errors
+                .first()
+                .map_or_else(|| "it reported nothing".to_owned(), |e| e.error.clone()),
+            report,
+        ),
+        // SSH reached the server but its runtime check failed: the server stays updatable from
+        // here and the member's own runtime rows show (to update there).
+        (
+            Some(TargetProbeOutcome::Completed {
+                servers, errors, ..
+            }),
+            MemberReport::Answered(result),
+        ) if include_runtimes && !errors.is_empty() => {
+            let detail = errors[0].error.clone();
+            return answered(target, result, &NotFromHere::NoSsh(detail), Some(servers));
         }
+        (Some(outcome @ TargetProbeOutcome::Completed { .. }), _) => return outcome,
+        (Some(TargetProbeOutcome::Error { error }), report) => (error.error, report),
+        (
+            Some(TargetProbeOutcome::TimedOut { .. } | TargetProbeOutcome::Slow { .. }) | None,
+            report,
+        ) => (
+            format!("it did not finish in {} s", secs(timing.ssh_budget)),
+            report,
+        ),
     };
-    from_report(target, report, &NotFromHere::NoSsh(ssh_failure), timing)
+    let (detail, report) = ssh_failure;
+    from_report(target, report, &NotFromHere::NoSsh(detail), timing)
 }
 
 fn from_report(
@@ -159,7 +179,7 @@ fn from_report(
         NotFromHere::NoSsh(detail) => format!(" SSH did not reach it either: {detail}."),
     };
     match report {
-        MemberReport::Answered(result) => answered(target, result, why),
+        MemberReport::Answered(result) => answered(target, result, why, None),
         MemberReport::NotMember => TargetProbeOutcome::Error {
             error: host_error(target, ssh.trim().to_owned(), None),
         },
@@ -205,10 +225,12 @@ fn from_report(
 }
 
 /// The member's own rows, keyed to this fleet target; updates there are applied on that machine.
+/// `ssh_servers`: the server rows SSH read (updatable from here), shown instead of the member's own.
 fn answered(
     target: &FleetTarget,
     result: FleetUpdateCheckResult,
     why: &NotFromHere,
+    ssh_servers: Option<Vec<FleetServerUpdateEntry>>,
 ) -> TargetProbeOutcome {
     let mut blocked = false;
     let mut block = |selectable: &mut bool, update_available: bool, reason: &mut Option<String>| {
@@ -219,7 +241,12 @@ fn answered(
         }
     };
     let mut servers: Vec<FleetServerUpdateEntry> = Vec::new();
-    for mut entry in result.app_and_servers {
+    let member_servers = if ssh_servers.is_some() {
+        Vec::new()
+    } else {
+        result.app_and_servers
+    };
+    for mut entry in member_servers {
         if !entry.is_local {
             continue;
         }
@@ -234,6 +261,7 @@ fn answered(
         );
         servers.push(entry);
     }
+    servers.extend(ssh_servers.unwrap_or_default());
     let mut runtimes: Vec<FleetRuntimeUpdateEntry> = Vec::new();
     for mut entry in result.runtimes {
         if entry.host != "local" {

@@ -44,6 +44,12 @@ says to update it on that machine.
 - Red-first dialog screen test (`apps/web/src/v1/seam/goat2/updates/UpdateEverythingDialog.reasons.test.tsx`): 3/3
   failed on the old dialog, 3/3 pass.
 - `cargo test -p goat2-host-service fleet_member`: 7 passed.
+- Review R1 (codex gpt-6.1-terra xhigh, local, before the PR): APPROVE, no P0/P1. Two P2s fixed forward with
+  red-first tests (both failed without the fix): a member's report no longer replaces the check this machine's own
+  applies read (`check_within(.., record: false)`), and when SSH reads a member's server but not its runtimes the
+  member's own runtime rows show beside the SSH server row. Reviewer note on GOAT 1 (`916b5ccc1b2`
+  `apps/web/src/components/sidebar/useUpdateEverything.ts:135`): v1 could update a connected remote server through its
+  advertised update capability; this slice makes such rows say to update on that machine instead (open gap below).
 - Touched crates' fmt/clippy/tests, `pnpm -r typecheck`, `pnpm check:ratchets`, `scripts/v1-lift.py --check` and
   `scripts/check-web-i18n.ts`: results in the PR body.
 - NOT RUN: a live check against a real Windows member over the Pen relay (no Windows machine on this lane).

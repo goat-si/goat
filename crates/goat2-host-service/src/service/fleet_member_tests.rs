@@ -23,6 +23,8 @@ enum Ssh {
     Hangs,
     Fails,
     Works,
+    /// Reads the server; its runtime check fails.
+    ServerOnly,
 }
 
 struct Backend {
@@ -43,7 +45,7 @@ impl Backend {
         match self.ssh {
             Ssh::Hangs => std::future::pending().await,
             Ssh::Fails => Err("ssh: connect to host pen2-box port 22: Connection refused".into()),
-            Ssh::Works => Ok(()),
+            Ssh::Works | Ssh::ServerOnly => Ok(()),
         }
     }
 }
@@ -67,6 +69,9 @@ impl FleetBackend for Backend {
     }
     async fn probe_runtimes(&self, _: &FleetTarget) -> Result<Vec<RuntimeProbeSnapshot>, String> {
         self.ssh().await?;
+        if matches!(self.ssh, Ssh::ServerOnly) {
+            return Err("the runtime probe on pen2-box exited with code 127: sh: not found".into());
+        }
         Ok(Vec::new())
     }
     async fn apply_server_update(
@@ -354,4 +359,95 @@ async fn a_member_ssh_cannot_reach_shows_its_own_rows_and_says_to_update_there()
         "{}",
         error.error
     );
+}
+/// Review R1 P2: SSH reads the server but its runtime check fails: the server stays updatable from
+/// here and the member's own runtime rows still show.
+#[tokio::test]
+async fn a_member_whose_runtimes_ssh_cannot_check_shows_them_from_its_report() {
+    let backend = Backend::new(Ssh::ServerOnly);
+    let reader = Reader::new(None, vec![report("linux-x64", false)]);
+    let result = updater(backend, reader).check(true, None).await;
+    let server = &result.app_and_servers[0];
+    assert_eq!(result.app_and_servers.len(), 1, "{result:?}");
+    assert!(server.selectable && server.reason.is_none(), "{server:?}");
+    assert_eq!(result.runtimes[0].id, "dev-box:codex");
+    assert_eq!(
+        result.runtimes[0].reason.as_deref(),
+        Some(UPDATE_ON_MACHINE)
+    );
+    let error = &result.errors[0];
+    assert_eq!(
+        error.reason,
+        reason(FleetHostErrorReasonKnown::UpdateOnMachine)
+    );
+    assert!(error.error.contains("sh: not found"), "{}", error.error);
+}
+
+/// This machine only: its server and one runtime, answered at once.
+struct Here;
+
+#[async_trait]
+impl FleetBackend for Here {
+    async fn discover_targets(&self, _: Option<&[String]>) -> Vec<FleetTarget> {
+        vec![FleetTarget {
+            id: "local".into(),
+            host: "local".into(),
+            machine_label: "This machine".into(),
+            is_local: true,
+            platform: "linux-x64".into(),
+            aliases: vec!["local".into()],
+        }]
+    }
+    async fn probe_server(&self, _: &FleetTarget) -> Result<Vec<ServerProbeSnapshot>, String> {
+        Ok(vec![ServerProbeSnapshot {
+            kind: FleetServerKind::HostServer,
+            platform: "linux-x64".into(),
+            current_version: Some("1.0.0".into()),
+            available_version: Some("1.1.0".into()),
+            selectable: true,
+            reason: None,
+        }])
+    }
+    async fn probe_runtimes(&self, _: &FleetTarget) -> Result<Vec<RuntimeProbeSnapshot>, String> {
+        Ok(vec![RuntimeProbeSnapshot {
+            runtime: "codex".into(),
+            kind: FleetRuntimeKind::ProviderCli,
+            open_codex_role: None,
+            current_version: Some("0.1.0".into()),
+            available_version: Some("0.2.0".into()),
+            selectable: true,
+            reason: None,
+        }])
+    }
+    async fn apply_server_update(
+        &self,
+        _: &FleetTarget,
+        _: &FleetServerUpdateEntry,
+    ) -> Result<ApplyStepOutcome, String> {
+        Err("unused".into())
+    }
+    async fn apply_runtime_update(
+        &self,
+        _: &FleetTarget,
+        _: &FleetRuntimeUpdateEntry,
+    ) -> Result<ApplyStepOutcome, String> {
+        Err("unused".into())
+    }
+    async fn sync_opencodex(&self, _: &FleetTarget, _: OpenCodexRole) -> Result<u32, String> {
+        Err("unused".into())
+    }
+}
+
+/// Review R1 P2: answering another machine's ask never replaces the check this machine's own
+/// applies read.
+#[tokio::test]
+async fn a_report_for_another_machine_leaves_the_checked_rows_applies_read() {
+    let updater = FleetUpdater::with_config(Arc::new(Here), config());
+    let checked = updater.check(true, None).await;
+    assert_eq!(checked.runtimes.len(), 1);
+    // A later check would carry a later checkedAt (RFC 3339, whole seconds).
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let report = updater.member_report(true).await;
+    assert_eq!(report.runtimes.len(), 1, "{report:?}");
+    assert_eq!(updater.last_check(), Some(checked));
 }

@@ -483,6 +483,7 @@ impl FleetUpdater {
             hosts,
             force,
             self.config.check_soft_budget,
+            true,
         )
         .await
     }
@@ -490,16 +491,16 @@ impl FleetUpdater {
     /// This machine's own update report for a Pen member that asked (#4264): the full check of
     /// this machine when it ends within [FleetUpdaterConfig::report_within], else what it already
     /// knows (its server rows) with `checking_more` while the runtime probe keeps running for the
-    /// next ask.
+    /// next ask. It never replaces the check this machine's own applies read.
     pub async fn member_report(&self, include_runtimes: bool) -> FleetUpdateCheckResult {
         let within = self.config.report_within;
         let here = || Some(vec!["local".to_owned()]);
         if !include_runtimes {
-            return self.check_within(false, here(), false, within).await;
+            return self.check_within(false, here(), false, within, false).await;
         }
         let (full, servers) = tokio::join!(
-            self.check_within(true, here(), false, within),
-            self.check_within(false, here(), false, within)
+            self.check_within(true, here(), false, within, false),
+            self.check_within(false, here(), false, within, false)
         );
         if !full.checking_more {
             return full;
@@ -516,6 +517,9 @@ impl FleetUpdater {
         hosts: Option<Vec<String>>,
         force: bool,
         soft_budget: Duration,
+        // Whether this check becomes the snapshot applies read (a member's report for another
+        // machine never does).
+        record: bool,
     ) -> FleetUpdateCheckResult {
         let filter_slice = hosts.as_deref().filter(|h| !h.is_empty());
         let discovered = match self.discover_shared(filter_slice).await {
@@ -776,6 +780,9 @@ impl FleetUpdater {
             auto_update: Vec::new(),
         };
 
+        if !record {
+            return result;
+        }
         let mut snapshot = CachedFleetSnapshot {
             check_result: result.clone(),
             server_targets,
