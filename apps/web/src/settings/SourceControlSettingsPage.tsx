@@ -53,6 +53,7 @@ export function SourceControlSettingsMain() {
     status: settingsStatus,
     unavailableReason,
     isRemoteScope,
+    isAllEnvironments,
     targetLabel,
     scopeGeneration,
     savePatch,
@@ -132,7 +133,7 @@ export function SourceControlSettingsMain() {
   const hostLive = settingsStatus === "live" && hostSettings !== null;
 
   const chooseAccount = (host: string, login: string) => {
-    if (!hostLive || savingAccount || !hostSettings) return;
+    if (!hostLive || savingAccount || !hostSettings || isAllEnvironments) return;
     const generation = scopeGenRef.current;
     const choices = { ...hostSettings.githubAccountChoices };
     if (login) choices[host] = login;
@@ -314,7 +315,7 @@ export function SourceControlSettingsMain() {
                       ) : null}
                     </div>
                     {provider.detail ? <div style={text(12, MUTED)}>{provider.detail}</div> : null}
-                    {provider.kind === "github" ? Array.from(new Set([...Object.keys(hostSettings?.githubAccountChoices ?? {}), ...(provider.auth.accounts ?? []).map((entry) => entry.host)])).map((host) => {
+                    {provider.kind === "github" && !isAllEnvironments ? Array.from(new Set([...Object.keys(hostSettings?.githubAccountChoices ?? {}), ...(provider.auth.accounts ?? []).map((entry) => entry.host)])).map((host) => {
                       const accounts = (provider.auth.accounts ?? []).filter((entry) => entry.host === host && entry.authenticated);
                       const selected = hostSettings?.githubAccountChoices?.[host] ?? "";
                       return <label key={host} style={text(12, MUTED)}>
