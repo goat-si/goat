@@ -1,4 +1,5 @@
 import type { OrchestrationV2PendingBackgroundTask } from "@goat/contracts";
+import { useWebT } from "~/seam/goat2/composer/webI18n";
 import { backgroundWorkHoldsCompletion } from "@goat/shared/orchestrationV2PendingBackgroundWork";
 import { Button } from "../ui/button";
 import {
@@ -16,9 +17,11 @@ export function BackgroundWorkDetails({
 }: {
   readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
 }) {
+  // GOAT 2: these words in the UI language (GOAT 1's own translations, copied into GOAT 2's catalogs).
+  const t = useWebT();
   return (
     <Dialog>
-      <DialogTrigger render={<Button size="xs" variant="ghost" />}>Details</DialogTrigger>
+      <DialogTrigger render={<Button size="xs" variant="ghost" />}>{t("backgroundWork.details")}</DialogTrigger>
       <DialogPopup>
         <DialogHeader>
           <DialogTitle>Background work</DialogTitle>
@@ -31,11 +34,11 @@ export function BackgroundWorkDetails({
                   {task.description && task.description !== task.command
                     ? task.description
                     : task.command
-                      ? "Command"
+                      ? t("backgroundWork.command")
                       : task.kind.replaceAll("_", " ")}
                 </h3>
                 <p className="text-xs text-muted-foreground">
-                  {backgroundWorkHoldsCompletion([task]) ? "Waiting" : "Running"}
+                  {backgroundWorkHoldsCompletion([task]) ? t("backgroundWork.waiting") : t("backgroundWork.running")}
                 </p>
                 {task.startedAt ? (
                   <p className="text-xs text-muted-foreground">

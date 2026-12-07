@@ -7150,5 +7150,15 @@
   "ux.background.stopping": "Остановка...",
   "ux.decision.submitting": "Отправка...",
   "ux.background.show": "Показать",
-  "ux.background.stop": "Остановить"
+  "ux.background.stop": "Остановить",
+  "time.yesterday": "Вчера",
+  "dock.placeholder.sendFeedback": "Добавьте комментарий, чтобы отклонить запрос",
+  "dock.placeholder.declineRedirect": "Отправьте сообщение, чтобы отклонить запрос и дать агенту новые указания",
+  "dock.placeholder.chooseOption": "Выберите один из вариантов выше",
+  "dock.placeholder.typeAnswer": "Введите ответ",
+  "dock.placeholder.ownAnswer": "Введите свой ответ или оставьте поле пустым, чтобы использовать выбранный вариант",
+  "backgroundWork.details": "Подробности",
+  "backgroundWork.command": "Команда",
+  "backgroundWork.waiting": "Ожидание",
+  "backgroundWork.running": "В работе"
 }

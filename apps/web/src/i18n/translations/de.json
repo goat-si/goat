@@ -7150,5 +7150,15 @@
   "ux.background.stopping": "Wird gestoppt...",
   "ux.decision.submitting": "Wird gesendet...",
   "ux.background.show": "Anzeigen",
-  "ux.background.stop": "Stoppen"
+  "ux.background.stop": "Stoppen",
+  "time.yesterday": "Gestern",
+  "dock.placeholder.sendFeedback": "Feedback senden, um diese Anfrage abzulehnen",
+  "dock.placeholder.declineRedirect": "Nachricht senden, um die Anfrage abzulehnen und dem Agenten neue Anweisungen zu geben",
+  "dock.placeholder.chooseOption": "Oben eine Option auswählen",
+  "dock.placeholder.typeAnswer": "Antwort eingeben",
+  "dock.placeholder.ownAnswer": "Eigene Antwort eingeben oder leer lassen, um die Auswahl zu verwenden",
+  "backgroundWork.details": "Details",
+  "backgroundWork.command": "Befehl",
+  "backgroundWork.waiting": "Wartet",
+  "backgroundWork.running": "Aktiv"
 }

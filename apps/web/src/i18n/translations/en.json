@@ -7150,5 +7150,15 @@
   "ux.background.stopping": "Stopping...",
   "ux.decision.submitting": "Submitting...",
   "ux.background.show": "Show",
-  "ux.background.stop": "Stop"
+  "ux.background.stop": "Stop",
+  "time.yesterday": "Yesterday",
+  "dock.placeholder.sendFeedback": "Send feedback to decline this request",
+  "dock.placeholder.declineRedirect": "Send a message to decline and redirect the agent",
+  "dock.placeholder.chooseOption": "Choose an option above",
+  "dock.placeholder.typeAnswer": "Type your answer",
+  "dock.placeholder.ownAnswer": "Type your own answer, or leave this blank to use the selected option",
+  "backgroundWork.details": "Details",
+  "backgroundWork.command": "Command",
+  "backgroundWork.waiting": "Waiting",
+  "backgroundWork.running": "Running"
 }
