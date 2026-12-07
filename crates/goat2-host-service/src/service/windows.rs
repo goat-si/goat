@@ -111,7 +111,33 @@ impl Context<'_> {
     }
     fn xml(&self) -> Result<Option<String>, String> {
         let out = self.raw("schtasks.exe", &["/Query", "/TN", &self.name, "/XML"])?;
-        task::query_xml_result(&out)
+        let result = task::query_xml_result(&out);
+        // Any other schtasks failure is "absent" only when the COM API says so.
+        if result.is_err() && !self.task_exists()? {
+            return Ok(None);
+        }
+        result
+    }
+    /// Whether the task exists, read through the Task Scheduler COM API by HRESULT alone: schtasks
+    /// prints its not-found error in the console language, and DESKTOP-7ITA50E printed it in Korean
+    /// (code page 949) in one session and in English in another, so the exact English text
+    /// query_xml_result accepts is not enough. File (0x80070002) or path (0x80070003) not found is
+    /// absent. Any other failure refuses.
+    fn task_exists(&self) -> Result<bool, String> {
+        let script = format!(
+            "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try {{ $null=$s.GetFolder('\\').GetTask('{}'); 'present' }} catch {{ $e=$_.Exception; while ($e.InnerException) {{ $e=$e.InnerException }}; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent' }} else {{ throw }} }}",
+            self.name.replace('\'', "''")
+        );
+        let encoded = encode_script(&script);
+        let out = self.raw(
+            "powershell.exe",
+            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+        )?;
+        match (out.code, task::decode_output(&out.stdout)?.trim()) {
+            (Some(0), "present") => Ok(true),
+            (Some(0), "absent") => Ok(false),
+            _ => Err("cannot inspect scheduled task; refusing change".into()),
+        }
     }
     fn pid(&self) -> Result<Option<u32>, String> {
         self.pid_before(self.deadline)
@@ -854,6 +880,10 @@ mod tests {
         absence_results: VecDeque<Result<(), String>>,
         /// Replaces the scheduler state query's answer (exit code, stdout) when set.
         state_reply: Option<(Option<i32>, String)>,
+        /// schtasks answers a missing task in Korean (code page 949), as DESKTOP-7ITA50E did.
+        localized_not_found: bool,
+        /// schtasks /Query fails for a task that exists (access denied).
+        query_denied: bool,
     }
     #[derive(Default)]
     struct Fake(RefCell<State>);
@@ -873,7 +903,10 @@ mod tests {
                     .chunks_exact(2)
                     .map(|b| u16::from_le_bytes([b[0], b[1]]))
                     .collect();
-                if String::from_utf16(&units).unwrap().contains(".GetTask(") {
+                let script = String::from_utf16(&units).unwrap();
+                if script.contains("'absent'") {
+                    "exists"
+                } else if script.contains(".GetTask(") {
                     "state"
                 } else {
                     "pid"
@@ -882,9 +915,48 @@ mod tests {
                 args[0]
             };
             // The state query replaced a schtasks /Query; keep its call name for the sequence checks.
-            state
-                .calls
-                .push(if verb == "state" { "/Query" } else { verb }.to_owned());
+            let call = match verb {
+                "state" => "/Query",
+                "exists" => "exists",
+                other => other,
+            };
+            state.calls.push(call.to_owned());
+            if verb == "exists" {
+                let answer = if state.xml.is_some() {
+                    "present"
+                } else {
+                    "absent"
+                };
+                return Ok(task::CommandOutput {
+                    code: Some(0),
+                    stdout: format!("{answer}\r\n").into_bytes(),
+                    stderr: Vec::new(),
+                });
+            }
+            if verb == "/Query" && args.contains(&"/XML") && state.query_denied {
+                return Ok(task::CommandOutput {
+                    code: Some(1),
+                    stdout: Vec::new(),
+                    stderr: b"ERROR: Access is denied.\r\r\n".to_vec(),
+                });
+            }
+            if verb == "/Query"
+                && args.contains(&"/XML")
+                && state.xml.is_none()
+                && state.localized_not_found
+            {
+                // "오류: 지정된 파일을 찾을 수 없습니다." in code page 949.
+                return Ok(task::CommandOutput {
+                    code: Some(1),
+                    stdout: Vec::new(),
+                    stderr: vec![
+                        0xBF, 0xC0, 0xB7, 0xF9, 0x3A, 0x20, 0xC1, 0xF6, 0xC1, 0xA4, 0xB5, 0xC8,
+                        0x20, 0xC6, 0xC4, 0xC0, 0xCF, 0xC0, 0xBB, 0x20, 0xC3, 0xA3, 0xC0, 0xBB,
+                        0x20, 0xBC, 0xF6, 0x20, 0xBE, 0xF8, 0xBD, 0xC0, 0xB4, 0xCF, 0xB4, 0xD9,
+                        0x2E, 0x0D, 0x0D, 0x0A,
+                    ],
+                });
+            }
             if verb == "pid" && state.stopped_once && state.fail_inspection_after_stop {
                 return Err("scripted inspection failure".into());
             }
@@ -1162,6 +1234,33 @@ mod tests {
             .unwrap();
         assert_eq!(report["installed"], true);
         assert_eq!(report["running"], false);
+        assert_eq!(mutations(&fake), ["/Create"]);
+    }
+    /// DESKTOP-7ITA50E: with its hand-made task deleted, every install refused "cannot inspect
+    /// scheduled task" because schtasks said "not found" in Korean. The COM API decides instead:
+    /// absent installs, and a task that exists but cannot be read still refuses.
+    #[test]
+    fn a_localized_not_found_is_read_through_the_com_api() {
+        let tmp = temp();
+        let fake = Fake::default();
+        fake.0.borrow_mut().localized_not_found = true;
+        let ctx = context(&fake, tmp.path());
+        let report = ctx
+            .execute(ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            })
+            .unwrap();
+        assert_eq!(report["installed"], true);
+        assert_eq!(mutations(&fake), ["/Create"]);
+        assert!(fake.0.borrow().calls.contains(&"exists".to_owned()));
+
+        fake.0.borrow_mut().query_denied = true;
+        let refused = ctx.execute(ServiceCommand::Uninstall).unwrap_err();
+        assert!(
+            refused.contains("cannot inspect scheduled task"),
+            "{refused}"
+        );
         assert_eq!(mutations(&fake), ["/Create"]);
     }
     #[test]

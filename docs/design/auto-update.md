@@ -40,9 +40,13 @@ Findings, by severity:
    (service/windows.rs managed_exe and its callers).
 4. P2. The Update dialog disabled a Child's server switch while it followed its Home (AutoUpdateParts.tsx),
    although the host always reads the server switch from the machine itself.
-5. Noted, unchanged. The scheduled task on DESKTOP-7ITA50E was registered by hand (no GOAT 2 description,
-   RestartOnFailure 3). goat2-host's ownership check refuses any task it did not write, so that machine needs
-   one goat2-host service install after the fix.
+5. P1, found while re-registering DESKTOP-7ITA50E. schtasks prints "not found" in the console language
+   (Korean under code page 949, English under 437, both seen on the same machine). query_xml_result accepted only
+   the English text, so with no task present every service install, status and update refused "cannot inspect
+   scheduled task".
+6. Noted. The scheduled task on DESKTOP-7ITA50E was registered by hand (no GOAT 2 description, RestartOnFailure 3).
+   goat2-host's ownership check refuses any task it did not write, so that machine needs one goat2-host service
+   install.
 
 ## B: the change
 
@@ -63,6 +67,9 @@ Findings, by severity:
   neither confirms nor fails it and never counts toward giving up. A round with nothing else to do shows the part
   of the check that failed ("Could not check part of this machine: ...") instead of "up to date". The "Waiting to
   read ..." detail depends only on a runtime held because the Home's switches are unread.
+- service/windows.rs: when schtasks /Query fails with anything but the English not-found text, the Task Scheduler
+  COM API decides by HRESULT whether the task exists (0x80070002 or 0x80070003 means absent). Any other answer
+  still refuses.
 - Update dialog: the server switch stays the machine's own on a Child, and the follow and help texts name runtime
   updates.
 
