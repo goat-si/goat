@@ -13,6 +13,11 @@
 // - each append opens the live file with O_NOFOLLOW (never through a symlink), owner-only when
 //   created, and writes only if fstat shows a regular file with exactly one link; a link made after
 //   startup therefore never receives a line (review logcap6-1);
+// - Node on Windows has no O_NOFOLLOW (nor O_NONBLOCK): OR-ing the undefined flag adds nothing, so
+//   the open would follow a symlink (corpus node-windows-no-nofollow-flag). Without the flag the
+//   name is lstat'ed before the open (a link is never opened, so O_CREAT cannot make its target),
+//   and after it the name must still be a non-link with the same file id as the open fd. A link
+//   swapped in and back out between those checks is not excluded: best effort, not atomic;
 // - a write larger than maxBytes keeps only its newest bytes.
 // Nothing here throws into the app: a failed write, rotation or prune is skipped.
 import {
@@ -26,6 +31,7 @@ import {
   renameSync,
   rmSync,
   writeSync,
+  type BigIntStats,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { Writable } from "node:stream";
@@ -65,24 +71,40 @@ const platformOpenFlags = (): LogOpenFlags => ({ noFollow: constants.O_NOFOLLOW,
  * Appends to the live file only when the open fd is a regular file with exactly one link and room
  * for the data under maxBytes (its real size, not a cached one). Opened never through a symlink and
  * non-blocking (a FIFO swapped in cannot hang the app), owner-only when created. Throws when the open
- * fails (a symlink, a FIFO with no reader, no permission).
+ * fails (a symlink, a FIFO with no reader, no permission). Without a no-follow flag the name is
+ * checked with lstat around the open instead (see the header).
  */
 function appendIfSafe(path: string, data: Uint8Array, maxBytes: number, flags: LogOpenFlags): AppendResult {
+  const checkName = flags.noFollow === undefined;
+  let before: BigIntStats | undefined;
+  if (checkName) {
+    before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (before !== undefined && !before.isFile()) return { kind: "unsafe" };
+  }
   const fd = openSync(
     path,
-    constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (flags.noFollow as number) | (flags.nonBlock as number),
+    constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (flags.noFollow ?? 0) | (flags.nonBlock ?? 0),
     0o600,
   );
   try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1) return { kind: "unsafe" };
-    if (stat.size > 0 && stat.size + data.byteLength > maxBytes) return { kind: "full", size: stat.size };
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n) return { kind: "unsafe" };
+    if (checkName && !(sameFile(stat, before ?? stat) && sameFile(stat, lstatSync(path, { bigint: true, throwIfNoEntry: false })))) {
+      return { kind: "unsafe" };
+    }
+    const size = Number(stat.size);
+    if (size > 0 && size + data.byteLength > maxBytes) return { kind: "full", size };
     let written = 0;
     while (written < data.byteLength) written += writeSync(fd, data, written, data.byteLength - written);
     return { kind: "ok" };
   } finally {
     closeSync(fd);
   }
+}
+
+/** The open fd and the name are one regular file: the name is no link and has the fd's device and file id. */
+function sameFile(fd: BigIntStats, name: BigIntStats | undefined): boolean {
+  return name !== undefined && name.isFile() && name.dev === fd.dev && name.ino === fd.ino;
 }
 
 /**
