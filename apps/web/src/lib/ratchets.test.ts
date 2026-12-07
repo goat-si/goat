@@ -37,6 +37,7 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "production-pre-exec": [],
     "unlocked-spawns-and-pipes": [],
     "windows-visible-child": [],
+    "windows-readonly-sync": [],
     "os-side-effect-apis": [],
   };
 }

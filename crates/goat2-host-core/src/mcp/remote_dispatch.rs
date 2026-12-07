@@ -1353,6 +1353,9 @@ impl RemoteDispatchService {
         file.write_all(&bytes)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)?;
+        // Windows cannot open a folder as a file (ERROR_ACCESS_DENIED), and NTFS journals the rename
+        // (docs/design/windows-landmine-audit.md WA-1).
+        #[cfg(unix)]
         std::fs::File::open(parent)?.sync_all()?;
         Ok(())
     }
@@ -11144,6 +11147,25 @@ mod unit_tests {
         assert_eq!(kept[0].1.attempts, 1);
         reopened.cancel_done("corr-1");
         assert!(reopened.pending_cancels().is_empty());
+    }
+
+    /// UI receipts persist and reopen on every platform. Windows refuses to open a folder for sync
+    /// (ERROR_ACCESS_DENIED), which failed every UI receipt write there after the rename had already
+    /// landed (docs/design/windows-landmine-audit.md WA-1).
+    #[test]
+    fn ui_receipts_persist_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = RemoteDispatchService::open(Some(dir.path()), None);
+        svc.persist_ui_locked(&PersistedState::default()).unwrap();
+        assert!(
+            dir.path()
+                .join("remote-dispatch")
+                .join("state.json")
+                .is_file()
+        );
+        let reopened = RemoteDispatchService::open(Some(dir.path()), None);
+        assert!(!reopened.ui_receipt_store_unreadable);
+        assert!(!reopened.persist_blocked);
     }
 
     #[test]
