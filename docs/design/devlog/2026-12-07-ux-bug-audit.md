@@ -67,7 +67,7 @@ Disposition: fixed (PR, squash), open (fix in progress), report (product decisio
 - Lifted GOAT 1 files changed by a fix are recorded as adaptations in `scripts/v1-lift.d` and `docs/PROVENANCE.md`.
 - New catalog keys instead of borrowing other screens' keys (a borrowed key read "저장하는 중..." / "Saving" for
   "Submitting").
-- jun's MacBook Pro (terra host) reached load ~79 on 18 cores during the audit; heavy runs moved to this lane's Mac.
+- The reviewer host reached load ~79 on 18 cores during the audit; reviews there ran source-only and heavy runs moved to the lane machine.
 - #4149 also repairs the provenance table this lane added: #4140's row had ended in a literal `\n` and a blank line split
   the table (`docs/PROVENANCE.md`, section "UX audit fixes").
 
