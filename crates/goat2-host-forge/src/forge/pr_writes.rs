@@ -408,7 +408,7 @@ impl ForgeHost {
         if method == "pr.run_action"
             && matches!(
                 input.get("action").and_then(Value::as_str),
-                Some("merge" | "enable-auto-merge")
+                Some("merge" | "enable-auto-merge" | "enqueue-merge-queue")
             )
         {
             let hold = service
@@ -471,6 +471,34 @@ impl ForgeHost {
             return Err(ForgeHostError::Precondition(
                 "Forge credential changed.".into(),
             ));
+        }
+        if method == "pr.run_action"
+            && input.get("action").and_then(Value::as_str) == Some("dequeue-merge-queue")
+        {
+            let admitted_head = detail
+                .as_ref()
+                .and_then(|d| d.head_sha.as_deref())
+                .ok_or_else(|| {
+                    ForgeHostError::Precondition("Pull request head is unavailable.".into())
+                })?;
+            let latest = service
+                .read_fresh_scoped(
+                    request.clone(),
+                    ExecutionContext {
+                        execution: LOCAL_EXECUTION_CONTEXT.into(),
+                        operation: ForgeOperation::PullRequestDetail,
+                    },
+                    source.clone(),
+                )
+                .await?;
+            let ForgeRead::Detail(latest) = latest else {
+                return Err(ForgeHostError::Failed(
+                    "Invalid forge detail response.".into(),
+                ));
+            };
+            if latest.head_sha.as_deref() != Some(admitted_head) {
+                return Err(ForgeHostError::Precondition(HEAD_CHANGED.into()));
+            }
         }
         let mutation = !matches!(
             method,
@@ -856,6 +884,8 @@ fn authorize(
                         | "rerun-failed-checks"
                         | "cancel-workflow-run"
                         | "rerun-all-checks"
+                        | "enqueue-merge-queue"
+                        | "dequeue-merge-queue"
                 ) || input.contains_key("stackNumber"))
             {
                 return Err(deny());
@@ -863,11 +893,13 @@ fn authorize(
             if action == "rerun-failed-checks" && !input.contains_key("headSha") {
                 return Err(invalid());
             }
-            if action == "rerun-all-checks"
-                && (!input.contains_key("headSha")
-                    || input
-                        .keys()
-                        .any(|key| !["action", "headSha"].contains(&key.as_str())))
+            if matches!(
+                action,
+                "rerun-all-checks" | "enqueue-merge-queue" | "dequeue-merge-queue"
+            ) && (!input.contains_key("headSha")
+                || input
+                    .keys()
+                    .any(|key| !["action", "headSha"].contains(&key.as_str())))
             {
                 return Err(invalid());
             }

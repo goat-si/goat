@@ -391,6 +391,8 @@ pub enum PullRequestAction {
     CancelWorkflowRun,
     DismissReview,
     RerunAllChecks,
+    EnqueueMergeQueue,
+    DequeueMergeQueue,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]

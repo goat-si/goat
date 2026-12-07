@@ -756,6 +756,7 @@ impl PrSurfaceLease {
                 // Compatibility fallback for fake test backends that implement summary-only reads.
                 let summary = service.read(id).await?;
                 Ok(PullRequestDetail {
+                    merge_queue: None,
                     merge_queue_removal: None,
                     closing_issues: None,
                     maintainer_can_modify: None,

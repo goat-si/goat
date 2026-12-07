@@ -191,6 +191,7 @@ fn open_detail(number: u32, branch: &str, check_status: &str) -> ProtoDetail {
         _ => PullRequestChecksState::Passing,
     };
     ProtoDetail {
+        merge_queue: None,
         merge_queue_removal: None,
         merge_state_status: None,
         behind_by: None,

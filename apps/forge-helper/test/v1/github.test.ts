@@ -84,6 +84,26 @@ test("activity tails preserve truncation and reject repeated or incomplete pages
   const truncated = { ...initial, reviewThreadsTruncated: true };
   assert.equal(await completeReviewThreadTails(truncated, async () => { throw Error("must not read"); }), truncated);
 });
+test("queue writes use the real adapter with one non-replayed guarded mutation", async () => {
+  const head = "a".repeat(40);
+  for (const queued of [false, true]) {
+    const h = harness((request) => {
+      if (request.query.includes("MergeQueueState")) return { body: { data: { repository: { autoMergeAllowed: false, pullRequest: { id: "PR_fixture", headRefOid: head, isMergeQueueEnabled: true, mergeQueueEntry: queued ? { state: "QUEUED" } : null } } } } };
+      if (request.query.includes("EnqueuePullRequest")) return { body: { data: { enqueuePullRequest: { mergeQueueEntry: { id: "entry" } } } } };
+      if (request.query.includes("DequeuePullRequest")) return { body: { data: { dequeuePullRequest: { mergeQueueEntry: { id: "entry" } } } } };
+      throw new Error("unexpected request");
+    });
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      await adapter.writePullRequest!("pr.run_action", key, { action: queued ? "dequeue-merge-queue" : "enqueue-merge-queue", headSha: head }, credential("fixture-token"), signal());
+      const writes = h.requests.filter((request) => request.query.includes(queued ? "DequeuePullRequest" : "EnqueuePullRequest"));
+      assert.equal(writes.length, 1);
+      assert.deepEqual(writes[0]?.variables, queued ? { id: "PR_fixture" } : { id: "PR_fixture", head });
+      if (!queued) assert.match(writes[0]?.query ?? "", /expectedHeadOid:\$head/u);
+      assert.deepEqual(h.noReplay, [false, true]);
+    } finally { await h.runtime.dispose(); }
+  }
+});
 test("viewed read rejects missing connections and missing continuation cursors", async () => {
   for (const repository of [null, { pullRequest: null }, { pullRequest: { files: null } }, { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } }, { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: "  " }, nodes: [] } } }]) {
     const h = harness(() => ({ body: { data: { repository } } }));
@@ -468,7 +488,7 @@ test("real driver normalizes summary and detail, including nullable author and h
     assert.equal(detail.headSha, undefined); assert.equal(detail.body, ""); assert.deepEqual(detail.reviewers, []);
     assert.deepEqual(detail.assignees, [{ login: "alice", name: "Alice", avatarUrl: "https://avatars.example/alice" }]);
     assert.deepEqual(detail.mergeCapabilities, { merge: true, squash: false, rebase: true });
-    assert.equal(h.requests.length, 4);
+    assert.equal(h.requests.length, 5);
     assert.ok(h.requests.every((r) => r.authorization === "Bearer synthetic-one"));
     const detailRead = h.requests.find((r) => r.query.includes("PullRequestAssignees"))!;
     assert.equal(detailRead.query.includes("assignableUsers"), false);
@@ -753,7 +773,7 @@ test("concurrent detail reads and rotation remain isolated on the same PR", asyn
     assert.equal(a.summary.title, "Bearer synthetic-detail-a"); assert.equal(b.summary.title, "Bearer synthetic-detail-b");
     const rotated = await adapter.getPullRequestDetail(key, credential("synthetic-detail-c", "same"), signal());
     assert.equal(rotated.summary.title, "Bearer synthetic-detail-c");
-    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["a", "b", "c"].flatMap((suffix) => Array(3).fill(`Bearer synthetic-detail-${suffix}`)).sort());
+    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["a", "b", "c"].flatMap((suffix) => Array(4).fill(`Bearer synthetic-detail-${suffix}`)).sort());
   } finally { await h.runtime.dispose(); }
 });
 
@@ -927,6 +947,23 @@ test("GitHub capabilities carry admitted account and fresh auto-merge metadata",
     assert.equal(actions.includes("dismiss-review"), actions.includes("approve-workflows"));
     assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-write"));
   } finally { await h.runtime.dispose(); }
+});
+
+test("GitHub capabilities suppress enqueue for holds using full PR detail", async () => {
+  for (const [held, extra] of [
+    [true, { body: "HOLD: wait" }],
+    [true, { labels: { nodes: [{ name: "do-not-merge", color: "ffffff", description: null }] } }],
+    [true, { labels: { nodes: Array.from({ length: 100 }, (_, index) => ({ name: `label-${index}`, color: "ffffff", description: null })) } }],
+    [false, { body: "Ready" }],
+  ] as const) {
+    const h = harness((request) => request.url === "https://api.github.com/user" ? { body: { id: 42, login: "fixture-viewer" } } : response(request, "Pull request 7", { state: "OPEN", ...extra }));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      const result = await adapter.writePullRequest!("pr.capabilities", key, {}, credential("synthetic-write"), signal()) as { viewerPermissions: { actions: string[] } };
+      assert.equal(result.viewerPermissions.actions.includes("enqueue-merge-queue"), !held);
+      assert.equal(result.viewerPermissions.actions.includes("dequeue-merge-queue"), true);
+    } finally { await h.runtime.dispose(); }
+  }
 });
 
 for (const [field, expected] of [["accountId", "42"], ["autoMergeEnabled", true], ["autoMergeMethod", "squash"], ["workflowApprovalsRequired", 0]] as const) {

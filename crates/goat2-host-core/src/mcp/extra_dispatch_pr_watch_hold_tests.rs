@@ -34,6 +34,7 @@ struct Prs {
 impl Prs {
     fn add(&self, number: u32) {
         let detail = PullRequestDetail {
+            merge_queue: None,
             merge_queue_removal: None,
             closing_issues: None,
             summary: fallback_pr_summary(&parse_pr_url(&url(number)).unwrap()),

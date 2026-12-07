@@ -699,6 +699,7 @@ export type * from "./PullRequestMcpAction.ts";
 export type * from "./PullRequestMcpActionStatus.ts";
 export type * from "./PullRequestMcpReviewer.ts";
 export type * from "./PullRequestMergeMethod.ts";
+export type * from "./PullRequestMergeQueue.ts";
 export type * from "./PullRequestMergeQueueRemoval.ts";
 export type * from "./PullRequestMergeability.ts";
 export type * from "./PullRequestOmittedFileStat.ts";

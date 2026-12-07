@@ -2246,7 +2246,9 @@
             "approve-workflows",
             "cancel-workflow-run",
             "dismiss-review",
-            "rerun-all-checks"
+            "rerun-all-checks",
+            "enqueue-merge-queue",
+            "dequeue-merge-queue"
           ],
           "type": "string"
         },

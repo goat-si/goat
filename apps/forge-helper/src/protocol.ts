@@ -225,6 +225,7 @@ export interface PullRequestCheck {
 }
 
 export interface PullRequestDetail {
+  readonly mergeQueue?: { readonly enabled: boolean; readonly autoMergeAllowed: boolean; readonly entryState: string | null };
   readonly summary: PullRequestSummary;
   readonly maintainerCanModify?: boolean;
   readonly canEditMaintainerEdits?: boolean;
