@@ -222,3 +222,39 @@ for (const [theme, min] of [
   });
 }
 
+
+it("keeps a run of bot bubbles stable: hidden meta rows stay hidden and gaps stay put while the chat updates", async () => {
+  const lines = [
+    user(1, "1", "Check both machines"), started(2, "r-1", ["in-1"]),
+    answer(3, "r-1", "m-a", "Starting with the Mac."),
+    { seq: 4, at: at(4), type: "item.completed", runId: "r-1", engineLocator: null, item: makeItem(THREAD, "r-1", "cmd-1", at(4), { type: "command_execution", input: "uptime", exitCode: 0, output: "up 3 days" }) },
+    answer(5, "r-1", "m-b", "The Mac is fine. Now the Linux box."),
+    answer(6, "r-1", "m-c", "Both are fine."),
+  ];
+  const host = await mountBotChat(lines);
+  await vi.waitFor(() => expect(botBubble(host, "m-c")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+  await frames(6);
+  const snapshot = () => [...host.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")]
+    .map((row) => [row.dataset.timelineRowKind, row.dataset.messageId ?? "", row.dataset.botGap ?? "", row.dataset.botGroup ?? "", row.dataset.botGroupMeta ?? "", String(row.getBoundingClientRect().height > 0)].join(":"))
+    .sort()
+    .join("|");
+  const first = snapshot();
+  const shown = ["m-a", "m-b", "m-c"].filter((id) => botBubble(host, id) !== null);
+  expect(shown.length).toBeGreaterThanOrEqual(2);
+  // Consecutive bot bubbles sit 4px apart.
+  for (let i = 1; i < shown.length; i++) {
+    const gap = box(botBubble(host, shown[i]!)!).top - box(botBubble(host, shown[i - 1]!)!).bottom;
+    expect(gap).toBeGreaterThanOrEqual(2);
+    expect(gap).toBeLessThanOrEqual(6);
+  }
+  // Every rescan (each DOM change re-runs it) gives the same stamps and the same visible rows.
+  for (let i = 0; i < 8; i++) {
+    const marker = document.createElement("span");
+    host.querySelector("[data-goat2-timeline-root]")!.append(marker);
+    await frames(2);
+    marker.remove();
+    await frames(2);
+    expect(snapshot()).toBe(first);
+  }
+});
+

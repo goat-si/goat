@@ -307,6 +307,8 @@
 /* An answer's own Reply / Copy (no v1 meta row under it yet, mid-run) float on hover at the answer's top corner for
    every bubble, so no hidden band of buttons sits under it (owner 2026-12-07: Grok rhythm). */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
+  /* v1's answer wrapper (py-0.5) would add 2px above and below every bubble on top of the 4px / 16px rhythm. */
+  padding-block: 0;
   position: relative;
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] [data-bot-slot="actions"] {
@@ -324,6 +326,12 @@
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:hover [data-bot-slot="actions"],
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] [data-bot-slot="actions"]:focus-within {
   pointer-events: auto;
+}
+/* On touch the floating actions are always shown (above), so they always take taps too. */
+@media (pointer: coarse) {
+  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] [data-bot-slot="actions"] {
+    pointer-events: auto;
+  }
 }
 
 /* Long bubbles fold in place (owner 2026-12-06): the toggle lives inside the bubble's bottom edge, on its fade, so no
@@ -472,7 +480,8 @@
   column-gap: 6px;
   display: grid;
   grid-auto-flow: row dense;
-  grid-template-columns: minmax(0, 1fr) fit-content(70%);
+  /* The meta line's column keeps room for its time and buttons; on a narrow chat the bubble wraps a little earlier. */
+  grid-template-columns: minmax(max-content, 1fr) fit-content(70%);
   justify-items: end;
   row-gap: 2px;
 }
@@ -531,11 +540,8 @@
 [data-bot-polish] [data-bot-read-time] {
   display: none;
 }
-/* "Read · time" ends at the bubble's right edge (owner 2026-12-07): v1's hover buttons on that line (copy, revert) sit
-   before it, so their hidden width never pushes the receipt in from the edge. */
-[data-bot-polish] [data-bot-read-meta] > * > :not([data-bot-slot]) {
-  order: -1;
-}
+/* "Read · time" ends at the bubble's right edge (owner 2026-12-07): BotTimelineOverlay puts it last on the line, after
+   v1's hover buttons (copy, revert), so their hidden width never pushes it in from the edge. */
 [data-bot-polish] [data-bot-read-meta] .bot-read-receipt {
   padding-inline-end: 0;
 }
