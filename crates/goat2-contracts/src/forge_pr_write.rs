@@ -500,6 +500,10 @@ write_input!(PullRequestSubmitReviewInput {
     verdict: PullRequestReviewVerdict, body: String, comments: Vec<PullRequestReviewCommentDraft>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "PullRequestReviewRevision")] #[ts(optional)] revision: Option<PullRequestReviewRevision>,
 });
+write_input!(PullRequestFileViewedInput {
+    path: String,
+    viewed: bool
+});
 write_input!(PullRequestReactionInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] subject_id: Option<String>,
     content: PullRequestReactionContent, reacted: bool,

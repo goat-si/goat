@@ -2376,6 +2376,25 @@
       ],
       "type": "string"
     },
+    "PullRequestFileViewedWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "viewed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "viewed"
+      ],
+      "type": "object"
+    },
     "PullRequestInvolvement": {
       "enum": [
         "all",
@@ -9277,6 +9296,13 @@
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
         },
+        "resizeNotifications": {
+          "description": "Ask for `terminal_resized` frames: the terminal's grid now, then each time it changes\n(another viewer or another client of the core resized it). A host that predates this\nfield ignores it and never sends them.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "rows": {
           "format": "uint16",
           "maximum": 65535,
@@ -13845,6 +13871,51 @@
         },
         "type": {
           "const": "pull_request_set_reaction",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestFileViewedWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_set_file_viewed",
           "type": "string"
         }
       },

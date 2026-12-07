@@ -277,7 +277,7 @@ async fn a_grant_is_good_only_for_its_own_caller_and_operation() {
 }
 
 #[tokio::test]
-async fn offers_must_match_the_manifest_and_reports_wait_for_their_flag() {
+async fn offers_must_match_the_manifest_and_unknown_reports_get_no_grant() {
     let (host, _dir) = make_host().await;
     host.set_peer_dialer(Arc::new(BoundPeer));
     let prepared = rpc(
@@ -326,12 +326,13 @@ async fn offers_must_match_the_manifest_and_reports_wait_for_their_flag() {
                 correlation_id: "corr-3".into(),
                 remote_thread_id: ThreadId::new("thr_remote"),
             },
-            key: "k-3".into(),
+            key: "key:k-3".into(),
             manifest: manifest(),
         },
     )
     .await;
-    assert_eq!(report.error.unwrap().reason, "not_supported");
+    // An unknown dispatch (and a thread that is not the caller) gets no grant.
+    assert_eq!(report.error.unwrap().reason, "not_authorized");
     // A send to a thread the caller did not launch (and the peer may not write) gets no grant.
     let send = rpc(
         &host,
@@ -774,4 +775,305 @@ async fn a_peer_at_its_grant_limit_waits_and_abandoned_grants_make_room() {
         .await
         .unwrap_or_else(|e| panic!("grant {n}: {e:?}"));
     }
+}
+
+/// A coordinator on this machine and the thread it launched here (running, so it can report).
+async fn local_child(host: &Host, dir: &std::path::Path, name: &str) -> (ThreadId, Caller) {
+    use crate::core::commands::{NewThread, create_thread, engine_config};
+    let coord = create_thread(
+        host,
+        Some(ThreadId::new(name)),
+        NewThread {
+            kind: ThreadKind::User,
+            title: "Coordinator".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine: engine_config(
+                &selection(),
+                RuntimeMode::FullAccess,
+                dir.display().to_string(),
+            ),
+            project_id: None,
+        },
+    )
+    .unwrap();
+    let run = RunId::new(format!("run-{name}"));
+    host.inner.runtime.lock().unwrap().insert(
+        coord.id.clone(),
+        crate::core::Runtime {
+            active_run: Some(run.clone()),
+            session_alive: true,
+            process_generation: 1,
+            ..crate::core::Runtime::default()
+        },
+    );
+    let me = Caller {
+        thread_id: coord.id.clone(),
+        run_id: run,
+        process_generation: 1,
+        kind: ThreadKind::User,
+    };
+    let mut args = crate::core::bot_work_kind_tests::launch("Worker", dir, None);
+    args.notify_on_completion = Some(true);
+    let launched = match host.thread_launch(&me, args).await {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("launch: {other:?}"),
+    };
+    let child = ThreadId::new(launched["threadId"].as_str().unwrap());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let child_caller = loop {
+        if let Some(rt) = host.runtime_of(&child)
+            && let Some(run_id) = rt.active_run
+        {
+            break Caller {
+                thread_id: child.clone(),
+                run_id,
+                process_generation: rt.process_generation,
+                kind: ThreadKind::User,
+            };
+        }
+        // discipline-allow: test-wall-clock bounded wait for the child's run to start (10 s)
+        assert!(tokio::time::Instant::now() < deadline, "child never ran");
+        // discipline-allow: test-fixed-sleep bounded poll until the child's run starts
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    (coord.id, child_caller)
+}
+
+/// Lane AT PR 3 review r2: a keyed report's wake and an unkeyed one never share a key, so a
+/// clientRequestId spelled like a sequence (\`seq:2\`) is not mistaken for sequence 2, whichever
+/// comes first.
+#[tokio::test]
+async fn keyed_and_unkeyed_report_wakes_never_share_a_key() {
+    let (host, dir) = make_host().await;
+    let (coord, caller) = local_child(&host, dir.path(), "thr_coord_keys").await;
+    let child = caller.thread_id.clone();
+    let artifacts = dir
+        .path()
+        .join("threads")
+        .join(child.as_str())
+        .join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let shot = artifacts.join("shot.png");
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\nshot").unwrap();
+    let paths = Some(vec![shot.display().to_string()]);
+    let ok = |answer: SurfaceResult| match answer {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("report: {other:?}"),
+    };
+    let report = |key: Option<&str>, summary: &str, files: Option<Vec<String>>| OriginReportArgs {
+        status: OriginReportStatus::Progress,
+        summary: summary.into(),
+        client_request_id: key.map(str::to_owned),
+        attachments: files,
+    };
+    // A keyed report \`seq:2\` reserved sequence 1 and failed before its wake.
+    {
+        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        let binding = state
+            .persisted
+            .local_launches
+            .get_mut(child.as_str())
+            .unwrap();
+        binding.next_report_seq += 1;
+        let sequence = binding.next_report_seq;
+        binding.report_receipts.insert(
+            "seq:2".into(),
+            OriginReportReceipt {
+                status: OriginReportStatus::Progress,
+                summary: "keyed with a file".into(),
+                sequence,
+                correlation_id: String::new(),
+                delivery: String::new(),
+                attachments: paths.clone(),
+                pending: true,
+            },
+        );
+    }
+    // An unkeyed report then takes sequence 2; the keyed retry still delivers its own wake.
+    assert_eq!(
+        ok(host
+            .origin_report(&caller, report(None, "unkeyed", None))
+            .await)["sequence"],
+        json!(2)
+    );
+    ok(host
+        .origin_report(
+            &caller,
+            report(Some("seq:2"), "keyed with a file", paths.clone()),
+        )
+        .await);
+    // The other order: a keyed \`seq:4\` delivered first, then unkeyed sequence 4.
+    ok(host
+        .origin_report(&caller, report(Some("seq:4"), "keyed first", None))
+        .await);
+    assert_eq!(
+        ok(host
+            .origin_report(&caller, report(None, "unkeyed second", None))
+            .await)["sequence"],
+        json!(4)
+    );
+    let wakes: Vec<_> = host
+        .inner
+        .store
+        .read_after(&coord, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            LogEvent::InputAccepted(i) if i.client_request_id.starts_with("local-report:") => {
+                Some(i)
+            }
+            _ => None,
+        })
+        .collect();
+    let find = |summary: &str| {
+        wakes
+            .iter()
+            .find(|w| w.text.contains(summary))
+            .unwrap_or_else(|| panic!("no wake for {summary}"))
+    };
+    assert_eq!(
+        find("keyed with a file").attachments.len(),
+        1,
+        "the file arrived"
+    );
+    find("unkeyed");
+    find("keyed first");
+    find("unkeyed second");
+    assert_eq!(wakes.len(), 4);
+}
+
+/// Lane AT PR 3 review r1: a keyed report is reserved (status, summary, paths) before it is
+/// delivered; one runs at a time per key, with files or without; a retry after a lost answer
+/// finishes it under the same sequence, even when its file is gone, and another report under the
+/// key is a mismatch.
+#[tokio::test]
+async fn a_keyed_report_is_reserved_before_delivery_and_recovers_after_a_lost_answer() {
+    let (host, dir) = make_host().await;
+    let (coord_id, child_caller) = local_child(&host, dir.path(), "thr_coord_files").await;
+    let child = child_caller.thread_id.clone();
+    let artifacts = dir
+        .path()
+        .join("threads")
+        .join(child.as_str())
+        .join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let shot = artifacts.join("shot.png");
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\nshot").unwrap();
+    let other = artifacts.join("other.log");
+    std::fs::write(&other, b"other").unwrap();
+    let report = |files: Option<Vec<String>>| OriginReportArgs {
+        status: OriginReportStatus::Progress,
+        summary: "see the screenshot".into(),
+        client_request_id: Some("r1".into()),
+        attachments: files,
+    };
+    let shot_path = Some(vec![shot.display().to_string()]);
+    let reason = |answer: SurfaceResult| match answer {
+        SurfaceResult::Error { error } => error.reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+
+    // Another call holds the key: a call without files waits as one with files would.
+    let held = crate::mcp::agent_attachments::guard(&host, &format!("report:{child}:r1")).unwrap();
+    assert_eq!(
+        reason(host.origin_report(&child_caller, report(None)).await),
+        "busy"
+    );
+    drop(held);
+
+    let first = match host
+        .origin_report(&child_caller, report(shot_path.clone()))
+        .await
+    {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("report: {other:?}"),
+    };
+    let wakes = |host: &Host| {
+        host.inner
+            .store
+            .read_after(&coord_id, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|l| match l.event {
+                LogEvent::InputAccepted(i) if i.client_request_id.ends_with(":r1") => Some(i),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(wakes(&host).len(), 1);
+    assert_eq!(
+        wakes(&host)[0].attachments.len(),
+        1,
+        "the wake carries the file"
+    );
+
+    // Its answer was lost: the receipt on disk is the reservation made before delivery.
+    let set_pending = |host: &Host| {
+        host.inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap()
+            .persisted
+            .local_launches
+            .get_mut(child.as_str())
+            .unwrap()
+            .report_receipts
+            .get_mut("r1")
+            .unwrap()
+            .pending = true;
+    };
+    set_pending(&host);
+    for changed in [None, Some(vec![other.display().to_string()])] {
+        assert_eq!(
+            reason(host.origin_report(&child_caller, report(changed)).await),
+            "idempotency_mismatch"
+        );
+    }
+    // The same report, its file deleted since: finished from the launcher's log, nothing again.
+    std::fs::remove_file(&shot).unwrap();
+    let retry = match host
+        .origin_report(&child_caller, report(shot_path.clone()))
+        .await
+    {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("retry: {other:?}"),
+    };
+    assert_eq!(retry["sequence"], first["sequence"], "the same sequence");
+    assert_eq!(wakes(&host).len(), 1, "no second wake");
+    let receipt = host
+        .inner
+        .remote_dispatch
+        .state
+        .lock()
+        .unwrap()
+        .persisted
+        .local_launches
+        .get(child.as_str())
+        .unwrap()
+        .report_receipts
+        .get("r1")
+        .cloned()
+        .unwrap();
+    assert!(!receipt.pending, "final");
+    assert_eq!(receipt.attachments, shot_path);
+    // Final now: the same report answers again; a new report with that deleted file is refused.
+    let again = match host
+        .origin_report(&child_caller, report(shot_path.clone()))
+        .await
+    {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("again: {other:?}"),
+    };
+    assert_eq!(again["deduplicated"], json!(true));
+    let mut fresh = report(shot_path);
+    fresh.client_request_id = Some("r2".into());
+    assert!(matches!(
+        host.origin_report(&child_caller, fresh).await,
+        SurfaceResult::Error { .. }
+    ));
 }

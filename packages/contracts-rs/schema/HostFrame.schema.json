@@ -15231,6 +15231,13 @@
     },
     "PullRequestDetail": {
       "properties": {
+        "behindBy": {
+          "description": "Number of commits the branch is behind its base, when known.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
         "body": {
           "type": "string"
         },
@@ -15251,6 +15258,10 @@
         },
         "mergeQueueRemoval": {
           "$ref": "#/$defs/PullRequestMergeQueueRemoval"
+        },
+        "mergeStateStatus": {
+          "description": "Provider merge state; unknown future values are preserved.",
+          "type": "string"
         },
         "reviewers": {
           "items": {
@@ -28333,6 +28344,41 @@
         "subId",
         "terminalId",
         "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The terminal's grid (only on a `subscribe_terminal` with `resizeNotifications`): sent once\nfor each attach the subscription follows (and again after it fell behind), then whenever\nthe grid changes, whoever changed it, the subscription's own client included. A viewer draws\nat most this grid; it does not send a resize back because of it.",
+      "properties": {
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_resized",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "cols",
+        "rows"
       ],
       "type": "object"
     },
