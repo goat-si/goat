@@ -11,12 +11,15 @@ Stacked on `933b9f7c1d`. The host refreshes capabilities and viewer permission b
 - `pnpm exec vitest run --project browser src/v1/seam/goat2/forge/WorkflowRuns.browser.test.tsx` from `apps/web`: 3 passed; cancel tests not run before implementation.
 - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`: 6 passed.
 - `pnpm --filter @goat2/web typecheck` and `pnpm --filter @goat2/forge-helper typecheck`: passed.
-- `pnpm -r typecheck`: passed before the final permission-scope key change.
-- `pnpm check:ratchets`: passed before the final cancellation status text change.
+- `pnpm -r typecheck`: passed before the final permission-scope key change; the focused web typecheck passed after it.
+- `pnpm check:ratchets`: passed after the final cancellation status text change.
 - `cargo test -p goat2-host-forge -p goat2-contracts`: passed, including 324 forge unit tests and the cancel host-handler tests.
+- `cargo test -p goat2-host --test forge_wiring`: 63 passed.
+- `cargo fmt --check`: passed.
+- `cargo clippy -p goat2-contracts -p goat2-host-forge --all-targets -- -D warnings`: passed.
 - Playwright demo confirmation screenshot: 1 passed; temporary spec removed.
 
-NOT RUN: full host wiring test is running; final ratchets and current-slice clippy remain. A previous full cargo test run was interrupted during compilation after the machine load exceeded its 16-core limit.
+NOT RUN: the three seam suites and independent review. A previous full cargo test run was interrupted during compilation after the machine load exceeded its 16-core limit.
 
 ## Open gaps
-Run outstanding gates when the machine load permits, then push the stacked branch.
+Independent review and the three seam suites remain for the landing lane.
