@@ -823,6 +823,8 @@ function localizedGoatSummary(
 export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEntry>, localization?: {
   readonly action: (action: ToolGroupAction, count: number) => string;
   readonly list: (labels: string[]) => string;
+  /** Joins the summary's phrases into one sentence (defaults to `list`). */
+  readonly sentence?: (labels: string[]) => string;
   readonly goat: (action: "browser" | "device", count: number, completed: boolean) => string;
   readonly extra: (kind: "thought" | "remaining" | "sources" | "integration" | "explored", value: number | string, count?: number) => string;
 }): {
@@ -934,7 +936,7 @@ export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEnt
     index === 0 ? label : label.charAt(0).toLowerCase() + label.slice(1),
   );
   const summary = localization
-    ? localization.list(labels)
+    ? (localization.sentence ?? localization.list)(labels)
     : sentenceLabels.length < 3
       ? sentenceLabels.join(" and ")
       : `${sentenceLabels.slice(0, -1).join(", ")}, and ${sentenceLabels.at(-1)}`;

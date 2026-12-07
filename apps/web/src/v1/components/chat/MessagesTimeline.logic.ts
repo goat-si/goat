@@ -1,4 +1,4 @@
-import { webT, getWebLocale, workSummaryPhrase, workSummaryList, workSummaryExtra, workSummaryGoat, type WebLocale } from "~/seam/goat2/timeline/webI18n";
+import { webT, getWebLocale, workSummaryPhrase, workSummaryList, workSummarySentence, workSummaryExtra, workSummaryGoat, type WebLocale } from "~/seam/goat2/timeline/webI18n";
 import { replaceStreamingMessageRows } from "./timelineStreamingRows";
 import type { CloudRunCard } from "@goat/client-runtime/state/cloud-task";
 import { worktreeSetupAgentStarted } from "@goat/client-runtime/worktree-setup";
@@ -1855,7 +1855,7 @@ export function deriveMessagesTimelineRows(input: {
               ? singleToolCallLabel(singleEntry)
               : singleEntry !== null && !workLogEntryIsToolLike(singleEntry)
                 ? singleEntry.label
-                : summarizeToolGroup(visibleGroupedEntries, getWebLocale() === "en" ? undefined : { action: workSummaryPhrase, list: workSummaryList, extra: workSummaryExtra, goat: workSummaryGoat }).summary,
+                : summarizeToolGroup(visibleGroupedEntries, getWebLocale() === "en" ? undefined : { action: workSummaryPhrase, list: workSummaryList, sentence: workSummarySentence, extra: workSummaryExtra, goat: workSummaryGoat }).summary,
             summaryKind,
             ...(groupToolSurface ? { toolSurface: groupToolSurface } : {}),
             ...(groupToolIcon ? { toolIcon: groupToolIcon } : {}),

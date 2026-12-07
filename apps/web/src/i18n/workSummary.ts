@@ -11,6 +11,17 @@ export function workSummaryPhrase(action: SummaryAction, count: number): string 
   return webT(key, { count }, locale);
 }
 
+// Languages whose sentence continues in lower case after the first phrase ("Used 1 tool, changed 1 file and ..."). German
+// phrases start with a number or a noun; Japanese, Korean and Chinese have no case.
+const LOWER_CONTINUATION = new Set(['en', 'es', 'fr', 'pt-BR', 'ru']);
+
+/** The whole summary sentence: the phrases joined the language's way, later phrases in sentence case where it has one. */
+export function workSummarySentence(labels: string[]): string {
+  const locale = getWebLocale();
+  const lower = LOWER_CONTINUATION.has(locale);
+  return workSummaryList(labels.map((label, index) => (index > 0 && lower ? label.charAt(0).toLocaleLowerCase(locale) + label.slice(1) : label)));
+}
+
 export function workSummaryList(labels: string[]): string {
   return new Intl.ListFormat(getWebLocale(), { style: 'long', type: 'conjunction' }).format(labels);
 }
