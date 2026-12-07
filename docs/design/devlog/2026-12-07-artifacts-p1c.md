@@ -82,3 +82,12 @@ predicate change inside the existing two-step GC).
   in-flight operation of a frame whose version is being pruned can finish; (c)
   `a_delete_waits_for_an_in_flight_storage_write_and_leaves_no_file` proves the delete waited with a fixed
   sleep, not that it was attempted.
+
+- Fix-forward `827af50f73` (branch `goat2_artifacts_p1c_ff`): writes ask the handle again under the KV writer
+  lock (`set_guarded` / `delete_guarded`); transaction B of an update takes the KV gate (KV gate, then writer,
+  as delete); the delete race test proves the delete asked for the gate. Store 69 passed, render 17, host
+  render 3, clippy and fmt clean. Light check (terra xhigh, task thr_dbe53dd49b65e1e12ed6fbb606918768):
+  APPROVE. Accepted by design: the guard is the write's linearization point; a newer open or disconnect
+  that lands after it does not undo the write (holding the render state lock across the KV commit would
+  invert the lock order). Noted: the two race tests are negative checks that cannot fail with a working
+  gate but could pass vacuously if the deleting or updating thread is not yet scheduled.
