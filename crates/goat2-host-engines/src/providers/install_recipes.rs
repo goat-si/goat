@@ -13,11 +13,17 @@
 //! path"): Claude's native installer (`claude.ai/install.sh`, the vendor's recommended method),
 //! Cursor's `cursor.com/install`, OpenCode's `opencode.ai/install`. None needs Node.js.
 //!
+//! npm installs run one at a time on a host (two `npm install -g` into one prefix at once can
+//! corrupt it). A repair of a CLI the check found in an npm global install of the recipe's
+//! package goes into that install's prefix (GOAT 1 `maintenanceResolver.ts`
+//! `resolveNpmGlobalPrefix`), so a second copy never lands behind the broken one on PATH. When an
+//! installer ends, by itself or not, its whole process group ends with it (`install_recipes_group.rs`).
+//!
 //! A missing prerequisite (no npm for an npm-distributed CLI, no curl) fails with a sentence naming
 //! it. The installer's raw output never leaves this process (GOAT 1 `describeInstallFailure`,
 //! ProviderHostSyncRecipes.ts:160-170): the state carries a summary.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -25,10 +31,14 @@ use std::time::Duration;
 
 use goat2_contracts::{ProviderInstallPhase, ProviderInstallState};
 use tokio::io::AsyncReadExt;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 
 /// GOAT 1's installer bound (ProviderHostSyncRecipes.ts:161, "within 10 minutes").
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
+/// Finished installs remembered, so a late or repeated cancel answers how they ended.
+const FINISHED_KEPT: usize = 16;
+/// What an npm install waiting for another one says.
+pub const WAITING: &str = "Waiting for another install to finish.";
 /// The tail of the installer's output kept in memory to classify a failure (never sent).
 const OUTPUT_TAIL: usize = 16 * 1024;
 
@@ -120,9 +130,11 @@ const RECIPES: &[Recipe] = &[
         display_name: "Pi",
         binary: "pi",
         aliases: &[],
-        // The package GOAT 2's fleet updater updates (goat2-host-service runtime_install.rs).
+        // GOAT 1's package (provider-pi profile.ts). `@mariozechner/pi-coding-agent` is deprecated
+        // on npm ("please use @earendil-works/pi-coding-agent instead going forward") and stopped
+        // at 0.73.x; GOAT 2's Pi extension imports `@earendil-works/pi-coding-agent`.
         method: Method::Npm {
-            package: "@mariozechner/pi-coding-agent",
+            package: "@earendil-works/pi-coding-agent",
             extra_args: &[],
         },
         vendor_bin_dir: None,
@@ -155,7 +167,8 @@ fn sh_quote(value: &str) -> String {
 }
 
 /// The POSIX sh script that installs `recipe`. Fixed text: nothing a person or a peer sends is
-/// part of it. Exit codes: 0 done, 90 a missing prerequisite (its name on the last line).
+/// part of it. Arguments: `$1` a private work folder, `$2` an npm prefix to repair into (or empty).
+/// Exit codes: 0 done, 90 a missing prerequisite (its name on the last line).
 pub fn script(recipe: &Recipe) -> String {
     let mut out =
         String::from("set -eu\nmissing() { printf 'GOAT2_MISSING\\t%s\\n' \"$1\"; exit 90; }\n");
@@ -170,6 +183,10 @@ pub fn script(recipe: &Recipe) -> String {
                 .collect();
             let pkg = sh_quote(&format!("{package}@latest"));
             out.push_str("command -v npm >/dev/null 2>&1 || missing npm\n");
+            // `$2`: the prefix of the install being repaired (see [npm_prefix_of]), else empty.
+            out.push_str(&format!(
+                "if [ -n \"${{2:-}}\" ]; then\n  npm install -g --prefix \"$2\" {pkg}{extra}\n  exit 0\nfi\n"
+            ));
             out.push_str("prefix=$(npm prefix -g 2>/dev/null || true)\n");
             // npm's own global prefix when this user can write it (nvm, fnm, Homebrew); else
             // ~/.local, never sudo.
@@ -199,6 +216,32 @@ pub fn script(recipe: &Recipe) -> String {
         ));
     }
     out
+}
+
+/// The prefix of the npm global install of `package` that `found` (the executable the check found)
+/// belongs to: its real path is `<prefix>/lib/node_modules/<package>/...` and that package's
+/// `package.json` is there. Anything else (a native installer, Homebrew, another package, a
+/// project's `node_modules`) is not proven npm's, and the recipe's usual install runs instead.
+pub fn npm_prefix_of(found: &Path, package: &str) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(found).ok()?;
+    let parts: Vec<&str> = package.split('/').collect();
+    let mut suffix = PathBuf::from("lib/node_modules");
+    suffix.extend(&parts);
+    let root = real.ancestors().find(|a| a.ends_with(&suffix))?;
+    let prefix = root.ancestors().nth(parts.len() + 2)?;
+    (prefix.is_absolute() && root.join("package.json").is_file()).then(|| prefix.to_path_buf())
+}
+
+/// The repair prefix for `recipe` when the check found its CLI at `found` ([npm_prefix_of]).
+pub fn repair_prefix(recipe: &Recipe, found: Option<&str>) -> Option<PathBuf> {
+    let Method::Npm { package, .. } = &recipe.method else {
+        return None;
+    };
+    let found = Path::new(found?);
+    found
+        .is_absolute()
+        .then(|| npm_prefix_of(found, package))
+        .flatten()
 }
 
 /// What a person reads when an install fails, from its exit and its (private) output.
@@ -289,14 +332,27 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// Recipe installs running on this host, by operation id: cancel ends one.
-#[derive(Default)]
 pub struct RecipeInstalls {
     running: Mutex<HashMap<String, watch::Sender<bool>>>,
+    /// How the last few installs ended, for a cancel that comes after the end.
+    finished: Mutex<VecDeque<ProviderInstallState>>,
+    /// One npm install at a time on this host.
+    npm: Arc<Semaphore>,
+}
+
+impl Default for RecipeInstalls {
+    fn default() -> Self {
+        Self {
+            running: Mutex::default(),
+            finished: Mutex::default(),
+            npm: Arc::new(Semaphore::new(1)),
+        }
+    }
 }
 
 impl RecipeInstalls {
-    /// Ask the install `operation_id` to stop (its process group is killed). False when it is not
-    /// running here.
+    /// Ask the install `operation_id` to stop (its process group is killed; a queued one never
+    /// starts). False when it is not running here.
     pub fn cancel(&self, operation_id: &str) -> bool {
         let sender = self
             .running
@@ -307,13 +363,25 @@ impl RecipeInstalls {
         sender.is_some_and(|s| s.send(true).is_ok())
     }
 
+    /// How install `operation_id` ended, when it ran here and ended lately.
+    pub fn finished(&self, operation_id: &str) -> Option<ProviderInstallState> {
+        self.finished
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .find(|s| s.operation_id.as_deref() == Some(operation_id))
+            .cloned()
+    }
+
     /// Start `recipe` (`program` + `args` run the script; tests pass a fake) and return its first
-    /// state; later phases go to `updates`.
+    /// state; later phases go to `updates`. `repair_prefix`: the npm prefix to repair into
+    /// ([repair_prefix]), passed to the script as its second argument.
     pub fn start(
         self: &Arc<Self>,
         recipe: &'static Recipe,
         program: PathBuf,
         args: Vec<String>,
+        repair_prefix: Option<PathBuf>,
         updates: mpsc::UnboundedSender<ProviderInstallState>,
         timeout: Duration,
     ) -> Result<ProviderInstallState, String> {
@@ -332,44 +400,7 @@ impl RecipeInstalls {
                 .create(&work)
                 .map_err(|_| format!("Could not start the {} installer.", recipe.display_name))?;
         }
-        let remove_work = {
-            let work = work.clone();
-            move || {
-                let _ = std::fs::remove_dir_all(&work);
-            }
-        };
-        let mut command = std::process::Command::new(&program);
-        {
-            use goat2_engine_api::spawn_guard::NoConsoleWindow;
-            command.no_console_window();
-        }
-        command
-            .args(&args)
-            .arg("goat2-install")
-            .arg(&work)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        goat2_engine_api::process::scrub_host_runtime_env(&mut command);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        let mut command = tokio::process::Command::from(command);
-        command.kill_on_drop(true);
-        // Spawned under the guard every host child uses (no pipe end leaks into another child).
-        let mut child = match goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) {
-            Ok(child) => child,
-            Err(_) => {
-                remove_work();
-                return Err(format!(
-                    "Could not start the {} installer.",
-                    recipe.display_name
-                ));
-            }
-        };
-        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
         self.running
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -398,125 +429,278 @@ impl RecipeInstalls {
             )),
         );
         let installs = self.clone();
-        let op = operation_id.clone();
-        let pid = child.id();
-        let mut stdout = child.stdout.take();
-        let mut stderr = child.stderr.take();
+        let run = Run {
+            recipe,
+            program,
+            args,
+            repair_prefix,
+            work,
+            timeout,
+            cancel: cancel_rx,
+            updates: updates.clone(),
+        };
+        let first_message = first.message.clone();
         tokio::spawn(async move {
-            // Both pipes drain at once into one bounded tail, so an installer that fills one pipe
-            // while the other stays open never blocks (review R1 P1).
-            let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
-            let drain = |pipe: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
-                let tail = tail.clone();
-                tokio::spawn(async move {
-                    let Some(mut pipe) = pipe else { return };
-                    let mut buf = [0u8; 4096];
-                    while let Ok(n) = pipe.read(&mut buf).await {
-                        if n == 0 {
-                            break;
-                        }
-                        let mut out = tail.lock().unwrap_or_else(|p| p.into_inner());
-                        out.extend_from_slice(&buf[..n]);
-                        if out.len() > OUTPUT_TAIL * 2 {
-                            let cut = out.len() - OUTPUT_TAIL;
-                            out.drain(..cut);
-                        }
-                    }
-                })
-            };
-            let readers = [
-                drain(
-                    stdout
-                        .take()
-                        .map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
-                ),
-                drain(
-                    stderr
-                        .take()
-                        .map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
-                ),
-            ];
-            let outcome = tokio::select! {
-                status = child.wait() => Ok(status.ok().and_then(|s| s.code())),
-                _ = tokio::time::sleep(timeout) => Err(false),
-                _ = cancel_rx.wait_for(|c| *c) => Err(true),
-            };
-            if outcome.is_err() {
-                // Cancelled or past its deadline: the installer has not been reaped (its wait never
-                // completed), so its process group id is still its own. Kill the whole group once,
-                // then reap. An installer that exited on its own is never signalled: its group id
-                // may belong to another process by now (review R2 P1).
-                #[cfg(unix)]
-                if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
-                    // SAFETY: signals the process group this task started (process_group(0)),
-                    // whose leader is not reaped yet.
-                    unsafe {
-                        libc::kill(-pid, libc::SIGKILL);
-                    }
-                }
-                let _ = child.wait().await;
+            let next = run.go(&installs, &state, first_message).await;
+            let mut finished = installs.finished.lock().unwrap_or_else(|p| p.into_inner());
+            finished.push_back(next.clone());
+            while finished.len() > FINISHED_KEPT {
+                finished.pop_front();
             }
-            for mut reader in readers {
-                if tokio::time::timeout(Duration::from_secs(2), &mut reader)
-                    .await
-                    .is_err()
-                {
-                    // A process that left the group still holds a pipe: stop reading it.
-                    reader.abort();
-                    let _ = reader.await;
-                }
-            }
-            remove_work();
-            let tail = std::mem::take(&mut *tail.lock().unwrap_or_else(|p| p.into_inner()));
-            let outcome = outcome.map(|code| (code, tail));
-            let next = match outcome {
-                Err(true) => state(
-                    ProviderInstallPhase::Cancelled,
-                    Some("Install cancelled.".into()),
-                ),
-                Err(false) => state(
-                    ProviderInstallPhase::Failed,
-                    Some(describe_failure(recipe, None, "")),
-                ),
-                Ok((Some(0), _)) => {
-                    let _ = updates.send(state(
-                        ProviderInstallPhase::Verifying,
-                        Some(format!("Checking {}.", recipe.display_name)),
-                    ));
-                    let dirs = search_dirs(
-                        std::env::var_os("PATH").as_deref(),
-                        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
-                    );
-                    match find_installed(recipe, &dirs) {
-                        Some(_) => state(ProviderInstallPhase::Succeeded, None),
-                        None => state(
-                            ProviderInstallPhase::Failed,
-                            Some(format!(
-                                "The installer finished, but GOAT cannot find {} on its PATH here. Add the install folder to PATH and restart GOAT.",
-                                recipe.binary
-                            )),
-                        ),
-                    }
-                }
-                Ok((code, tail)) => state(
-                    ProviderInstallPhase::Failed,
-                    Some(describe_failure(
-                        recipe,
-                        Some(code.unwrap_or(-1)),
-                        &String::from_utf8_lossy(&tail),
-                    )),
-                ),
-            };
+            drop(finished);
             installs
                 .running
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .remove(&op);
+                .remove(&operation_id);
             let _ = updates.send(next);
         });
         Ok(first)
     }
 }
+
+/// One install, from its turn in the npm queue to its end.
+struct Run {
+    recipe: &'static Recipe,
+    program: PathBuf,
+    args: Vec<String>,
+    repair_prefix: Option<PathBuf>,
+    work: PathBuf,
+    timeout: Duration,
+    cancel: watch::Receiver<bool>,
+    updates: mpsc::UnboundedSender<ProviderInstallState>,
+}
+
+impl Run {
+    async fn go(
+        mut self,
+        installs: &RecipeInstalls,
+        state: &(impl Fn(ProviderInstallPhase, Option<String>) -> ProviderInstallState + Sync),
+        first_message: Option<String>,
+    ) -> ProviderInstallState {
+        let recipe = self.recipe;
+        let ended = self.run(installs, state, first_message).await;
+        let _ = std::fs::remove_dir_all(&self.work);
+        let next = match ended {
+            Ended::Cancelled => state(
+                ProviderInstallPhase::Cancelled,
+                Some("Install cancelled.".into()),
+            ),
+            Ended::TimedOut => state(
+                ProviderInstallPhase::Failed,
+                Some(describe_failure(recipe, None, "")),
+            ),
+            Ended::NotStarted => state(
+                ProviderInstallPhase::Failed,
+                Some(format!(
+                    "Could not start the {} installer.",
+                    recipe.display_name
+                )),
+            ),
+            Ended::Exited(Some(0), _) => {
+                let _ = self.updates.send(state(
+                    ProviderInstallPhase::Verifying,
+                    Some(format!("Checking {}.", recipe.display_name)),
+                ));
+                let mut dirs = search_dirs(
+                    std::env::var_os("PATH").as_deref(),
+                    std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+                );
+                if let Some(prefix) = &self.repair_prefix {
+                    dirs.push(prefix.join("bin"));
+                }
+                match find_installed(recipe, &dirs) {
+                    Some(_) => state(ProviderInstallPhase::Succeeded, None),
+                    None => state(
+                        ProviderInstallPhase::Failed,
+                        Some(format!(
+                            "The installer finished, but GOAT cannot find {} on its PATH here. Add the install folder to PATH and restart GOAT.",
+                            recipe.binary
+                        )),
+                    ),
+                }
+            }
+            Ended::Exited(code, tail) => state(
+                ProviderInstallPhase::Failed,
+                Some(describe_failure(
+                    recipe,
+                    Some(code.unwrap_or(-1)),
+                    &String::from_utf8_lossy(&tail),
+                )),
+            ),
+        };
+        next
+    }
+
+    async fn run(
+        &mut self,
+        installs: &RecipeInstalls,
+        state: &(impl Fn(ProviderInstallPhase, Option<String>) -> ProviderInstallState + Sync),
+        first_message: Option<String>,
+    ) -> Ended {
+        // npm installs take turns: two `npm install -g` into one prefix at once can corrupt it.
+        let _turn = match self.recipe.method {
+            Method::Npm { .. } => {
+                let gate = installs.npm.clone();
+                let permit = match gate.clone().try_acquire_owned() {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        let _ = self.updates.send(state(
+                            ProviderInstallPhase::Downloading,
+                            Some(WAITING.into()),
+                        ));
+                        let mut cancel = self.cancel.clone();
+                        let permit = tokio::select! {
+                            permit = gate.acquire_owned() => match permit {
+                                Ok(permit) => permit,
+                                Err(_) => return Ended::NotStarted,
+                            },
+                            _ = cancel.wait_for(|c| *c) => return Ended::Cancelled,
+                        };
+                        // Its turn came: it installs now.
+                        let _ = self
+                            .updates
+                            .send(state(ProviderInstallPhase::Downloading, first_message));
+                        permit
+                    }
+                };
+                Some(permit)
+            }
+            Method::VendorScript { .. } => None,
+        };
+        if *self.cancel.borrow() {
+            return Ended::Cancelled;
+        }
+        self.spawn_and_wait().await
+    }
+
+    async fn spawn_and_wait(&mut self) -> Ended {
+        let mut command = std::process::Command::new(&self.program);
+        {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            command.no_console_window();
+        }
+        let repair = self.repair_prefix.clone().unwrap_or_default();
+        command
+            .args(&self.args)
+            .arg("goat2-install")
+            .arg(&self.work)
+            .arg(repair)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        goat2_engine_api::process::scrub_host_runtime_env(&mut command);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut command = tokio::process::Command::from(command);
+        command.kill_on_drop(true);
+        // Spawned under the guard every host child uses (no pipe end leaks into another child).
+        let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) else {
+            return Ended::NotStarted;
+        };
+        #[cfg(unix)]
+        let mut group = child.id().map(group::Group::new);
+        // Both pipes drain at once into one bounded tail, so an installer that fills one pipe
+        // while the other stays open never blocks (review R1 P1).
+        let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let drain = |pipe: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
+            let tail = tail.clone();
+            tokio::spawn(async move {
+                let Some(mut pipe) = pipe else { return };
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = pipe.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut out = tail.lock().unwrap_or_else(|p| p.into_inner());
+                    out.extend_from_slice(&buf[..n]);
+                    if out.len() > OUTPUT_TAIL * 2 {
+                        let cut = out.len() - OUTPUT_TAIL;
+                        out.drain(..cut);
+                    }
+                }
+            })
+        };
+        let readers = [
+            drain(
+                child
+                    .stdout
+                    .take()
+                    .map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
+            ),
+            drain(
+                child
+                    .stderr
+                    .take()
+                    .map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
+            ),
+        ];
+        let deadline = tokio::time::sleep(self.timeout);
+        tokio::pin!(deadline);
+        let mut cancel = self.cancel.clone();
+        // The leader's exit is seen without reaping it, so the group can be killed afterwards too:
+        // its id stays this installer's until the reap below (review R2 P1 of #4352 kept it alive).
+        let stopped = loop {
+            #[cfg(unix)]
+            let exited = group.as_ref().is_none_or(group::Group::leader_exited);
+            #[cfg(not(unix))]
+            let exited = matches!(child.try_wait(), Ok(Some(_)));
+            if exited {
+                break None;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(POLL) => {}
+                _ = &mut deadline => break Some(Ended::TimedOut),
+                _ = cancel.wait_for(|c| *c) => break Some(Ended::Cancelled),
+            }
+        };
+        // Cancelled, past its deadline, or ended with something it started still running
+        // (npm lifecycle scripts, a vendor helper): nothing of the install outlives it.
+        #[cfg(unix)]
+        if let Some(group) = &group {
+            group.kill();
+        }
+        #[cfg(not(unix))]
+        if stopped.is_some() {
+            let _ = child.start_kill();
+        }
+        let status = child.wait().await;
+        #[cfg(unix)]
+        if let Some(group) = group.as_mut() {
+            group.reaped();
+        }
+        for mut reader in readers {
+            if tokio::time::timeout(Duration::from_secs(2), &mut reader)
+                .await
+                .is_err()
+            {
+                // A process that left the group still holds a pipe: stop reading it.
+                reader.abort();
+                let _ = reader.await;
+            }
+        }
+        let tail = std::mem::take(&mut *tail.lock().unwrap_or_else(|p| p.into_inner()));
+        stopped.unwrap_or_else(|| Ended::Exited(status.ok().and_then(|s| s.code()), tail))
+    }
+}
+
+/// How often an installer's exit is looked for.
+const POLL: Duration = Duration::from_millis(50);
+
+/// How an installer ended.
+enum Ended {
+    Exited(Option<i32>, Vec<u8>),
+    Cancelled,
+    TimedOut,
+    NotStarted,
+}
+
+#[cfg(unix)]
+#[path = "install_recipes_group.rs"]
+mod group;
 
 #[cfg(test)]
 #[path = "install_recipes_tests.rs"]

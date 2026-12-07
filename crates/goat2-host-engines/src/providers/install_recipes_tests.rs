@@ -141,6 +141,7 @@ fn run(
             &SH_RECIPE,
             PathBuf::from("/bin/sh"),
             vec!["-c".into(), body.into()],
+            None,
             tx,
             timeout,
         )
@@ -301,5 +302,274 @@ async fn a_failed_download_never_runs_the_installer_and_fails() {
     assert!(
         !ran.exists(),
         "the installer must not run after a failed download"
+    );
+}
+
+/// An npm-method recipe whose binary is `sh` (found on every test machine).
+static NPM_RECIPE: Recipe = Recipe {
+    driver: "omo",
+    display_name: "Test npm CLI",
+    binary: "sh",
+    aliases: &[],
+    method: Method::Npm {
+        package: "test-npm-cli",
+        extra_args: &[],
+    },
+    vendor_bin_dir: None,
+};
+
+fn run_recipe(
+    installs: &Arc<RecipeInstalls>,
+    recipe: &'static Recipe,
+    body: &str,
+    repair: Option<PathBuf>,
+) -> (
+    goat2_contracts::ProviderInstallState,
+    mpsc::UnboundedReceiver<goat2_contracts::ProviderInstallState>,
+) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let first = installs
+        .start(
+            recipe,
+            PathBuf::from("/bin/sh"),
+            vec!["-c".into(), body.into()],
+            repair,
+            tx,
+            Duration::from_secs(60),
+        )
+        .expect("installer starts");
+    (first, rx)
+}
+
+/// Updates until a terminal phase (bounded).
+async fn end(
+    rx: &mut mpsc::UnboundedReceiver<goat2_contracts::ProviderInstallState>,
+) -> goat2_contracts::ProviderInstallState {
+    loop {
+        let state = next_phase(rx).await;
+        if matches!(
+            state.phase,
+            ProviderInstallPhase::Succeeded
+                | ProviderInstallPhase::Failed
+                | ProviderInstallPhase::Cancelled
+        ) {
+            return state;
+        }
+    }
+}
+
+/// A whole pid from a file a child writes (bounded, 10 s): the file exists before the shell
+/// writes into it.
+#[cfg(unix)]
+async fn pid_in(path: &std::path::Path) -> i32 {
+    let start = tokio::time::Instant::now();
+    loop {
+        if let Some(pid) = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            return pid;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{} never written",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Whether `pid` still runs (a zombie waiting for its reaper has ended).
+#[cfg(unix)]
+fn alive(pid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        return stat
+            .rsplit(')')
+            .next()
+            .is_some_and(|rest| !rest.trim_start().starts_with('Z'));
+    }
+    // SAFETY: probes a pid with signal 0 (no signal sent).
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// An installer that exits 0 but leaves a process behind (an npm lifecycle script that ignores
+/// TERM): the install's whole group ends with it, without ever signalling a reaped leader's group.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_normal_end_leaves_nothing_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = dir.path().join("left.pid");
+    let body = format!(
+        "sh -c 'trap \"\" TERM; echo $$ > \"{}\"; while :; do sleep 0.2; done' </dev/null >/dev/null 2>&1 &\ni=0; while [ ! -s '{}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done\nexit 0",
+        left.display(),
+        left.display()
+    );
+    let installs = Arc::new(RecipeInstalls::default());
+    let (_, mut rx) = run(&installs, &body, Duration::from_secs(60));
+    let done = end(&mut rx).await;
+    assert_eq!(done.phase, ProviderInstallPhase::Succeeded, "{done:?}");
+    let pid = pid_in(&left).await;
+    let start = tokio::time::Instant::now();
+    while alive(pid) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the installer's leftover {pid} still runs after it succeeded"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Two npm installs never run at once: the second waits (and says so), a waiting one can be
+/// cancelled before it starts, and the next runs once the first is done.
+#[cfg(unix)]
+#[tokio::test]
+async fn npm_installs_take_turns_and_a_waiting_one_can_be_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().display();
+    let installs = Arc::new(RecipeInstalls::default());
+    let first_body = format!(
+        "echo $$ > '{d}/a.pid'\ni=0; while [ ! -e '{d}/go' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done\nexit 0"
+    );
+    let (_, mut a) = run_recipe(&installs, &NPM_RECIPE, &first_body, None);
+    pid_in(&dir.path().join("a.pid")).await;
+
+    let (b_first, mut b) = run_recipe(&installs, &NPM_RECIPE, &format!("touch '{d}/b-ran'"), None);
+    let waiting = next_phase(&mut b).await;
+    assert_eq!(waiting.message.as_deref(), Some(WAITING), "{waiting:?}");
+    assert!(installs.cancel(b_first.operation_id.as_deref().unwrap()));
+    assert_eq!(end(&mut b).await.phase, ProviderInstallPhase::Cancelled);
+
+    let (_, mut c) = run_recipe(&installs, &NPM_RECIPE, &format!("touch '{d}/c-ran'"), None);
+    assert_eq!(next_phase(&mut c).await.message.as_deref(), Some(WAITING));
+    assert!(!dir.path().join("c-ran").exists(), "c waits for a");
+    std::fs::write(dir.path().join("go"), "").unwrap();
+    assert_eq!(end(&mut a).await.phase, ProviderInstallPhase::Succeeded);
+    assert_eq!(end(&mut c).await.phase, ProviderInstallPhase::Succeeded);
+    assert!(dir.path().join("c-ran").exists());
+    assert!(
+        !dir.path().join("b-ran").exists(),
+        "a cancelled waiting install never runs"
+    );
+
+    // A vendor installer does not wait for npm.
+    let (_, mut v) = run(&installs, "exit 0", Duration::from_secs(60));
+    assert_eq!(end(&mut v).await.phase, ProviderInstallPhase::Succeeded);
+}
+
+/// A cancel that comes after the end (a late click, a Pen 2 retry) is answered with the end.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_finished_install_answers_how_it_ended() {
+    let installs = Arc::new(RecipeInstalls::default());
+    let (first, mut rx) = run(&installs, "exit 0", Duration::from_secs(60));
+    let done = end(&mut rx).await;
+    let op = first.operation_id.as_deref().unwrap();
+    assert!(!installs.cancel(op), "nothing runs");
+    assert_eq!(installs.finished(op), Some(done));
+    assert_eq!(installs.finished("another-operation"), None);
+}
+
+/// Lays out an npm global install of `package` under `prefix` with `bin/<binary>` linking into it.
+#[cfg(unix)]
+fn npm_global_install(prefix: &std::path::Path, package: &str, binary: &str) -> PathBuf {
+    let pkg = prefix.join("lib/node_modules").join(package);
+    std::fs::create_dir_all(pkg.join("bin")).unwrap();
+    std::fs::create_dir_all(prefix.join("bin")).unwrap();
+    std::fs::write(pkg.join("package.json"), "{}").unwrap();
+    std::fs::write(pkg.join("bin/cli.js"), "").unwrap();
+    let link = prefix.join("bin").join(binary);
+    std::os::unix::fs::symlink(pkg.join("bin/cli.js"), &link).unwrap();
+    link
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_targets_only_a_proven_npm_global_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let codex = recipe_for("codex").unwrap();
+    let prefix = dir.path().join("nvm/v22");
+    let found = npm_global_install(&prefix, "@openai/codex", "codex");
+    let real = std::fs::canonicalize(&prefix).unwrap();
+    let found = found.to_str().unwrap();
+    assert_eq!(repair_prefix(codex, Some(found)), Some(real));
+    // Another package's tree, a vendor installer, a relative or missing path, a native binary, a
+    // project's node_modules: no repair prefix (the usual install runs).
+    assert_eq!(repair_prefix(recipe_for("omo").unwrap(), Some(found)), None);
+    assert_eq!(
+        repair_prefix(recipe_for("claudeAgent").unwrap(), Some(found)),
+        None
+    );
+    assert_eq!(repair_prefix(codex, Some("codex")), None);
+    assert_eq!(repair_prefix(codex, None), None);
+    let native = dir.path().join("codex-native");
+    std::fs::write(&native, "").unwrap();
+    assert_eq!(repair_prefix(codex, native.to_str()), None);
+    let project = dir.path().join("app/node_modules/@openai/codex");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("package.json"), "{}").unwrap();
+    std::fs::write(project.join("codex"), "").unwrap();
+    assert_eq!(repair_prefix(codex, project.join("codex").to_str()), None);
+    // The manifest gone: no proof.
+    std::fs::remove_file(prefix.join("lib/node_modules/@openai/codex/package.json")).unwrap();
+    assert_eq!(repair_prefix(codex, Some(found)), None);
+}
+
+/// The repair prefix reaches npm as one argument (spaces and quotes stay literal); without one
+/// the recipe's usual prefix choice runs.
+#[cfg(unix)]
+#[tokio::test]
+async fn npm_repairs_into_the_given_prefix_and_installs_as_before_without_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let calls = dir.path().join("calls");
+    let npm = bin.join("npm");
+    std::fs::write(
+        &npm,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]' \"$a\"; done >> '{}'\necho >> '{}'\n",
+            calls.display(),
+            calls.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let recipe = recipe_for("codex").unwrap();
+    let body =
+        format!("PATH='{}':DOLLARPATH\n{}", bin.display(), script(recipe)).replace("DOLLAR", "$");
+    let installs = Arc::new(RecipeInstalls::default());
+    let odd = dir.path().join("it's a prefix; $(x)");
+    let (_, mut rx) = run_recipe(&installs, recipe, &body, Some(odd.clone()));
+    end(&mut rx).await;
+    let (_, mut rx) = run_recipe(&installs, recipe, &body, None);
+    end(&mut rx).await;
+    let log = std::fs::read_to_string(&calls).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!(
+            "[install][-g][--prefix][{}][@openai/codex@latest]",
+            odd.display()
+        )
+    );
+    assert_eq!(
+        lines[1], "[prefix][-g]",
+        "no repair prefix: npm's own prefix is asked for"
+    );
+    assert!(lines[2].starts_with("[install][-g]"), "{log}");
+}
+
+#[test]
+fn pi_installs_the_maintained_package() {
+    // `@mariozechner/pi-coding-agent` is deprecated on npm in favour of this one.
+    let pi = RECIPES.iter().find(|r| r.driver == "pi").unwrap();
+    assert_eq!(
+        pi.method,
+        Method::Npm {
+            package: "@earendil-works/pi-coding-agent",
+            extra_args: &[],
+        }
     );
 }
