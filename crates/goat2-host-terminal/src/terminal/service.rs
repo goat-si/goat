@@ -211,6 +211,8 @@ pub struct Subscription {
     pub exited: Option<Value>,
     /// Live events after `read`. On `Lagged`, continue with [`TerminalService::read`] from your cursor.
     pub events: broadcast::Receiver<TerminalEvent>,
+    /// The terminal's grid when `events` started: later changes arrive as [`TerminalEvent::Resized`].
+    pub size: (u16, u16),
     /// The attach itself: read its buffer by position even after it left the registry (revoked,
     /// replaced by a newer attach), so a stream never mixes two attaches.
     pub attach: AttachHandle,
@@ -245,6 +247,12 @@ impl AttachHandle {
     pub fn take_restart_seen(&self) -> bool {
         self.0.restart_seen.swap(false, Ordering::AcqRel)
     }
+
+    /// The terminal's grid as the core last applied it (after a lagged subscription missed a
+    /// [`TerminalEvent::Resized`]).
+    pub fn size(&self) -> (u16, u16) {
+        self.0.state.lock().expect("terminal state").size
+    }
 }
 
 struct AttachedState {
@@ -252,7 +260,22 @@ struct AttachedState {
     /// The epoch of cursors into `history`: the attach's id at first, a new one after each clear.
     epoch: u64,
     exited: Option<Value>,
+    /// The grid the core has: the last resize written to it, or the one it told us another client set.
+    /// Changed only together with its [`TerminalEvent::Resized`], under this lock.
     size: (u16, u16),
+    /// The last grid this host asked for (written or still queued), so a repeat is not sent again.
+    requested: (u16, u16),
+}
+
+impl AttachedState {
+    /// The core has this grid now: tells every subscription once, under the state lock, so a
+    /// [`Subscription::size`] and the events after it never disagree.
+    fn applied(&mut self, events: &broadcast::Sender<TerminalEvent>, (cols, rows): (u16, u16)) {
+        if self.size != (cols, rows) {
+            self.size = (cols, rows);
+            let _ = events.send(TerminalEvent::Resized { cols, rows });
+        }
+    }
 }
 
 struct Attached {
@@ -1274,6 +1297,7 @@ impl TerminalService {
             read: attached.read_locked(&state, from, max_bytes),
             exited: state.exited.clone(),
             events: attached.events.subscribe(),
+            size: state.size,
             attach: AttachHandle(attached.clone()),
         })
     }
@@ -1402,19 +1426,34 @@ impl TerminalService {
         let attached = self.live(address)?;
         {
             let mut state = attached.state.lock().expect("terminal state");
-            if state.size == (cols, rows) {
+            if state.requested == (cols, rows) {
                 return Ok(());
             }
-            state.size = (cols, rows);
+            state.requested = (cols, rows);
         }
-        attached
+        // The grid counts as changed (and every viewer hears of it) once the frame is written.
+        let attached_commit = attached.clone();
+        let on_sent: super::client::FrameCommit = Box::new(move || {
+            let mut state = attached_commit.state.lock().expect("terminal state");
+            state.applied(&attached_commit.events, (cols, rows));
+        });
+        let sent = attached
             .client
-            .send_frame(
+            .send_frame_guarded_with_commit(
                 attached.channel,
                 frame::RESIZE,
                 &frame::resize_payload(cols, rows),
+                None,
+                Some(on_sent),
             )
-            .await?;
+            .await;
+        if sent.is_err() {
+            let mut state = attached.state.lock().expect("terminal state");
+            if state.requested == (cols, rows) {
+                state.requested = state.size;
+            }
+        }
+        sent?;
         Ok(())
     }
 
@@ -1438,7 +1477,8 @@ impl TerminalService {
         let attached_commit = attached.clone();
         let on_sent: super::client::FrameCommit = Box::new(move || {
             let mut state = attached_commit.state.lock().expect("terminal state");
-            state.size = (cols, rows);
+            state.requested = (cols, rows);
+            state.applied(&attached_commit.events, (cols, rows));
         });
         attached
             .client
@@ -2182,6 +2222,7 @@ async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
             epoch: t.epoch,
             exited: None,
             size: (t.cols, t.rows),
+            requested: (t.cols, t.rows),
         }),
         events: broadcast::channel(LIVE_EVENTS).0,
     });
@@ -2259,8 +2300,10 @@ async fn pump(
                 }
             }
             StreamEvent::Resize { cols, rows } => {
-                attached.state.lock().expect("terminal state").size = (cols, rows);
-                let _ = attached.events.send(TerminalEvent::Resized { cols, rows });
+                // Another client of the core set this grid; a repeat of the one we have says nothing.
+                let mut state = attached.state.lock().expect("terminal state");
+                state.requested = (cols, rows);
+                state.applied(&attached.events, (cols, rows));
             }
             StreamEvent::Closed(reason) => {
                 {

@@ -1,0 +1,59 @@
+# Terminal grid changes reach every viewer (075 P1-5, `terminal_resized`)
+
+## Goal
+When two viewers show the same terminal and one resizes it (or another client of the terminal core
+does), every other viewer learns the grid the program now has, so its renderer stops drawing at a
+stale size. A client that reconnects learns the current grid at once.
+
+## Baseline & Audit Evidence
+Baseline `goat2` at `4351cfd5463` (2026-12-07). Observed by reading code at that commit:
+
+- `crates/goat2-host-terminal/src/terminal/service.rs` attaches with `resize_notifications: true` and
+  turns the core's RESIZE stream frames into `TerminalEvent::Resized`, but
+  `crates/goat2-host-ports/src/terminal/ws.rs` dropped that event in its stream loop.
+- All host-side viewers of one terminal share one core attach, so a resize sent by viewer A through
+  `TerminalService::resize` never came back as a core notification for viewer B: the host had to
+  announce its own resizes.
+- `crates/goat2-host-ws/src/ws/remote_panel/stream.rs` relays a remote terminal stream and fails it
+  (`remote_unreachable`) on any frame type outside its allow-list, so an older relaying host would
+  break if a newer remote host sent a new frame type unasked.
+- v1 lifted contracts already carry shared PTY grid changes on the terminal `activity` event
+  (`packages/v1/contracts/src/terminal.ts`, TerminalActivityEvent), and the ghostty surface draws at
+  most that grid (`apps/web/src/v1/terminal/ghostty/surface.ts`, setSharedGrid).
+
+## Decisions
+- Additive `HostFrame::TerminalResized { subId, terminalId, cols, rows }`, sent only when the
+  subscription opts in with `subscribe_terminal.resizeNotifications: true`. Older hosts ignore the
+  field (ClientFrame has no deny_unknown_fields); older clients and relays never receive the frame.
+  The opt-in was confirmed by the Terra P/A audit.
+- The grid counts as changed only after the resize frame was written to the core (writer commit),
+  and the size change and its event happen under the attach's state lock. A subscription takes its
+  starting size under the same lock as its event receiver, so the size it reports and the events
+  after it never disagree. A grid equal to the current one announces nothing.
+- Each subscription is told the current grid once per attach it follows (after the first output),
+  and again after it lagged, because a resize may have been among the missed events.
+- Clients map the frame to the v1 `activity` event with `cols`/`rows` (web seam and
+  client-runtime). The view does not send a resize back because of it.
+- Sizing policy stays last-writer-wins, the GOAT 2 behaviour before this change. v1 used the smallest
+  grid of all viewers per axis (Terra audit, P2). Changing the policy is left as an open gap.
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat2_r2_l3_terminal_resize_herdr` | R2-L3 | contracts, host terminal, ws relay, web + client-runtime | see PR (2026-12-07) |
+
+## Verification Proofs
+- Red before the fix: `cargo test -p goat2-host-ports --lib terminal::ws::tests::a_resize` -> 2 failed
+  (viewer B never got a `terminal_resized` frame).
+- Green after: `cargo test -p goat2-host-ports --lib terminal::ws` -> 9 passed;
+  `cargo test -p goat2-host-terminal --lib terminal::` -> 57 passed, 1 ignored.
+- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` regenerated
+  `packages/contracts-rs`; fixtures `host_frame/terminal_resized.json` and
+  `client_frame/subscribe_terminal_resize_notifications.json` added.
+- Web: `vitest run --project unit` on the terminal seam, host client and fake terminal tests -> 60 passed.
+  client-runtime: `vp test run` on terminalMethods and wire tests -> 31 passed.
+
+## Open Gaps
+- P2: sizing policy. v1 sized the PTY to the smallest viewer per axis and recomputed when a viewer
+  left; GOAT 2 keeps last-writer-wins. Next step: track each subscription's requested grid in the
+  terminal service and resize to the per-axis minimum, with a test for a viewer leaving.

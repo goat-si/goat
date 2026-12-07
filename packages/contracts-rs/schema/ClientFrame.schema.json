@@ -9275,6 +9275,13 @@
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
         },
+        "resizeNotifications": {
+          "description": "Ask for `terminal_resized` frames: the terminal's grid now, then each time it changes\n(another viewer or another client of the core resized it). A host that predates this\nfield ignores it and never sends them.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "rows": {
           "format": "uint16",
           "maximum": 65535,

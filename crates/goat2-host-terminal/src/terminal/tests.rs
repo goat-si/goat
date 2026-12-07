@@ -1430,3 +1430,63 @@ async fn stale_hc_version_drift_is_reported_in_diagnostics_without_killing_activ
         })
     );
 }
+
+/// 075 P1-5: a grid counts as the terminal's only once its resize frame was written. A guarded
+/// resize the guard refuses leaves the size and tells nobody; one that is written tells every
+/// subscription once, and a subscription taken afterwards starts from that size.
+#[tokio::test]
+async fn a_resize_is_announced_once_after_it_was_written() {
+    let core = FakeCore::start(vec![]).await;
+    let terminals = TerminalService::new(config(&core));
+    let a = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap()
+        .address;
+    let mut sub = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    assert_eq!(sub.size, (80, 24));
+
+    let refuse: client::FrameGuard = std::sync::Arc::new(|| false);
+    terminals.resize_guarded(&a, 90, 30, refuse).await.unwrap();
+    let allow: client::FrameGuard = std::sync::Arc::new(|| true);
+    terminals
+        .resize_guarded(&a, 100, 40, allow.clone())
+        .await
+        .unwrap();
+    terminals.resize_guarded(&a, 100, 40, allow).await.unwrap();
+    terminals.resize(&a, 100, 40).await.unwrap();
+    let resized = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let TerminalEvent::Resized { cols, rows } = next_event(&mut sub.events).await {
+                return (cols, rows);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(resized, (100, 40), "the refused 90x30 never counted");
+    assert_eq!(
+        terminals
+            .subscribe(&a, None, 1 << 20, 80, 24)
+            .await
+            .unwrap()
+            .size,
+        (100, 40)
+    );
+    // Repeats queued before the first write committed may reach the core again (same grid), but
+    // nobody is told twice.
+    terminals.write(&a, b"x").await.unwrap();
+    loop {
+        match next_event(&mut sub.events).await {
+            TerminalEvent::Resized { .. } => panic!("a repeated grid was announced again"),
+            TerminalEvent::Output { data, .. } if data.ends_with(b"echo:x") => break,
+            _ => {}
+        }
+    }
+    let log = core.log();
+    assert!(!log.iter().any(|l| l == &format!("resize {a} 90x30")));
+    assert!(log.iter().any(|l| l == &format!("resize {a} 100x40")));
+}

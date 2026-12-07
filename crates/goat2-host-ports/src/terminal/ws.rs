@@ -319,6 +319,7 @@ pub fn handle(
             after,
             cols,
             rows,
+            resize_notifications,
             ..
         } => {
             if let Some(problem) = grid_problem(cols, rows) {
@@ -337,6 +338,7 @@ pub fn handle(
                 live: live.clone(),
                 sub_id: sub_id.clone(),
                 terminal_id,
+                resizes: resize_notifications == Some(true),
             };
             let handle = tokio::spawn(stream(service, out, after, cols, rows));
             spawn_sub(sub_id, handle, Some(live));
@@ -668,6 +670,8 @@ struct Out {
     live: Arc<AtomicBool>,
     sub_id: String,
     terminal_id: String,
+    /// The client asked for `terminal_resized` frames (`resizeNotifications` on `subscribe_terminal`).
+    resizes: bool,
 }
 
 impl Out {
@@ -708,6 +712,20 @@ impl Out {
             data: String::from_utf8_lossy(&read.data).into_owned(),
             gap: read.gap.then_some(true),
             reset: reset.then_some(true),
+        })
+        .await
+    }
+
+    /// The terminal's grid, for a client that asked for it; true when the stream may go on.
+    async fn resized(&self, (cols, rows): (u16, u16)) -> bool {
+        if !self.resizes {
+            return true;
+        }
+        self.send(HostFrame::TerminalResized {
+            sub_id: self.sub_id.clone(),
+            terminal_id: self.terminal_id.clone(),
+            cols,
+            rows,
         })
         .await
     }
@@ -861,6 +879,11 @@ async fn stream(
         if !out.output(sub.read.epoch, &first, reset).await {
             return;
         }
+        // The grid of this attach now (a reconnected client may hold an older one); changes follow
+        // as events, taken under the same lock as this size.
+        if !out.resized(sub.size).await {
+            return;
+        }
         let mut at = TerminalCursor {
             epoch: sub.read.epoch,
             position: first.position,
@@ -875,19 +898,27 @@ async fn stream(
                 disconnects = 0;
                 loop {
                     match events.recv().await {
-                        Ok(TerminalEvent::Output { .. })
-                        | Ok(TerminalEvent::Cleared)
-                        | Err(broadcast::error::RecvError::Lagged(_)) => {
+                        Ok(TerminalEvent::Output { .. }) | Ok(TerminalEvent::Cleared) => {
                             if !out.drain(&attach, &mut at).await {
                                 return;
                             }
                         }
+                        // Fell behind: the output from the buffer, and the grid again in case a
+                        // resize was among the missed events.
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            if !out.drain(&attach, &mut at).await
+                                || !out.resized(attach.size()).await
+                            {
+                                return;
+                            }
+                        }
+                        Ok(TerminalEvent::Resized { cols, rows }) => {
+                            if !out.resized((cols, rows)).await {
+                                return;
+                            }
+                        }
                         Ok(TerminalEvent::Exited { reason }) => break reason,
-                        Ok(
-                            TerminalEvent::Resized { .. }
-                            | TerminalEvent::Restarted
-                            | TerminalEvent::Finished { .. },
-                        ) => {}
+                        Ok(TerminalEvent::Restarted | TerminalEvent::Finished { .. }) => {}
                         Err(broadcast::error::RecvError::Closed) => {
                             break json!({"reason": "core_disconnected"});
                         }
@@ -1064,6 +1095,7 @@ mod tests {
                 live: Arc::new(AtomicBool::new(true)),
                 sub_id: "s".into(),
                 terminal_id: info.address.clone(),
+                resizes: false,
             },
             None,
             80,
@@ -1118,6 +1150,182 @@ mod tests {
         );
     }
 
+    fn resize_test_service(core: &FakeCore) -> Arc<TerminalService> {
+        Arc::new(TerminalService::new(TerminalConfig {
+            data_dir: "/Users/test/.goat2-dev".into(),
+            socket: core.socket.clone(),
+            hc_program: None,
+            history_lines: 1_000,
+            history_bytes: 1 << 20,
+        }))
+    }
+
+    /// One viewer's subscription, past its first paint; `resizes` is its `resizeNotifications`
+    /// opt-in, and such a viewer is told the current grid right after the paint.
+    async fn viewer(
+        service: &Arc<TerminalService>,
+        terminal_id: &str,
+        sub_id: &str,
+        resizes: bool,
+        grid: (u16, u16),
+    ) -> mpsc::Receiver<crate::ws::Tagged> {
+        let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(64);
+        tokio::spawn(stream(
+            service.clone(),
+            Out {
+                frames,
+                live: Arc::new(AtomicBool::new(true)),
+                sub_id: sub_id.into(),
+                terminal_id: terminal_id.into(),
+                resizes,
+            },
+            None,
+            80,
+            24,
+        ));
+        loop {
+            let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("first paint")
+                .unwrap()
+                .0;
+            if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
+                break;
+            }
+        }
+        if resizes {
+            let now = next_resized(&mut rx, Duration::from_secs(5))
+                .await
+                .expect("the grid after the paint");
+            assert_eq!(
+                (now["cols"].clone(), now["rows"].clone()),
+                (json!(grid.0), json!(grid.1))
+            );
+        }
+        rx
+    }
+
+    /// The next `terminal_resized` frame, or None when none comes within `wait`.
+    async fn next_resized(
+        rx: &mut mpsc::Receiver<crate::ws::Tagged>,
+        wait: Duration,
+    ) -> Option<Value> {
+        tokio::time::timeout(wait, async {
+            loop {
+                let f = rx.recv().await?.0;
+                if f["type"] == "terminal_resized" {
+                    return Some(f);
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// 075 P1-5: two viewers share one terminal (one core attach). A resize sent on viewer A's
+    /// connection reaches viewer B as `terminal_resized` with the new grid (and A, which may hold
+    /// a stale grid after a reconnect); a viewer that did not opt in gets no such frame.
+    #[tokio::test]
+    async fn a_resize_by_one_viewer_reaches_the_other_viewers() {
+        let core = FakeCore::start(vec![]).await;
+        let service = resize_test_service(&core);
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        let mut a = viewer(&service, &info.address, "view-a", true, (80, 24)).await;
+        let mut b = viewer(&service, &info.address, "view-b", true, (80, 24)).await;
+        let mut old = viewer(&service, &info.address, "view-old", false, (80, 24)).await;
+
+        let (frames, _) = mpsc::channel(1);
+        let mut conn_a = Conn::new(frames);
+        let (tx, mut errors) = mpsc::unbounded_channel();
+        queue(
+            &mut conn_a,
+            &service,
+            &tx,
+            Input::Resize(info.address.clone(), 100, 40),
+        );
+
+        let seen = next_resized(&mut b, Duration::from_secs(5))
+            .await
+            .expect("viewer B hears of A's resize");
+        assert_eq!(
+            seen,
+            json!({"type": "terminal_resized", "subId": "view-b", "terminalId": info.address,
+                "cols": 100, "rows": 40})
+        );
+        let echo = next_resized(&mut a, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(
+            (echo["cols"].clone(), echo["rows"].clone()),
+            (json!(100), json!(40))
+        );
+        assert!(
+            next_resized(&mut old, Duration::from_millis(300))
+                .await
+                .is_none(),
+            "a viewer without resizeNotifications never sees the new frame"
+        );
+        assert!(errors.try_recv().is_err());
+        assert!(
+            core.log()
+                .contains(&format!("resize {} 100x40", info.address))
+        );
+
+        // The same grid again changes nothing, so nobody is told twice.
+        queue(
+            &mut conn_a,
+            &service,
+            &tx,
+            Input::Resize(info.address.clone(), 100, 40),
+        );
+        assert!(
+            next_resized(&mut b, Duration::from_millis(300))
+                .await
+                .is_none()
+        );
+
+        // A viewer that subscribes again (a reconnect, with its old 80x24 grid) is told the grid
+        // the terminal has now.
+        let _again = viewer(&service, &info.address, "view-b2", true, (100, 40)).await;
+    }
+
+    /// A resize by another client of the core (a second host, `hc attach`) arrives as the core's
+    /// resize notification and reaches every opted-in viewer once; the core repeating the grid
+    /// this host already has is not passed on.
+    #[tokio::test]
+    async fn a_resize_from_elsewhere_reaches_every_viewer_once() {
+        let core = FakeCore::start(vec![]).await;
+        let service = resize_test_service(&core);
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        let mut a = viewer(&service, &info.address, "view-a", true, (80, 24)).await;
+        let mut b = viewer(&service, &info.address, "view-b", true, (80, 24)).await;
+
+        core.resized_elsewhere(&info.address, 132, 50);
+        for rx in [&mut a, &mut b] {
+            let f = next_resized(rx, Duration::from_secs(5)).await.unwrap();
+            assert_eq!(
+                (f["cols"].clone(), f["rows"].clone()),
+                (json!(132), json!(50))
+            );
+        }
+        core.resized_elsewhere(&info.address, 132, 50);
+        assert!(
+            next_resized(&mut a, Duration::from_millis(300))
+                .await
+                .is_none()
+        );
+        assert!(
+            next_resized(&mut b, Duration::from_millis(50))
+                .await
+                .is_none()
+        );
+    }
+
     /// A clear reaches every open view as an empty reset under the new epoch (v1's `cleared` event,
     /// client-runtime terminalSession.ts:195-201), then output continues from there.
     #[tokio::test]
@@ -1142,6 +1350,7 @@ mod tests {
                 live: Arc::new(AtomicBool::new(true)),
                 sub_id: "s".into(),
                 terminal_id: info.address.clone(),
+                resizes: false,
             },
             None,
             80,
@@ -1200,6 +1409,7 @@ mod tests {
                 live: Arc::new(AtomicBool::new(true)),
                 sub_id: "s".into(),
                 terminal_id: info.address.clone(),
+                resizes: false,
             },
             None,
             80,

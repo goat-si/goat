@@ -1404,7 +1404,7 @@ export class HostClient {
       }
       return;
     }
-    if (frame.type === "terminal_output" || frame.type === "terminal_exited" || (frame.type === "error" && frame.subId !== undefined && this.terminalSubs.has(frame.subId))) {
+    if (frame.type === "terminal_output" || frame.type === "terminal_exited" || frame.type === "terminal_resized" || (frame.type === "error" && frame.subId !== undefined && this.terminalSubs.has(frame.subId))) {
       const watch = frame.subId === undefined ? undefined : this.terminalSubs.get(frame.subId);
       if (!watch || ("terminalId" in frame && frame.terminalId !== watch.terminalId)) return;
       if (frame.type === "terminal_output") watch.after = frame.cursor;
@@ -2898,7 +2898,8 @@ export class HostClient {
     const subId = `terminal-${++this.subCounter}`;
     watch.subId = subId;
     this.terminalSubs.set(subId, watch);
-    this.send({ type: "subscribe_terminal", subId, terminalId, ...(after ? { after } : {}), ...grid, ...resolved });
+    // resizeNotifications: the host says the shared grid (others' resizes too); an older host ignores it.
+    this.send({ type: "subscribe_terminal", subId, terminalId, ...(after ? { after } : {}), ...grid, ...resolved, resizeNotifications: true });
   }
 
   resizeTerminal(terminalId: string, grid: TerminalGrid, scope?: WorkspaceFileScope) {

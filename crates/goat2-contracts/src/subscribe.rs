@@ -3755,6 +3755,12 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
+        /// Ask for `terminal_resized` frames: the terminal's grid now, then each time it changes
+        /// (another viewer or another client of the core resized it). A host that predates this
+        /// field ignores it and never sends them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        resize_notifications: Option<bool>,
     },
     /// Keys or pasted text, terminal-encoded. No `command_result` (keystrokes are high-rate); a
     /// failure comes back as an `error` frame naming the terminal.
@@ -10135,6 +10141,16 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         signal: Option<i32>,
+    },
+    /// The terminal's grid (only on a `subscribe_terminal` with `resizeNotifications`): sent once
+    /// for each attach the subscription follows (and again after it fell behind), then whenever
+    /// the grid changes, whoever changed it, the subscription's own client included. A viewer draws
+    /// at most this grid; it does not send a resize back because of it.
+    TerminalResized {
+        sub_id: String,
+        terminal_id: String,
+        cols: u16,
+        rows: u16,
     },
     /// `subscribe_workspace`: these folders are now watched (v1 `fileWatchResync` ready signal).
     /// A folder listed before this frame may have changed in between, so the client reads each
