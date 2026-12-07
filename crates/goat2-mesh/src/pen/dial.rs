@@ -3,6 +3,7 @@
 //! Ported from v1 `packages/pen-protocol/src/ready.ts` (awaitPenReady) @ 916b5ccc1b2: the same 128-byte cap,
 //! 25 s deadline, fail-closed stdout rule, kill-and-wait on every failure and a bounded stderr tail.
 
+use goat2_engine_api::spawn_guard::OwnedChild;
 use std::path::Path;
 use std::pin::Pin;
 use std::process::Stdio;
@@ -153,10 +154,10 @@ pub enum OpenError {
 }
 
 /// An open service stream: read the service's bytes, write the caller's; shutdown half-closes. Dropping it
-/// closes stdin and leaves the end to the pipe and the node (CONTRACT "Registration": a holder that kills its
+/// terminates the owned pipe process (CONTRACT "Registration": a holder that kills its
 /// child leaves the end to the node).
 pub struct ServiceStream {
-    child: Child,
+    child: OwnedChild,
     stdin: Option<ChildStdin>,
     stdout: ChildStdout,
     tail: Arc<Mutex<Vec<u8>>>,
@@ -296,12 +297,7 @@ pub(crate) async fn open_with_gate(
         .stderr(Stdio::piped());
     // Under the host's spawn lock (goat2_engine_api::spawn_guard): the Pen client's three stdio pipes are
     // made here, so no guarded spawn on another thread inherits them. Only the spawn runs inside it.
-    let child =
-        goat2_engine_api::spawn_guard::spawn_locked(|| pipe.spawn()).map_err(OpenError::Spawn)?;
-    // Until the ready line is accepted the guard owns the child: a caller that gives up (drops this future)
-    // kills it, and tokio reaps it (review of 83db2ce5e7f, P1; v1 ready.ts aborted the same way).
-    let mut guard = Spawned(Some(child));
-    let child = guard.0.as_mut().expect("spawned");
+    let mut child = OwnedChild::spawn(&mut pipe).map_err(OpenError::Spawn)?;
     let (stdin, mut stdout, mut stderr) = (
         child.stdin.take().expect("piped"),
         child.stdout.take().expect("piped"),
@@ -316,15 +312,14 @@ pub(crate) async fn open_with_gate(
         // a ready line that is already there wins over an expiry at the same moment, as with timeout() before
         // (review of 5b7d4057037, P2 2)
         biased;
-        r = read_ready(child, &mut stdout, &mut stderr, &want) => Ok(r),
+        r = read_ready(&mut child, &mut stdout, &mut stderr, &want) => Ok(r),
         () = expiry => Err(()),
     };
     let rest = match ready {
         Ok(Ok(rest)) => rest,
-        Ok(Err(e)) => return Err(kill(guard, e).await),
-        Err(_) => return Err(kill(guard, OpenError::Deadline).await),
+        Ok(Err(e)) => return Err(kill(child, e).await),
+        Err(_) => return Err(kill(child, OpenError::Deadline).await),
     };
-    let child = guard.0.take().expect("spawned");
     let (path_tx, path) = tokio::sync::watch::channel(None);
     let mut scan = PathScan {
         buf: Vec::new(),
@@ -356,32 +351,16 @@ pub(crate) async fn open_with_gate(
     })
 }
 
-/// The child before its ready line: killed when dropped.
-struct Spawned(Option<Child>);
-
-impl Drop for Spawned {
-    fn drop(&mut self) {
-        if let Some(child) = self.0.as_mut() {
-            let _ = child.start_kill();
-        }
-    }
-}
-
 /// Kills the child and waits until it has exited before the failure is reported (ready.ts:84-95). When it
 /// cannot be signalled and has not exited either, that is the failure reported (review P2 2).
-async fn kill(mut guard: Spawned, e: OpenError) -> OpenError {
-    let child = guard.0.as_mut().expect("spawned");
-    let out = match child.kill().await {
+async fn kill(mut child: OwnedChild, e: OpenError) -> OpenError {
+    match child.kill().await {
         Ok(()) => e,
         Err(k) => match child.try_wait() {
             Ok(Some(_)) => e,
             _ => OpenError::Cleanup(k),
         },
-    };
-    if matches!(child.try_wait(), Ok(Some(_))) {
-        guard.0 = None; // reaped: nothing left to kill
     }
-    out
 }
 
 /// Reads stderr up to its first LF (128-byte cap) while watching stdout and the child's exit (which a
@@ -451,3 +430,7 @@ async fn stdout_waiting(stdout: &mut ChildStdout) -> bool {
 #[cfg(all(test, unix))]
 #[path = "dial_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "dial_windows_tests.rs"]
+mod windows_tests;

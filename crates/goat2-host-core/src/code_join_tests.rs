@@ -1,19 +1,27 @@
 //! Code joins against a scripted Pen control socket: the new machine's start / confirm / cancel, the answers' meaning,
 //! the member's waiting list from join.code.watch and its answer.
 
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
-use goat2_contracts::{CodeJoinAnswerState, CodeJoinOutcome};
+#[cfg(unix)]
+use goat2_contracts::CodeJoinAnswerState;
+use goat2_contracts::CodeJoinOutcome;
 use serde_json::{Value, json};
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::*;
 
 /// A release Pen node whose control socket answers with `script`: for each connection, the request line and every
 /// later client line go to it, and what it returns is written back (one JSON line each).
+#[cfg(unix)]
 type Script = Arc<dyn Fn(&Value, usize) -> Vec<Value> + Send + Sync>;
 
+#[cfg(unix)]
 fn scripted_pen(script: Script) -> (tempfile::TempDir, Arc<Mutex<Vec<Value>>>) {
     // A Unix socket path is short (SUN_LEN): this socket's folder is under /tmp (the AGENTS.md exception for sockets).
     let dir = tempfile::Builder::new()
@@ -112,6 +120,7 @@ fn waiting_requests_read_sorted_capped_and_skip_bad_rows() {
     assert!(got[0].confirmed);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_new_machine_starts_confirms_and_joins_on_the_channels_port() {
     let script: Script = Arc::new(|v, n| match (v["op"].as_str(), n) {
@@ -150,6 +159,7 @@ async fn the_new_machine_starts_confirms_and_joins_on_the_channels_port() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_mismatch_cancels_and_pen_refusals_come_back_as_errors() {
     let script: Script = Arc::new(|v, _| match v["op"].as_str() {
@@ -190,6 +200,7 @@ async fn without_pen_nothing_starts() {
     ));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_member_follows_waiting_machines_and_answers() {
     let script: Script = Arc::new(|v, _| match v["op"].as_str() {
@@ -243,6 +254,7 @@ async fn the_member_follows_waiting_machines_and_answers() {
 }
 
 /// Review R1 P2: a confirmed join still waiting on the other machine can be cancelled from this machine.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_confirmed_join_can_be_cancelled_while_it_waits() {
     let script: Script = Arc::new(|v, _| match v["op"].as_str() {
