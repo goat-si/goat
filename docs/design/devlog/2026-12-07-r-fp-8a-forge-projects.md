@@ -58,3 +58,22 @@ Branch `goat2_r_fp_8a_forge_projects`, base `53d7ff0c72`. Owned: `crates/goat2-h
 - macOS 26.6.2 (Mac Studio, review worktree at `080c2b6b68`): forge 378 passed, projects 127 passed / 1 ignored,
   clippy clean; with the `POSIX_SPAWN_CLOEXEC_DEFAULT` line reverted `git_inherits_only_stdio_descriptors_on_macos`
   fails (`"inherited"` vs `"closed"`), green with it.
+
+- Windows 11 Pro 10.0.26200 (DESKTOP-7ITA50E, rustc 1.95.0, review worktree): with the tests alone,
+  `windows_verbatim_tests` (2) and `checkout_placement_for_worktrees` failed (`\\?\` roots); with the fix they pass.
+  The first full projects run then surfaced Windows-only test fallout: three `tests.rs` expectations built from raw
+  `canonicalize`, and `clone_race_tests`, whose hook key and final string compare assumed the verbatim form
+  (`PathBuf::push` rewrites `/` only under a verbatim root). The tests were fixed to compare plain forms and paths. Final:
+  `cargo test -p goat2-host-projects` 97 passed, 0 failed, 2 ignored. Forge: `child_env`, the az UTF-8 test and the
+  text_context commit-context tests passed. The full forge run stalls at
+  `cli_credentials::tests::a_gh_that_overruns_its_deadline_is_killed_and_reported_on_windows` (>60 s), and that test stalls
+  the same way on clean base `53d7ff0c72`. Windows clippy stops at pre-existing `goat2-host-store` warnings (clean base too).
+- Terra xhigh C review of `080c2b6b68`: APPROVE (no P0/P1). P2s fixed forward: spawn-lock test waits for its spawner
+  before the window and claims only that spawn_git takes the lock; the macOS test owns its leaked fds.
+
+## Done (D)
+
+Rebased onto `origin/goat2` `07877c98a5` (owner directive 2026-12-07); local gate re-run on the rebased head.
+NOT RUN: full workspace CI lanes; forge `cargo test` to completion on Windows (pre-existing stall above).
+
+`pnpm check:ratchets` on the rebased head: every ratchet passes except `rust-file-lines-over-1000` 251 / 250, which fails identically on clean base `07877c98a5` (no file in this branch crosses 1000 lines).
