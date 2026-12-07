@@ -59,3 +59,18 @@ test("a forbidden workflow list sends no dispatch POST", async () => {
     assert.equal(h.requests.filter((request) => request.url.includes("/dispatches")).length, 0);
   } finally { await h.runtime.dispose(); }
 });
+
+test("a workflow deleted at the PR head is skipped while other workflows remain available", async () => {
+  const h = harness((request) => {
+    if (request.url.includes("/actions/workflows?")) return { body: { total_count: 2, workflows: [{ id: 8, name: "Deleted", state: "active", path: ".github/workflows/deleted.yml" }, { id: 9, name: "Deploy", state: "active", path: ".github/workflows/deploy.yml" }] } };
+    if (request.url.includes("deleted.yml")) return { status: 404 };
+    if (request.url.includes("/contents/")) return { body: { encoding: "base64", content: Buffer.from(yaml).toString("base64") } };
+    if (request.url.includes("/actions/runs?")) return { body: { total_count: 0, workflow_runs: [] } };
+    return response(request, "Pull request 7", { state: "OPEN", headRefOid: head, headRepository: { nameWithOwner: "acme/web", viewerPermission: "WRITE" } });
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.getPullRequestWorkflowRuns!({ ...key, includeWorkflows: true }, credential("token"), signal());
+    assert.deepEqual(result.workflows?.map((workflow) => workflow.id), [9]);
+  } finally { await h.runtime.dispose(); }
+});

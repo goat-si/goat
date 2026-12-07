@@ -177,6 +177,14 @@ function fixedFailure(error: { readonly reason?: string; readonly retryAt?: numb
   }
 }
 
+function workflowRestFailure(error: { readonly reason?: string; readonly retryAt?: number }): ForgeError {
+  const tag = (error as { readonly _tag?: string })._tag;
+  if (tag === "GitHubApiNotFoundError") return new ForgeError("not_found");
+  if (tag === "GitHubApiRateLimitError" || tag === "SourceControlRateLimitPausedError") return new ForgeError("rate_limited", error.retryAt);
+  if (tag === "GitHubApiAuthenticationError" || tag === "GitHubNotSignedInError") return new ForgeError("unavailable");
+  return fixedFailure(error);
+}
+
 /** The host can persist these value-free, credential-scoped observations in the recovery packet. */
 export interface GitHubAdapter extends ProviderAdapter {
   pauseUpdates(snapshot: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<Pause>>;
@@ -387,7 +395,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
             const detail = await read(pr.getChangeRequest(key), key, credential, signal);
             verifyUrl(key, detail.url);
             if (typeof input.headSha !== "string" || detail.headSha !== input.headSha || typeof input.workflowId !== "number" || !input.workflowInputs || typeof input.workflowInputs !== "object" || !detail.headBranch || !detail.headRepositoryNameWithOwner) throw new WritePreconditionError();
-            const done = await dispatchWorkflow({ host: key.host, repository: key.repository, headSha: input.headSha, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner, workflowId: input.workflowId, inputs: input.workflowInputs as Record<string, unknown>, rest: (method, path, body) => read(instance.rest.rest({ host: key.host, operation: "dispatchWorkflow", method, path, ...(body === undefined ? {} : { body }), maxResponseBytes: 262144 }), key, credential, signal, fixedFailure, true) });
+            const done = await dispatchWorkflow({ host: key.host, repository: key.repository, headSha: input.headSha, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner, workflowId: input.workflowId, inputs: input.workflowInputs as Record<string, unknown>, rest: (method, path, body) => read(instance.rest.rest({ host: key.host, operation: "dispatchWorkflow", method, path, ...(body === undefined ? {} : { body }), maxResponseBytes: 262144 }), key, credential, signal, workflowRestFailure, true) });
             if (!done) throw new WritePreconditionError();
             return {};
           }
@@ -484,7 +492,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         rest: (path: string) => conditionalRead(key, credential, signal, path, "readWorkflowRuns") };
       if (key.includeWorkflows) {
         if (detail.headRepositoryNameWithOwner?.toLowerCase() !== key.repository.toLowerCase()) return { runs: [], jobs: [], workflows: [], truncated: false };
-        const listing = await listDispatchWorkflows({ repository: key.repository, headSha: detail.headSha, rest: (method, path) => read(instance.rest.rest({ host: key.host, operation: "listDispatchWorkflows", method, path, maxResponseBytes: 262144 }), key, credential, signal, fixedFailure, true) });
+        const listing = await listDispatchWorkflows({ repository: key.repository, headSha: detail.headSha, rest: (method, path) => read(instance.rest.rest({ host: key.host, operation: "listDispatchWorkflows", method, path, maxResponseBytes: 262144 }), key, credential, signal, workflowRestFailure, true) });
         return { runs: [], jobs: [], ...listing };
       }
       return key.runId === undefined ? { ...await readWorkflowRuns(input), jobs: [] } : { runs: [], ...await readWorkflowJobs({ ...input, runId: key.runId }) };

@@ -157,10 +157,12 @@ fn workflow_dispatch_fields_are_optional_and_roundtrip() {
         serde_json::to_value(old).unwrap(),
         json!({"runs":[],"jobs":[],"truncated":false})
     );
-    let value = json!({"runs":[],"jobs":[],"truncated":false,"workflows":[{"id":7,"name":"CI","inputs":[{"name":"target","description":"Target","type":"choice","required":true,"options":["staging","prod"]}]}]});
+    let value: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/workflow_dispatch/response.json")).unwrap();
     let parsed: PullRequestWorkflowRuns = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), value);
-    let action = json!({"action":"dispatch-workflow","headSha":"abcdef123","workflowId":7,"workflowInputs":{"target":"staging"}});
+    let action: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/workflow_dispatch/action.json")).unwrap();
     let parsed: PullRequestActionWireInput = serde_json::from_value(action.clone()).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), action);
 }

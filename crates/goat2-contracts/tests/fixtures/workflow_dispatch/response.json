@@ -1,0 +1,1 @@
+{"runs":[],"jobs":[],"truncated":false,"workflows":[{"id":7,"name":"CI","inputs":[{"name":"target","description":"Target","type":"choice","required":true,"options":["staging","prod"]}]}]}

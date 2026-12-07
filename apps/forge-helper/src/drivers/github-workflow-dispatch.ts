@@ -45,7 +45,7 @@ export function validateDispatchInputs(inputs: WorkflowInput[], values: Record<s
   if (!object(values) || Object.keys(values).length > 10 || Object.keys(values).some((name) => !inputs.some((input) => input.name === name))) return fail();
   const pairs: Array<[string, string]> = [];
   for (const input of inputs) {
-    const value = values[input.name];
+    const value = Object.hasOwn(values, input.name) ? values[input.name] : undefined;
     if (value === undefined || value === "") { if (input.required && input.defaultValue === undefined) return fail(); continue; }
     if (!short(value, 1024) || input.type === "boolean" && value !== "true" && value !== "false" || input.type === "choice" && !input.options?.includes(value) || input.type === "number" && (!value.trim() || !Number.isFinite(Number(value)))) return fail();
     pairs.push([input.name, value]);
@@ -76,7 +76,9 @@ export async function listDispatchWorkflows(input: { repository: string; headSha
     if (!object(item) || !Number.isSafeInteger(item.id) || (item.id as number) <= 0 || !short(item.name, 256) || !item.name || !short(item.path, 512)) return fail();
     if (item.state !== "active" || !/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/iu.test(item.path)) continue;
     const path = item.path.split("/").map(encodeURIComponent).join("/");
-    const file = json(await input.rest("GET", `repos/${repo}/contents/${path}?ref=${encodeURIComponent(input.headSha)}`));
+    let file: Record<string, unknown>;
+    try { file = json(await input.rest("GET", `repos/${repo}/contents/${path}?ref=${encodeURIComponent(input.headSha)}`)); }
+    catch (error) { if (error instanceof ForgeError && error.code === "not_found") continue; throw error; }
     if (file.encoding !== "base64" || typeof file.content !== "string" || file.content.length > 100000 || !/^[A-Za-z0-9+/=\r\n]*$/u.test(file.content)) return fail();
     const encoded = file.content.replace(/[\r\n]/gu, "");
     const bytes = Buffer.from(encoded, "base64");
