@@ -138,6 +138,9 @@ pub struct PullRequestActor {
 pub struct PullRequestSummaryLabel {
     #[schemars(length(min = 1, max = 512))]
     pub name: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    #[schemars(regex(pattern = "^[0-9a-fA-F]{6}$"))]
     pub color: Option<String>,
 }
 

@@ -28,3 +28,5 @@ NOT RUN: failing-first host and browser assertions; remaining gates.
 
 ## Label review follow-up
 Azure list labels may have no color. The fake Azure list regression failed with an empty list before the fix and passed with a null color afterwards; helper and host validation preserve null while still rejecting malformed colors. `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` passed 6 tests before the integration merge.
+
+On the integration merge, `cargo test -p goat2-contracts --test generated` found the newly merged `PullRequestActionMcpResult` schema stale because it embeds the changed summary. Regeneration and the required-nullable label schema test passed; the schema rejects malformed colors. `pnpm check:ratchets` reported `rust-file-lines-over-1000` 251 / 250; comparing all changed Rust file line counts to the integration base showed no threshold crossings, and the ratchet configuration was unchanged.
