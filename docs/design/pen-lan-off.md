@@ -1,6 +1,8 @@
 # Pen LAN connections off by default (plan)
 
-Status: plan, revised after terra plan review r1 (lane R, branch `goat2_pen_lan_off`, 2026-12-07). Follows
+Status: plan, revised after terra plan reviews r1 and r2 (lane R, branch `goat2_pen_lan_off`, 2026-12-07). Plan review
+r2 still found two P1s in the migration; the review cap is two rounds, so this revision answers them in the text and the
+implementation review (its own two rounds) checks them in code. Follows
 [os-side-effects.md](os-side-effects.md) OS-LISTEN / OS-LOCALNET and the P1 backlog item "Pen direct listener and LAN
 discovery raise firewall prompts".
 
@@ -26,10 +28,18 @@ discovery raise firewall prompts".
    - Windows: off (rule 3). A relay-less Windows member still reaches peers whose LAN is on through outbound dials; a
      relay-less Windows host with a phone paired directly loses that phone until it signs in (accepted with rule 3,
      stated in the DECISIONS.md entry).
-   "Usable relay" means a relay whose uplink is `up` in a fresh snapshot (`crates/goat2-mesh/src/pen/snapshot.rs:35-49`,
-   `:124-132`), not merely configured: an account held for deletion keeps relays configured but not usable
-   (`pen/internal/daemon/account.go:909-916`), and a snapshot without the relay list (older Pen) counts as unknown, so
-   nothing changes.
+   Pen decides the migration, not the host (plan review r2 P1s): Pen alone holds every input. Its zero-relay gate already
+   knows whether something is meant to reach this node: 2+ members, a paired phone, a live join invite
+   (`pen/internal/daemon/reach.go:8-32`), and the host's first snapshot carries none of the phone or invite state
+   (`pen/internal/daemon/snapshot.go:10-18`; the host attaches its phone list only after that snapshot,
+   `crates/goat2-host/src/pen_service.rs:570-582`). "Usable relay" means at least one relay uplink reached `up` during the
+   decision window, not merely configured: uplinks start as `connecting` (`pen/internal/daemon/daemon.go:679-701`), and an
+   account held for deletion keeps relays configured but down (`pen/internal/daemon/account.go:909-916`). The decision
+   window is bounded: Pen decides `off` as soon as any uplink is `up`; it decides `lan` only after 3 minutes with no uplink
+   `up` while something reaches the node directly, and keeps waiting (listener as today, nothing persisted) while the
+   answer is unknown, so a transient `connecting` never becomes a permanent LAN-on. The decision is persisted in Pen's
+   state (`lan-mode`) and reported in the snapshot and `status`; the host reads it from there and stores it as the
+   setting.
 
 ## Why
 
@@ -46,6 +56,9 @@ Every machine checked on 2026-12-07 had `goat2-pen` on `*:47021` and UDP `*:5353
 - Windows enforcement waits for slice 2 (review r1 P1): in slice 1 Windows behaves as today unless the host asks for
   `off`. The Windows rule (any non-loopback address means no listener, no mDNS) is added in slice 2 together with the
   host change, so no Windows machine loses direct clients before the setting and migration exist.
+- mDNS in slice 1 (review r2 P2): unchanged for every existing configuration, including an explicit `off` address and a
+  bind failure; the new tie between mDNS and the listener applies only when the host sends `direct.set`, which only
+  slice 2's host does.
 - `pen/internal/daemon/mdns.go:279` `startMDNS`: start only when the direct listener runs (mDNS advertises its address;
   without it there is nothing to advertise). Browsing for peers to dial outbound stays possible without advertising:
   keep it off on Windows, on elsewhere only with LAN on.
@@ -58,7 +71,9 @@ Every machine checked on 2026-12-07 had `goat2-pen` on `*:47021` and UDP `*:5353
 - Closing the listener disconnects live direct sessions: it cancels the context the upgraded sockets run under
   (`pen/internal/relay/direct.go:328-350`), and those peers reconnect over relay through the normal reconnect path.
   Draining was considered and dropped: a session can live for days, so a drain would keep the port open.
-- Tests: `direct_default_test.go` (values), `mdns_test.go` (no transport opened when the listener is off), daemon tests
+- The migration decision (rule 5) lives in Pen as described above, behind the host's activation: slice 1 computes and
+  reports it but nothing acts on it until slice 2's host does.
+- Tests: `direct_default_test.go` (values), `mdns_test.go` (no transport opened after `direct.set off`), daemon tests
   for `direct.set` open/close/open (addresses withdrawn and republished in the next snapshot, a live direct session
   closed and resumed over relay, a bind failure reported, rapid toggles converging to the last request), and the
   existing relay tests for a two-member mesh with the listener off.
@@ -71,10 +86,15 @@ Every machine checked on 2026-12-07 had `goat2-pen` on `*:47021` and UDP `*:5353
 - Host: the Pen supervisor passes `GOAT2_PEN_DIRECT=off|lan` (channel-correct name, `pen/internal/state/names.go:80`)
   from the setting at spawn (`crates/goat2-host/src/pen_supervisor.rs:362`) and sends `direct.set` when the setting
   changes or the Add a machine dialog opens and closes (B), so no restart is needed. Windows always `off`.
-- Migration: while `lan_connections` is absent the supervisor starts Pen as today (`lan`), waits for the first fresh
-  snapshot from that run, decides from rule 5, persists the setting and applies it with `direct.set`. It never decides
-  from a stale or missing snapshot, and a snapshot without relay data leaves the setting absent (decided on a later
-  start). Windows decides `off` at once (rule 3) and starts Pen with `off`.
+- Migration: while `lan_connections` is absent the supervisor starts Pen as today and waits for Pen's migration decision
+  in the snapshot (rule 5); it then stores the setting and applies it with `direct.set`. No decision yet means nothing
+  changes. The snapshot parser keeps "field absent" (older Pen: no decision) apart from an empty value
+  (`crates/goat2-mesh/src/pen/snapshot.rs:41-49`, `:124-132`; review r2 P2). Windows decides `off` at once (rule 3) and
+  starts Pen with `off`.
+- Migration tests (Pen daemon): a two-member fleet whose relay comes up after 30 s decides `off`; a genuinely relayless
+  two-member fleet decides `lan` after the window; a relayless single node with a paired phone decides `lan`; with a
+  live invite, `lan`; alone with nothing paired, `off`; a deletion hold counts as no usable relay; a restart before the
+  decision starts the window again and persists nothing.
 - Temporary opening for Add a machine (rule 4 B): a lease, not the setting. The dialog takes a lease when it opens and
   renews it every minute while open; the host keeps the listener on while any lease is live (overlapping dialogs and
   windows count once each) and for 10 minutes at most without renewal, so a crashed window cannot leave it open. When
@@ -104,9 +124,9 @@ Every machine checked on 2026-12-07 had `goat2-pen` on `*:47021` and UDP `*:5353
 
 ## Verification
 
-- Slice 1: `go test ./pen/...` for the touched packages; Windows rule by injected GOOS; one real Windows run of
-  `goat2-pen up --foreground` with `GOAT2_PEN_DIRECT` unset on DESKTOP-7ITA50E showing no `:47021` listener and no new
-  firewall rule (read-only probe through a GOAT task).
+- Slice 1: `go test ./pen/...` for the touched packages (no Windows behavior change to check).
+- Slice 2 on Windows: after the Dev/Nightly install on DESKTOP-7ITA50E, a read-only probe through a GOAT task shows no
+  listener on `:47021` (release) or `:47022` (Dev), no `goat2-host` or `goat2-pen` UDP `5353`, and no new firewall rule.
 - Slice 2: `cargo test -p goat2-host -p goat2-contracts -p goat2-mesh` for the supervisor env, migration (three cases)
   and `direct.set` calls with a fake Pen; web tests for the switch, reason line and Windows line; `pnpm -r typecheck`,
   `pnpm check:ratchets`. On this Mac after a Dev install: `lsof` shows no `*:47021` and no `goat2-host` UDP `*:5353`
