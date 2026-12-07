@@ -22,10 +22,10 @@ Observed: browser cases mounting the timeline and inline review card failed on t
 
 `pnpm -r typecheck`, `pnpm check:ratchets`, `cargo fmt --check`, the final contract generation and the demo Playwright screenshot passed; the screenshot run logged a ResizeObserver loop warning. `check:v1` reports two baseline drifts: the vendored GitHubPullRequestApi hash and TypeScript paths.
 
-`RUST_TEST_THREADS=4 cargo test -p goat2-host-forge` passed 388 tests.
+`RUST_TEST_THREADS=4 cargo test -p goat2-host-forge` passed 388 tests. The extra fake-host unit gate passed 28 tests and failed the hard-coded actions-list assertion in `fakeHost.pullRequest.test.ts`; the additional demo actions predate this slice and the lead assigned that assertion to lane FCI-1208.
 
-On the rebased code, the peer RPC compatibility test and host-core legacy-response test each passed. The host-handler WebSocket test and host/core cargo check passed on the prior integration base; the full workspace typecheck, ratchets, formatting and lift check passed after the rebase.
+On the rebased code, the peer RPC compatibility test and host-core legacy-response test each passed. The host-handler WebSocket test passed on a prior integration base, and host/core cargo check passed on the combined base; the full workspace typecheck, ratchets, formatting and lift check passed after the rebase.
 
 The first clippy run failed on a collapsible conditional in peer fallback; it was corrected, and clippy passed across the six touched crates on the prior base. The latest base updated the lift inventory format; regeneration and `--check` passed.
 
-NOT RUN: clippy and final host/core cargo check on the latest base; independent review of contract and peer changes; post-merge other-OS host run.
+NOT RUN: clippy and host-handler rerun on the combined base; independent review of contract and peer changes; post-merge other-OS host run.
