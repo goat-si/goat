@@ -1,4 +1,7 @@
 {
+  "workflowRuns.cancelRequested": "Отмена запрошена",
+  "workflowRuns.cancel": "Отменить запуск",
+  "workflowRuns.confirmCancel": "Подтвердить отмену",
   "workflowRuns.title": "Запуски рабочих процессов",
   "workflowRuns.attempt": "Попытка",
   "workflowRuns.started": "Начало",

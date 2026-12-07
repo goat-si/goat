@@ -1,4 +1,7 @@
 {
+  "workflowRuns.cancelRequested": "キャンセルをリクエストしました",
+  "workflowRuns.cancel": "実行をキャンセル",
+  "workflowRuns.confirmCancel": "キャンセルを確認",
   "workflowRuns.title": "ワークフロー実行",
   "workflowRuns.attempt": "試行",
   "workflowRuns.started": "開始",

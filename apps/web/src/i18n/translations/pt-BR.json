@@ -1,4 +1,7 @@
 {
+  "workflowRuns.cancelRequested": "Cancelamento solicitado",
+  "workflowRuns.cancel": "Cancelar execução",
+  "workflowRuns.confirmCancel": "Confirmar cancelamento",
   "workflowRuns.title": "Execuções de fluxo",
   "workflowRuns.attempt": "Tentativa",
   "workflowRuns.started": "Iniciado",

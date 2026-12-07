@@ -1,4 +1,7 @@
 {
+  "workflowRuns.cancelRequested": "취소 요청됨",
+  "workflowRuns.cancel": "실행 취소",
+  "workflowRuns.confirmCancel": "취소 확인",
   "workflowRuns.title": "워크플로 실행",
   "workflowRuns.attempt": "시도",
   "workflowRuns.started": "시작",

@@ -1,4 +1,7 @@
 {
+  "workflowRuns.cancelRequested": "Abbruch angefordert",
+  "workflowRuns.cancel": "Lauf abbrechen",
+  "workflowRuns.confirmCancel": "Abbruch bestätigen",
   "workflowRuns.title": "Workflow-Läufe",
   "workflowRuns.attempt": "Versuch",
   "workflowRuns.started": "Gestartet",

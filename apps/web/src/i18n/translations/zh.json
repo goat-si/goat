@@ -1,4 +1,7 @@
 {
+  "workflowRuns.cancelRequested": "已请求取消",
+  "workflowRuns.cancel": "取消运行",
+  "workflowRuns.confirmCancel": "确认取消",
   "workflowRuns.title": "工作流运行",
   "workflowRuns.attempt": "尝试",
   "workflowRuns.started": "开始",

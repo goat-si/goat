@@ -26,6 +26,7 @@ import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
 import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.ts";
 import { readWorkflowJobs, readWorkflowRuns } from "./github-workflow-runs.ts";
+import { cancelWorkflowRun } from "./github-cancel-run.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
@@ -195,8 +196,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
         // Re-running failed jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
-          ? [...viewerPermissions.actions, "rerun-failed-checks" as const] : viewerPermissions.actions;
-        return { capabilities: { ...pr.capabilities, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const] },
+          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const] : viewerPermissions.actions;
+        return { capabilities: { ...pr.capabilities, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
           maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), actions }, ...capabilityMetadata(detail, identity) };
@@ -232,6 +233,15 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       };
       switch (method) {
         case "pr.run_action": {
+          if ((args as { action?: unknown }).action === "cancel-workflow-run") {
+            const { headSha, runId } = args as { headSha?: unknown; runId?: unknown };
+            const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+            verifyUrl(key, detail.url);
+            if (typeof headSha !== "string" || detail.headSha !== headSha || typeof runId !== "number" || !detail.headBranch || !detail.headRepositoryNameWithOwner) throw new WritePreconditionError();
+            const cancelled = await invoke(cancelWorkflowRun(instance.rest.rest, { host: key.host, repository: key.repository, headSha, runId, target: { number: key.number, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner } }));
+            if (!cancelled) throw new WritePreconditionError();
+            return {};
+          }
           if ((args as { action?: unknown }).action === "rerun-failed-checks") return rerunChecks(args as { headSha?: unknown });
           const result = await invoke(pr.runAction(args as Parameters<typeof pr.runAction>[0]));
           if (result === undefined) return {};

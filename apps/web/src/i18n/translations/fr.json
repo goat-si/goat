@@ -1,4 +1,7 @@
 {
+  "workflowRuns.cancelRequested": "Annulation demandée",
+  "workflowRuns.cancel": "Annuler l’exécution",
+  "workflowRuns.confirmCancel": "Confirmer l’annulation",
   "workflowRuns.title": "Exécutions de workflow",
   "workflowRuns.attempt": "Tentative",
   "workflowRuns.started": "Début",
