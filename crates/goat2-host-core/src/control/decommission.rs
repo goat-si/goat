@@ -9,7 +9,7 @@
 //! the planned paths). Nothing destructive runs without the person's confirmation: `confirm` must name the machine,
 //! and an agent's call needs a person's approval of that exact plan (control gate).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -72,9 +72,17 @@ pub trait DecommissionHooks: Send + Sync {
     fn pen_leave_wait(&self) -> Duration {
         Duration::from_secs(90)
     }
-    /// How long the machine waits after answering `finalize` before it leaves (so the answer reaches the hub).
+    /// How long the machine waits after answering `finalize` before its teardown starts (so the answer reaches the hub).
     fn finalize_delay(&self) -> Duration {
         Duration::from_secs(2)
+    }
+    /// How long the hub waits for the machine's teardown to be handed off (its own wipes done, finalizer started).
+    fn finalize_wait(&self) -> Duration {
+        Duration::from_secs(30 * 60)
+    }
+    /// How long the machine waits for the hub to read its hand-off receipt before it leaves the mesh anyway.
+    fn ack_wait(&self) -> Duration {
+        Duration::from_secs(30)
     }
 }
 
@@ -380,17 +388,21 @@ pub async fn run_decommission(host: &Host, req: DecommissionRequest) -> SurfaceR
         let res = store.update(&req.node_id, |rec| {
             let mut rec = rec?.clone();
             Some(match plan::abort(&mut rec, now_ms()) {
-                Ok(()) => (rec.clone(), Ok(rec)),
+                Ok(started) => (rec.clone(), Ok((rec, started))),
                 Err(r) => (rec, Err(r)),
             })
         });
         return match res {
-            Ok(Some(Ok(rec))) => SurfaceResult::ok(json!({
+            Ok(Some(Ok((rec, started)))) => SurfaceResult::ok(json!({
                 "record": record_value(&rec),
-                "note": if plan::machine_side_started(&rec) {
-                    "Aborted: the machine had already started its own teardown, which runs to its end; only the hub's remaining stages were stopped."
-                } else {
-                    "Aborted: the machine stays drained; machine.uncordon returns it to work."
+                "startedStage": started.map(Stage::as_str),
+                "note": match started {
+                    Some(stage) => format!(
+                        "Aborted: the {} stage had already started; it finishes and its outcome is recorded, and nothing after it runs.",
+                        stage.as_str()
+                    ),
+                    None if plan::machine_side_started(&rec) => "Aborted: the machine had already started its own teardown, which runs to its end; only the hub's remaining stages were stopped.".to_owned(),
+                    None => "Aborted: the machine stays drained; machine.uncordon returns it to work.".to_owned(),
                 },
             })),
             Ok(Some(Err(r))) => {
@@ -738,11 +750,12 @@ pub async fn drive(host: &Host, node_id: &str) {
         let outcome = run_stage(host, &store.get(node_id).unwrap_or(rec), stage).await;
         let waiting = outcome.status == Status::Waiting;
         let stop = outcome.status != Status::Done;
+        let mut aborted = false;
         let saved = store.update(node_id, |r| {
             let r = r?;
-            if r.state == State::Aborted {
-                return None;
-            }
+            // An abort that came while this stage ran keeps the record aborted; the stage's real outcome is still
+            // recorded (its side effect happened), and nothing after it runs.
+            aborted = r.state == State::Aborted;
             let mut next = r.clone();
             if let Some(runs) = outcome.active_runs {
                 next.active_runs = Some(runs);
@@ -753,7 +766,7 @@ pub async fn drive(host: &Host, node_id: &str) {
             plan::set_stage(&mut next, stage, outcome.status, outcome.update, now_ms());
             Some((next, ()))
         });
-        if !matches!(saved, Ok(Some(()))) {
+        if !matches!(saved, Ok(Some(()))) || aborted {
             return;
         }
         if waiting {
@@ -1022,17 +1035,93 @@ async fn stage_finalize(
     rec: &MachineDecommissionRecord,
     request: MachineDecommissionTargetRequest,
 ) -> Outcome {
-    match answer_failure(machine_call(host, rec, MachineDecommissionStep::Finalize, request).await) {
-        Ok(value) => Outcome::done(
-            StageUpdate::detail(if request.uninstall {
-                "The machine accepted its teardown: it leaves the mesh, then stops and uninstalls its host and removes the planned paths."
-            } else {
-                "The machine accepted its teardown."
-            })
-            .with_data(value),
-        ),
-        Err(o) => o,
+    if let Err(o) =
+        answer_failure(machine_call(host, rec, MachineDecommissionStep::Finalize, request).await)
+    {
+        return o;
     }
+    // The machine accepted: follow its own receipt (read with `plan`) until it has done its wipes and started its
+    // finalizer. Reading it is also the machine's sign to leave the mesh.
+    let hooks = hooks_for(host);
+    let until = tokio::time::Instant::now() + hooks.finalize_wait();
+    loop {
+        let answer = machine_call(host, rec, MachineDecommissionStep::Plan, request).await;
+        let receipt = match answer_failure(answer) {
+            Ok(v) => v.get("finalize").cloned().unwrap_or(Value::Null),
+            Err(o) => {
+                return Outcome::failed(
+                    "unknown_outcome",
+                    format!(
+                        "The machine accepted its teardown but its receipt could not be read ({}); calling again is safe.",
+                        o.update.detail.unwrap_or_default()
+                    ),
+                );
+            }
+        };
+        match receipt.get("phase").and_then(Value::as_str) {
+            Some("handed_off") => return handed_off(request, receipt),
+            Some("failed") => {
+                let reason = receipt
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("teardown_failed")
+                    .to_owned();
+                let message = receipt
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("The machine's teardown did not start.")
+                    .to_owned();
+                let mut o = Outcome::failed(&reason, message);
+                o.update.data = Some(receipt);
+                return o;
+            }
+            _ if tokio::time::Instant::now() >= until => {
+                return Outcome::failed(
+                    "teardown_timeout",
+                    "The machine has not finished its own wipes in time; call again to keep following it.",
+                );
+            }
+            _ => tokio::time::sleep(hooks.poll_interval()).await,
+        }
+    }
+}
+
+/// The machine's hand-off receipt: what it removed itself (confirmed) and what its detached finalizer does after it
+/// left the mesh (stop and uninstall the host, the data folder), whose receipt stays on the machine.
+fn handed_off(request: MachineDecommissionTargetRequest, receipt: Value) -> Outcome {
+    let wiped = receipt
+        .get("wiped")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let not_removed = wiped
+        .iter()
+        .filter(|w| {
+            !matches!(
+                w.get("outcome").and_then(Value::as_str),
+                Some("removed" | "absent" | "link_removed")
+            )
+        })
+        .count();
+    let finalizer = request.uninstall || request.wipe.goat_data;
+    let mut detail = format!(
+        "The machine removed {} path(s) itself",
+        wiped.len() - not_removed
+    );
+    if not_removed > 0 {
+        detail.push_str(&format!(" and could not remove {not_removed}"));
+    }
+    if finalizer {
+        detail.push_str("; its finalizer stops and uninstalls its host and removes its data folder once it left the mesh (receipt on the machine)");
+    }
+    detail.push('.');
+    let mut update = StageUpdate::detail(detail).with_data(receipt);
+    if not_removed > 0 {
+        update = update.with_reason("wipe_partial");
+    } else if finalizer {
+        update = update.with_reason("handed_off");
+    }
+    Outcome::done(update)
 }
 
 async fn stage_pen_leave(host: &Host, rec: &MachineDecommissionRecord) -> Outcome {
@@ -1098,6 +1187,7 @@ async fn stage_pen_leave(host: &Host, rec: &MachineDecommissionRecord) -> Outcom
 async fn stage_fleet_forget(host: &Host, rec: &MachineDecommissionRecord) -> Outcome {
     let mut hubs = Vec::new();
     let mut unreached = 0;
+    let mut outdated = 0;
     for hub in other_hubs(host, &rec.node_id) {
         let outcome = match peer_forget(host, &hub, &rec.node_id).await {
             MachineDrainAnswer::Answered(res) => match *res {
@@ -1113,7 +1203,10 @@ async fn stage_fleet_forget(host: &Host, rec: &MachineDecommissionRecord) -> Out
                     "refused"
                 }
             },
-            MachineDrainAnswer::Outdated => "outdated",
+            MachineDrainAnswer::Outdated => {
+                outdated += 1;
+                "outdated"
+            }
             MachineDrainAnswer::Unreachable(_) | MachineDrainAnswer::Unknown(_) => {
                 unreached += 1;
                 "unreachable"
@@ -1133,9 +1226,18 @@ async fn stage_fleet_forget(host: &Host, rec: &MachineDecommissionRecord) -> Out
             ..Outcome::failed("forget_incomplete", "")
         };
     }
-    Outcome::done(
-        StageUpdate::detail("Every reachable hub of the fleet forgot the machine.").with_data(data),
-    )
+    if outdated > 0 {
+        // An older hub cannot forget a machine from another one; it keeps the binding until a person forgets it
+        // there (machine.forget) or it is updated. Retrying would not change that.
+        return Outcome::done(
+            StageUpdate::detail(format!(
+                "Every current hub forgot the machine; {outdated} hub(s) run an older GOAT 2 and still list it until machine.forget runs there."
+            ))
+            .with_reason("forgot_partially")
+            .with_data(data),
+        );
+    }
+    Outcome::done(StageUpdate::detail("Every hub of the fleet forgot the machine.").with_data(data))
 }
 
 /// Asks the bound machine `hub` to forget `device_id` (`PeerRpcBody::MachineForget`, #4437): its answer, or
@@ -1287,6 +1389,18 @@ async fn stage_poweroff(host: &Host, rec: &MachineDecommissionRecord) -> Outcome
         Ok(found) => found,
         Err((reason, message)) => return Outcome::failed(reason, message),
     };
+    // Give the machine's finalizer time to finish after it left the mesh before its VM stops.
+    if let Some(left) = rec
+        .stage(Stage::PenLeave)
+        .filter(|s| s.status == Status::Done)
+        .and_then(|s| s.finished_at_ms)
+    {
+        let ready = left.saturating_add(hook.grace_secs.saturating_mul(1000));
+        let now = now_ms();
+        if ready > now {
+            tokio::time::sleep(Duration::from_millis(ready - now)).await;
+        }
+    }
     let mut std_cmd = std::process::Command::new(&argv[0]);
     std_cmd.args(&argv[1..]);
     goat2_engine_api::process::scrub_host_runtime_env(&mut std_cmd);
@@ -1397,6 +1511,17 @@ pub async fn handle_peer_decommission(
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     if step == MachineDecommissionStep::Plan {
+        // Reading a hand-off receipt is the hub's acknowledgement: from then on the machine may leave the mesh.
+        let mut finalize = earlier.clone();
+        if let Some(m) = finalize.as_mut()
+            && m.get("phase").and_then(Value::as_str) == Some("handed_off")
+            && m.get("acknowledged") != Some(&json!(true))
+        {
+            m["acknowledged"] = json!(true);
+            if let Err(e) = write_marker(&marker, m) {
+                tracing::warn!(%e, "decommission: could not record the hub's acknowledgement");
+            }
+        }
         return SurfaceResult::ok(json!({
             "nodeId": me.node_id,
             "drainState": drain.as_str(),
@@ -1404,11 +1529,21 @@ pub async fn handle_peer_decommission(
             "activeRuns": active_runs,
             "wipe": wipe_json,
             "finalizing": earlier.is_some(),
+            "finalize": finalize,
         }));
     }
+    // A teardown already under way (or handed off) answers its receipt; a failed one, or one a restart cut short
+    // before its hand-off, starts again.
+    let in_flight = TEARDOWNS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(&marker);
     if let Some(mut earlier) = earlier {
-        earlier["alreadyFinalizing"] = json!(true);
-        return SurfaceResult::ok(earlier);
+        let phase = earlier.get("phase").and_then(Value::as_str).unwrap_or("");
+        if phase == "handed_off" || (phase == "wiping" && in_flight) {
+            earlier["alreadyFinalizing"] = json!(true);
+            return SurfaceResult::ok(earlier);
+        }
     }
     if drain.is_accepting_placements() {
         return SurfaceResult::err(
@@ -1442,7 +1577,7 @@ pub async fn handle_peer_decommission(
     } else {
         0
     };
-    let receipt = json!({
+    let mut receipt = json!({
         "accepted": true,
         "nodeId": me.node_id,
         "acceptedAtMs": now_ms(),
@@ -1450,12 +1585,10 @@ pub async fn handle_peer_decommission(
         "leaveMesh": request.leave_mesh,
         "interruptedRuns": interrupted,
         "wipe": wipe_json,
+        "phase": "wiping",
+        "acknowledged": false,
     });
-    let text = match serde_json::to_vec_pretty(&receipt) {
-        Ok(t) => t,
-        Err(e) => return SurfaceResult::err(ErrorCode::Internal, "internal", e.to_string(), false),
-    };
-    if let Err(e) = std::fs::write(&marker, text) {
+    if let Err(e) = write_marker(&marker, &receipt) {
         return SurfaceResult::err(
             ErrorCode::Internal,
             "persist_failed",
@@ -1463,40 +1596,147 @@ pub async fn handle_peer_decommission(
             true,
         );
     }
+    TEARDOWNS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(marker.clone());
+    let answer = receipt.clone();
     let hooks = hooks_for(host);
     let host = host.clone();
-    let plan = FinalizePlan {
-        device_id: me.node_id.clone(),
-        data_dir: roots.data_dir.clone(),
-        home: roots.home.clone(),
-        uninstall: request.uninstall,
-        wipe: targets
+    let device_id = me.node_id.clone();
+    tokio::spawn(async move {
+        run_teardown(
+            &host,
+            hooks,
+            &marker,
+            &mut receipt,
+            request,
+            targets,
+            roots,
+            &device_id,
+        )
+        .await;
+        TEARDOWNS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&marker);
+    });
+    SurfaceResult::ok(answer)
+}
+
+/// The machine's teardowns under way in this process, by marker path.
+static TEARDOWNS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn write_marker(path: &Path, value: &Value) -> Result<(), String> {
+    let text = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// The machine's own teardown after it answered `finalize`: remove the non-data targets itself (receipts), start
+/// the detached finalizer for the rest (uninstall, data folder), record the hand-off, wait for the hub to read it,
+/// leave the mesh, then let the finalizer go. A finalizer that cannot start fails the teardown before the machine
+/// leaves, so the hub sees it and can retry.
+#[allow(clippy::too_many_arguments)]
+async fn run_teardown(
+    host: &Host,
+    hooks: Arc<dyn DecommissionHooks>,
+    marker: &Path,
+    receipt: &mut Value,
+    request: MachineDecommissionTargetRequest,
+    targets: Vec<plan::WipeTarget>,
+    roots: WipeRoots,
+    device_id: &str,
+) {
+    tokio::time::sleep(hooks.finalize_delay()).await;
+    let (data, own): (Vec<_>, Vec<_>) = targets
+        .into_iter()
+        .partition(|t| t.category == plan::WipeCategory::GoatData);
+    let own_roots = roots.clone();
+    let wiped = tokio::task::spawn_blocking(move || plan::execute_wipe(&own, &own_roots))
+        .await
+        .unwrap_or_default();
+    receipt["wiped"] = Value::Array(
+        wiped
             .iter()
-            .map(|t| FinalizeWipeItem {
-                category: t.category.as_str().to_owned(),
-                path: t.path.clone(),
+            .map(|(t, o)| {
+                let message = match o {
+                    plan::WipeOutcome::Refused(m) | plan::WipeOutcome::Failed(m) => Some(m.clone()),
+                    _ => None,
+                };
+                json!({"category": t.category.as_str(), "path": t.path, "outcome": o.as_str(), "message": message})
             })
             .collect(),
-        not_before_ms: 0,
-        receipt_path: goat2_host_service::decommission::receipt_path(&me.node_id),
-    };
-    tokio::spawn(async move {
-        tokio::time::sleep(hooks.finalize_delay()).await;
-        if request.leave_mesh
-            && let Err(e) = hooks.pen_leave(&host).await
-        {
-            tracing::warn!(%e, "decommission: leaving the Pen 2 mesh failed; the hub revokes this machine");
-        }
-        if request.uninstall || !plan.wipe.is_empty() {
-            let mut plan = plan;
-            plan.not_before_ms = now_ms();
-            match hooks.start_finalizer(&plan) {
-                Ok(started) => tracing::info!(%started, "decommission finalizer started"),
-                Err(e) => tracing::warn!(%e, "decommission finalizer did not start"),
+    );
+    let mut go_file = None;
+    if request.uninstall || !data.is_empty() {
+        let receipt_path = goat2_host_service::decommission::receipt_path(device_id);
+        let go = receipt_path.with_extension("go");
+        let now = now_ms();
+        let deadline = now
+            .saturating_add(u64::try_from(hooks.ack_wait().as_millis()).unwrap_or(u64::MAX))
+            .saturating_add(120_000);
+        let fin = FinalizePlan {
+            device_id: device_id.to_owned(),
+            data_dir: roots.data_dir.clone(),
+            home: roots.home.clone(),
+            uninstall: request.uninstall,
+            wipe: data
+                .iter()
+                .map(|t| FinalizeWipeItem {
+                    category: t.category.as_str().to_owned(),
+                    path: t.path.clone(),
+                })
+                .collect(),
+            not_before_ms: now,
+            go_file: Some(go.clone()),
+            go_deadline_ms: deadline,
+            receipt_path,
+        };
+        match hooks.start_finalizer(&fin) {
+            Ok(started) => {
+                receipt["finalizer"] = started;
+                go_file = Some(go);
+            }
+            Err(e) => {
+                receipt["phase"] = json!("failed");
+                receipt["reason"] = json!("finalizer_failed");
+                receipt["message"] = json!(clamp(&format!(
+                    "The machine could not start its finalizer ({e}); it stays in the mesh and nothing else was stopped."
+                )));
+                if let Err(e) = write_marker(marker, receipt) {
+                    tracing::warn!(%e, "decommission: could not record the failed teardown");
+                }
+                return;
             }
         }
-    });
-    SurfaceResult::ok(receipt)
+    }
+    receipt["phase"] = json!("handed_off");
+    if let Err(e) = write_marker(marker, receipt) {
+        tracing::warn!(%e, "decommission: could not record the hand-off");
+    }
+    if request.leave_mesh {
+        let until = tokio::time::Instant::now() + hooks.ack_wait();
+        while tokio::time::Instant::now() < until {
+            let acked = std::fs::read(marker)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .is_some_and(|m| m.get("acknowledged") == Some(&json!(true)));
+            if acked {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        if let Err(e) = hooks.pen_leave(host).await {
+            tracing::warn!(%e, "decommission: leaving the Pen 2 mesh failed; the hub revokes this machine");
+        }
+    }
+    if let Some(go) = go_file
+        && let Err(e) = std::fs::write(&go, b"go")
+    {
+        tracing::warn!(%e, "decommission: could not let the finalizer go; it goes on at its deadline");
+    }
 }
 
 /// Interrupts every active run on this machine (`interrupt_and_stop`); answers how many were asked to stop.

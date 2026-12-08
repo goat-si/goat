@@ -262,19 +262,26 @@ pub fn resume(
     Ok(())
 }
 
-/// Stops a running or waiting decommission where it is. A finished one cannot be aborted.
-pub fn abort(r: &mut MachineDecommissionRecord, now_ms: u64) -> Result<(), Refusal> {
+/// Stops a running or waiting decommission where it is. A finished one cannot be aborted. A waiting stage fails as
+/// aborted; a stage that already started (running) keeps running: its side effect is under way, the driver records
+/// its real outcome and runs nothing after it. Answers that stage, if any.
+pub fn abort(
+    r: &mut MachineDecommissionRecord,
+    now_ms: u64,
+) -> Result<Option<MachineDecommissionStage>, Refusal> {
     if r.state == MachineDecommissionState::Done {
         return Err(Refusal::new(
             "already_done",
             "This machine's decommission already finished; there is nothing to abort.",
         ));
     }
+    let started = r
+        .stages
+        .iter()
+        .find(|s| s.status == MachineDecommissionStageStatus::Running)
+        .map(|s| s.stage);
     for s in &mut r.stages {
-        if matches!(
-            s.status,
-            MachineDecommissionStageStatus::Running | MachineDecommissionStageStatus::Waiting
-        ) {
+        if s.status == MachineDecommissionStageStatus::Waiting {
             s.status = MachineDecommissionStageStatus::Failed;
             s.reason = Some("aborted".to_owned());
             s.detail = Some("Aborted by a person.".to_owned());
@@ -283,7 +290,7 @@ pub fn abort(r: &mut MachineDecommissionRecord, now_ms: u64) -> Result<(), Refus
     }
     r.state = MachineDecommissionState::Aborted;
     r.updated_at_ms = now_ms;
-    Ok(())
+    Ok(started)
 }
 
 /// Whether the stages that change the machine itself have started: past that point an abort only stops the
@@ -480,14 +487,60 @@ impl WipeOutcome {
     }
 }
 
-/// Removes each target after checking it again ([check_wipe_path]); a symbolic link is removed as a link and never
-/// followed. Every target gets an outcome; one failure does not stop the others.
+/// The folder a target's own path is checked against for links: the home folder, the data folder (worktrees) or the
+/// data folder's parent (the data folder itself).
+fn link_anchor(target: &WipeTarget, roots: &WipeRoots) -> Option<PathBuf> {
+    match target.category {
+        WipeCategory::GoatData => roots.data_dir.parent().map(Path::to_path_buf),
+        WipeCategory::Worktrees => Some(roots.data_dir.clone()),
+        WipeCategory::ProviderAuth | WipeCategory::Caches => Some(roots.home.clone()),
+    }
+}
+
+/// Whether every folder between the anchor and the target is a plain folder (no symbolic link redirects the target
+/// elsewhere): the target's parent resolves to exactly the resolved anchor plus the same names. A parent that does
+/// not exist holds nothing to remove.
+fn parents_are_plain(target: &WipeTarget, roots: &WipeRoots) -> std::io::Result<bool> {
+    let (Some(anchor), Some(parent)) = (link_anchor(target, roots), target.path.parent()) else {
+        return Ok(false);
+    };
+    let Ok(rel) = parent.strip_prefix(&anchor) else {
+        return Ok(false);
+    };
+    let anchor = match std::fs::canonicalize(&anchor) {
+        Ok(a) => a,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    match std::fs::canonicalize(parent) {
+        Ok(resolved) => Ok(resolved == anchor.join(rel)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// Removes each target after checking it again ([check_wipe_path]) and checking that no folder above it (below its
+/// anchor) is a symbolic link; the target itself, when a link, is removed as a link and never followed. Every target
+/// gets an outcome; one failure does not stop the others.
 pub fn execute_wipe(targets: &[WipeTarget], roots: &WipeRoots) -> Vec<(WipeTarget, WipeOutcome)> {
     targets
         .iter()
         .map(|t| {
             if let Err(refusal) = check_wipe_path(t, roots) {
                 return (t.clone(), WipeOutcome::Refused(refusal.message));
+            }
+            match parents_are_plain(t, roots) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return (
+                        t.clone(),
+                        WipeOutcome::Refused(format!(
+                            "Refusing to remove {}: a folder above it is a symbolic link.",
+                            t.path.display()
+                        )),
+                    );
+                }
+                Err(e) => return (t.clone(), WipeOutcome::Failed(e.to_string())),
             }
             let outcome = match std::fs::symlink_metadata(&t.path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => WipeOutcome::Absent,
@@ -549,7 +602,14 @@ pub struct PowerOffHook {
     pub provider: String,
     pub argv: Vec<String>,
     pub timeout_secs: u64,
+    /// How long after the machine left the mesh the hook waits, so the machine's own finalizer (uninstall, data
+    /// folder) finishes before its VM stops (default 60, at most 600).
+    pub grace_secs: u64,
 }
+
+/// Default and upper bound of [PowerOffHook::grace_secs].
+pub const HOOK_DEFAULT_GRACE_SECS: u64 = 60;
+pub const HOOK_MAX_GRACE_SECS: u64 = 600;
 
 fn parse_hook(v: &Value) -> Result<PowerOffHook, Refusal> {
     let bad = |m: &str| Refusal::new("invalid_poweroff_hook", m.to_owned());
@@ -557,7 +617,10 @@ fn parse_hook(v: &Value) -> Result<PowerOffHook, Refusal> {
         .as_object()
         .ok_or_else(|| bad("a hook must be an object"))?;
     for key in obj.keys() {
-        if !matches!(key.as_str(), "provider" | "argv" | "timeoutSecs") {
+        if !matches!(
+            key.as_str(),
+            "provider" | "argv" | "timeoutSecs" | "graceSecs"
+        ) {
             return Err(bad(&format!("unknown hook field '{key}'")));
         }
     }
@@ -583,10 +646,17 @@ fn parse_hook(v: &Value) -> Result<PowerOffHook, Refusal> {
             .as_u64()
             .ok_or_else(|| bad("timeoutSecs must be a whole number"))?,
     };
+    let grace_secs = match obj.get("graceSecs") {
+        None => HOOK_DEFAULT_GRACE_SECS,
+        Some(t) => t
+            .as_u64()
+            .ok_or_else(|| bad("graceSecs must be a whole number"))?,
+    };
     let hook = PowerOffHook {
         provider,
         argv,
         timeout_secs,
+        grace_secs,
     };
     validate_hook(&hook)?;
     Ok(hook)
@@ -632,6 +702,9 @@ pub fn validate_hook(h: &PowerOffHook) -> Result<(), Refusal> {
     }
     if h.timeout_secs == 0 || h.timeout_secs > HOOK_MAX_TIMEOUT_SECS {
         return bad(format!("timeoutSecs must be 1 to {HOOK_MAX_TIMEOUT_SECS}"));
+    }
+    if h.grace_secs > HOOK_MAX_GRACE_SECS {
+        return bad(format!("graceSecs must be 0 to {HOOK_MAX_GRACE_SECS}"));
     }
     Ok(())
 }

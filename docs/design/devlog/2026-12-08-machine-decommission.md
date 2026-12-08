@@ -29,11 +29,16 @@ Fleet table's host menu.
   (`drain_not_fleet_wide`) because the machine itself refuses a teardown while it still accepts work.
 - Two new Pen 2 RPCs, `ManageSettings` (full peers only), each behind its own capability so older peers get nothing:
   `MachineDecommission { step: plan | finalize }` (`fleet.machine_decommission/1`) and `MachineForget`
-  (`fleet.machine_forget/1`). `plan` is read-only (drain state, active runs, the exact wipe paths). `finalize` checks
-  `confirmDeviceId` = its own id, that it no longer accepts placements and (without interrupt) has no active run,
-  records `decommission-finalize.json` (a repeated finalize answers the first receipt), answers, then leaves the
-  mesh and starts the detached finalizer (`goat2-host decommission-finalize --plan`): service uninstall (or a plain
-  stop when no service runs the host), then the wipe, then a receipt in the temp folder.
+  (`fleet.machine_forget/1`). `plan` is read-only (drain state, active runs, the exact wipe paths, and the teardown
+  receipt). `finalize` checks `confirmDeviceId` = its own id, that it no longer accepts placements and (without
+  interrupt) has no active run, records `decommission-finalize.json` and answers. Its teardown then removes the
+  non-data targets itself (receipts), starts the detached finalizer (`goat2-host decommission-finalize --plan`) for
+  the rest and records `handed_off`; a finalizer that cannot start records `failed` and the machine stays in the mesh
+  (a retry starts over, as does one a restart cut short). The hub follows the receipt with `plan` (reading it is the
+  machine's sign to leave), so `uninstall_wipe` is done only with real receipts (`wipe_partial` when a path was not
+  removed). After leaving, the machine writes the finalizer's go file; the finalizer stops/uninstalls the host and
+  removes the data folder only once the data folder's store lock proves no host runs on it, and leaves its receipt
+  in the temp folder.
 - Wipe is off unless asked; only GOAT paths: `worktrees` (`<data>/worktrees`), `caches` (`~/.cache/goat2`),
   `providerAuth` (`~/.codex/auth.json`, `~/.claude/.credentials.json`, `~/.config/gh/hosts.yml`; never SSH keys),
   `goatData` (the data folder; needs uninstall and leaveMesh). Every path is checked on the machine and again in
@@ -46,11 +51,20 @@ Fleet table's host menu.
 - Power-off: an owner-configured hook in the hub's `decommission-hooks.json` (per machine or default; providers
   cursor-cloud, aws, gcp, fly, tart, local-vm, custom-cmd; absolute program, no shell, placeholders `{nodeId}`,
   `{name}`, `{penNodeId}`; 1-900 s deadline; scrubbed host env; program must be executable and not world-writable).
-  Checked before anything starts; a dry run shows the resolved argv.
+  Checked before anything starts; a dry run shows the resolved argv. It runs `graceSecs` (default 60, max 600) after
+  the machine left the mesh, so the machine's finalizer finishes before its VM stops.
 - Confirmation: a real run needs `confirm` equal to the device id or name; an agent's call also needs a person's
   approval of this exact machine and option summary in every runtime mode (gate scope `machine.decommission:<node>:<plan>`,
   no Always allow). `dryRun` needs neither; abort uses the settings.write policy. The Fleet dialog (UI token = the
   person) previews first and enables Decommission only after the device id is typed.
+- Abort: a waiting stage fails as aborted; a stage that already started keeps running, its real outcome is recorded
+  and nothing after it runs (the answer names it in `startedStage`).
+- Wipe paths: besides the lexical guardrails, the parent of every target must resolve to exactly the resolved anchor
+  (home, data folder, or the data folder's parent) plus the same names, so a link above a target never redirects it.
+- Peer trust (Terra round 1 P1 #1, disputed): `finalize` trusts a full peer (`ManageSettings`) without a separate
+  signed approval. A full peer already holds `RemoteUpdate` (installs binaries this machine runs) and `ManageSettings`
+  (binary paths) on the target (`crates/goat2-host-peer/src/access.rs` `peer_may`), so it can already run any code
+  there; the person approval is the hub's gate. Signed per-plan approvals belong with the signed membership of R-H.
 - Mobile: no change (`apps/mobile` is owned by other lanes); the contract fields are new roots and optional, so older
   clients are unaffected. Mobile decommission UI is a follow-up.
 

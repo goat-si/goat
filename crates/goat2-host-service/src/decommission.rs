@@ -32,6 +32,12 @@ pub struct FinalizePlan {
     pub wipe: Vec<FinalizeWipeItem>,
     /// Nothing happens before this (the host's answer to the hub leaves first).
     pub not_before_ms: u64,
+    /// The host writes this file once it has left the Pen 2 mesh (its Pen node files live in the data folder, so
+    /// nothing is stopped or removed before). Past `go_deadline_ms` the finalizer goes on without it.
+    #[serde(default)]
+    pub go_file: Option<PathBuf>,
+    #[serde(default)]
+    pub go_deadline_ms: u64,
     pub receipt_path: PathBuf,
 }
 
@@ -40,30 +46,57 @@ pub trait FinalizeEffects {
     /// Stop and uninstall this machine's GOAT 2 host.
     fn uninstall_host(&self, data_dir: &Path) -> Result<Value, String>;
     fn wait_until(&self, unix_ms: u64);
+    /// Waits until `go_file` exists or `deadline_ms` passed; true when it exists.
+    fn wait_for_go(&self, go_file: &Path, deadline_ms: u64) -> bool;
 }
 
 /// The real effects: the service manager's uninstall, or a plain stop when no service runs the host.
 pub struct SystemEffects;
 
 impl FinalizeEffects for SystemEffects {
+    /// Uninstalls the managed service (which stops the host), or stops a host no service manager runs (a cloud VM's
+    /// keepalive loop or a plain serve). Succeeds only once the data folder's store lock is free, which proves no
+    /// host still runs on it; any failure keeps its reason.
     fn uninstall_host(&self, data_dir: &Path) -> Result<Value, String> {
         let report =
             crate::service::dispatch(crate::service::systemd::ServiceCommand::Uninstall, data_dir)
                 .map_err(|(_, e)| e);
-        // No managed service (a cloud VM's keepalive loop or a plain serve): stop the host itself.
         let managed = report.as_ref().is_ok_and(|r| r["installed"] != false);
-        if managed {
-            return report;
+        let stopped = (!managed && data_dir.join("host.json").exists())
+            .then(|| crate::host_process::request_stop(data_dir));
+        let mut out = json!({});
+        match &report {
+            Ok(r) => out["service"] = r.clone(),
+            Err(e) => out["serviceError"] = json!(e),
         }
-        let stopped = if data_dir.join("host.json").exists() {
-            crate::host_process::request_stop(data_dir)
-        } else {
-            Ok(json!({"running": false}))
-        };
-        match (report, stopped) {
-            (Ok(r), Ok(s)) => Ok(json!({"service": r, "stopped": s})),
-            (Err(e), Ok(s)) => Ok(json!({"serviceError": e, "stopped": s})),
-            (_, Err(e)) => Err(format!("could not stop the host: {e}")),
+        match &stopped {
+            Some(Ok(s)) => out["stopped"] = s.clone(),
+            Some(Err(e)) => out["stopError"] = json!(e),
+            None => {}
+        }
+        match crate::host_process::ensure_host_absent(data_dir) {
+            Ok(()) => Ok(out),
+            Err(e) => Err(format!(
+                "the host on this data folder may still run ({e}); service: {}; stop: {}",
+                report.as_ref().err().map_or("ok", String::as_str),
+                match &stopped {
+                    None => "not tried",
+                    Some(Ok(_)) => "ok",
+                    Some(Err(e)) => e.as_str(),
+                }
+            )),
+        }
+    }
+
+    fn wait_for_go(&self, go_file: &Path, deadline_ms: u64) -> bool {
+        loop {
+            if go_file.exists() {
+                return true;
+            }
+            if now_ms() >= deadline_ms {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
         }
     }
 
@@ -89,6 +122,9 @@ fn now_ms() -> u64 {
 pub fn run_finalizer(plan: &FinalizePlan, effects: &dyn FinalizeEffects) -> Value {
     effects.wait_until(plan.not_before_ms);
     let mut receipt = json!({"deviceId": plan.device_id, "startedAtMs": now_ms()});
+    if let Some(go) = &plan.go_file {
+        receipt["go"] = json!(effects.wait_for_go(go, plan.go_deadline_ms));
+    }
     let mut host_stopped = !plan.uninstall;
     if plan.uninstall {
         match effects.uninstall_host(&plan.data_dir) {
@@ -241,6 +277,10 @@ mod tests {
         fn wait_until(&self, unix_ms: u64) {
             self.calls.borrow_mut().push(format!("wait {unix_ms}"));
         }
+        fn wait_for_go(&self, _: &Path, deadline_ms: u64) -> bool {
+            self.calls.borrow_mut().push(format!("go {deadline_ms}"));
+            true
+        }
     }
 
     fn plan(base: &Path, uninstall: bool) -> FinalizePlan {
@@ -272,6 +312,8 @@ mod tests {
                 },
             ],
             not_before_ms: 42,
+            go_file: Some(base.join("go")),
+            go_deadline_ms: 99,
             receipt_path: base.join("receipt.json"),
         }
     }
@@ -286,7 +328,12 @@ mod tests {
         };
         let receipt = run_finalizer(&p, &fake);
         assert_eq!(fake.calls.borrow()[0], "wait 42");
-        assert!(fake.calls.borrow()[1].starts_with("uninstall"));
+        assert_eq!(
+            fake.calls.borrow()[1],
+            "go 99",
+            "nothing stops before the host left the mesh"
+        );
+        assert!(fake.calls.borrow()[2].starts_with("uninstall"));
         assert_eq!(receipt["uninstall"]["status"], "done");
         let outcomes: Vec<_> = receipt["wipe"]
             .as_array()

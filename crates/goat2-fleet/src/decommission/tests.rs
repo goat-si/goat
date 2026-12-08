@@ -151,7 +151,7 @@ fn abort_stops_a_waiting_decommission_and_a_new_call_resumes_it() {
         3,
     );
     assert!(!machine_side_started(&r));
-    abort(&mut r, 4).unwrap();
+    assert_eq!(abort(&mut r, 4).unwrap(), None);
     assert_eq!(r.state, MachineDecommissionState::Aborted);
     let wait = r.stage(MachineDecommissionStage::WaitRuns).unwrap();
     assert_eq!(wait.status, MachineDecommissionStageStatus::Failed);
@@ -167,6 +167,56 @@ fn abort_stops_a_waiting_decommission_and_a_new_call_resumes_it() {
     assert_eq!(r.state, MachineDecommissionState::Aborted);
     resume(&mut r, &opts(), 6).unwrap();
     assert_eq!(r.state, MachineDecommissionState::Running);
+}
+
+#[test]
+fn abort_reports_a_stage_that_already_started_and_its_real_outcome_is_kept() {
+    let mut r = new_record("cc-11", None, None, opts(), false, 1);
+    set_stage(
+        &mut r,
+        MachineDecommissionStage::Drain,
+        MachineDecommissionStageStatus::Done,
+        StageUpdate::default(),
+        2,
+    );
+    set_stage(
+        &mut r,
+        MachineDecommissionStage::WaitRuns,
+        MachineDecommissionStageStatus::Done,
+        StageUpdate::default(),
+        2,
+    );
+    set_stage(
+        &mut r,
+        MachineDecommissionStage::UninstallWipe,
+        MachineDecommissionStageStatus::Running,
+        StageUpdate::default(),
+        3,
+    );
+    assert_eq!(
+        abort(&mut r, 4).unwrap(),
+        Some(MachineDecommissionStage::UninstallWipe)
+    );
+    assert_eq!(
+        r.stage(MachineDecommissionStage::UninstallWipe)
+            .unwrap()
+            .status,
+        MachineDecommissionStageStatus::Running,
+        "its side effect is under way"
+    );
+    set_stage(
+        &mut r,
+        MachineDecommissionStage::UninstallWipe,
+        MachineDecommissionStageStatus::Done,
+        StageUpdate::detail("handed off"),
+        5,
+    );
+    assert_eq!(
+        r.state,
+        MachineDecommissionState::Aborted,
+        "nothing after it runs"
+    );
+    assert_eq!(next_stage(&r), Some(MachineDecommissionStage::PenLeave));
 }
 
 fn roots(dir: &Path) -> WipeRoots {
@@ -322,6 +372,28 @@ fn execute_wipe_removes_targets_and_never_follows_a_link() {
             .iter()
             .all(|(_, o)| *o == WipeOutcome::Absent)
     );
+    // A link above a target never redirects the wipe: ~/.config -> outside, so ~/.config/gh/hosts.yml is refused.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(outside.join("gh")).unwrap();
+        std::fs::write(outside.join("gh/hosts.yml"), b"token").unwrap();
+        std::os::unix::fs::symlink(&outside, r.home.join(".config")).unwrap();
+        let auth = plan_wipe(
+            &MachineDecommissionWipe {
+                provider_auth: true,
+                ..Default::default()
+            },
+            &r,
+        )
+        .unwrap();
+        let results = execute_wipe(&auth, &r);
+        let gh = results
+            .iter()
+            .find(|(t, _)| t.path.ends_with(".config/gh/hosts.yml"))
+            .unwrap();
+        assert!(matches!(gh.1, WipeOutcome::Refused(_)), "{gh:?}");
+        assert!(outside.join("gh/hosts.yml").exists());
+    }
 }
 
 // Unix path literals (Windows paths need a drive prefix to be absolute).
@@ -334,6 +406,7 @@ fn hooks_are_validated_and_resolved_without_a_shell() {
     }"#;
     let h = hook_for_machine(file, "cc-11").unwrap().unwrap();
     assert_eq!(h.timeout_secs, 60);
+    assert_eq!(h.grace_secs, HOOK_DEFAULT_GRACE_SECS);
     let argv = resolve_hook_argv(
         &h,
         &HookVars {
@@ -379,6 +452,7 @@ fn hooks_are_validated_and_resolved_without_a_shell() {
         r#"{"default": {"provider": "aws", "argv": ["/bin/true"], "timeoutSecs": 0}}"#,
         r#"{"default": {"provider": "aws", "argv": ["/bin/true"], "shell": "sh -c"}}"#,
         r#"{"default": {"provider": "aws", "argv": []}}"#,
+        r#"{"default": {"provider": "aws", "argv": ["/bin/true"], "graceSecs": 601}}"#,
         r#"{"other": {}}"#,
         r#"not json"#,
     ] {

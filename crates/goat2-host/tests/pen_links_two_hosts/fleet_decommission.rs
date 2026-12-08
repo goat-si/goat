@@ -31,6 +31,8 @@ struct FakeHooks {
     leaves: AtomicUsize,
     revokes: AtomicUsize,
     finalizers: Mutex<Vec<FinalizePlan>>,
+    /// The finalizer process cannot start (spawn refused).
+    fail_start: AtomicBool,
     /// Hub A's Pen membership: a member that left or was revoked leaves the snapshot, as Pen reports it.
     links: Mutex<Option<Arc<PenLinks>>>,
 }
@@ -44,6 +46,7 @@ impl FakeHooks {
             revokes: AtomicUsize::new(0),
             finalizers: Mutex::new(Vec::new()),
             links: Mutex::new(None),
+            fail_start: AtomicBool::new(false),
         })
     }
 
@@ -65,6 +68,9 @@ impl DecommissionHooks for FakeHooks {
         Ok(())
     }
     fn start_finalizer(&self, plan: &FinalizePlan) -> Result<Value, String> {
+        if self.fail_start.load(Ordering::SeqCst) {
+            return Err("spawn refused".into());
+        }
         self.finalizers.lock().unwrap().push(plan.clone());
         Ok(json!({"placement": "fake"}))
     }
@@ -86,6 +92,12 @@ impl DecommissionHooks for FakeHooks {
     }
     fn finalize_delay(&self) -> Duration {
         Duration::from_millis(10)
+    }
+    fn finalize_wait(&self) -> Duration {
+        Duration::from_secs(5)
+    }
+    fn ack_wait(&self) -> Duration {
+        Duration::from_secs(5)
     }
 }
 
@@ -285,6 +297,14 @@ async fn a_real_run_needs_confirm_naming_the_machine_and_never_targets_this_mach
 async fn it_waits_for_the_last_run_then_tears_down_leaves_and_forgets_on_its_own() {
     let hooks = FakeHooks::new(false);
     let fx = fixture(&hooks, true).await;
+    let worktree = fx
+        ._remote
+        .inner
+        .opts
+        .data_dir
+        .join("worktrees/goat2_lane-1/src");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::write(worktree.join("main.rs"), b"fn main() {}").unwrap();
     let started = ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)
         ["record"]
         .clone();
@@ -328,16 +348,35 @@ async fn it_waits_for_the_last_run_then_tears_down_leaves_and_forgets_on_its_own
         assert_eq!(stage(&done, name)["status"], "done", "{name}: {done}");
     }
     assert_eq!(stage(&done, "pen_leave")["reason"], "left");
+    let wipe = stage(&done, "uninstall_wipe");
+    assert_eq!(wipe["reason"], "handed_off", "{done}");
+    assert_eq!(wipe["data"]["phase"], "handed_off");
     assert_eq!(
-        stage(&done, "uninstall_wipe")["data"]["accepted"],
-        true,
-        "{done}"
+        wipe["data"]["wiped"][0]["outcome"], "removed",
+        "B removed its worktrees itself: {done}"
     );
+    assert!(!fx._remote.inner.opts.data_dir.join("worktrees").exists());
     let plan = wait_for_finalizer(&hooks).await;
     assert!(plan.uninstall);
     assert_eq!(plan.device_id, REMOTE_DEVICE_ID);
-    assert_eq!(plan.wipe.len(), 1);
-    assert_eq!(plan.wipe[0].category, "worktrees");
+    assert!(
+        plan.wipe.is_empty(),
+        "only the data folder is left to the finalizer, and it was not asked for"
+    );
+    let go = plan
+        .go_file
+        .clone()
+        .expect("the finalizer waits for B to leave");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !go.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "B never let its finalizer go"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll (10 s) for B's go file after it left
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _ = std::fs::remove_file(&go);
     assert_eq!(
         hooks.leaves.load(Ordering::SeqCst),
         1,
@@ -573,7 +612,7 @@ async fn the_power_off_hook_is_checked_before_anything_runs_and_runs_without_a_s
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         dir.join("decommission-hooks.json"),
-        json!({"machines": {REMOTE_DEVICE_ID: {"provider": "custom-cmd", "argv": [script, "--name", "{name}", "{nodeId}"], "timeoutSecs": 20}}}).to_string(),
+        json!({"machines": {REMOTE_DEVICE_ID: {"provider": "custom-cmd", "argv": [script, "--name", "{name}", "{nodeId}"], "timeoutSecs": 20, "graceSecs": 0}}}).to_string(),
     )
     .unwrap();
     let mut preview = request(opts, None);
@@ -595,4 +634,34 @@ async fn the_power_off_hook_is_checked_before_anything_runs_and_runs_without_a_s
         std::fs::read_to_string(&out).unwrap(),
         format!("--name|Remote Box|{REMOTE_DEVICE_ID}|")
     );
+}
+
+#[tokio::test]
+async fn a_finalizer_that_cannot_start_fails_the_stage_before_the_machine_leaves_and_a_retry_recovers()
+ {
+    let hooks = FakeHooks::new(false);
+    let fx = fixture(&hooks, false).await;
+    hooks.fail_start.store(true, Ordering::SeqCst);
+    let failed = ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)
+        ["record"]
+        .clone();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(
+        stage(&failed, "uninstall_wipe")["reason"],
+        "finalizer_failed",
+        "{failed}"
+    );
+    assert_eq!(
+        hooks.leaves.load(Ordering::SeqCst),
+        0,
+        "B stays in the mesh so the hub can retry"
+    );
+    assert!(fx.pen_links.is_bound_device(REMOTE_DEVICE_ID));
+    hooks.fail_start.store(false, Ordering::SeqCst);
+    let done =
+        ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)["record"]
+            .clone();
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(stage(&done, "uninstall_wipe")["attempts"], 2);
+    assert_eq!(hooks.finalizers.lock().unwrap().len(), 1);
 }
