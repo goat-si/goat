@@ -5,7 +5,7 @@ import {
   FilledTonalIconButton,
   IconButton as ComposeIconButton,
 } from "@expo/ui/jetpack-compose";
-import { size } from "@expo/ui/jetpack-compose/modifiers";
+import { semantics, size } from "@expo/ui/jetpack-compose/modifiers";
 import { View } from "react-native";
 
 import { useControlTheme } from "./useControlTheme";
@@ -37,19 +37,27 @@ export function IconButton(props: IconButtonProps) {
         : variant === "tonal"
           ? "accent-secondary-foreground"
           : (props.tintColorClassName ?? "accent-foreground");
+  // A Compose button always publishes its own button node, and a hidden parent view does not
+  // remove it, so that node is the one accessible button. Compose here cannot announce
+  // "selected", so a toggle keeps the React Native node that carries it and hides the host.
+  const composeOwnsAccessibility = props.selected === undefined;
   return (
     <View
-      accessible
-      accessibilityLabel={props.accessibilityLabel}
-      accessibilityRole="button"
-      accessibilityState={{ disabled: Boolean(props.disabled), selected: props.selected }}
-      accessibilityActions={[{ name: "activate" }]}
-      onAccessibilityAction={() => {
-        if (!props.disabled) props.onPress?.();
-      }}
+      {...(composeOwnsAccessibility
+        ? {}
+        : {
+            accessible: true,
+            accessibilityLabel: props.accessibilityLabel,
+            accessibilityRole: "button" as const,
+            accessibilityState: { disabled: Boolean(props.disabled), selected: props.selected },
+            accessibilityActions: [{ name: "activate" }],
+            onAccessibilityAction: () => {
+              if (!props.disabled) props.onPress?.();
+            },
+          })}
       style={{ width: buttonSize, height: buttonSize }}
     >
-      <View importantForAccessibility="no-hide-descendants">
+      <View importantForAccessibility={composeOwnsAccessibility ? "auto" : "no-hide-descendants"}>
         <NativeThemeHost
           ignoreSafeAreaKeyboardInsets
           style={{ width: buttonSize, height: buttonSize }}
@@ -57,7 +65,12 @@ export function IconButton(props: IconButtonProps) {
           <Component
             onClick={props.onPress}
             enabled={!props.disabled}
-            modifiers={[size(buttonSize, buttonSize)]}
+            modifiers={[
+              size(buttonSize, buttonSize),
+              ...(composeOwnsAccessibility
+                ? [semantics({ contentDescription: props.accessibilityLabel })]
+                : []),
+            ]}
             colors={
               variant === "standard"
                 ? undefined

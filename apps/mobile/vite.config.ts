@@ -59,6 +59,8 @@ const reactTests = [
   "src/components/ui/SplitButton.android.test.tsx",
   "src/components/ui/AndroidAnchoredMenu.test.tsx",
   "src/components/ui/AndroidAnchoredMenu.keyboard.test.tsx",
+  "src/components/ui/androidButtonAccessibility.test.tsx",
+  "src/features/settings/components/SettingsEnvironmentFilterHeader.android.test.tsx",
   "src/features/connection/useRetryEnvironment.test.tsx",
   "src/features/threads/PendingUserInputCard.stop.test.tsx",
   "src/features/threads/SubagentRow.provider.test.tsx",
