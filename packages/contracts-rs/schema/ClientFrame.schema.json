@@ -408,45 +408,13 @@
       ],
       "type": "object"
     },
-    "CardKey": {
-      "additionalProperties": false,
-      "description": "One card on a cards subscription: a thread and the machine it lives on.",
-      "properties": {
-        "nodeId": {
-          "description": "The machine (`MachineRef.nodeId`) of a remote card; absent for this host's own cards\n(null is invalid).",
-          "maxLength": 256,
-          "minLength": 1,
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-          "type": "string"
-        },
-        "threadId": {
-          "$ref": "#/$defs/ThreadId"
-        }
-      },
-      "required": [
-        "threadId"
-      ],
-      "type": "object"
-    },
     "CardsOptions": {
       "additionalProperties": false,
       "description": "What a `subscribe_cards` asks for beyond today's cards stream (capability [PUSH_CAPABILITY]).\nEvery field is absent-only (null is invalid); an empty object asks for nothing.",
       "properties": {
-        "foldLaunched": {
-          "description": "Fold launched threads under their launcher (see [ROUTINE_CARD_FIELDS] and `launch_fold`).",
-          "type": "boolean"
-        },
         "known": {
           "$ref": "#/$defs/KnownCards",
           "description": "Resume a cursorless subscription from the card versions the client holds."
-        },
-        "open": {
-          "description": "The launch groups and threads open at subscribe (as `set_cards_open`).",
-          "items": {
-            "$ref": "#/$defs/CardKey"
-          },
-          "maxItems": 256,
-          "type": "array"
         }
       },
       "type": "object"
@@ -2029,7 +1997,7 @@
           "type": "integer"
         },
         "nodeId": {
-          "description": "As [CardKey::node_id].",
+          "description": "The machine (`MachineRef.nodeId`) of a remote card; absent for this host's own cards\n(null is invalid).",
           "maxLength": 256,
           "minLength": 1,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
@@ -9624,33 +9592,6 @@
       "required": [
         "type",
         "coalesceMs"
-      ],
-      "type": "object"
-    },
-    {
-      "description": "The launch groups and launched threads the client shows open on a `foldLaunched` cards\nsubscription (capability [crate::PUSH_CAPABILITY]); replaces the set (at most\n[crate::CARDS_OPEN_MAX]). A launched thread whose launcher or itself is open is not folded; on\nopening, the host sends the newest card of each such thread whose newest version this\nsubscription has not sent, or whose version the client holds it does not know (a card an answer\nfor the client's cursor did not send). No `command_result`; an unknown `subId` or a host without the capability answers `error`.",
-      "properties": {
-        "open": {
-          "items": {
-            "$ref": "#/$defs/CardKey"
-          },
-          "maxItems": 256,
-          "type": "array"
-        },
-        "subId": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string"
-        },
-        "type": {
-          "const": "set_cards_open",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type",
-        "subId",
-        "open"
       ],
       "type": "object"
     },

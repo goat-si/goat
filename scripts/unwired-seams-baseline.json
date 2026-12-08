@@ -15,13 +15,10 @@
       "items": []
     },
     "device-action-and-frame-parity": {
-      "count": 4,
+      "count": 1,
       "description": "DeviceActionInput, ClientFrame and HostFrame variants with no production Rust use or no shipped TypeScript use",
       "items": [
-        "ts:client_frame:set_cards_open",
-        "ts:device_action:shake",
-        "ts:host_frame:bot_proposal_changed",
-        "ts:host_frame:launch_fold"
+        "ts:device_action:shake"
       ]
     },
     "ts-orphan-exports-and-stubs": {

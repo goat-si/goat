@@ -108,8 +108,8 @@ saveCursorStore emits a waiting live batch first, for every save path (red-first
 | JS ms per simulated s | 6.9 | 7.3 |
 
 Each running card in this fixture changes once a second, so push/1 saves few card bytes here; its byte savings come from
-several changes of one card in a window and from foldLaunched, which the phone does not ask for yet (it needs a
-launch_fold row first). known needs a persisted compact card index (the baseline is dropped past 512 KiB).
+several changes of one card in a window. foldLaunched, which the phone never asked for (it needed a launch_fold row
+first), was retired unused on 2026-12-09. known needs a persisted compact card index (the baseline is dropped past 512 KiB).
 Red-first: shellMethod.push.test.ts failed on the previous shellMethod (no set_push, cards_changed ignored).
 
 ## Slice 3: Home list derived per changed row, one notification per snapshot set

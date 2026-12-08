@@ -136,6 +136,9 @@ a bot-owned path being redesigned by the bot lanes): handed to the bot redesign 
 
 ## Proposal (not built): host-side launch fold summary
 
+2026-12-09: the host fold later built in goat2_perf_host_push (`foldLaunched`, `set_cards_open`, `launch_fold`) was
+retired unused (devlog 2026-12-09-unwired-frames-ratchet-lock); the client-side hold in PERF-P0-05 is what ships.
+
 Contract-first slice for a later lane (contracts desk). Today every finished item of a launched thread changes its card
 (`updatedAt`, `appliedSeq`, `cardSeq`), and the host sends that `card_changed` to every client, phones included, although a
 closed launch group draws only a summary.

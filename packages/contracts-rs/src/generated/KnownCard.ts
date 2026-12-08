@@ -6,7 +6,8 @@ import type { ThreadId } from "./ThreadId.ts";
  */
 export type KnownCard = { threadId: ThreadId,
 /**
- * As [CardKey::node_id].
+ * The machine (`MachineRef.nodeId`) of a remote card; absent for this host's own cards
+ * (null is invalid).
  */
 nodeId?: string,
 /**

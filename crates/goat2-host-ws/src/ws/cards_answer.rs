@@ -79,9 +79,6 @@ pub(super) async fn cards_answer(
             if unknown {
                 deferred.push(card.id.clone());
             }
-            if client.fold.is_some() {
-                client.answer_sent.push(card.clone());
-            }
             if known_local.get(&card.id) == Some(&card.card_seq) && !refreshed.contains(&card.id) {
                 continue;
             }
@@ -146,8 +143,7 @@ pub(super) async fn cards_answer(
         }
     }
     if let Some(r) = remote.as_deref_mut() {
-        let sent = client.fold.is_some().then_some(&mut client.answer_sent);
-        r.answer(tx, sub_id, client.cursor.as_ref(), known.as_ref(), sent);
+        r.answer(tx, sub_id, client.cursor.as_ref(), known.as_ref());
     }
     let bots = host.bots();
     let current: HashSet<BotId> = bots.iter().map(|bot| bot.bot_id.clone()).collect();
