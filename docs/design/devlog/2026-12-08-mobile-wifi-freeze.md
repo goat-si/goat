@@ -31,7 +31,7 @@ Base: `origin/goat2` 1394bb6c3e. Branch `goat2_fix_mobile_freeze`.
 |---|---|---|
 | 9d048223ba (+ test commits) | Fallback relays also join when no saved relay has won within 250 ms of starting (`FallbackHeadStart`); contract text in `pen/protocol/CONTRACT.md` "A phone's fallback relays". Also applies to node relay recovery (`pen/internal/daemon/race.go`). | `pen/mobile/relay_slow_test.go`: stalled saved relay, 5 s dial fails on base (context deadline), wins on the allowlisted relay after the fix. |
 | 610c5ee3c4 | Turn cards read a cached per-environment `KnownMachines` (`createKnownMachinesSelector`), so fleet frames that keep machine ids and names do not re-render them. | `TurnThreadCards.test.tsx`: 20 counter-only fleet republishes, 8 -> 48 card renders before, 8 after. |
-| 31a5559627 | `useRelayedThreadMachineInterest` subscribes to the relayed machine's name only; the open `ThreadRouteScreen` no longer re-renders on every fleet frame. | `useRelayedThreadMachineInterest.test.tsx`: 20 fleet frames re-rendered the route 20 times before, 0 after. |
+| 31a5559627 | `useRelayedThreadMachineInterest` subscribes to the relayed machine's name only; the open `ThreadRouteScreen` no longer re-renders on every fleet frame. | `useRelayedThreadMachineInterest.test.tsx`: the route re-rendered on fleet frames that keep the machine's name before (render count above mount), not after; a rename still re-renders once. |
 | 6ccb0c741f | An identified GOAT 2 session keeps one `subscribe_host_status` (the extra drain stays for probe sessions only). | `session.test.ts`: 2 subscriptions before, 1 after. |
 
 The two render fixes and the host_status dedupe are JS-thread load reductions found by the parallel audits; they are
