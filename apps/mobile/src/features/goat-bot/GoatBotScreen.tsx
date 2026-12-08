@@ -432,7 +432,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     member,
     chatTabs?.chatThreadId ?? null,
   );
-  chatTabRun.current = session.onChatTab;
+  const onChatTab = session.onChatTab;
+  useEffect(() => {
+    chatTabRun.current = onChatTab;
+  }, [onChatTab]);
   const title = goatBotName(member ?? props.main ?? null);
   const gt = useSafeGT();
   const editing = useMobileBotEditing(member, mainName);
