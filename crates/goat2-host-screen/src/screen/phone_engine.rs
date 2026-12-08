@@ -17,6 +17,10 @@ use super::{
     PhoneEngine, PhoneError, PhoneMethod, PhoneReadiness, PhoneReply, SafeRefusalCode,
 };
 
+/// How long a coordinate tap holds the touch down before lifting it. iOS HID drops a touch whose
+/// begin and end arrive back to back as a no-op; this matches a short human tap.
+pub(super) const PHONE_TAP_DWELL: std::time::Duration = std::time::Duration::from_millis(80);
+
 /// Production Tier-1 [`PhoneEngine`] backed by [`Goat2PhoneAdapter`].
 pub struct Goat2PhoneEngine {
     adapter: Arc<Goat2PhoneAdapter>,
@@ -505,24 +509,34 @@ impl Goat2PhoneEngine {
                 ActionEffect::Unknown => return Err(unknown_phone_error("touch_begin_unknown")),
             }
             // TouchBegin already landed on the wire; any TouchEnd fault is conservatively Unknown.
-            let end = self
-                .adapter
-                .send_live_input(
-                    &binding.device_id,
-                    epoch,
-                    LiveInputEvent::TouchEnd {
-                        contact_id: 0,
-                        x,
-                        y,
-                    },
-                )
-                .await
-                .map_err(|err| map_adapter_error(&err, Effect::Unknown))?;
+            // Hold, then lift, in a task of its own: if this call is cancelled during the dwell
+            // the touch is still lifted instead of being left down on the phone.
+            let adapter = Arc::clone(&self.adapter);
+            let device_id = binding.device_id.clone();
+            let end = tokio::spawn(async move {
+                tokio::time::sleep(PHONE_TAP_DWELL).await;
+                adapter
+                    .send_live_input(
+                        &device_id,
+                        epoch,
+                        LiveInputEvent::TouchEnd {
+                            contact_id: 0,
+                            x,
+                            y,
+                        },
+                    )
+                    .await
+            })
+            .await
+            .map_err(|_| unknown_phone_error("touch_end_unknown"))?
+            .map_err(|err| map_adapter_error(&err, Effect::Unknown))?;
             match end {
+                // Both touch events were delivered; nothing here checked that the screen changed.
                 ActionEffect::Done => Ok(PhoneReply {
                     value: json!({
                         "method": "phone.tap",
-                        "verdict": "confirmed",
+                        "verdict": "delivered",
+                        "screenVerified": false,
                         "x": x,
                         "y": y,
                     }),

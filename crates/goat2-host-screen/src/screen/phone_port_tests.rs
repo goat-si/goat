@@ -263,7 +263,7 @@ async fn screen_phone_full_method_coverage() {
             "secretMethod": "phone.fillSecret",
             "tapStrRef": "@e2",
             "tapObjRef": "@e2",
-            "tapPtVerdict": "confirmed",
+            "tapPtVerdict": "delivered",
             "typeLen": 6,
             "swipeMethod": "phone.swipe",
             "pressMethod": "phone.button",
@@ -1526,7 +1526,7 @@ async fn sim01_sim07_sim13_element_ref_rebind_lease_unobserved_stale_and_scoped_
             "rehydratedEpoch": claimed_epoch,
             "tapRef": "@e2",
             "typeLen": 5,
-            "ptVerdict": "confirmed",
+            "ptVerdict": "delivered",
         }),
         "{}",
         rebind_same.frame
@@ -2563,4 +2563,48 @@ fn and17_oversized_screenshot_reencodes_only_after_privacy_checks() {
         assert!(reply.value.get("imageReencoded").is_none());
         assert!(reply.value.get("screenshotBase64").is_none());
     }
+}
+
+/// A coordinate tap holds the touch down for a real dwell before lifting (a zero-length touch is
+/// dropped by iOS HID as a no-op), and reports the input as delivered without claiming a screen
+/// change it never checked.
+#[tokio::test]
+async fn coordinate_tap_dwells_between_touch_begin_and_end_and_is_not_screen_confirmed() {
+    let driver = Arc::new(goat2_phone::MockPhoneDriver::new("sim-tap"));
+    driver.set_locked(false);
+    let adapter = Arc::new(Goat2PhoneAdapter::with_mock(Arc::clone(&driver)));
+    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::clone(&adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
+    let supervisor = Supervisor::new(helper()).with_phone_engine(Some(phone_engine));
+    let result = run_cell(
+        &supervisor,
+        "t-tap",
+        "turn-1",
+        "cell-1",
+        r#"
+            const phone = await screen.phone('sim-tap');
+            await phone.claimControl();
+            const tap = await phone.tap({ x: 120, y: 240 });
+            return { verdict: tap.verdict, screenVerified: tap.screenVerified };
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(result.frame["status"], "completed", "{}", result.frame);
+    let instants = driver.live_input_instants();
+    assert_eq!(instants.len(), 2, "touch begin + touch end");
+    let held = instants[1].duration_since(instants[0]);
+    assert!(
+        held >= super::engine::PHONE_TAP_DWELL,
+        "touch was held only {held:?}; it must be held at least {:?}",
+        super::engine::PHONE_TAP_DWELL
+    );
+    assert_eq!(
+        result.frame["value"],
+        json!({ "verdict": "delivered", "screenVerified": false }),
+        "{}",
+        result.frame
+    );
 }
