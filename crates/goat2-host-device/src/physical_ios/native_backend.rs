@@ -32,7 +32,7 @@ use super::native_input::DaemonInputChannels;
 use super::{
     DeviceClass, ForegroundState, InstalledAppInfo, ObserveOptions, ObserveResult, Orientation,
     PairWifiResult, PhysicalDeviceInfo, PhysicalInputCommand, PhysicalIosBackend, PhysicalIosError,
-    PhysicalLiveTouchEvent, ScreenDiff, ScreenGeometry, SidecarWsEndpoint, SpringBoardIconState,
+    PhysicalLiveTouchEvent, ScreenGeometry, SidecarWsEndpoint, SpringBoardIconState,
     WaitAuthOptions, WaitAuthResult, WaitStableOptions, WaitStableResult,
     normalize_physical_button_name, normalize_physical_input_command, transform_hid_point,
     validate_bundle_id,
@@ -53,7 +53,7 @@ pub(crate) struct TestObserveCapture {
 }
 
 #[cfg(test)]
-type TestCaptureHook = Arc<dyn Fn(&str) -> TestObserveCapture + Send + Sync>;
+pub(super) type TestCaptureHook = Arc<dyn Fn(&str) -> TestObserveCapture + Send + Sync>;
 
 #[derive(Default)]
 struct NativeState {
@@ -151,6 +151,7 @@ impl NativeRustIosBackend {
         let daemon = Arc::new(NativeDaemon::new(DaemonConfig::from_sidecar(
             &config.sidecar,
         )));
+        config.privacy_curtain = Some(daemon.privacy_curtain());
         config.sidecar = SidecarConfig {
             socket_path: Some(daemon.socket_path().to_path_buf()),
             attach_existing_socket: true,
@@ -169,32 +170,29 @@ impl NativeRustIosBackend {
         Self::build(adapter, false, false, false, None)
     }
 
-    /// Change against this device's previous observation, from the AX layout and foreground app
-    /// (1.0 for a first observation).
-    fn screen_diff(
+    pub(super) fn update_fingerprint(
         &self,
         dev_id: &str,
-        detail: &Value,
-        h: f64,
-        prev: Option<String>,
-    ) -> ScreenDiff {
-        let fp = super::native_backend_uds::screen_fingerprint(detail, h, 0.0);
-        let before = self
-            .lock_state()
-            .fingerprints
-            .insert(dev_id.to_owned(), fp.clone());
-        let diff_ratio = before.map_or(1.0, |b| {
-            super::native_backend_uds::fingerprint_diff(&b, &fp)
-        });
-        ScreenDiff {
-            changed: diff_ratio > 0.0,
-            diff_ratio,
-            previous_observation_id: prev,
-        }
+        fp: super::native_backend_uds::ScreenFingerprint,
+    ) -> Option<super::native_backend_uds::ScreenFingerprint> {
+        self.lock_state().fingerprints.insert(dev_id.to_owned(), fp)
     }
 
     pub(crate) fn uses_daemon_uds(&self) -> bool {
         self.uds
+    }
+
+    pub(super) fn direct_ios_driver(&self) -> bool {
+        self.direct_ios_driver
+    }
+
+    pub(super) fn mapped_device_id(&self, upper: &str) -> Option<String> {
+        self.lock_state().udid_map.get(upper).cloned()
+    }
+
+    pub(super) fn cached_device_id(&self, udid: &str) -> String {
+        self.mapped_device_id(&udid.to_ascii_uppercase())
+            .unwrap_or_else(|| udid.to_owned())
     }
 
     /// Ready to serve a request: not shutting down, and the supervised daemon (if any) running.
@@ -208,7 +206,7 @@ impl NativeRustIosBackend {
 
     /// `false` only when a supervised daemon is not running: cleanup then has nothing to undo
     /// and must not start one.
-    async fn daemon_alive(&self) -> bool {
+    pub(super) async fn daemon_alive(&self) -> bool {
         match &self.link {
             Some(DaemonLink::Supervised(daemon)) => daemon.current().await.is_some(),
             _ => true,
@@ -279,6 +277,11 @@ impl NativeRustIosBackend {
     #[cfg(test)]
     pub(crate) fn set_test_observe_capture(&self, hook: Option<TestCaptureHook>) {
         self.lock_state().test_observe_capture = hook;
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_observe_capture_hook(&self) -> Option<TestCaptureHook> {
+        self.lock_state().test_observe_capture.clone()
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, NativeState> {
@@ -390,39 +393,9 @@ impl NativeRustIosBackend {
     /// [`Self::pixel_epoch`] returned `epoch`, so pixels captured meanwhile may be released.
     /// The snapshot is atomic with every curtain transition and is the release's linearization
     /// point; shutdown also raises the global curtain (`seal_shutdown`), so it moves the epoch.
-    fn pixels_still_allowed(&self, dev_id: &str, epoch: u64) -> bool {
+    pub(super) fn pixels_still_allowed(&self, dev_id: &str, epoch: u64) -> bool {
         let snap = self.adapter.privacy_curtain().snapshot(dev_id);
         !self.shutting_down.load(Ordering::Acquire) && !snap.active && snap.epoch == epoch
-    }
-
-    async fn capture_observe_png(&self, dev_id: &str) -> Option<Vec<u8>> {
-        let epoch = self.pixel_epoch(dev_id)?;
-        let png = self.capture_observe_png_raw(dev_id).await?;
-        self.pixels_still_allowed(dev_id, epoch).then_some(png)
-    }
-
-    async fn capture_observe_png_raw(&self, dev_id: &str) -> Option<Vec<u8>> {
-        #[cfg(test)]
-        if let Some(hook) = self.lock_state().test_observe_capture.clone() {
-            return Some(hook(dev_id))
-                .filter(|c| !c.secure_screen_detected && c.lock_state == LockStateReport::Unlocked)
-                .and_then(|c| c.screenshot_png);
-        }
-        if self.uds {
-            return self.daemon_capture_png(dev_id).await.ok();
-        }
-        if !self.direct_ios_driver {
-            return None;
-        }
-        self.adapter
-            .physical_ios_driver()
-            .observe_capture(dev_id, true)
-            .await
-            .ok()
-            .filter(|c| {
-                !c.observation.secure_screen_detected && c.lock_state == LockStateReport::Unlocked
-            })
-            .and_then(|c| c.screenshot_png)
     }
 
     async fn dispatch_edge_swipe(
@@ -878,16 +851,17 @@ impl PhysicalIosBackend for NativeRustIosBackend {
             return Ok(());
         }
         let dev_id = self.resolve_device_id(udid).await;
-        let target = (!stop_all).then_some(dev_id.as_str());
-        match self.adapter.stop_streams(target).await {
-            Ok(_) | Err(PhoneError::DeviceNotFound(_)) => {}
-            Err(err) => return Err(map_phone_error(err)),
-        }
-        // The daemon's DisplayService video for this device (every viewer of it).
+        // On UDS-backed daemons, `daemon_stop_video` stops DisplayService video directly and
+        // reports transport/daemon failures honestly (avoiding a duplicate `stop_video` RPC).
         if self.uds {
             self.daemon_stop_video(&dev_id).await?;
+            return Ok(());
         }
-        Ok(())
+        let target = (!stop_all).then_some(dev_id.as_str());
+        match self.adapter.stop_streams(target).await {
+            Ok(_) | Err(PhoneError::DeviceNotFound(_)) => Ok(()),
+            Err(err) => Err(map_phone_error(err)),
+        }
     }
 
     async fn close_tunnel(&self, udid: &str) -> Result<(), PhysicalIosError> {
@@ -915,9 +889,23 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         self.block_sensitive_apps.store(enabled, Ordering::Release);
     }
 
+    fn is_privacy_curtain_active(&self, udid: &str) -> bool {
+        self.native_is_privacy_curtain_active(udid)
+    }
+
+    async fn pause_device(&self, udid: &str) -> Result<(), PhysicalIosError> {
+        self.native_pause_device(udid).await
+    }
+
+    async fn resume_device(&self, udid: &str) -> Result<(), PhysicalIosError> {
+        self.native_resume_device(udid).await
+    }
+
     fn seal_shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
-        self.adapter.privacy_curtain().set_global_curtain(true);
+        if !matches!(&self.link, Some(DaemonLink::Supervised(d)) if d.is_shared()) {
+            self.adapter.privacy_curtain().set_global_curtain(true);
+        }
     }
 
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError> {

@@ -175,6 +175,10 @@ struct SpyPhoneEngine {
     estop_notify: Notify,
     paused_devices: Mutex<Vec<String>>,
     pause_notify: Notify,
+    resumed_devices: Mutex<Vec<String>>,
+    resume_notify: Notify,
+    resume_all_calls: AtomicUsize,
+    resume_all_notify: Notify,
     revoked_devices: Mutex<Vec<String>>,
     revoke_notify: Notify,
 }
@@ -188,8 +192,44 @@ impl SpyPhoneEngine {
             estop_notify: Notify::new(),
             paused_devices: Mutex::new(Vec::new()),
             pause_notify: Notify::new(),
+            resumed_devices: Mutex::new(Vec::new()),
+            resume_notify: Notify::new(),
+            resume_all_calls: AtomicUsize::new(0),
+            resume_all_notify: Notify::new(),
             revoked_devices: Mutex::new(Vec::new()),
             revoke_notify: Notify::new(),
+        }
+    }
+
+    async fn wait_resumed_contains(&self, device_id: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let notified = self.resume_notify.notified();
+            if self
+                .resumed_devices
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d == device_id)
+            {
+                return;
+            }
+            tokio::time::timeout_at(deadline, notified)
+                .await
+                .expect("timed out waiting for resume_device propagation");
+        }
+    }
+
+    async fn wait_resume_all_at_least(&self, min: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let notified = self.resume_all_notify.notified();
+            if self.resume_all_calls.load(Ordering::SeqCst) >= min {
+                return;
+            }
+            tokio::time::timeout_at(deadline, notified)
+                .await
+                .expect("timed out waiting for resume_all propagation");
         }
     }
 
@@ -279,6 +319,30 @@ impl PhoneEngine for SpyPhoneEngine {
             .unwrap()
             .push(device_id.to_owned());
         self.pause_notify.notify_waiters();
+    }
+
+    async fn resume_device(&self, device_id: &str) {
+        self.inner.resume_device(device_id).await;
+        self.resumed_devices
+            .lock()
+            .unwrap()
+            .push(device_id.to_owned());
+        self.resume_notify.notify_waiters();
+    }
+
+    async fn resume_all(&self) -> Value {
+        let report = self.inner.resume_all().await;
+        self.resume_all_calls.fetch_add(1, Ordering::SeqCst);
+        self.resume_all_notify.notify_waiters();
+        report
+    }
+
+    fn is_emergency_stopped(&self) -> bool {
+        self.inner.is_emergency_stopped()
+    }
+
+    fn is_device_stopped(&self, device_id: &str) -> bool {
+        self.inner.is_device_stopped(device_id)
     }
 
     async fn revoke_device_control(&self, device_id: &str) {
@@ -474,6 +538,87 @@ async fn device_service_watcher_propagates_pause_control_disabled_disable_and_sh
     devices.shutdown_all().await;
     spy.wait_estop_at_least(before_shutdown + 1).await;
 
+    drop(engine);
+    drop(spy);
+    watcher.abort();
+}
+
+#[tokio::test]
+async fn sim14_watcher_bridge_propagates_resume_device_and_resume_all_on_reenable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
+    let factory: PhysicalIosFactory = {
+        let phys = Arc::clone(&phys_service);
+        Arc::new(move || Ok(Arc::clone(&phys)))
+    };
+    let fake_host = FakeDeviceHost::new(vec![FakeHubDevice::ios("sim-01", "iPhone Sim").booted()]);
+    let devices = DeviceService::with_host_and_physical_ios(
+        tmp.path().to_path_buf(),
+        "test-token".into(),
+        fake_host,
+        DeviceIdleConfig::default(),
+        factory,
+    );
+
+    let spy = Arc::new(SpyPhoneEngine::new());
+    let engine: Arc<dyn PhoneEngine> = spy.clone();
+    let watcher = spawn_device_event_watcher(&devices, &engine).expect("tokio runtime active");
+
+    devices
+        .configure(configure_input(Some(true), Some(true), None))
+        .await
+        .unwrap();
+    devices.list(false, None).await.unwrap();
+
+    // Pause physical iPhone -> watcher pauses engine; resume -> watcher resumes engine.
+    phys_service.pause(PHYS_UDID).await.unwrap();
+    devices.list(false, None).await.unwrap();
+    spy.wait_paused_contains(PHYS_UDID).await;
+
+    phys_service.resume(PHYS_UDID).await.unwrap();
+    devices.list(false, None).await.unwrap();
+    spy.wait_resumed_contains(PHYS_UDID).await;
+
+    // Emergency stop on PhoneEngine surfaces `paused == Some(true)` through DeviceService bridge.
+    let _ = engine.emergency_stop_all().await;
+    devices.notify_state_changed();
+    let stopped_state = devices.state().await;
+    assert!(
+        stopped_state
+            .devices
+            .iter()
+            .any(|d| d.id == "sim-01" && d.paused == Some(true)),
+        "expected sim-01 paused via PhoneEngineBridge overlay: {:?}",
+        stopped_state.devices
+    );
+
+    // Resuming all devices through DeviceService clears PhoneEngine stop and `paused` overlay.
+    devices.resume_all_devices().await;
+    assert!(!engine.is_emergency_stopped());
+    let resumed_state = devices.state().await;
+    assert!(
+        resumed_state
+            .devices
+            .iter()
+            .any(|d| d.id == "sim-01" && d.paused != Some(true)),
+        "expected sim-01 unpaused after resume_all_devices: {:?}",
+        resumed_state.devices
+    );
+
+    // Disable -> Re-enable device support calls resume_all on transition back to enabled.
+    let before_resume_all = spy.resume_all_calls.load(Ordering::SeqCst);
+    devices
+        .configure(configure_input(Some(false), None, None))
+        .await
+        .unwrap();
+    spy.wait_estop_at_least(1).await;
+    devices
+        .configure(configure_input(Some(true), Some(true), None))
+        .await
+        .unwrap();
+    spy.wait_resume_all_at_least(before_resume_all + 1).await;
+
+    devices.shutdown_all().await;
     drop(engine);
     drop(spy);
     watcher.abort();

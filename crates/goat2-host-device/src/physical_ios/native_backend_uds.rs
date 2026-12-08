@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 use super::native_backend::{NativeRustIosBackend, native_unavailable};
 use super::native_backend_map::{foreground_from_detail, map_receipt_error};
 use super::{
-    ForegroundState, InstalledAppInfo, PairWifiResult, PhysicalIosError, SidecarWsEndpoint,
-    SpringBoardIconState, WaitAuthOptions, WaitAuthResult, WaitStableOptions, WaitStableResult,
-    validate_lan_wifi_host, validate_udid,
+    ForegroundState, InstalledAppInfo, PairWifiResult, PhysicalIosError, SpringBoardIconState,
+    WaitAuthOptions, WaitAuthResult, WaitStableOptions, WaitStableResult, validate_lan_wifi_host,
+    validate_udid,
 };
 
 /// Default bound for one daemon UDS request.
@@ -529,34 +529,6 @@ impl NativeRustIosBackend {
         self.daemon_springboard_icons(&dev_id).await
     }
 
-    /// The daemon's `/stream?deviceId=` socket. It sends self-describing GHEV v1 frames (the
-    /// HVCC-length-prefixed flag says which framing a frame carries) and the web client decodes
-    /// either framing, so `hvcc` and `annexb` viewers share it; there is no MJPEG there.
-    pub(crate) async fn native_stream_endpoint(
-        &self,
-        udid: &str,
-        format: &'static str,
-    ) -> Result<SidecarWsEndpoint, PhysicalIosError> {
-        if !matches!(format, "hvcc" | "annexb") {
-            return Err(PhysicalIosError::InvalidInput(
-                "Unsupported stream format".into(),
-            ));
-        }
-        let canonical = validate_udid(udid)?;
-        let Some(ep) = self.ws_endpoint().await? else {
-            return Err(native_unavailable("live video"));
-        };
-        let dev_id = self.resolve_device_id(&canonical).await;
-        if self.pixel_epoch(&dev_id).is_none() {
-            return Err(PhysicalIosError::ControlDisabled);
-        }
-        Ok(SidecarWsEndpoint {
-            url: ep.stream_url(&dev_id),
-            bearer_token: ep.token,
-            wifi_host: None,
-        })
-    }
-
     /// One bounded daemon request; `ok:false` maps through [`uds_error`].
     pub(crate) async fn uds_call(
         &self,
@@ -573,6 +545,34 @@ impl NativeRustIosBackend {
         .map_err(super::native_backend_map::map_phone_error)?;
         if resp.ok {
             Ok(resp.result.unwrap_or(Value::Null))
+        } else {
+            Err(uds_error(resp.error))
+        }
+    }
+
+    /// Like [`Self::uds_call`], returning `Ok(None)` when the daemon reports `method_not_found`
+    /// or `unimplemented` (for backward compatibility with older sidecar releases).
+    pub(crate) async fn uds_call_optional(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Option<Value>, PhysicalIosError> {
+        let resp = tokio::time::timeout(
+            timeout,
+            self.adapter().sidecar_transport().call_raw(method, params),
+        )
+        .await
+        .map_err(|_| PhysicalIosError::Timeout)?
+        .map_err(super::native_backend_map::map_phone_error)?;
+        if resp.ok {
+            Ok(Some(resp.result.unwrap_or(Value::Null)))
+        } else if resp
+            .error
+            .as_ref()
+            .is_some_and(|e| matches!(e.code.as_str(), "method_not_found" | "unimplemented"))
+        {
+            Ok(None)
         } else {
             Err(uds_error(resp.error))
         }
@@ -677,47 +677,6 @@ impl NativeRustIosBackend {
         })
     }
 
-    /// Keep-awake through the daemon. Start needs the epoch of a live daemon lease; the backend
-    /// holds one for its own session (fencing only: every mutation is still authorized by the
-    /// service), so a read-only viewer stays awake too.
-    pub(crate) async fn daemon_keep_awake(
-        &self,
-        dev_id: &str,
-        enabled: bool,
-    ) -> Result<bool, PhysicalIosError> {
-        if !enabled {
-            let v = self
-                .uds_call(
-                    "keep_awake",
-                    json!({ "deviceId": dev_id, "action": "stop" }),
-                    UDS_CALL_TIMEOUT,
-                )
-                .await?;
-            return Ok(v
-                .get("keepAwakeActive")
-                .and_then(Value::as_bool)
-                .unwrap_or(false));
-        }
-        let epoch = match self.adapter().lock_state(dev_id).await {
-            Some(lock) if lock.allow_control && !lock.paused => lock.control_epoch,
-            _ => {
-                self.adapter()
-                    .grant_control(dev_id, "physical-ios-service")
-                    .await
-                    .map_err(super::native_backend_map::map_phone_error)?
-                    .control_epoch
-            }
-        };
-        let v = self
-            .uds_call(
-                "keep_awake",
-                json!({ "deviceId": dev_id, "action": "start", "controlEpoch": epoch }),
-                UDS_CALL_TIMEOUT,
-            )
-            .await?;
-        Ok(v.get("keepAwakeActive").and_then(Value::as_bool) == Some(true))
-    }
-
     pub(crate) async fn daemon_list_apps(
         &self,
         dev_id: &str,
@@ -756,73 +715,6 @@ impl NativeRustIosBackend {
             )
             .await?;
         parse_pair_wifi(udid, host, &v)
-    }
-
-    /// Screenshot straight from the daemon's observation, released only under the same rule as
-    /// control: observation and daemon both explicitly unlocked, no lock banner, no secure screen,
-    /// curtain inactive and every element well formed and non-secure.
-    pub(crate) async fn daemon_capture_png(
-        &self,
-        dev_id: &str,
-    ) -> Result<Vec<u8>, PhysicalIosError> {
-        use base64::Engine as _;
-        let receipt = self
-            .uds_call(
-                "observe",
-                json!({ "deviceId": dev_id, "includeImage": true, "includeScreenshot": true }),
-                UDS_CALL_TIMEOUT,
-            )
-            .await?;
-        if receipt.get("verdict").and_then(Value::as_str) != Some("confirmed") {
-            return Err(PhysicalIosError::UpstreamError(
-                "observation not confirmed".into(),
-            ));
-        }
-        let mut detail = receipt.get("detail").cloned().unwrap_or(Value::Null);
-        let b64 = detail
-            .as_object_mut()
-            .and_then(|o| o.remove("screenshotBase64"));
-        let flag_false = |k: &str| detail.get(k).and_then(Value::as_bool) == Some(false);
-        let elements_clear = detail
-            .get("elements")
-            .and_then(Value::as_array)
-            .is_some_and(|items| {
-                items.iter().all(|it| {
-                    serde_json::from_value::<goat2_phone::ObservedElement>(it.clone())
-                        .is_ok_and(|el| !el.is_secure)
-                })
-            });
-        if !(flag_false("secureScreenDetected")
-            && flag_false("privacyCurtainActive")
-            && elements_clear)
-        {
-            return Err(PhysicalIosError::DeviceLocked);
-        }
-        let daemon = self.physical_lock_state(dev_id).await;
-        if combine_lock_state(&detail, daemon) != LockStateReport::Unlocked {
-            return Err(PhysicalIosError::DeviceLocked);
-        }
-        b64.as_ref()
-            .and_then(Value::as_str)
-            .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
-            .filter(|png| png.starts_with(b"\x89PNG\r\n\x1a\n"))
-            .ok_or_else(|| PhysicalIosError::UpstreamError("screenshot unavailable".into()))
-    }
-
-    /// Stops the daemon's DisplayService video for one device. Only a device the daemon no
-    /// longer knows counts as having nothing to stop; any other failure is reported.
-    pub(crate) async fn daemon_stop_video(&self, dev_id: &str) -> Result<(), PhysicalIosError> {
-        match self
-            .uds_call(
-                "stop_video",
-                json!({ "deviceId": dev_id }),
-                UDS_CALL_TIMEOUT,
-            )
-            .await
-        {
-            Ok(_) | Err(PhysicalIosError::NotFound) => Ok(()),
-            Err(err) => Err(err),
-        }
     }
 
     pub(crate) async fn observe_detail(&self, dev_id: &str) -> Result<Value, PhysicalIosError> {

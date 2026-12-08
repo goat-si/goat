@@ -67,6 +67,11 @@ struct FakeState {
     lock_state_hangs: std::sync::atomic::AtomicBool,
     epoch: AtomicU64,
     granted: StdMutex<bool>,
+    paused: StdMutex<bool>,
+    keep_awake_unsupported: std::sync::atomic::AtomicBool,
+    screenshot_supported: std::sync::atomic::AtomicBool,
+    screenshot_secure: std::sync::atomic::AtomicBool,
+    screenshot_curtain: std::sync::atomic::AtomicBool,
     lock_banner: std::sync::atomic::AtomicBool,
     challenge_pending: std::sync::atomic::AtomicBool,
     /// Id of the pending challenge (each begin opens a new one and replaces the previous).
@@ -104,6 +109,11 @@ impl FakeDaemon {
             lock_state_hangs: std::sync::atomic::AtomicBool::new(false),
             epoch: AtomicU64::new(1),
             granted: StdMutex::new(false),
+            paused: StdMutex::new(false),
+            keep_awake_unsupported: std::sync::atomic::AtomicBool::new(false),
+            screenshot_supported: std::sync::atomic::AtomicBool::new(false),
+            screenshot_secure: std::sync::atomic::AtomicBool::new(false),
+            screenshot_curtain: std::sync::atomic::AtomicBool::new(false),
             lock_banner: std::sync::atomic::AtomicBool::new(false),
             challenge_pending: std::sync::atomic::AtomicBool::new(false),
             challenge_id: AtomicU64::new(0),
@@ -318,10 +328,22 @@ async fn handle_uds(
                 let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
                 Ok(json!({"deviceId": NATIVE_UDID, "controlEpoch": epoch}))
             }
+            Some("pause") => {
+                *state.paused.lock().unwrap() = true;
+                *state.granted.lock().unwrap() = false;
+                let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(json!({"deviceId": NATIVE_UDID, "controlEpoch": epoch}))
+            }
+            Some("resume") => {
+                *state.paused.lock().unwrap() = false;
+                let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(json!({"deviceId": NATIVE_UDID, "controlEpoch": epoch}))
+            }
             Some("status") => {
                 let granted = *state.granted.lock().unwrap();
+                let paused = *state.paused.lock().unwrap();
                 Ok(
-                    json!({"deviceId": NATIVE_UDID, "allowControl": granted, "paused": false,
+                    json!({"deviceId": NATIVE_UDID, "allowControl": granted, "paused": paused,
                     "owner": if granted { json!("physical-ios-service") } else { Value::Null },
                     "controlEpoch": state.epoch.load(Ordering::SeqCst)}),
                 )
@@ -334,19 +356,45 @@ async fn handle_uds(
             }
             Ok(json!({"deviceId": NATIVE_UDID, "lockState": *state.lock_state.lock().unwrap()}))
         }
-        "keep_awake" => match params["action"].as_str() {
-            Some("start") => {
-                if !*state.granted.lock().unwrap() {
-                    return Err(("missing_control_epoch", "no lease".into()));
-                }
-                if params["controlEpoch"].as_u64() != Some(state.epoch.load(Ordering::SeqCst)) {
-                    return Err(("stale_control_epoch", "stale".into()));
-                }
-                Ok(json!({"deviceId": NATIVE_UDID, "keepAwakeActive": true, "verified": true}))
+        "screenshot" => {
+            if !state.screenshot_supported.load(Ordering::SeqCst) {
+                return Err(not_found());
             }
-            Some("stop") => Ok(json!({"deviceId": NATIVE_UDID, "keepAwakeActive": false})),
-            _ => Err(("invalid_argument", "action".into())),
-        },
+            use base64::Engine as _;
+            let mut resp = json!({
+                "deviceId": NATIVE_UDID,
+                "pngBase64": base64::engine::general_purpose::STANDARD.encode(FAKE_PNG),
+                "secureScreenDetected": state.screenshot_secure.load(Ordering::SeqCst),
+                "privacyCurtainActive": state.screenshot_curtain.load(Ordering::SeqCst),
+            });
+            if let Some(locked) = (state.observe_locked.lock().unwrap())(0) {
+                resp["locked"] = json!(locked);
+            }
+            if state.lock_banner.load(Ordering::SeqCst) {
+                resp["banners"] = json!(["device_locked"]);
+            }
+            Ok(resp)
+        }
+        "keep_awake" => {
+            if state.keep_awake_unsupported.load(Ordering::SeqCst) {
+                return Err(not_found());
+            }
+            match params["action"].as_str() {
+                Some("start") => {
+                    if let Some(epoch) = params.get("controlEpoch") {
+                        if !*state.granted.lock().unwrap() {
+                            return Err(("missing_control_epoch", "no lease".into()));
+                        }
+                        if epoch.as_u64() != Some(state.epoch.load(Ordering::SeqCst)) {
+                            return Err(("stale_control_epoch", "stale".into()));
+                        }
+                    }
+                    Ok(json!({"deviceId": NATIVE_UDID, "keepAwakeActive": true, "verified": true}))
+                }
+                Some("stop") => Ok(json!({"deviceId": NATIVE_UDID, "keepAwakeActive": false})),
+                _ => Err(("invalid_argument", "action".into())),
+            }
+        }
         "list_apps" => Ok(json!({"apps": [
             {"bundleId": "com.example.notes", "name": "Notes", "version": "2.1"},
             {"bundleIdentifier": "com.example.bare"}
@@ -468,9 +516,13 @@ async fn native_viewer_relays_daemon_stream_for_annexb_clients() {
     let keep_awake = fake.calls("keep_awake");
     assert_eq!(keep_awake.len(), 1, "viewing engages keep-awake once");
     assert_eq!(keep_awake[0]["action"], "start");
-    assert_eq!(
-        keep_awake[0]["controlEpoch"],
-        fake.state.epoch.load(Ordering::SeqCst)
+    assert!(
+        keep_awake[0].get("controlEpoch").is_none(),
+        "read-only viewing keep-awake must not attach a controlEpoch"
+    );
+    assert!(
+        !fake.calls("control").iter().any(|p| p["action"] == "grant"),
+        "read-only viewing keep-awake must never call control/grant"
     );
     server.abort();
 }
@@ -638,11 +690,37 @@ async fn native_daemon_methods_are_wired_and_never_fake_success() {
     assert_eq!(paired.address.as_deref(), Some("192.168.1.42"));
     assert_eq!(fake.calls("pair_wifi")[0]["endpoint"], "192.168.1.42");
 
-    // Keep-awake takes a daemon lease first (read-only viewing has none), then starts with it.
+    // Read-only keep-awake never grants control; attaches controlEpoch only when already granted.
     assert!(backend.set_keep_awake(NATIVE_UDID, true).await.unwrap());
-    assert_eq!(fake.calls("control")[1]["action"], "grant");
+    assert!(
+        !fake.calls("control").iter().any(|p| p["action"] == "grant"),
+        "read-only keep-awake must never invoke control/grant"
+    );
+    assert!(fake.calls("keep_awake")[0].get("controlEpoch").is_none());
     assert!(!backend.set_keep_awake(NATIVE_UDID, false).await.unwrap());
     assert_eq!(fake.calls("keep_awake")[1]["action"], "stop");
+
+    // When a control lease is already held, keep-awake forwards its controlEpoch without re-granting.
+    let lease = backend
+        .adapter()
+        .grant_control(NATIVE_UDID, "test-owner")
+        .await
+        .unwrap();
+    assert!(backend.set_keep_awake(NATIVE_UDID, true).await.unwrap());
+    assert_eq!(
+        fake.calls("keep_awake")[2]["controlEpoch"],
+        lease.control_epoch
+    );
+
+    // Older sidecars lacking `keep_awake` (`method_not_found`) degrade gracefully to Ok(false).
+    fake.state
+        .keep_awake_unsupported
+        .store(true, Ordering::SeqCst);
+    assert!(!backend.set_keep_awake(NATIVE_UDID, true).await.unwrap());
+    assert!(!backend.set_keep_awake(NATIVE_UDID, false).await.unwrap());
+    fake.state
+        .keep_awake_unsupported
+        .store(false, Ordering::SeqCst);
 
     backend.stop_media_stream(NATIVE_UDID, true).await.unwrap();
     assert_eq!(fake.calls("stop_video").len(), 1);
@@ -1875,5 +1953,165 @@ async fn shared_native_daemon_spawns_at_most_one_process_for_device_and_screen_p
     assert!(
         phone_adapter.try_list_devices().await.is_err(),
         "host shutdown must permanently seal the shared daemon"
+    );
+}
+
+#[tokio::test]
+async fn shared_native_daemon_unifies_privacy_curtain_and_service_ensure_pause_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("curtain_starts");
+    let exe = write_fake_serve(
+        dir.path(),
+        &FakeServe::Ready {
+            ws_addr: "127.0.0.1:46112",
+            marker: &marker,
+        },
+    );
+    let daemon = Arc::new(test_daemon(&exe, dir.path()));
+    let phys_backend = Arc::new(NativeRustIosBackend::with_shared_daemon(
+        Arc::clone(&daemon),
+        dir.path().to_path_buf(),
+    ));
+    let phone_adapter = Arc::new(goat2_phone::Goat2PhoneAdapter::for_daemon_provider(
+        Arc::clone(&daemon) as Arc<dyn goat2_phone::SidecarDaemonProvider>,
+    ));
+
+    // Single PrivacyCurtainGate shared by NativeDaemon, NativeRustIosBackend, and Goat2PhoneAdapter.
+    assert!(Arc::ptr_eq(
+        &daemon.privacy_curtain(),
+        &phys_backend.adapter().privacy_curtain()
+    ));
+    assert!(Arc::ptr_eq(
+        &daemon.privacy_curtain(),
+        &phone_adapter.privacy_curtain()
+    ));
+
+    // Raising the curtain from the screen.phone() adapter fails closed in PhysicalIosService::ensure.
+    let shared_service = PhysicalIosService::new(phys_backend.clone());
+    phone_adapter
+        .privacy_curtain()
+        .set_device_curtain(NATIVE_UDID, true);
+    assert!(phys_backend.is_privacy_curtain_active(NATIVE_UDID));
+    assert_eq!(
+        shared_service
+            .observe(NATIVE_UDID, ObserveOptions::default())
+            .await
+            .unwrap_err(),
+        PhysicalIosError::DevicePaused
+    );
+    // Resuming through PhysicalIosService clears the shared curtain even when daemon is stopped.
+    shared_service.resume(NATIVE_UDID).await.unwrap();
+    assert!(!daemon.privacy_curtain().is_active(NATIVE_UDID));
+
+    // Toggling Device Support OFF on a shared daemon must not poison the shared curtain.
+    phys_backend.seal_shutdown();
+    assert!(
+        !daemon.privacy_curtain().is_global_curtain(),
+        "shared backend seal_shutdown must not raise the shared global curtain"
+    );
+
+    // Against FakeDaemon: PhysicalIosService pause/resume propagate to daemon `control` and curtain.
+    let fake = FakeDaemon::start().await;
+    let fake_backend = Arc::new(fake.backend());
+    let fake_service = PhysicalIosService::new(fake_backend.clone());
+    fake_service.pause(NATIVE_UDID).await.unwrap();
+    assert!(
+        fake_backend
+            .adapter()
+            .privacy_curtain()
+            .is_active(NATIVE_UDID)
+    );
+    assert!(
+        fake.calls("control").iter().any(|p| p["action"] == "pause"),
+        "pause must propagate control/pause to the daemon"
+    );
+    assert_eq!(
+        fake_service.screenshot_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::DevicePaused
+    );
+
+    fake_service.resume(NATIVE_UDID).await.unwrap();
+    assert!(
+        !fake_backend
+            .adapter()
+            .privacy_curtain()
+            .is_active(NATIVE_UDID)
+    );
+    assert!(
+        fake.calls("control")
+            .iter()
+            .any(|p| p["action"] == "resume"),
+        "resume must propagate control/resume to the daemon"
+    );
+    assert_eq!(
+        fake_service.screenshot_png(NATIVE_UDID).await.unwrap(),
+        FAKE_PNG
+    );
+}
+
+#[tokio::test]
+async fn daemon_capture_png_uses_lightweight_screenshot_rpc_and_falls_back_to_observe() {
+    let fake = FakeDaemon::start().await;
+    let backend = fake.backend();
+
+    // 1. When daemon supports lightweight `screenshot`, capture uses it directly without `observe`.
+    fake.state
+        .screenshot_supported
+        .store(true, Ordering::SeqCst);
+    let png = backend.daemon_capture_png(NATIVE_UDID).await.unwrap();
+    assert_eq!(png, FAKE_PNG);
+    assert_eq!(fake.calls("screenshot").len(), 1);
+    assert_eq!(
+        fake.calls("observe").len(),
+        0,
+        "lightweight screenshot path must skip full AX observe"
+    );
+
+    // 2. Fail-closed checks on lightweight `screenshot`: secure screen, curtain, unknown lock, local curtain.
+    fake.state.screenshot_secure.store(true, Ordering::SeqCst);
+    assert_eq!(
+        backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::DeviceLocked
+    );
+    fake.state.screenshot_secure.store(false, Ordering::SeqCst);
+
+    fake.state.screenshot_curtain.store(true, Ordering::SeqCst);
+    assert_eq!(
+        backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::DeviceLocked
+    );
+    fake.state.screenshot_curtain.store(false, Ordering::SeqCst);
+
+    *fake.state.lock_state.lock().unwrap() = "locked";
+    assert_eq!(
+        backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::DeviceLocked
+    );
+    *fake.state.lock_state.lock().unwrap() = "unlocked";
+
+    backend
+        .adapter()
+        .privacy_curtain()
+        .set_device_curtain(NATIVE_UDID, true);
+    assert_eq!(
+        backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::DeviceLocked
+    );
+    backend
+        .adapter()
+        .privacy_curtain()
+        .set_device_curtain(NATIVE_UDID, false);
+
+    // 3. When daemon returns `method_not_found` for `screenshot`, fall back to `observe`.
+    fake.state
+        .screenshot_supported
+        .store(false, Ordering::SeqCst);
+    let observe_before = fake.calls("observe").len();
+    let fallback_png = backend.daemon_capture_png(NATIVE_UDID).await.unwrap();
+    assert_eq!(fallback_png, FAKE_PNG);
+    assert_eq!(
+        fake.calls("observe").len(),
+        observe_before + 1,
+        "method_not_found on screenshot must fall back to observe"
     );
 }

@@ -491,6 +491,7 @@ export function createDeviceStreamClient(
   const MAX_GOP_BYTES = 8 * 1024 * 1024;
   type GopChunk = { readonly isKey: boolean; readonly timestamp: number; readonly data: Uint8Array };
   let gopConfig: VideoDecoderConfig | null = null;
+  let lastAndroidCodecConfig: VideoDecoderConfig | null = null;
   let gopChunks: GopChunk[] = [];
   let gopBytes = 0;
   let gopOverflowed = false;
@@ -536,6 +537,7 @@ export function createDeviceStreamClient(
   let screen: DeviceScreenSize | null = null;
   let lastFrameLandscape: boolean | null = null;
   let firstFrame = false;
+  let hadFirstFrame = false;
   let configuring = false;
   let mjpeg = false;
   // Without WebCodecs an iOS feed tries WebRTC before MJPEG and drops to MJPEG once if a
@@ -634,6 +636,7 @@ export function createDeviceStreamClient(
   const frameReceived = () => {
     if (firstFrame) return;
     firstFrame = true;
+    hadFirstFrame = true;
     clearFrameTimer();
     setStatus("streaming");
   };
@@ -918,10 +921,21 @@ export function createDeviceStreamClient(
       const pending = replayPendingChunks;
       replayPendingChunks = [];
       replayingGop = false;
+      const replayBatch = pending[0]?.isKey ? pending : [...snapshot, ...pending];
+      if (replayBatch.length > SOFT_DECODE_QUEUE) {
+        gopChunks = [];
+        gopBytes = 0;
+        gopOverflowed = true;
+        awaitingKeyframe = true;
+        if (platform === "ios") armKeyframeWaitWatchdog();
+        else requestAndroidKeyframe();
+        return;
+      }
       awaitingKeyframe = false;
       try {
-        for (const chunk of pending[0]?.isKey ? pending : [...snapshot, ...pending]) {
+        for (const chunk of replayBatch) {
           if (!videoDecoder || videoDecoder.state !== "configured") throw new Error("Decoder closed during replay");
+          if (platform === "ios") armDecoderStallWatchdog();
           videoDecoder.decode(new EncodedVideoChunk({ type: chunk.isKey ? "key" : "delta", timestamp: chunk.timestamp, data: chunk.data }));
         }
       } catch {
@@ -970,7 +984,19 @@ export function createDeviceStreamClient(
       return;
     }
     if (!videoDecoder || videoDecoder.state === "closed") {
-      if (!gopConfig) return;
+      if (!gopConfig) {
+        if (platform === "ios") {
+          armKeyframeWaitWatchdog();
+          if (
+            !isDocumentHidden() &&
+            awaitingKeyframeSince !== null &&
+            Date.now() - awaitingKeyframeSince >= IOS_KEYFRAME_WAIT_TIMEOUT_MS
+          ) {
+            abortIosForFreshKeyframe();
+          }
+        }
+        return;
+      }
       if (!tryReplayGop()) recoverDecoder();
       return;
     }
@@ -1207,6 +1233,7 @@ export function createDeviceStreamClient(
       controller = null;
       videoController.abort();
       closeDecoder();
+      if (fastIosRetry && hadFirstFrame) clearFrameTimer();
       connecting(retryDetail);
       scheduleRetry("video", () => void readIosVideo(), fastIosRetry ? FAST_RETRY_DELAY_MS : RETRY_DELAY_MS);
     }
@@ -1672,6 +1699,7 @@ export function createDeviceStreamClient(
         // The encoder restarts at a new size when the device rotates; the
         // next keyframe carries a fresh SPS, so the decoder is rebuilt from it.
         if (isVideoSessionMessage(event.data)) {
+          lastAndroidCodecConfig = null;
           clearGopBuffer();
           closeDecoder();
           configuring = false;
@@ -1689,12 +1717,26 @@ export function createDeviceStreamClient(
       const scanned = needsScan ? scanAccessUnit(packet.data) : null;
       const isKey = packet.isKey ?? scanned?.isKey ?? false;
       if (isKey) clearAndroidKeyframeRetry();
+      if (scanned?.sps) {
+        const nextCodec = avcCodecString(scanned.sps);
+        if (lastAndroidCodecConfig && lastAndroidCodecConfig.codec !== nextCodec) {
+          lastAndroidCodecConfig = null;
+          clearGopBuffer();
+          closeDecoder();
+        }
+        lastAndroidCodecConfig = { codec: nextCodec };
+      }
       if (replayingGop) { decode(isKey, packet.data, packet.timestamp); return; }
-      if (scanned?.sps && (!videoDecoder || videoDecoder.state !== "configured")) {
+      const resolvedAndroidConfig = scanned?.sps
+        ? { codec: avcCodecString(scanned.sps) }
+        : isKey
+          ? lastAndroidCodecConfig
+          : null;
+      if (resolvedAndroidConfig && (!videoDecoder || videoDecoder.state !== "configured")) {
         if (configuring) { recordGopChunk(isKey, packet.data, packet.timestamp ?? timestamp); timestamp += FRAME_DURATION_US; return; }
         configuring = true;
         clearGopBuffer();
-        gopConfig = { codec: avcCodecString(scanned.sps) };
+        gopConfig = resolvedAndroidConfig;
         recordGopChunk(isKey, packet.data, packet.timestamp ?? timestamp);
         timestamp += FRAME_DURATION_US;
         const epoch = decoderEpoch;
@@ -1704,7 +1746,12 @@ export function createDeviceStreamClient(
             if (!isCurrent() || epoch !== decoderEpoch) return;
             configuring = false;
             if (!configured) return;
-            if (!gopOverflowed && gopChunks.length > 0 && gopChunks[0]?.isKey) {
+            if (
+              !gopOverflowed &&
+              gopChunks.length > 0 &&
+              gopChunks[0]?.isKey &&
+              gopChunks.length <= SOFT_DECODE_QUEUE
+            ) {
               awaitingKeyframe = false;
               const buffered = gopChunks.slice();
               try {
@@ -1745,7 +1792,10 @@ export function createDeviceStreamClient(
       if (socket !== ws) return;
       socket = null;
       clearAndroidKeyframeRetry();
-      if (!inputOnly) clearGopBuffer();
+      if (!inputOnly) {
+        lastAndroidCodecConfig = null;
+        clearGopBuffer();
+      }
       closeDecoder();
       if (stopped) return;
       events.onInputConnected(false, event.reason || `closed ${event.code}`);
@@ -1784,6 +1834,8 @@ export function createDeviceStreamClient(
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibilityChange);
     generation++;
     configuring = false;
+    lastAndroidCodecConfig = null;
+    hadFirstFrame = false;
     clearAndroidKeyframeRetry();
     transientIosErrors = 0;
     fastIosRetry = false;
@@ -1804,6 +1856,8 @@ export function createDeviceStreamClient(
     if (stopped) return;
     stopped = true;
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityChange);
+    lastAndroidCodecConfig = null;
+    hadFirstFrame = false;
     clearGopBuffer();
     clearAndroidKeyframeRetry();
     probeController?.abort(); probeController = null;

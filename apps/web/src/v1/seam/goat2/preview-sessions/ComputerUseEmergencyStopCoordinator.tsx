@@ -1,6 +1,12 @@
 import { useWebT } from "../../../../i18n/index.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
-import { devicePhysicalList, devicePhysicalPause, readDevicePhysicalMeta, useDeviceState } from "../../state/device.ts";
+import {
+  devicePause,
+  devicePhysicalList,
+  devicePhysicalPause,
+  readDevicePhysicalMeta,
+  useDeviceState,
+} from "../../state/device.ts";
 import { useEscEmergencyStop } from "../cua/ComputerUseEscStopNotice.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
@@ -10,18 +16,58 @@ export function ComputerUseEmergencyStopCoordinator() {
   const t = useWebT();
   const { desktopActive, client } = useComputerUseSessions({ trackPreviewExpiry: false });
   const { state } = useDeviceState(GOAT2_ENVIRONMENT_ID);
-  const candidates = state.sessions.filter((session) => {
-    if (session.platform !== "ios" || session.hostId !== "local") return false;
-    const device = state.devices.find((item) => item.hostId === session.hostId && item.id === session.deviceId);
-    if (!device) return true;
+
+  const physicalIds: string[] = [];
+  const unknownIosIds: string[] = [];
+  const genericTargets: Array<{ readonly deviceId: string; readonly hostId: string }> = [];
+  const seenPhysical = new Set<string>();
+  const seenUnknown = new Set<string>();
+  const seenGeneric = new Set<string>();
+
+  for (const session of state.sessions) {
+    const device = state.devices.find(
+      (item) => item.hostId === session.hostId && item.id === session.deviceId,
+    );
+    const key = `${session.hostId}\u0000${session.deviceId}`;
+    if (!device) {
+      if (session.platform === "ios" && session.hostId === "local") {
+        if (!seenUnknown.has(session.deviceId)) {
+          seenUnknown.add(session.deviceId);
+          unknownIosIds.push(session.deviceId);
+        }
+      } else if (!seenGeneric.has(key)) {
+        seenGeneric.add(key);
+        genericTargets.push({ deviceId: session.deviceId, hostId: session.hostId });
+      }
+      continue;
+    }
+
     const meta = readDevicePhysicalMeta(device);
-    return device.physical && meta.allowControl !== false && meta.paused !== true;
-  });
-  const physicalIds = [...new Set(candidates.filter((session) => {
-    const device = state.devices.find((item) => item.hostId === session.hostId && item.id === session.deviceId);
-    return device && readDevicePhysicalMeta(device).allowControl === true;
-  }).map((session) => session.deviceId))];
-  const unknownIds = [...new Set(candidates.filter((session) => !physicalIds.includes(session.deviceId)).map((session) => session.deviceId))];
+    if (meta.paused === true) continue;
+
+    if (device.physical && device.platform === "ios" && session.hostId === "local") {
+      if (meta.allowControl === false) continue;
+      if (meta.allowControl === true) {
+        if (!seenPhysical.has(session.deviceId)) {
+          seenPhysical.add(session.deviceId);
+          physicalIds.push(session.deviceId);
+        }
+      } else if (!seenUnknown.has(session.deviceId)) {
+        seenUnknown.add(session.deviceId);
+        unknownIosIds.push(session.deviceId);
+      }
+      continue;
+    }
+
+    // Active iOS Simulator, Android Emulator, physical Android, or remote device session.
+    if (!seenGeneric.has(key)) {
+      seenGeneric.add(key);
+      genericTargets.push({ deviceId: session.deviceId, hostId: session.hostId });
+    }
+  }
+
+  const hasDeviceCandidates =
+    physicalIds.length > 0 || unknownIosIds.length > 0 || genericTargets.length > 0;
   const reportFailure = (error?: unknown) => {
     const detail = error instanceof Error ? error.message : undefined;
     toastManager.add({ type: "error", title: t("sidebar.toast.stopFailed"), ...(detail ? { description: detail } : {}) });
@@ -32,16 +78,24 @@ export function ComputerUseEmergencyStopCoordinator() {
     }, reportFailure);
   };
   useEscEmergencyStop({
-    active: (desktopActive && client !== null) || candidates.length > 0,
+    active: (desktopActive && client !== null) || hasDeviceCandidates,
     capture: true,
     onEmergencyStop: (source) => {
       if (source !== "keyboard") return;
       if (desktopActive && client) run(() => client.stopComputerUse("Stopped with Esc"));
       for (const udid of physicalIds) run(() => devicePhysicalPause({ udid }, GOAT2_ENVIRONMENT_ID));
-      if (unknownIds.length) run(async () => {
+      for (const target of genericTargets) {
+        run(() =>
+          devicePause(
+            { deviceId: target.deviceId, hostId: target.hostId },
+            GOAT2_ENVIRONMENT_ID,
+          ),
+        );
+      }
+      if (unknownIosIds.length) run(async () => {
         const devices = await devicePhysicalList();
         const results = await Promise.all(devices
-          .filter((device) => unknownIds.includes(device.udid) && device.allowControl === true && device.paused !== true)
+          .filter((device) => unknownIosIds.includes(device.udid) && device.allowControl === true && device.paused !== true)
           .map((device) => devicePhysicalPause({ udid: device.udid }, GOAT2_ENVIRONMENT_ID)));
         for (const result of results) {
           if (result && typeof result === "object" && "ok" in result && result.ok === false) reportFailure();

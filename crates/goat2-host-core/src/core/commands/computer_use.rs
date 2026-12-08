@@ -271,6 +271,7 @@ impl Host {
         }
         if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
             let _ = phone_engine.emergency_stop_all().await;
+            self.inner.devices.notify_state_changed();
         }
         let _ = self.inner.computer_use_state.send_replace(state);
         halted
@@ -288,8 +289,14 @@ impl Host {
                 goat2_contracts::ComputerUseControlState::default(),
             ),
         };
+        let mut phone_was_stopped = false;
+        if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
+            phone_was_stopped = phone_engine.is_emergency_stopped();
+            let _ = phone_engine.resume_all().await;
+        }
+        self.inner.devices.resume_all_devices().await;
         let _ = self.inner.computer_use_state.send_replace(state);
-        resumed
+        resumed || phone_was_stopped
     }
 
     /// Notifies the computer-use engine of OS session lock/unlock transitions.

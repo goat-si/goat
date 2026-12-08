@@ -290,7 +290,7 @@ interface CardsProps {
 /** Grace period before an unpinned stopped desktop card whose app/window closed auto-dismisses (UI-P2). */
 export const WINDOW_GONE_AUTO_DISMISS_MS = 1_500;
 
-function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscopedCursor, isPinned, appClosed, onUnavailableReason, onDeviceShieldClick }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean; readonly allowUnscopedCursor: boolean; readonly isPinned?: boolean | undefined; readonly appClosed?: boolean | undefined; readonly onUnavailableReason?: ((cardId: string, reason: PreviewFrameNoPicture | undefined) => void) | undefined; readonly onDeviceShieldClick?: (() => void) | undefined }) {
+function CardPicture({ card, stopped, hidden = false, large, controls, agentCursor, allowUnscopedCursor, isPinned, appClosed, onUnavailableReason, onDeviceShieldClick }: { readonly card: PreviewCard; readonly stopped: boolean; readonly hidden?: boolean | undefined; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean; readonly allowUnscopedCursor: boolean; readonly isPinned?: boolean | undefined; readonly appClosed?: boolean | undefined; readonly onUnavailableReason?: ((cardId: string, reason: PreviewFrameNoPicture | undefined) => void) | undefined; readonly onDeviceShieldClick?: (() => void) | undefined }) {
   const t = useWebT();
   const browser = card.kind === "browser";
   const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
@@ -307,6 +307,7 @@ function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscope
         <PreviewSessionPicture
           card={card}
           stopped={stopped}
+          hidden={hidden}
           agentCursor={agentCursor}
           allowUnscopedCursor={allowUnscopedCursor}
           interactiveLiveView={large}
@@ -318,7 +319,7 @@ function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscope
     </div>
   );
   if (hosted && (card.status !== "stopped" || card.keepLive === true)) {
-    return <NativeBrowserPicture hosted={hosted} live={visible} layoutVersion={`${layoutVersion}|${large ? "large" : "card"}`} controls={controls} fallback={browserFallback} />;
+    return <NativeBrowserPicture hosted={hosted} live={visible && !hidden} layoutVersion={`${layoutVersion}|${large ? "large" : "card"}`} controls={controls} fallback={browserFallback} />;
   }
   if (card.kind === "device" && onDeviceShieldClick) {
     return <>{picture}<DeviceCardShield onShieldClick={onDeviceShieldClick} />{controls({ overWebview: false })}</>;
@@ -698,6 +699,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
               <CardPicture
                 card={card}
                 stopped={stopped}
+                hidden={dockedHidden}
                 large={large}
                 controls={controls}
                 agentCursor={card.kind === "desktop" && card.threadId !== undefined}

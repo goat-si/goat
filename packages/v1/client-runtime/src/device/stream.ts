@@ -424,6 +424,7 @@ export function createDeviceStreamClient(
   const retryTimers = new Map<"video" | "input", ReturnType<typeof setTimeout>>();
   let primeController: AbortController | null = null;
   let videoDecoder: VideoDecoder | null = null;
+  let lastAndroidCodecConfig: VideoDecoderConfig | null = null;
   let decodedVideoGeneration: number | null = null;
   let iosInputAdmitted = false;
   let iosInputUnavailable = false;
@@ -754,7 +755,18 @@ export function createDeviceStreamClient(
   };
 
   const decode = (isKey: boolean, data: Uint8Array, pts?: number | null) => {
-    if (!videoDecoder || videoDecoder.state !== "configured") return;
+    if (!videoDecoder || videoDecoder.state !== "configured") {
+      if (platform === "ios") {
+        armKeyframeWaitWatchdog();
+        if (
+          awaitingKeyframeSince !== null &&
+          Date.now() - awaitingKeyframeSince >= IOS_KEYFRAME_WAIT_TIMEOUT_MS
+        ) {
+          abortIosForFreshKeyframe();
+        }
+      }
+      return;
+    }
     if (awaitingKeyframe) {
       if (!isKey) {
         if (platform === "ios") {
@@ -1372,6 +1384,7 @@ export function createDeviceStreamClient(
         // The encoder restarts at a new size when the device rotates; the
         // next keyframe carries a fresh SPS, so the decoder is rebuilt from it.
         if (isVideoSessionMessage(event.data)) {
+          lastAndroidCodecConfig = null;
           closeDecoder();
           configuring = false;
           connecting();
@@ -1386,12 +1399,25 @@ export function createDeviceStreamClient(
         (packet.isKey && (!videoDecoder || videoDecoder.state !== "configured"));
       const scanned = needsScan ? scanAccessUnit(packet.data) : null;
       const isKey = packet.isKey ?? scanned?.isKey ?? false;
-      if (scanned?.sps && (!videoDecoder || videoDecoder.state !== "configured")) {
+      if (scanned?.sps) {
+        const nextCodec = avcCodecString(scanned.sps);
+        if (lastAndroidCodecConfig && lastAndroidCodecConfig.codec !== nextCodec) {
+          lastAndroidCodecConfig = null;
+          closeDecoder();
+        }
+        lastAndroidCodecConfig = { codec: nextCodec };
+      }
+      const resolvedAndroidConfig = scanned?.sps
+        ? { codec: avcCodecString(scanned.sps) }
+        : isKey
+          ? lastAndroidCodecConfig
+          : null;
+      if (resolvedAndroidConfig && (!videoDecoder || videoDecoder.state !== "configured")) {
         if (configuring) return;
         configuring = true;
         const epoch = decoderEpoch;
         const isCurrent = () => !stopped && socket === ws;
-        void configureDecoder({ codec: avcCodecString(scanned.sps) }, isCurrent).then(
+        void configureDecoder(resolvedAndroidConfig, isCurrent).then(
           (configured) => {
             if (!isCurrent() || epoch !== decoderEpoch) return;
             configuring = false;
@@ -1410,6 +1436,7 @@ export function createDeviceStreamClient(
     ws.onclose = (event) => {
       if (socket !== ws) return;
       socket = null;
+      if (!inputOnly) lastAndroidCodecConfig = null;
       closeDecoder();
       if (stopped) return;
       events.onInputConnected(false, event.reason || `closed ${event.code}`);
@@ -1447,6 +1474,7 @@ export function createDeviceStreamClient(
     stopped = false;
     generation++;
     configuring = false;
+    lastAndroidCodecConfig = null;
     iosInputAdmitted = false;
     iosInputUnavailable = false;
     connecting();
@@ -1460,6 +1488,7 @@ export function createDeviceStreamClient(
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    lastAndroidCodecConfig = null;
     generation++;
     videoGeneration++;
     duoControl.clear();

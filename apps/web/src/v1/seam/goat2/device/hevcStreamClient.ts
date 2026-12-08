@@ -4,6 +4,10 @@ export const HEVC_NAL_VPS = 32;
 export const HEVC_NAL_SPS = 33;
 export const HEVC_NAL_PPS = 34;
 
+export const PFWS_MAGIC = [0x50, 0x46, 0x57, 0x53] as const;
+export const PFWS_HEADER_BYTES = 16;
+export const PFWS_VERSION = 1;
+
 export const GHEV_MAGIC = [0x47, 0x48, 0x45, 0x56] as const;
 export const GHEV_HEADER_BYTES = 16;
 export const GHEV_VERSION = 1;
@@ -11,6 +15,27 @@ export const GHEV_FLAG_KEYFRAME = 1;
 export const GHEV_FLAG_HAS_PARAM_SETS = 2;
 export const GHEV_FLAG_DISCONTINUITY = 4;
 export const GHEV_FLAG_HVCC_LENGTH_PREFIXED = 8;
+
+/**
+ * Unwrap a 16-byte PFWS v1 frame envelope:
+ * [magic: "PFWS"][version: u8 = 1][flags: u8][reserved: u16][control_epoch: u64 BE][payload...]
+ * Returns `null` if the header is truncated, has zero payload bytes, or carries an unsupported version.
+ */
+export function unwrapPfwsFrame(packet: Uint8Array): Uint8Array | null {
+  if (
+    packet.length < 4 ||
+    packet[0] !== PFWS_MAGIC[0] ||
+    packet[1] !== PFWS_MAGIC[1] ||
+    packet[2] !== PFWS_MAGIC[2] ||
+    packet[3] !== PFWS_MAGIC[3]
+  ) {
+    return null;
+  }
+  if (packet.length <= PFWS_HEADER_BYTES || packet[4] !== PFWS_VERSION) {
+    return null;
+  }
+  return packet.subarray(PFWS_HEADER_BYTES);
+}
 
 export interface GhevFrame {
   readonly version: number;
@@ -114,6 +139,17 @@ export function extractHevcNalus(bytes: Uint8Array): {
   readonly timestampUs?: number;
   readonly discontinuity?: boolean;
 } {
+  const hasPfwsPrefix =
+    bytes.length >= 4 &&
+    bytes[0] === PFWS_MAGIC[0] &&
+    bytes[1] === PFWS_MAGIC[1] &&
+    bytes[2] === PFWS_MAGIC[2] &&
+    bytes[3] === PFWS_MAGIC[3];
+  if (hasPfwsPrefix) {
+    const unwrapped = unwrapPfwsFrame(bytes);
+    if (!unwrapped) return { nalus: [] };
+    bytes = unwrapped;
+  }
   const hasGhevPrefix =
     bytes.length >= 4 &&
     bytes[0] === GHEV_MAGIC[0] &&
@@ -270,7 +306,13 @@ function joinNalus(nalus: ReadonlyArray<Uint8Array>, annexb: boolean): Uint8Arra
 export const nalusToLengthPrefixedAu = (nalus: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => joinNalus(nalus, false);
 export const nalusToAnnexBAu = (nalus: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => joinNalus(nalus, true);
 
-export async function probeHevcDecoderConfig(params: { vps?: Uint8Array | undefined; sps: Uint8Array; pps: Uint8Array; VideoDecoder?: typeof VideoDecoder | undefined }): Promise<{ config: VideoDecoderConfig; format: 'hvcc' | 'annexb' } | null> {
+export async function probeHevcDecoderConfig(params: {
+  vps?: Uint8Array | undefined;
+  sps: Uint8Array;
+  pps: Uint8Array;
+  preferAnnexB?: boolean | undefined;
+  VideoDecoder?: typeof VideoDecoder | undefined;
+}): Promise<{ config: VideoDecoderConfig; format: 'hvcc' | 'annexb' } | null> {
   const Decoder = params.VideoDecoder ?? globalThis.VideoDecoder;
   if (!Decoder || typeof Decoder.isConfigSupported !== 'function') return null;
   const codec = formatHevcCodecString(parseHevcSpsProfileTierLevel(params.sps));
@@ -278,20 +320,21 @@ export async function probeHevcDecoderConfig(params: { vps?: Uint8Array | undefi
   const hvccDescription = params.vps
     ? buildHevcDecoderConfigurationRecord({ vps: params.vps, sps: params.sps, pps: params.pps })
     : undefined;
-  for (const optimizeForLatency of [true, false] as const) {
+  const pushHvccCandidates = (optimizeForLatency: boolean) => {
+    if (!hvccDescription) return;
     for (const hardwareAcceleration of ['prefer-hardware', 'no-preference'] as const) {
-      if (hvccDescription) {
-        candidates.push({
-          config: {
-            codec,
-            description: hvccDescription,
-            hardwareAcceleration,
-            ...(optimizeForLatency ? { optimizeForLatency: true } : {}),
-          },
-          format: 'hvcc',
-        });
-      }
+      candidates.push({
+        config: {
+          codec,
+          description: hvccDescription,
+          hardwareAcceleration,
+          ...(optimizeForLatency ? { optimizeForLatency: true } : {}),
+        },
+        format: 'hvcc',
+      });
     }
+  };
+  const pushAnnexBCandidates = (optimizeForLatency: boolean) => {
     for (const name of new Set([codec, 'hev1.1.6.L120.90', 'hev1.1.6.L150.90', 'hvc1.1.6.L120.90'])) {
       for (const hardwareAcceleration of ['prefer-hardware', 'no-preference'] as const) {
         candidates.push({
@@ -303,6 +346,15 @@ export async function probeHevcDecoderConfig(params: { vps?: Uint8Array | undefi
           format: 'annexb',
         });
       }
+    }
+  };
+  if (params.preferAnnexB) {
+    for (const optimizeForLatency of [true, false] as const) pushAnnexBCandidates(optimizeForLatency);
+    for (const optimizeForLatency of [true, false] as const) pushHvccCandidates(optimizeForLatency);
+  } else {
+    for (const optimizeForLatency of [true, false] as const) {
+      pushHvccCandidates(optimizeForLatency);
+      pushAnnexBCandidates(optimizeForLatency);
     }
   }
   for (const candidate of candidates) {
@@ -347,9 +399,12 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   let decoderStallTimer: ReturnType<typeof setTimeout> | null = null;
   let firstFrameTimer: ReturnType<typeof setTimeout> | null = null;
   let hasDecodedFrame = false;
+  let fedFramesCount = 0;
+  let preferAnnexB = false;
   let probeBuffer: Array<{ readonly key: boolean; readonly nalus: Uint8Array[] }> = [];
   let probeOverflowed = false;
   let consumeChain: Promise<void> = Promise.resolve();
+  let pendingQueuedFrames = 0;
   const request = options.requestAnimationFrame ?? globalThis.requestAnimationFrame;
   const cancel = options.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
   const maxQueue = () => Math.max(1, options.maxDecodeQueueSize ?? 8);
@@ -410,6 +465,9 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   const teardown = () => {
     active = false; generation++; decoderEpoch++; configuring = false;
     hasDecodedFrame = false;
+    fedFramesCount = 0;
+    consumeChain = Promise.resolve();
+    pendingQueuedFrames = 0;
     clearWatchdogs();
     probeBuffer = []; probeOverflowed = false;
     lastConfig = null; timestamp = 0;
@@ -520,6 +578,7 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
       const Chunk = options.EncodedVideoChunk ?? globalThis.EncodedVideoChunk;
       // Arm before decode() so a synchronous output() callback clears the stall timer immediately.
       armDecoderStallTimer(token);
+      fedFramesCount++;
       decoder.decode(new Chunk({ type: key ? 'key' : 'delta', timestamp: timestamp++, data: format === 'hvcc' ? nalusToLengthPrefixedAu(au) : nalusToAnnexBAu(au) }));
       needsKeyframe = false;
       clearKeyframeWaitTimer();
@@ -536,7 +595,7 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     probeOverflowed = false;
     const revision = parameterRevision;
     const Decoder = options.VideoDecoder ?? globalThis.VideoDecoder;
-    const result = await probeHevcDecoderConfig({ vps, sps, pps, VideoDecoder: Decoder });
+    const result = await probeHevcDecoderConfig({ vps, sps, pps, preferAnnexB, VideoDecoder: Decoder });
     if (!active || generation !== token) return;
     configuring = false;
     const queued = probeBuffer;
@@ -581,7 +640,7 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
       if (!decodeAu(item.key, item.nalus, token)) break;
     }
   };
-  const consumeBuffer = async (buffer: ArrayBuffer, token: number) => {
+  const consumeBuffer = (buffer: ArrayBuffer, token: number) => {
     if (!active || generation !== token) return;
     let bytes: Uint8Array = new Uint8Array(buffer);
     if (options.framing === 'display-service') { const message = parseDisplayServiceFrame(bytes); if (!message) return; if (message.messageType !== (options.videoMessageType ?? 0)) { options.onMessage?.(message.messageType, message.payload); return; } bytes = message.payload; }
@@ -614,25 +673,44 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
       }
       return;
     }
-    if (!vcl || !sps || !pps) return;
+    if (!vcl) return;
+    if (!sps || !pps) {
+      armKeyframeWaitTimer(token);
+      return;
+    }
     if (needsKeyframe && !key) { armKeyframeWaitTimer(token); return; }
     if (dirty || !decoder) {
-      if (!key) return;
-      await configureAndDecode(nalus, token);
+      if (!key) { armKeyframeWaitTimer(token); return; }
+      void configureAndDecode(nalus, token);
       return;
     }
     decodeAu(key, nalus, token);
   };
   const consume = (data: ArrayBuffer | Blob, token: number) => {
+    if (data instanceof ArrayBuffer && pendingQueuedFrames === 0) {
+      consumeBuffer(data, token);
+      return;
+    }
+    pendingQueuedFrames++;
     if (data instanceof ArrayBuffer) {
-      void consumeBuffer(data, token);
+      consumeChain = consumeChain.then(() => {
+        try {
+          consumeBuffer(data, token);
+        } finally {
+          if (generation === token && pendingQueuedFrames > 0) pendingQueuedFrames--;
+        }
+      });
       return;
     }
     const pendingBuffer = data.arrayBuffer();
     consumeChain = consumeChain.then(async () => {
-      let buffer: ArrayBuffer;
-      try { buffer = await pendingBuffer; } catch (error) { if (active && token === generation) recoverOrFallback(error, token); return; }
-      await consumeBuffer(buffer, token);
+      try {
+        let buffer: ArrayBuffer;
+        try { buffer = await pendingBuffer; } catch (error) { if (active && token === generation) recoverOrFallback(error, token); return; }
+        consumeBuffer(buffer, token);
+      } finally {
+        if (generation === token && pendingQueuedFrames > 0) pendingQueuedFrames--;
+      }
     });
   };
   const connect = () => {
@@ -641,6 +719,7 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     const token = ++generation;
     try {
       const Socket = options.WebSocket ?? globalThis.WebSocket; socket = new Socket(options.url); socket.binaryType = 'arraybuffer';
+      armFirstFrameTimer(token);
       socket.onopen = () => {
         if (active && generation === token) armFirstFrameTimer(token);
       };
@@ -664,6 +743,11 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   /** Transient socket loss: bounded exponential backoff (500 ms doubling to 8 s, 8 attempts, reset by a decoded frame). */
   const reconnect = (error: unknown, token: number) => {
     if (!active || token !== generation) return;
+    // If chunks were fed to the decoder without emitting a single frame, alternate
+    // between hvcC and Annex-B across reconnect attempts so hardware format mismatches recover.
+    if (!hasDecodedFrame && fedFramesCount > 0) {
+      preferAnnexB = !preferAnnexB;
+    }
     teardown();
     const canRetry = wanted && retryAttempts < 8 && !(typeof document !== 'undefined' && document.visibilityState === 'hidden');
     if (canRetry && options.onReconnecting) {
@@ -681,7 +765,7 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   };
   const start = () => {
     if (wanted && active) return;
-    if (!wanted) retryAttempts = 0;
+    if (!wanted) { retryAttempts = 0; preferAnnexB = false; }
     wanted = true;
     if (typeof document !== 'undefined') {
       if (!listening) {
