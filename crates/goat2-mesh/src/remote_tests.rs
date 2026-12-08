@@ -499,3 +499,42 @@ fn thousand_machines_2000_hot_card_cap_and_o1_gone_churn() {
     assert_eq!(resolved.gone.len(), 1);
     assert_eq!(resolved.gone[0].0.name, "Flapper v19");
 }
+
+/// Review r1 P1 2: a feed publishes before it lets the hub lock go, so a detach + reattach + write racing an old
+/// feed's write can never publish its newer seq before the old one (a subscriber would skip the older change).
+#[test]
+fn events_go_out_in_change_order_across_a_detach_and_reattach() {
+    let hub = hub();
+    let mut old = hub.attach(machine("a")).unwrap();
+    sync(&mut old, &[("x", 1)]);
+    let mut rx = hub.subscribe();
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let racer = {
+        let hub = hub.clone();
+        std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            // blocks on the hub lock until the old feed's write is applied and published
+            hub.detach("a");
+            let mut new = hub.attach(machine("a")).unwrap();
+            new.apply(|p| (p.changed(card("z", 3)), ()));
+            new
+        })
+    };
+    old.apply(|p| {
+        started
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the racer started");
+        (p.changed(card("y", 2)), ())
+    });
+    let _new = racer.join().unwrap();
+    let mut seqs = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let RemoteEvent::Changes { seq, .. } = event {
+            seqs.push(seq);
+        }
+    }
+    let mut sorted = seqs.clone();
+    sorted.sort();
+    assert_eq!(seqs, sorted, "published in change order");
+    assert_eq!(seqs.len(), 2);
+}

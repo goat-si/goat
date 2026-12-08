@@ -113,9 +113,10 @@ impl RemoteLinks {
     /// False when this host neither linked nor held the machine.
     pub fn remove(&self, node_id: &str) -> bool {
         let mut links = self.lock();
+        // the hub first: the aborted task's feed must not own the machine when it drops (review r1 P1 1)
+        let forgotten = self.hub.forget(node_id);
         let link = links.remove(node_id);
         let removed = link.map(|l| l.task.abort()).is_some();
-        let forgotten = self.hub.forget(node_id);
         removed || forgotten
     }
 
@@ -128,8 +129,10 @@ impl RemoteLinks {
         let Some(link) = links.remove(node_id) else {
             return false;
         };
-        link.task.abort();
+        // Ownership goes first, under the links lock: a feed dropped by the aborting task on another worker then owns
+        // nothing and cannot purge the machine (review r1 P1 1).
         self.hub.detach(node_id);
+        link.task.abort();
         true
     }
 
@@ -182,12 +185,13 @@ impl RemoteLinks {
 }
 
 impl RemoteLinks {
-    /// Stop every link (host shutdown); each machine leaves with its link (lane E P3 on e48d507bd3).
+    /// Stop every link (host shutdown); every machine leaves, detached ones included (lane E P3 on e48d507bd3; review
+    /// r1 P2).
     pub fn stop_all(&self) {
         let mut links = self.lock();
-        for (node_id, link) in std::mem::take(&mut *links) {
+        self.hub.forget_all();
+        for (_, link) in std::mem::take(&mut *links) {
             link.task.abort();
-            self.hub.forget(&node_id);
         }
     }
 }
