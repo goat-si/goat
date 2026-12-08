@@ -16,14 +16,12 @@ use std::time::{Duration, Instant};
 
 use futures_util::stream::{self, StreamExt};
 use goat2_contracts::{
-    PullRequestRef, PullRequestState, PullRequestSummary, ThreadCard, ThreadId, ThreadKind,
-    ThreadStatus,
+    PullRequestRef, PullRequestState, ThreadCard, ThreadId, ThreadKind, ThreadStatus,
 };
 use tokio::sync::broadcast;
 
 use super::{Host, Inner};
 use crate::api::CardUpdate;
-use crate::forge::host::LinkedRefresh;
 
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const SYNC_CONCURRENCY: usize = 4;
@@ -31,6 +29,7 @@ const SETTLED_BACKFILL_LIMIT: usize = 50;
 const BASE_BACKOFF: Duration = Duration::from_secs(60);
 const MAX_BACKOFF: Duration = Duration::from_secs(600);
 
+mod linked;
 mod rechecks;
 use rechecks::BackfillQueue;
 pub(crate) use rechecks::SweepPolicy;
@@ -139,7 +138,36 @@ pub(crate) async fn sync_thread_now(
         }
         policy.fingerprints.reset(thread_id);
     }
-    sync_thread_parts(host, thread_id, refresh, true, true).await
+    sync_thread_parts(host, thread_id, refresh, true, true)
+        .await
+        .result()
+}
+
+/// What one thread's sync did: discovery and the linked pull request refresh report separately.
+#[derive(Debug, Default)]
+struct Parts {
+    changed: bool,
+    discovery_err: Option<String>,
+    refresh_err: Option<String>,
+}
+
+impl Parts {
+    fn merge(&mut self, other: Parts) {
+        self.changed |= other.changed;
+        self.discovery_err = self.discovery_err.take().or(other.discovery_err);
+        self.refresh_err = self.refresh_err.take().or(other.refresh_err);
+    }
+
+    /// A linked refresh failure fails the sync; a discovery failure only when nothing changed.
+    fn result(self) -> Result<bool, String> {
+        if let Some(err) = self.refresh_err {
+            return Err(err);
+        }
+        match self.discovery_err {
+            Some(err) if !self.changed => Err(err),
+            _ => Ok(self.changed),
+        }
+    }
 }
 
 async fn sync_thread_parts(
@@ -148,30 +176,26 @@ async fn sync_thread_parts(
     refresh: bool,
     discover: bool,
     refresh_linked: bool,
-) -> Result<bool, String> {
+) -> Parts {
+    let mut parts = Parts::default();
     let Some(card) = host.inner.store.card(thread_id) else {
-        return Ok(false);
+        return parts;
     };
     if !is_syncable_card(&card) {
-        return Ok(false);
+        return parts;
     }
-    let cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
-        .await
-        .ok()
-        .map(PathBuf::from);
-    let mut changed = false;
-    let mut saw_terminal_transition = false;
-
-    let mut discovery_err: Option<String> = None;
     if discover
-        && let Some(ref cwd_path) = cwd
+        && let Some(cwd_path) = crate::worktree::wiring::resolve_thread_cwd(&card)
+            .await
+            .ok()
+            .map(PathBuf::from)
         && host.forge().can_discover_prs()
     {
         match host
             .forge()
             .discover_branch_prs(
                 &card.id,
-                cwd_path,
+                &cwd_path,
                 None,
                 card.created_at.as_ref().map(|t| t.0.as_str()),
                 refresh,
@@ -180,7 +204,8 @@ async fn sync_thread_parts(
         {
             Ok(discovered_changed) => {
                 if discovered_changed {
-                    changed = true;
+                    parts.changed = true;
+                    finish(host, &card.id, true, false).await;
                 }
             }
             Err(err) => {
@@ -191,99 +216,34 @@ async fn sync_thread_parts(
                     error = %err,
                     "headless branch PR discovery failed; continuing linked PR snapshot refresh"
                 );
-                discovery_err = Some(err.to_string());
+                parts.discovery_err = Some(err.to_string());
             }
         }
     }
-
-    // Refresh open linked PR snapshots when a forge service is configured so state transitions
-    // (open -> merged/closed, checks, review decision, mergeability) reach ThreadCard without
-    // requiring a UI click. Merged and closed PRs are not read again, and open ones only when the
-    // batched GitHub fingerprint changed (ForgeHost::refresh_linked_summaries).
-    let mut refresh_err: Option<String> = None;
-    if refresh_linked && host.forge().serves_forge() {
-        // A link stored with a folder that is not on this host (written before links checked
-        // their folder, or by another machine) refreshes through the host's own credential
-        // context, and the refreshed summary stores that folder instead.
-        let mut linked: Vec<(PathBuf, PullRequestSummary)> = Vec::new();
-        for entry in host.forge().linked_thread_prs(&card.id) {
-            let stored = if entry.cwd.as_os_str().is_empty() {
-                cwd.clone().unwrap_or_default()
-            } else {
-                entry.cwd.clone()
-            };
-            let fetch_cwd = host.forge().credential_context_cwd(&stored).await;
-            linked.push((fetch_cwd, entry.summary));
-        }
-        let refreshed = host
-            .forge()
-            // A turn end (`refresh`) is automatic: only changes are read.
-            .refresh_linked_summaries(&card.id, linked.clone(), false)
-            .await;
-        for ((fetch_cwd, cached), result) in linked.into_iter().zip(refreshed) {
-            let LinkedRefresh::Read(result) = result else {
-                continue;
-            };
-            match result {
-                Ok(summary) => {
-                    let was_open = cached.state == PullRequestState::Open;
-                    let is_terminal = matches!(
-                        summary.state,
-                        PullRequestState::Merged | PullRequestState::Closed
-                    );
-                    let updated = {
-                        let _watch_guard = host.inner.pr_watch_lock.lock().await;
-                        host.forge()
-                            .update_linked_pr_summary(&card.id, fetch_cwd, summary)
-                    };
-                    if updated {
-                        changed = true;
-                        if was_open && is_terminal {
-                            saw_terminal_transition = true;
-                        }
-                    } else if is_terminal {
-                        saw_terminal_transition = true;
-                    }
-                }
-                Err(crate::forge::host::ForgeHostError::Unavailable(_)) => {}
-                Err(err) => {
-                    tracing::debug!(
-                        thread = %card.id,
-                        pr = cached.number.get(),
-                        error = %err,
-                        "headless PR snapshot refresh failed"
-                    );
-                    if refresh_err.is_none() {
-                        refresh_err = Some(err.to_string());
-                    }
-                }
-            }
+    if refresh_linked {
+        for (_, linked) in linked::sync_linked(host, std::slice::from_ref(thread_id)).await {
+            parts.merge(linked);
         }
     }
+    parts
+}
 
+/// Refresh the thread's card after its pull requests changed, and settle it at once when a linked
+/// pull request merged or closed (`terminal`: a read found one merged or closed).
+async fn finish(host: &Host, thread_id: &ThreadId, changed: bool, terminal: bool) {
     if changed {
-        host.refresh_pr_card(&card.id);
+        host.refresh_pr_card(thread_id);
     }
-    if changed || saw_terminal_transition {
-        let has_terminal = host.forge().linked_thread_prs(&card.id).iter().any(|l| {
+    if (changed || terminal)
+        && host.forge().linked_thread_prs(thread_id).iter().any(|l| {
             matches!(
                 l.summary.state,
                 PullRequestState::Merged | PullRequestState::Closed
             )
-        });
-        if has_terminal {
-            crate::thread_actions::timers::settle_thread_if_due(host, &card.id).await;
-        }
-    }
-    if let Some(err) = refresh_err {
-        return Err(err);
-    }
-    if let Some(err) = discovery_err
-        && !changed
+        })
     {
-        return Err(err);
+        crate::thread_actions::timers::settle_thread_if_due(host, thread_id).await;
     }
-    Ok(changed)
 }
 
 /// Collect startup backfill targets: all unsettled syncable threads plus up to 50 most-recent
@@ -560,17 +520,38 @@ async fn run_batch(
             }
         }
     }
-    let results: Vec<(ThreadId, Result<bool, String>)> =
-        stream::iter(plans.into_iter().map(|(tid, discover, refresh_linked)| {
-            let host = host.clone();
-            async move {
-                let res = sync_thread_parts(&host, &tid, false, discover, refresh_linked).await;
-                (tid, res)
-            }
-        }))
-        .buffer_unordered(SYNC_CONCURRENCY)
-        .collect()
-        .await;
+    // Discovery runs per thread; then every due thread's linked pull requests are refreshed in one
+    // host-wide batch, so the same pull request is asked once (linked::sync_linked).
+    let discover: Vec<ThreadId> = plans
+        .iter()
+        .filter(|(_, discover, _)| *discover)
+        .map(|(tid, _, _)| tid.clone())
+        .collect();
+    let mut parts: HashMap<ThreadId, Parts> = stream::iter(discover.into_iter().map(|tid| {
+        let host = host.clone();
+        async move {
+            let parts = sync_thread_parts(&host, &tid, false, true, false).await;
+            (tid, parts)
+        }
+    }))
+    .buffer_unordered(SYNC_CONCURRENCY)
+    .collect()
+    .await;
+    let due: Vec<ThreadId> = plans
+        .iter()
+        .filter(|(_, _, refresh_linked)| *refresh_linked)
+        .map(|(tid, _, _)| tid.clone())
+        .collect();
+    for (tid, linked) in linked::sync_linked(host, &due).await {
+        parts.entry(tid).or_default().merge(linked);
+    }
+    let results: Vec<(ThreadId, Result<bool, String>)> = plans
+        .into_iter()
+        .map(|(tid, _, _)| {
+            let result = parts.remove(&tid).unwrap_or_default().result();
+            (tid, result)
+        })
+        .collect();
 
     let mut changed = 0usize;
     let done = Instant::now();
@@ -679,6 +660,10 @@ async fn run_loop(weak: Weak<Inner>) {
                             targets.push(card.id);
                         }
                     }
+                    // Awaited here because it updates the loop's own backoff. Bounded: only the
+                    // threads whose checkout is this folder, one discovery per branch group (four
+                    // at a time), one linked batch, and every forge helper request has its own
+                    // timeout, as for the card events below, which are awaited the same way.
                     let _ = run_batch(&host, targets, false, Some(&mut backoff), true, false).await;
                 }
             }

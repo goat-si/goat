@@ -35,6 +35,23 @@ struct Reads {
     fingerprints: Vec<Vec<u32>>,
     /// The `updated` part per PR (bumped to simulate a change).
     updated: HashMap<u32, char>,
+    /// Fingerprint requests fail: "rate" (rate limit) or "refused" (forbidden).
+    fail_fingerprints: Option<&'static str>,
+    /// Summary reads never answer (the caller gives up: a cancellation).
+    hang_summaries: bool,
+    /// Summary titles end with " @<account>" of the credential the read ran under.
+    tag_account: bool,
+    /// The account of every summary or detail read, in order.
+    read_accounts: Vec<Option<String>>,
+    /// The checkout folder of every summary or detail read, in order. A read from a folder that
+    /// no longer exists fails, as the helper cannot run there.
+    read_cwds: Vec<std::path::PathBuf>,
+    /// Fingerprint requests under these accounts hit a rate limit.
+    limited_accounts: Vec<String>,
+    /// Runs inside every fingerprint request once it started (after its dispatch fence).
+    on_fingerprints: Option<Box<dyn FnMut() + Send>>,
+    /// Runs inside every summary or detail read once it started (after its dispatch fence).
+    on_read: Option<Box<dyn FnMut() + Send>>,
 }
 
 #[derive(Clone, Default)]
@@ -101,94 +118,155 @@ impl ScopedForgeBackend for CountingForge {
         &self,
         request: &PullRequestRef,
         context: &ExecutionContext,
-        _: &CredentialIdentity,
+        identity: &CredentialIdentity,
         _: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
-        fence.run(|| ()).unwrap();
         let number = request.number.get();
-        let summary = self.summaries.lock().unwrap()[&number].clone();
+        let mut summary = self.summaries.lock().unwrap()[&number].clone();
         let operation = match context.operation {
             ForgeOperation::PullRequestSummary => "summary",
             ForgeOperation::PullRequestDetail => "detail",
             _ => return Err(Box::new(ForgeError::Unavailable)),
         };
-        *self
-            .reads
-            .lock()
-            .unwrap()
-            .reads
-            .entry((number, operation))
-            .or_default() += 1;
-        let read = if operation == "summary" {
-            ForgeRead::Summary(summary)
-        } else {
-            ForgeRead::Detail(PullRequestDetail {
-                merge_queue: None,
-                merge_queue_removal: None,
-                closing_issues: None,
-                maintainer_can_modify: None,
-                can_edit_maintainer_edits: None,
-                summary,
-                body: None,
-                head_sha: Some("abc".into()),
-                reviewers: None,
-                checks: None,
-                merge_state_status: None,
-                behind_by: None,
-                merge_capabilities: None,
+        let reads = self.reads.clone();
+        let cwd = request.cwd.clone();
+        let account = identity.account().map(str::to_owned);
+        // The service dispatches under the credential store lock; the helper runs the fence when
+        // its request starts, so the request (counted here) and the hooks run after it.
+        Ok(async move {
+            fence
+                .run(|| ())
+                .map_err(|e| Box::new(e) as ForgeBackendError)?;
+            let (hang, missing) = {
+                let mut reads = reads.lock().unwrap();
+                *reads.reads.entry((number, operation)).or_default() += 1;
+                reads.read_accounts.push(account.clone());
+                reads.read_cwds.push(cwd.clone());
+                if reads.tag_account {
+                    summary.title = format!("{} @{}", summary.title, account.unwrap_or_default());
+                }
+                if let Some(hook) = reads.on_read.as_mut() {
+                    hook();
+                }
+                (
+                    reads.hang_summaries && operation == "summary",
+                    !cwd.exists(),
+                )
+            };
+            if missing {
+                return Err(Box::new(ForgeError::BackendFailed) as ForgeBackendError);
+            }
+            if hang {
+                futures_util::future::pending::<()>().await;
+            }
+            Ok(if operation == "summary" {
+                ForgeRead::Summary(summary)
+            } else {
+                ForgeRead::Detail(PullRequestDetail {
+                    merge_queue: None,
+                    merge_queue_removal: None,
+                    closing_issues: None,
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
+                    summary,
+                    body: None,
+                    head_sha: Some("abc".into()),
+                    reviewers: None,
+                    checks: None,
+                    merge_state_status: None,
+                    behind_by: None,
+                    merge_capabilities: None,
+                })
             })
-        };
-        Ok(async move { Ok(read) }.boxed())
+        }
+        .boxed())
     }
     fn dispatch_pr_write(
         &self,
         _: &PullRequestRef,
         method: &str,
         input: &Value,
-        _: &CredentialIdentity,
+        identity: &CredentialIdentity,
         _: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if method != "pr.watch_fingerprints" {
             return Err(Box::new(ForgeError::Unavailable));
         }
-        fence.run(|| ()).unwrap();
         let numbers: Vec<u32> = input["items"]
             .as_array()
             .unwrap()
             .iter()
             .map(|item| u32::try_from(item["number"].as_u64().unwrap()).unwrap())
             .collect();
-        let mut reads = self.reads.lock().unwrap();
-        reads.fingerprints.push(numbers.clone());
-        let fingerprints: Vec<Value> = numbers
-            .iter()
-            .map(|number| {
-                let updated = reads.updated.get(number).copied().unwrap_or('c');
-                json!({"status": "a".repeat(64), "remarks": "b".repeat(64), "updated": updated.to_string().repeat(64)})
-            })
-            .collect();
-        Ok(async move { Ok(json!({"fingerprints": fingerprints})) }.boxed())
+        let reads = self.reads.clone();
+        let account = identity.account().map(str::to_owned);
+        Ok(async move {
+            fence
+                .run(|| ())
+                .map_err(|e| Box::new(e) as ForgeBackendError)?;
+            let mut reads = reads.lock().unwrap();
+            reads.fingerprints.push(numbers.clone());
+            if let Some(hook) = reads.on_fingerprints.as_mut() {
+                hook();
+            }
+            let limited = account
+                .as_ref()
+                .is_some_and(|account| reads.limited_accounts.contains(account));
+            match reads.fail_fingerprints.or(limited.then_some("rate")) {
+                Some("rate") => {
+                    return Err(Box::new(ForgeError::RateLimited {
+                        retry_at: Some(4_102_444_800_000),
+                    }) as ForgeBackendError);
+                }
+                Some(_) => return Err(Box::new(ForgeError::Forbidden) as ForgeBackendError),
+                None => {}
+            }
+            let fingerprints: Vec<Value> = numbers
+                .iter()
+                .map(|number| {
+                    let updated = reads.updated.get(number).copied().unwrap_or('c');
+                    json!({"status": "a".repeat(64), "remarks": "b".repeat(64), "updated": updated.to_string().repeat(64)})
+                })
+                .collect();
+            Ok(json!({"fingerprints": fingerprints}))
+        }
+        .boxed())
     }
 }
 
-fn github_forge(dir: &std::path::Path, backend: &CountingForge) -> Arc<ForgeHost> {
-    let credential = CredentialSnapshot::external(
+fn credential(secret: &str) -> CredentialSnapshot {
+    credential_as("fixture", secret)
+}
+
+fn credential_as(account: &str, secret: &str) -> CredentialSnapshot {
+    CredentialSnapshot::external(
         CredentialMetadata {
             provider: "github".into(),
             origin: "https://github.com".into(),
-            account: Some("fixture".into()),
+            account: Some(account.into()),
             secret_kind: None,
         },
-        SecretValue::new("fixture-secret"),
+        SecretValue::new(secret),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn github_forge(dir: &std::path::Path, backend: &CountingForge) -> Arc<ForgeHost> {
+    github_forge_with(dir, backend, Arc::new(Source(credential("fixture-secret"))))
+}
+
+fn github_forge_with(
+    dir: &std::path::Path,
+    backend: &CountingForge,
+    source: Arc<dyn CredentialSource>,
+) -> Arc<ForgeHost> {
     ForgeHost::open(
         dir.to_path_buf(),
         Some(ForgeHostConfig {
             service: Some(ForgeService::with_credentials(Arc::new(backend.clone()))),
-            credential_source: Some(Arc::new(Source(credential))),
+            credential_source: Some(source),
             ..Default::default()
         }),
         None,
@@ -376,7 +454,11 @@ async fn each_thread_learns_a_merge_even_after_another_thread_read_it() {
             "{refreshed:?}"
         );
     }
-    assert_eq!(backend.total(5), 2);
+    assert_eq!(
+        backend.total(5),
+        1,
+        "the second thread gets the first thread's read of the same PR and credential"
+    );
     // Once a thread's copy has the merge, nothing more is read or returned.
     let stored = vec![(
         dir.path().to_path_buf(),
@@ -424,3 +506,11 @@ async fn a_closed_pr_is_asked_about_only_on_an_explicit_refresh_and_a_merged_one
     assert!(matches!(explicit[1], super::host::LinkedRefresh::Kept(_)));
     assert_eq!(backend.total(7), 0, "a merged PR never changes again");
 }
+
+#[cfg(test)]
+#[path = "linked_batch_review_tests.rs"]
+mod linked_batch_review_tests;
+#[path = "linked_batch_selection_tests.rs"]
+mod linked_batch_selection_tests;
+#[path = "linked_batch_tests.rs"]
+mod linked_batch_tests;

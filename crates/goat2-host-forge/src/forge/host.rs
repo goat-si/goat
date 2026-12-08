@@ -69,7 +69,7 @@ pub use pr_search::PullRequestSearchInput;
 mod linked_refresh;
 #[path = "pr_writes.rs"]
 mod pr_writes;
-pub use linked_refresh::{ForgeQuotaEntry, LinkedRefresh};
+pub use linked_refresh::{ForgeQuotaEntry, LinkedRefresh, LinkedRefreshRequest};
 #[path = "spend_host.rs"]
 mod spend_host;
 pub use spend_host::ForgeSpend;
@@ -128,6 +128,8 @@ pub struct ForgeHost {
     active_surfaces: Arc<AtomicUsize>,
     /// Linked pull requests' fingerprints as of their last summary read (linked_refresh.rs).
     linked_seen: Mutex<linked_refresh::LinkedSeen>,
+    /// Recent watch fingerprints shared by the watch sweep and linked refreshes (pr_writes.rs).
+    watch_fingerprints: Mutex<pr_writes::FingerprintCache>,
 }
 
 /// Whether `cwd` names a folder on this host: an absolute path in this OS's own form that is an
@@ -264,6 +266,7 @@ impl ForgeHost {
             pr_refresh_tx,
             active_surfaces: Arc::new(AtomicUsize::new(0)),
             linked_seen: Mutex::new(HashMap::new()),
+            watch_fingerprints: Mutex::new(Default::default()),
         })
     }
 }

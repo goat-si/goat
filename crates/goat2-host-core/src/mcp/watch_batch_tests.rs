@@ -391,3 +391,72 @@ async fn a_rate_limited_read_stops_the_sweep_and_at_most_four_prs_are_read_at_on
     );
     host.shutdown().await;
 }
+
+/// RL-C4: the PR sync asks every due thread's linked pull requests in one fingerprint batch (at
+/// most ten per request) instead of one request per thread; each thread keeps its own due time.
+#[tokio::test]
+async fn pr_sync_sweep_asks_ten_threads_linked_prs_in_one_fingerprint_request() {
+    let forge = CountingForge::default();
+    let numbers: Vec<u32> = (1..=10).collect();
+    for number in &numbers {
+        forge.add(*number);
+    }
+    let (host, codex, dir) = github_host(&forge).await;
+    let cwd = dir.path().display().to_string();
+    for number in &numbers {
+        let (tid, _caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            &format!("linked-{number}"),
+            &cwd,
+            RuntimeMode::FullAccess,
+        )
+        .await;
+        let summary = fallback_pr_summary(&parse_pr_url(&url(*number)).unwrap());
+        assert_eq!(summary.state, PullRequestState::Open);
+        host.forge()
+            .link_thread_pr(tid, dir.path().to_path_buf(), summary);
+    }
+    forge.take();
+    host.sweep_pr_sync(false).await;
+    let counts = forge.take();
+    assert_eq!(
+        counts.fingerprints,
+        vec![10],
+        "ten threads' PRs share one request: {counts:?}"
+    );
+    host.sweep_pr_sync(false).await;
+    assert!(
+        forge.take().fingerprints.is_empty(),
+        "no thread is due again before its own cadence"
+    );
+    host.shutdown().await;
+}
+
+/// RL-C4: a watch sweep answers from a fingerprint a linked refresh fetched under the same
+/// credential less than a minute ago.
+#[tokio::test]
+async fn pr_watch_sweep_reuses_the_fingerprint_a_linked_refresh_just_fetched() {
+    let forge = CountingForge::default();
+    let (host, dir) = watched(&forge, 1, &[7]).await;
+    let summary = fallback_pr_summary(&parse_pr_url(&url(7)).unwrap());
+    host.forge()
+        .refresh_linked_summaries(
+            &ThreadId::new("th-linked-only"),
+            vec![(dir.path().to_path_buf(), summary)],
+            false,
+        )
+        .await;
+    assert_eq!(forge.take().fingerprints, vec![1]);
+    sweep_at(&host, chrono::Utc::now().timestamp_millis())
+        .await
+        .unwrap();
+    let counts = forge.take();
+    assert!(counts.fingerprints.is_empty(), "{counts:?}");
+    assert_eq!(
+        (counts.detail, counts.activity),
+        (1, 1),
+        "the first sweep still reads the watch in full: {counts:?}"
+    );
+    host.shutdown().await;
+}
