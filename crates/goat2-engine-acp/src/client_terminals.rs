@@ -399,6 +399,8 @@ pub struct ClientTerminals {
     options: ClientTerminalOptions,
     default_cwd: String,
     environment: Arc<TerminalEnvironment>,
+    /// The session agent's memory-limited scope (PERF-P1-07); terminal commands join it.
+    agent_scope: Arc<std::sync::OnceLock<goat2_engine_api::agent_memory_limit::AgentScope>>,
 }
 
 impl ClientTerminals {
@@ -412,7 +414,14 @@ impl ClientTerminals {
             options,
             default_cwd,
             environment: Arc::new(environment),
+            agent_scope: Arc::default(),
         }
+    }
+
+    /// Terminal commands started from now on join `scope` (the session agent's), so they share its
+    /// memory limit. The first scope set stays.
+    pub fn set_agent_scope(&self, scope: goat2_engine_api::agent_memory_limit::AgentScope) {
+        let _ = self.agent_scope.set(scope);
     }
 
     /// v1 `acpTerminalCommand` (:143-175) and the environment of `create` (:259-278).
@@ -452,6 +461,10 @@ impl ClientTerminals {
             .map(|(name, value)| (name.into(), value.into()))
             .collect();
         launch.kill_grace = FORCE_KILL_AFTER;
+        if let Some(scope) = self.agent_scope.get() {
+            launch.memory_limit =
+                goat2_engine_api::agent_memory_limit::MemoryLimit::Join(scope.clone());
+        }
         Ok(launch)
     }
 
@@ -703,6 +716,62 @@ pub fn resolve_embedded_terminals(params: &Value, terminals: &ClientTerminals) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PERF-P1-07: once the session agent has a memory-limited scope, terminal commands join it,
+    /// so they share its limit (checked from inside the command). Without a scope they start as
+    /// before.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_commands_join_the_session_agents_memory_scope() {
+        use goat2_engine_api::agent_memory_limit::MemoryLimit;
+        let mut agent_launch = Launch::new("/bin/sh").arg("-c").arg("exec sleep 30");
+        agent_launch.memory_limit = MemoryLimit::Own;
+        let mut agent = ChildProcess::spawn(&agent_launch).unwrap();
+        let terminals = ClientTerminals::new(
+            ClientTerminalOptions::default(),
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            TerminalEnvironment::default(),
+        );
+        let before = terminals.launch("sh", &[], "/", Vec::new()).unwrap();
+        assert_eq!(before.memory_limit, MemoryLimit::None);
+        let Some(scope) = agent.memory_placement().wait().await else {
+            // No scope on this machine (not Linux, or limits unavailable): nothing to join.
+            agent.terminate_group().await;
+            return;
+        };
+        terminals.set_agent_scope(scope.clone());
+        // The command prints its pid and keeps running; its cgroup is read from outside (it joins
+        // the scope in the background right after its spawn).
+        let created = terminals
+            .create(&json!({"sessionId": "s", "command": "/bin/sh", "args": ["-c", "echo $$; exec sleep 30"]}))
+            .expect("terminal");
+        let id = json!({"sessionId": "s", "terminalId": created["terminalId"]});
+        let mut pid = None;
+        for _ in 0..1000 {
+            let output = terminals.output(&id).expect("output");
+            pid = output["output"]
+                .as_str()
+                .and_then(|t| t.lines().next()?.trim().parse::<u32>().ok());
+            if pid.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep poll interval of a bounded wait for the pid line
+        }
+        let pid = pid.expect("the terminal printed its pid");
+        let unit = format!("/{}", scope.unit());
+        let mut cgroup = String::new();
+        for _ in 0..1000 {
+            cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+            if cgroup.trim_end().ends_with(&unit) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep poll interval of a bounded wait for the join
+        }
+        terminals.dispose_all().await;
+        agent.terminate_group().await;
+        assert!(cgroup.trim_end().ends_with(&unit), "{cgroup}");
+    }
 
     #[test]
     fn output_is_trimmed_from_the_start_at_a_character_boundary() {

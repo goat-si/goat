@@ -15,7 +15,15 @@ vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
-vi.mock("../../i18n/I18nProvider", () => ({ useGT: () => (source: string) => source }));
+vi.mock("../../i18n/I18nProvider", () => ({
+  useGT: () => (source: string, vars?: Record<string, unknown>) =>
+    vars
+      ? Object.entries(vars).reduce(
+          (text, [key, value]) => text.replaceAll(`{${key}}`, String(value)),
+          source,
+        )
+      : source,
+}));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({
     children,

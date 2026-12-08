@@ -144,6 +144,44 @@ fn resolve_search_skips_denied_and_reports_missing() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// PERF-P1-07: a child that opts in (an agent session) is moved into its own memory-limited scope
+/// where this host supports it; a child that does not opt in stays where the host is. Off Linux,
+/// or where the machine cannot do it, neither gets a scope and both start as before.
+#[tokio::test]
+async fn only_an_agent_session_moves_into_a_memory_scope() {
+    use goat2_engine_api::agent_memory_limit::{self, LimitState, MemoryLimit};
+    let cgroup =
+        |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    let mut plain =
+        ChildProcess::spawn(&Launch::new("/bin/sh").arg("-c").arg("exec sleep 30")).unwrap();
+    let mut launch = Launch::new("/bin/sh").arg("-c").arg("exec sleep 30");
+    launch.memory_limit = MemoryLimit::Own;
+    let mut agent = ChildProcess::spawn(&launch).unwrap();
+    // Placing runs in the background; the spawn returned before it.
+    let scope = agent.memory_placement().wait().await;
+    let plain_scope = plain.memory_placement().wait().await;
+    let status = agent_memory_limit::status();
+    let plain_cgroup = cgroup(plain.pid());
+    let agent_cgroup = cgroup(agent.pid());
+    agent.terminate_group().await;
+    plain.terminate_group().await;
+
+    assert_eq!(plain_scope, None);
+    if status.state == LimitState::Available {
+        let scope = scope.expect("an available host moves the agent");
+        assert!(
+            agent_cgroup
+                .trim_end()
+                .ends_with(&format!("/{}", scope.unit())),
+            "{agent_cgroup}"
+        );
+        assert!(!plain_cgroup.contains("goat2-agent-"), "{plain_cgroup}");
+    } else {
+        assert_eq!(scope, None, "{status:?}");
+        assert!(status.reason.is_some(), "{status:?}");
+    }
+}
+
 #[tokio::test]
 async fn the_agent_runs_at_the_lowered_priority() {
     let launch = Launch::new("/bin/sh").arg("-c").arg("exec sleep 30");

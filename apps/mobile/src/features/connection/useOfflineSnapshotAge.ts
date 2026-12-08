@@ -1,9 +1,25 @@
-import { offlineSnapshotAgeLabel } from "@goat/client-runtime/connection";
 import type { EnvironmentId } from "@goat/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useState } from "react";
 
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { environmentShell } from "../../state/shell";
+
+export function localizedOfflineSnapshotAgeLabel(
+  capturedAt: string | null,
+  nowMs: number,
+  gt: SafeGTFn,
+): string | null {
+  if (capturedAt === null) return null;
+  const capturedMs = Date.parse(capturedAt);
+  if (!Number.isFinite(capturedMs)) return null;
+  const minutes = Math.max(0, Math.floor((nowMs - capturedMs) / 60_000));
+  if (minutes < 1) return gt("last state just now");
+  if (minutes < 60) return gt("last state {count} min ago", { count: minutes });
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return gt("last state {count} h ago", { count: hours });
+  return gt("last state {count} d ago", { count: Math.floor(hours / 24) });
+}
 
 /**
  * "last state N min ago" for an environment whose cached threads are shown (`hidden` false), when
@@ -13,6 +29,7 @@ export function useOfflineSnapshotAge(
   environmentId: EnvironmentId,
   hidden: boolean,
 ): string | null {
+  const gt = useSafeGT();
   const capturedAt = useAtomValue(environmentShell.offlineSnapshotAge(environmentId));
   const [nowMs, setNowMs] = useState(() => Date.now());
   const visible = !hidden && capturedAt !== null;
@@ -26,5 +43,5 @@ export function useOfflineSnapshotAge(
       clearInterval(timer);
     };
   }, [visible]);
-  return visible ? offlineSnapshotAgeLabel(capturedAt, nowMs) : null;
+  return visible ? localizedOfflineSnapshotAgeLabel(capturedAt, nowMs, gt) : null;
 }

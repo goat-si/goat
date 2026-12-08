@@ -76,6 +76,14 @@ pub enum UpdaterError {
         health_check_reason: String,
         rollback_error: String,
     },
+    /// Signed manifests carry Ed25519 only (lane R4-UPDATE-MLDSA): refused where ML-DSA-65 is
+    /// required ([signed_manifest_mldsa_gate]).
+    #[error(
+        "signed manifest updates carry no ML-DSA-65 signature and this host requires one (stable, or --mldsa65-policy / GOAT2_RELEASE_MLDSA65_POLICY require): update from a signed release with goat2-host update instead"
+    )]
+    MlDsaRequired,
+    #[error("{0}")]
+    MlDsaPolicy(String),
 }
 
 /// Signed release manifest describing a headless `goat2-host` binary update.
@@ -1349,6 +1357,9 @@ pub struct SignedUpdateCliOptions {
     pub expected_target_triple: String,
     pub skip_health_check: bool,
     pub allow_untrusted_keys: bool,
+    /// `--mldsa65-policy` or `GOAT2_RELEASE_MLDSA65_POLICY` (the flag wins); None = the build's
+    /// default ([crate::update::pq::policy_for]).
+    pub mldsa65_policy: Option<crate::update::pq::Policy>,
 }
 
 /// Compile-time host target triple used as the default `expected_target_triple` for signed updates.
@@ -1448,6 +1459,7 @@ pub fn parse_signed_update_args_with_policy(
     let mut current_version: Option<String> = None;
     let mut expected_target_triple: Option<String> = None;
     let mut skip_health_check = false;
+    let mut mldsa65_policy = crate::update::pq::policy_from_env()?;
 
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
@@ -1487,6 +1499,11 @@ pub fn parse_signed_update_args_with_policy(
             }
             "--skip-health-check" => {
                 skip_health_check = true;
+            }
+            "--mldsa65-policy" => {
+                mldsa65_policy = Some(crate::update::pq::Policy::parse(
+                    &iter.next().ok_or("--mldsa65-policy needs a value")?,
+                )?);
             }
             other => return Err(format!("unknown argument {other}")),
         }
@@ -1558,6 +1575,7 @@ pub fn parse_signed_update_args_with_policy(
         expected_target_triple,
         skip_health_check,
         allow_untrusted_keys,
+        mldsa65_policy,
     })
 }
 
@@ -1900,11 +1918,32 @@ fn default_binary_health_check(installed: &Path, expected_version: &str) -> Resu
     Ok(())
 }
 
+/// ML-DSA-65 gate of the signed manifest pipeline. Its manifests carry an Ed25519 signature only,
+/// so they are accepted only where the policy is prefer (phase 1: Ed25519 alone is acceptable);
+/// stable builds and hosts set to require refuse them before anything is read or staged.
+pub fn signed_manifest_mldsa_gate(
+    channel: Option<crate::update::release_source::Channel>,
+    requested: Option<crate::update::pq::Policy>,
+) -> Result<(), UpdaterError> {
+    match crate::update::pq::policy_for(channel, requested).map_err(UpdaterError::MlDsaPolicy)? {
+        crate::update::pq::Policy::Prefer => Ok(()),
+        crate::update::pq::Policy::Require => Err(UpdaterError::MlDsaRequired),
+    }
+}
+
+fn signed_manifest_mldsa_gate_here(options: &SignedUpdateCliOptions) -> Result<(), UpdaterError> {
+    signed_manifest_mldsa_gate(
+        crate::update::release_source::channel_of(&goat2_host_kit::build_info::version()),
+        options.mldsa65_policy,
+    )
+}
+
 /// Execute an Ed25519-signed atomic binary update from CLI options using the default post-swap
 /// health check (or skipping the subprocess health check if `skip_health_check` is set).
 pub fn run_signed_cli_update(
     options: &SignedUpdateCliOptions,
 ) -> Result<UpdateReceipt, UpdaterError> {
+    signed_manifest_mldsa_gate_here(options)?;
     validate_cli_target_path(&options.target_path, &options.data_dir)?;
     let skip = options.skip_health_check;
     let manifest = load_manifest_from_file(&options.manifest_path)?;
@@ -1936,6 +1975,7 @@ pub fn run_signed_cli_update_with_health_check<F>(
 where
     F: FnOnce(&Path) -> Result<(), String>,
 {
+    signed_manifest_mldsa_gate_here(options)?;
     validate_cli_target_path(&options.target_path, &options.data_dir)?;
     let manifest = load_manifest_from_file(&options.manifest_path)?;
     let keyring = build_keyring_from_cli(options)?;
@@ -2661,24 +2701,40 @@ mod tests {
             fs::set_permissions(&keyring_path, fs::Permissions::from_mode(0o600)).unwrap();
         }
 
-        let opts = parse_signed_update_args_with_policy(
-            vec![
-                "--data-dir".into(),
-                dir.path().to_string_lossy().into_owned(),
-                "--manifest".into(),
-                manifest_path.to_string_lossy().into_owned(),
-                "--candidate".into(),
-                candidate.to_string_lossy().into_owned(),
-                "--target".into(),
-                target.to_string_lossy().into_owned(),
-                "--current-version".into(),
-                "2.0.0".into(),
-                "--target-triple".into(),
-                triple,
-            ],
-            false,
-        )
-        .unwrap();
+        let args = vec![
+            "--data-dir".into(),
+            dir.path().to_string_lossy().into_owned(),
+            "--manifest".into(),
+            manifest_path.to_string_lossy().into_owned(),
+            "--candidate".into(),
+            candidate.to_string_lossy().into_owned(),
+            "--target".into(),
+            target.to_string_lossy().into_owned(),
+            "--current-version".into(),
+            "2.0.0".into(),
+            "--target-triple".into(),
+            triple,
+        ];
+        // R4-UPDATE-MLDSA: the manifest carries Ed25519 only, so a host set to require refuses it
+        // through the real entry point and leaves the target untouched.
+        let mut required = args.clone();
+        required.extend(["--mldsa65-policy".to_owned(), "require".to_owned()]);
+        let required = parse_signed_update_args_with_policy(required, false).unwrap();
+        assert!(matches!(
+            run_signed_cli_update_with_health_check(&required, |_| Ok(())),
+            Err(UpdaterError::MlDsaRequired)
+        ));
+        #[cfg(unix)]
+        assert!(matches!(
+            run_signed_cli_update(&required),
+            Err(UpdaterError::MlDsaRequired)
+        ));
+        assert_eq!(fs::read(&target).unwrap(), old_bytes);
+        let mut bad = args.clone();
+        bad.extend(["--mldsa65-policy".to_owned(), "off".to_owned()]);
+        assert!(parse_signed_update_args_with_policy(bad, false).is_err());
+
+        let opts = parse_signed_update_args_with_policy(args, false).unwrap();
 
         #[cfg(unix)]
         let receipt = run_signed_cli_update(&opts).unwrap();
@@ -2688,6 +2744,30 @@ mod tests {
         assert_eq!(receipt.version, "2.1.0");
         assert_eq!(receipt.key_id, "cli-key-2026");
         assert_eq!(fs::read(&target).unwrap(), new_bytes);
+    }
+
+    /// R4-UPDATE-MLDSA: stable builds never take an Ed25519-only signed manifest, and cannot be
+    /// lowered to prefer; nightly and local builds take it under prefer only.
+    #[test]
+    fn signed_manifest_updates_follow_the_ml_dsa_policy() {
+        use crate::update::pq::Policy;
+        use crate::update::release_source::Channel;
+        assert!(matches!(
+            signed_manifest_mldsa_gate(Some(Channel::Stable), None),
+            Err(UpdaterError::MlDsaRequired)
+        ));
+        assert!(matches!(
+            signed_manifest_mldsa_gate(Some(Channel::Stable), Some(Policy::Prefer)),
+            Err(UpdaterError::MlDsaPolicy(_))
+        ));
+        for channel in [Some(Channel::Nightly), None] {
+            assert!(signed_manifest_mldsa_gate(channel, None).is_ok());
+            assert!(signed_manifest_mldsa_gate(channel, Some(Policy::Prefer)).is_ok());
+            assert!(matches!(
+                signed_manifest_mldsa_gate(channel, Some(Policy::Require)),
+                Err(UpdaterError::MlDsaRequired)
+            ));
+        }
     }
 
     #[test]

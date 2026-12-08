@@ -123,6 +123,8 @@ pub const MESH_CAP_UI_THREAD_CHILD_MACHINES: &str = "ui_thread_view.child_machin
 pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
 /// Peer serves thread-scoped remote Files, terminal and Git/Version Control operations.
 pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
+/// Peer accepts GitHub issue reads over remote panels.
+pub const MESH_CAP_UI_ISSUE_GET: &str = "ui_remote_panels.issue_get/1";
 /// Peer accepts review hunk metadata in a remote panel response.
 pub const MESH_CAP_UI_REVIEW_HUNKS: &str = "ui_remote_panels.review_hunks/1";
 /// Peer prepares a pull request checkout in a new GOAT-managed worktree in its own data folder for
@@ -266,6 +268,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_THREAD_CHILD_MACHINES,
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
+    MESH_CAP_UI_ISSUE_GET,
     MESH_CAP_UI_REVIEW_HUNKS,
     MESH_CAP_UI_REMOTE_PR_WORKTREE,
     MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS,

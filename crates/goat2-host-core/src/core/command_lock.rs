@@ -199,6 +199,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
             "PullRequestAssigneeCandidates"
         }
         crate::api::Command::PullRequestCapabilities { .. } => "PullRequestCapabilities",
+        crate::api::Command::IssueGet { .. } => "IssueGet",
         crate::api::Command::PullRequestWorkflowRuns { .. } => "PullRequestWorkflowRuns",
         crate::api::Command::PullRequestDeployments { .. } => "PullRequestDeployments",
         crate::api::Command::PullRequestCheckLog { .. } => "PullRequestCheckLog",

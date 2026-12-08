@@ -1143,6 +1143,7 @@ fn the_automatic_replacement_restarts_a_server_no_service_manager_runs() {
         std::path::Path::new("/d"),
         "goat2-v0.5.0",
         1_796_452_286_577,
+        None,
     );
     assert!(argv.iter().any(|a| a == "--restart-unmanaged"), "{argv:?}");
     let mut args = argv[2..].to_vec();
@@ -1152,6 +1153,37 @@ fn the_automatic_replacement_restarts_a_server_no_service_manager_runs() {
     ]);
     let parsed = crate::update::Options::parse(args).unwrap();
     assert!(parsed.yes && parsed.restart_unmanaged);
+}
+
+/// R4-UPDATE-MLDSA plan audit: a transient systemd unit does not inherit the host's environment, so
+/// an opt-in ML-DSA-65 `require` travels on the updater's command line and parses back unchanged.
+#[test]
+fn the_automatic_replacement_carries_the_ml_dsa_policy_on_its_command_line() {
+    use crate::update::pq::Policy;
+    for policy in [Policy::Require, Policy::Prefer] {
+        let argv = server_update_argv(
+            std::path::Path::new("/h/goat2-host"),
+            std::path::Path::new("/d"),
+            "goat2-v0.5.0",
+            1_796_452_286_577,
+            Some(policy),
+        );
+        let mut args = argv[2..].to_vec();
+        args.extend([
+            "--base-url".to_owned(),
+            "https://example.com/releases/".to_owned(),
+        ]);
+        let parsed = crate::update::Options::parse(args).unwrap();
+        assert_eq!(parsed.mldsa65_policy, Some(policy), "{argv:?}");
+    }
+    let unset = server_update_argv(
+        std::path::Path::new("/h/goat2-host"),
+        std::path::Path::new("/d"),
+        "goat2-v0.5.0",
+        1,
+        None,
+    );
+    assert!(!unset.iter().any(|a| a == "--mldsa65-policy"), "{unset:?}");
 }
 /// Review (2026-12-05): admission must never reopen while the detached updater may still stop this
 /// server. It reopens only once the updater's end is confirmed and this host is not stopping; no

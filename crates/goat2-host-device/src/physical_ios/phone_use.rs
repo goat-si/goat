@@ -69,7 +69,7 @@ pub struct ObservedElement {
     pub confidence: Option<f32>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ObserveOptions {
     pub include_image: bool,
     pub include_grid: bool,
@@ -564,5 +564,24 @@ mod tests {
                 .acquire_at("a", "alice", 10, now + Duration::from_secs(25))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn observe_options_defaults_when_fields_omitted() {
+        let empty: ObserveOptions = serde_json::from_str("{}").expect("empty object must parse");
+        assert!(!empty.include_image);
+        assert!(!empty.include_grid);
+        assert!(!empty.include_ocr);
+        assert!(!empty.include_ax);
+        assert!(!empty.ax_include_frames);
+
+        let partial: ObserveOptions =
+            serde_json::from_str(r#"{"includeImage":true,"includeOcr":true}"#)
+                .expect("partial ObserveOptions without includeGrid must parse");
+        assert!(partial.include_image);
+        assert!(partial.include_ocr);
+        assert!(!partial.include_grid);
+        assert!(!partial.include_ax);
+        assert!(!partial.ax_include_frames);
     }
 }

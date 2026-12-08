@@ -4,6 +4,9 @@ use crate::forge::PrReadParams;
 
 fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeError> {
     let decoded = match operation {
+        PrReadParams::Issue => {
+            serde_json::from_value(value).map(|issue| ForgeRead::Issue(Box::new(issue)))
+        }
         PrReadParams::CheckoutInfo => serde_json::from_value(value).map(ForgeRead::CheckoutInfo),
         PrReadParams::Timeline => serde_json::from_value(value).map(ForgeRead::Timeline),
         PrReadParams::ViewedFiles => serde_json::from_value(value).map(ForgeRead::ViewedFiles),
@@ -162,6 +165,7 @@ fn input_for(
         .ok_or(ForgeError::Transport)?;
     let mut input = json!({"cwd":cwd,"host":request.host,"repository":request.repository,"number":request.number.get()});
     let method = match params {
+        PrReadParams::Issue => "issue.get",
         PrReadParams::CheckoutInfo => "pr.checkout_info",
         PrReadParams::Timeline => "pr.timeline",
         PrReadParams::ViewedFiles => "pr.viewed_files",

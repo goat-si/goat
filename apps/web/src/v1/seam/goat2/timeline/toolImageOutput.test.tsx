@@ -180,4 +180,87 @@ describe("tool image output in timeline", () => {
     expect(container.textContent).not.toContain(OUTPUT_NOT_KEPT);
     stop();
   });
+  it("renders an Antigravity offloaded screenshot in its tool row beside the result text", async () => {
+    const world = demoWorld();
+    const threadId = "thr_agy_tool_image_ui";
+    const card = makeCard(threadId);
+    const offloaded =
+      "[Resource offloaded to file:///Users/jun/.goat2/providers/antigravity/abc/antigravity-acp/brain/6bd56ad6-8454-440f-8cd8-e7a90e0bc654/.system_generated/steps/3/media_0.png]";
+    const agyItem = (output: unknown | null): TurnItem =>
+      ({
+        ...makeItem(threadId, "r-1", "agy-shot-1", AT, {
+          type: "dynamic_tool",
+          toolName: "Running capture_browser_screenshot",
+          input: { PageId: "p1" },
+          ...(output === null ? { outputOmitted: true } : { output }),
+        }),
+        title: "Running capture_browser_screenshot",
+        providerThreadId: "6bd56ad6-8454-440f-8cd8-e7a90e0bc654",
+        nativeItemRef: { driver: "antigravity", nativeId: "shot", strength: "weak" },
+      }) as TurnItem;
+    const lines = [
+      makeLine(1, AT, { type: "run.started", runId: "r-1", inputIds: [], generation: 1, engineRef: null }),
+      makeLine(2, AT, { type: "item.completed", runId: "r-1", engineLocator: null, item: agyItem(null) }),
+      makeLine(3, AT, { type: "run.finished", runId: "r-1", outcome: "completed" }),
+    ];
+    world.threads[threadId] = {
+      card,
+      lines,
+      details: {
+        "agy-shot-1": agyItem([
+          { type: "text", text: offloaded },
+          { type: "image", mimeType: "image/png", attachmentId: "timg_agyshot", sizeBytes: 68 },
+        ]),
+      },
+      assets: {
+        timg_agyshot: { mime: "image/png", body: `data:image/png;base64,${PNG_1X1_B64}` },
+      },
+    };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+    const stop = client.watchThread(threadId);
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads[threadId]?.caughtUp).toBe(true));
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(V1I18n, {
+            children: createElement(V1ThreadTimeline, {
+              threadId,
+              lines,
+              streaming: {},
+              onOpenThread: vi.fn(),
+            }),
+          }),
+        }),
+      );
+    });
+
+    await act(async () => {
+      for (const button of container.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) {
+        button.click();
+      }
+    });
+    const row = await vi.waitFor(() => {
+      const el = container.querySelector<HTMLElement>('[data-v2-item-type="dynamic_tool"]');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    await act(async () => {
+      row.click();
+    });
+
+    await vi.waitFor(() => {
+      expect(fake.received).toContainEqual(
+        expect.objectContaining({ type: "create_asset_url", threadId, attachmentId: "timg_agyshot" }),
+      );
+      const img = row.querySelector<HTMLImageElement>("img") ?? container.querySelector<HTMLImageElement>("img");
+      expect(img?.getAttribute("src")).toContain(`data:image/png;base64,${PNG_1X1_B64}`);
+      expect(container.textContent).toContain("media_0.png");
+    });
+    expect(container.textContent).not.toContain(OUTPUT_NOT_KEPT);
+    stop();
+  });
 });

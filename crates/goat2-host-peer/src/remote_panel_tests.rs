@@ -11,6 +11,22 @@ struct PanelEnvelope {
 }
 
 #[test]
+fn issue_read_requires_a_thread_and_cannot_target_a_third_host() {
+    let frame = json!({"type":"issue_get","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"thr-1","issue":{"host":"github.com","repository":"a/b","number":7}});
+    let parsed: PanelEnvelope = serde_json::from_value(json!({"frame": frame.clone()})).unwrap();
+    assert_eq!(
+        panel_thread_id(&parsed.frame).map(ThreadId::as_str),
+        Some("thr-1")
+    );
+    let mut no_thread = frame.clone();
+    no_thread.as_object_mut().unwrap().remove("threadId");
+    assert!(serde_json::from_value::<PanelEnvelope>(json!({"frame":no_thread})).is_err());
+    let mut third_host = frame;
+    third_host["machine"] = json!({"nodeId":"other","name":"other"});
+    assert!(serde_json::from_value::<PanelEnvelope>(json!({"frame":third_host})).is_err());
+}
+
+#[test]
 fn assignee_frames_require_a_thread_and_cannot_target_a_third_host() {
     for (kind, input) in [
         ("pull_request_assignee_candidates", json!({"query":"alice"})),

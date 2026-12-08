@@ -1,0 +1,17 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createServer } from "../src/server.ts";
+const issue = { host: "github.com", repository: "acme/web", number: 7, url: "https://github.com/acme/web/issues/7", title: "Example", state: "open" as const, stateReason: null, body: "Hello", commentCount: 0, author: null, labels: [], assignees: [] };
+test("issue.get validates identity and closed response before returning it", async () => {
+  const replies: Array<Record<string, unknown>> = []; let current: unknown = issue;
+  const server = createServer({ makeDriver: () => ({ getPullRequest: async () => { throw Error("unexpected"); }, getIssue: async () => current as typeof issue }), write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+  server.handleLine(JSON.stringify({ id: 1, method: "initialize", params: { protocol: 1, driver: "fake" } })); await tick();
+  const params = { cwd: "/repo", host: "github.com", repository: "acme/web", number: 7, credential: { provider: "github", origin: "https://github.com", account: null, sourceFingerprint: "fixture", value: "fixture-token" } };
+  server.handleLine(JSON.stringify({ id: 2, method: "issue.get", params })); await tick();
+  assert.deepEqual(replies.find((v) => v.id === 2)?.result, issue);
+  current = { ...issue, url: "https://evil.example/acme/web/issues/7" };
+  server.handleLine(JSON.stringify({ id: 3, method: "issue.get", params })); await tick();
+  assert.equal((replies.find((v) => v.id === 3)?.error as { code: string }).code, "transport");
+  await server.close();
+});

@@ -34,7 +34,7 @@ fn quick_start_covers_hands_free_and_android_accessibility() {
             "CAPTCHA",
             "opt-in",
             "blocked_bundle",
-            "orientation <portrait|landscape>",
+            "orientation <portrait|portrait-upside-down|landscape-left|landscape-right>",
             "renamed from rotate",
             "gesture rotate",
         ] {

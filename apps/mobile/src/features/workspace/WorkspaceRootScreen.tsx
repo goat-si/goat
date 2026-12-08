@@ -1,5 +1,7 @@
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
-import { WORKSPACE_TAB_LABELS, useEnabledNavigationTabs } from "./navigation-tabs";
+import { useEnabledNavigationTabs } from "./navigation-tabs";
+import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
+import { useSafeGT } from "../../i18n/safeGT";
 import { SettingsRouteScreen } from "../settings/SettingsRouteScreen";
 import { WorkspaceSectionToolbar } from "./WorkspaceSectionToolbar";
 import { requireOptionalNativeModule } from "expo";
@@ -64,23 +66,22 @@ import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useConnectionSurfaceTab } from "./connection-surface";
 
-const TAB_TITLES = WORKSPACE_TAB_LABELS;
-
 function WorkspaceRootTitle(props: {
   readonly maxWidth: number;
   readonly onOpenEnvironments: () => void;
 }) {
+  const gt = useSafeGT();
   const { state, settingsOpen } = useWorkspaceTabs()!;
   const enabled = useEnabledNavigationTabs();
   const tabTitle = settingsOpen
-    ? "Settings"
+    ? gt("Settings")
     : enabled.length
-      ? TAB_TITLES[state.selectedTab]
-      : "Navigation";
+      ? localizedWorkspaceTabLabel(state.selectedTab, gt)
+      : gt("Navigation");
   return (
     <View style={{ width: props.maxWidth, minHeight: 32, justifyContent: "center" }}>
       <WorkspaceConnectionTitle
-        brand={<CompactBrandTitle accessibilityLabel={`GOAT, ${tabTitle}`} />}
+        brand={<CompactBrandTitle accessibilityLabel={gt("GOAT, {tab}", { tab: tabTitle })} />}
         maxWidth={props.maxWidth}
         onPress={props.onOpenEnvironments}
       />
@@ -89,6 +90,7 @@ function WorkspaceRootTitle(props: {
 }
 
 function WorkspaceRootContent() {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -229,6 +231,12 @@ function WorkspaceRootContent() {
     [workspace, bottomClearance, insets.bottom],
   );
 
+  const nativeTitle = settingsOpen
+    ? gt("Settings")
+    : enabled.length
+      ? localizedWorkspaceTabLabel(state.selectedTab, gt)
+      : gt("Navigation");
+
   return (
     <WorkspaceTabsContext value={context}>
       <View
@@ -246,13 +254,10 @@ function WorkspaceRootContent() {
               enabled.length,
               usesCustomHeader,
               demoEnabled,
+              nativeTitle,
             ]}
             options={{
-              title: settingsOpen
-                ? "Settings"
-                : enabled.length
-                  ? TAB_TITLES[state.selectedTab]
-                  : "Navigation",
+              title: nativeTitle,
               headerShown: !usesCustomHeader,
               headerTransparent: NATIVE_LIQUID_GLASS_SUPPORTED,
               headerStyle: NATIVE_LIQUID_GLASS_SUPPORTED
@@ -279,7 +284,7 @@ function WorkspaceRootContent() {
               ...(state.selectedTab === "threads"
                 ? [
                     {
-                      accessibilityLabel: "Search threads",
+                      accessibilityLabel: gt("Search threads"),
                       icon: "magnifyingglass" as const,
                       onPress: () => {
                         dispatchHardwareKeyboardCommand("focusSearch");
@@ -288,7 +293,7 @@ function WorkspaceRootContent() {
                   ]
                 : []),
               {
-                accessibilityLabel: "Account menu",
+                accessibilityLabel: gt("Account menu"),
                 icon: "person.crop.circle",
                 onPress: openAccountMenu,
               },

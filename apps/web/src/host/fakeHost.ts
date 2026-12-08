@@ -62,6 +62,7 @@ export interface FakeWorld {
     host: string;
     repository: string;
     items: PullRequestSummary[];
+    issues?: import("@goat2/contracts-rs").IssueDetail[];
     details?: Record<number, import("@goat2/contracts-rs").PullRequestDetail>;
     baseBranches?: Record<number, string[]>;
     labels?: Record<number, ReadonlyArray<import("@goat2/contracts-rs").PullRequestLabelCandidate>>;
@@ -625,10 +626,11 @@ export class FakeHost implements Transport {
       ...(this.world.forgePullRequests
         ? {
             forge: true,
-            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.assignees || this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs || this.world.forgePullRequests.milestones
+            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.assignees || this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs || this.world.forgePullRequests.milestones || this.world.forgePullRequests.issues
               ? {
                   pullRequestMethods: [
                     "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_deployments", "pull_request_run_action",
+                    ...(this.world.forgePullRequests.issues ? ["issue_get"] : []),
                     ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_update_comment"] : []),
                     ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_viewed_files", "pull_request_set_file_viewed"] : []),
                     ...(this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs ? ["pull_request_diff"] : []),
@@ -2256,6 +2258,10 @@ export class FakeHost implements Transport {
           return this.ok({ pullRequestCheckLog: { log: "GitHub returned no log for this job; it concluded failure.\nTest failed\nA snapshot needs updating.\nsrc/PullsScreen.test.tsx:42 failure: Snapshot does not match", detail: null } });
         }
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+      }
+      case "issue_get": {
+        const issue = this.world.forgePullRequests?.issues?.find((item) => item.host.toLowerCase() === frame.issue.host.toLowerCase() && item.repository.toLowerCase() === frame.issue.repository.toLowerCase() && item.number === frame.issue.number);
+        return issue ? this.ok({ issue }) : this.fail("not_available", "Forge and Git actions are not available in this demo.");
       }
       case "pull_request_workflow_runs": {
         if (!this.world.forgePullRequests) return this.fail("not_available", "Forge is not available in this demo.");

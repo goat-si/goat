@@ -224,8 +224,12 @@ describe('HEVC stream client', () => {
     const t = setup(); t.socket.send(au(vps,sps,pps,key)); await tick();
     expect(t.decoder.configure.mock.calls[0]![0]).toMatchObject({codec: 'hev1.1.6.L120.90', hardwareAcceleration: 'prefer-hardware', description: expect.any(Uint8Array)});
     expect(Array.from((t.decoder.decode.mock.calls[0]![0] as unknown as {init: EncodedVideoChunkInit}).init.data as Uint8Array).slice(0,4)).toEqual([0,0,0,3]);
-    t.decoder.decodeQueueSize = 2; t.socket.send(au(delta)); await tick(); t.decoder.decodeQueueSize = 0; t.socket.send(au(delta)); await tick();
-    expect(t.decoder.decode).toHaveBeenCalledTimes(1); t.socket.send(au(key)); await tick(); expect(t.decoder.decode).toHaveBeenCalledTimes(2);
+    // Normal 60fps pipeline depth (2..7) must NOT falsely trip backpressure.
+    t.decoder.decodeQueueSize = 2; t.socket.send(au(delta)); await tick();
+    expect(t.decoder.decode).toHaveBeenCalledTimes(2);
+    // Hitting the default cap (8) drops stale deltas until the next keyframe.
+    t.decoder.decodeQueueSize = 8; t.socket.send(au(delta)); await tick(); t.decoder.decodeQueueSize = 0; t.socket.send(au(delta)); await tick();
+    expect(t.decoder.decode).toHaveBeenCalledTimes(2); t.socket.send(au(key)); await tick(); expect(t.decoder.decode).toHaveBeenCalledTimes(3);
     const one = { close: vi.fn(), displayWidth: 2, displayHeight: 3 } as unknown as VideoFrame;
     const two = { close: vi.fn(), displayWidth: 2, displayHeight: 3 } as unknown as VideoFrame;
     t.decoder.init.output(one); t.decoder.init.output(two); expect(one.close).toHaveBeenCalledOnce();
@@ -448,7 +452,7 @@ describe('HEVC stream client', () => {
       t.decoder.state = 'unconfigured';
     });
     (t.decoder as unknown as { reset: ReturnType<typeof vi.fn> }).reset = reset;
-    t.decoder.decodeQueueSize = 4;
+    t.decoder.decodeQueueSize = 8;
     t.socket.send(au(key));
     await tick();
     expect(reset).toHaveBeenCalledTimes(1);
@@ -510,5 +514,127 @@ describe('HEVC stream client', () => {
     expect(decoder).toBeDefined();
     expect(decoder.decode).toHaveBeenCalledTimes(1);
     client.stop();
+  });
+
+  it('recovers from keyframe-wait stall, decoder stall, and 320+ frame stress with zero leaked VideoFrames', async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: FakeSocket[] = [];
+      let latestDecoder!: FakeDecoder;
+      let rafCb: FrameRequestCallback | null = null;
+      let openFrames = 0;
+      let closedFrames = 0;
+      let presentedFrames = 0;
+      const onReconnecting = vi.fn();
+      const onFallback = vi.fn();
+
+      class FakeSocket {
+        binaryType = '';
+        onmessage: ((e: { data: unknown }) => void) | null = null;
+        onerror: ((e: unknown) => void) | null = null;
+        onclose: ((e: unknown) => void) | null = null;
+        onopen: (() => void) | null = null;
+        close = vi.fn();
+        constructor() { sockets.push(this); }
+        send(data: ArrayBuffer) { this.onmessage?.({ data }); }
+      }
+      class FakeDecoder {
+        static isConfigSupported = vi.fn(async (config: VideoDecoderConfig) => ({ supported: true, config }));
+        state = 'unconfigured';
+        decodeQueueSize = 0;
+        configure = vi.fn(() => { this.state = 'configured'; });
+        decode = vi.fn(() => {
+          openFrames++;
+          const frame = {
+            displayWidth: 390,
+            displayHeight: 844,
+            close: () => {
+              openFrames--;
+              closedFrames++;
+            },
+          } as unknown as VideoFrame;
+          this.init.output(frame);
+        });
+        close = vi.fn(() => { this.state = 'closed'; });
+        constructor(public init: VideoDecoderInit) { latestDecoder = this; }
+      }
+      class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+
+      const client = createHevcStreamClient({
+        url: 'ws://test/stream.hevc',
+        sink: { present: () => { presentedFrames++; return true; } },
+        onFallback,
+        onReconnecting,
+        keyframeWaitTimeoutMs: 1_000,
+        decoderStallTimeoutMs: 1_000,
+        WebSocket: FakeSocket as unknown as typeof WebSocket,
+        VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
+        EncodedVideoChunk: FakeChunk as unknown as typeof EncodedVideoChunk,
+        requestAnimationFrame: (cb) => { rafCb = cb; return 1; },
+        cancelAnimationFrame: () => { rafCb = null; },
+      });
+      client.start();
+      expect(sockets).toHaveLength(1);
+
+      // 1. Feed 160 frames (keyframe + 159 deltas), flushing rAF periodically to exercise mailbox coalescing.
+      sockets[0]!.send(au(vps, sps, pps, key));
+      await tick();
+      for (let i = 0; i < 159; i++) {
+        sockets[0]!.send(au(delta));
+        if (i % 3 === 0 && rafCb) {
+          const cb = rafCb; rafCb = null; cb(i * 16);
+        }
+      }
+      await tick();
+      if (rafCb) { const cb = rafCb; rafCb = null; cb(9999); }
+      expect(openFrames).toBe(0);
+      expect(closedFrames).toBe(160);
+      expect(presentedFrames).toBeGreaterThan(40);
+
+      // 2. Inject GHEV discontinuity with no subsequent IDR -> keyframeWaitTimeoutMs must reconnect automatically!
+      sockets[0]!.send(encodeGhev(nalusToAnnexBAu([delta]), GHEV_FLAG_DISCONTINUITY, 500_000));
+      await tick();
+      vi.advanceTimersByTime(1_000); // keyframeWaitTimeoutMs triggers reconnect
+      expect(onReconnecting).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(500); // initial reconnect backoff
+      expect(sockets).toHaveLength(2);
+      expect(onFallback).not.toHaveBeenCalled();
+
+      // 3. Inject transient VideoDecoder error on socket 2 -> bounded recovery via reconnect instead of permanent stop.
+      sockets[1]!.send(au(vps, sps, pps, key));
+      await tick();
+      latestDecoder.init.error(new DOMException('transient hardware decode error'));
+      expect(onReconnecting).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(500);
+      expect(sockets).toHaveLength(3);
+
+      // 4. Feed another 160 frames on socket 3 -> continuous decoding, 0 leaked VideoFrames.
+      sockets[2]!.send(au(vps, sps, pps, key));
+      await tick();
+      for (let i = 0; i < 159; i++) {
+        sockets[2]!.send(au(delta));
+        if (i % 2 === 0 && rafCb) {
+          const cb = rafCb; rafCb = null; cb(i * 16);
+        }
+      }
+      await tick();
+      if (rafCb) { const cb = rafCb; rafCb = null; cb(19999); }
+      expect(closedFrames).toBe(321);
+      expect(openFrames).toBe(0);
+
+      // 5. Simulate silent VideoDecoder stall (decode called without output) -> decoderStallTimeoutMs reconnects.
+      latestDecoder.decode.mockImplementationOnce(() => { /* no output emitted */ });
+      sockets[2]!.send(au(delta));
+      await tick();
+      vi.advanceTimersByTime(1_000);
+      expect(onReconnecting).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(500);
+      expect(sockets).toHaveLength(4);
+
+      client.stop();
+      expect(openFrames).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

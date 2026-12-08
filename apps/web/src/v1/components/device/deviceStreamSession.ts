@@ -340,6 +340,7 @@ function createPhysicalIosStreamClient(
         }
         if (!streaming) {
           streaming = true;
+          refreshedTicket = false;
           callbacks.onStatus("streaming");
         }
       }
@@ -351,6 +352,7 @@ function createPhysicalIosStreamClient(
     url: buildPhysicalIosHevcUrl(key.access, key.deviceId),
     sink: trackedSink,
     framing: "annexb",
+    maxDecodeQueueSize: 8,
     onStreamError(error) { if (!stopped) callbacks.onStreamError(error); },
     onReconnecting(_attempt, detail) {
       if (stopped) return;
@@ -420,6 +422,7 @@ function createPhysicalIosStreamClient(
     start() {
       stopped = false;
       streaming = false;
+      refreshedTicket = false;
       lastSize = null;
       currentOrientation = "portrait";
       activeTouch = null;

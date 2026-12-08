@@ -1002,15 +1002,19 @@ pub async fn hold_until_updater_ends(
 /// `update --yes` (the path `goat2-host update` documents), on this build's release source.
 /// `--restart-unmanaged` lets it restart a server no service manager runs (a cloud VM's keepalive
 /// loop or a plain `serve`), which would otherwise only get its launcher switched;
-/// `--not-after-ms` is its [UPDATER_DEADLINE].
+/// `--not-after-ms` is its [UPDATER_DEADLINE]. `mldsa65_policy` is the ML-DSA-65 policy this host
+/// was asked for (`crate::update::pq::POLICY_ENV`), passed on the command line because a transient
+/// systemd unit does not inherit this process's environment: an opt-in `require` must never fall
+/// back to the build's `prefer` default in the updater.
 #[must_use]
 pub fn server_update_argv(
     exe: &std::path::Path,
     data_dir: &std::path::Path,
     version: &str,
     not_after_ms: u64,
+    mldsa65_policy: Option<crate::update::pq::Policy>,
 ) -> Vec<String> {
-    vec![
+    let mut argv = vec![
         exe.to_string_lossy().into_owned(),
         "update".to_owned(),
         "--yes".to_owned(),
@@ -1021,7 +1025,11 @@ pub fn server_update_argv(
         version.to_owned(),
         "--data-dir".to_owned(),
         data_dir.to_string_lossy().into_owned(),
-    ]
+    ];
+    if let Some(policy) = mldsa65_policy {
+        argv.extend(["--mldsa65-policy".to_owned(), policy.as_str().to_owned()]);
+    }
+    argv
 }
 
 /// Where the Linux updater runs (see [updater_placement]).
@@ -1109,7 +1117,9 @@ pub fn start_detached_server_update(
     not_after_ms: u64,
 ) -> Result<UpdaterWatch, String> {
     use std::process::{Command, Stdio};
-    let argv = server_update_argv(exe, data_dir, version, not_after_ms);
+    // A malformed policy variable stops the update here instead of reaching the updater as "unset".
+    let mldsa65_policy = crate::update::pq::policy_from_env()?;
+    let argv = server_update_argv(exe, data_dir, version, not_after_ms, mldsa65_policy);
     let out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

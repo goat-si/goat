@@ -47,7 +47,7 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
 - Wait for animations to settle (`await sleep(300)` or `waitStable()` where exposed) before calling `await phone.observe()`.
 
 ### Screen orientation & rotation
-- To rotate an iOS Simulator, Android Emulator, or Android device between portrait and landscape via `agent-device`, run `agent-device orientation <portrait|landscape> --config <cfg> --session <sess>` (note: `rotate` was renamed to `orientation`; `gesture rotate` is for two-finger on-screen rotation gestures, not changing device orientation).
+- To rotate an iOS Simulator, Android Emulator, or Android device via `agent-device`, run `agent-device orientation <portrait|portrait-upside-down|landscape-left|landscape-right> --config <cfg> --session <sess>` (note: `rotate` was renamed to `orientation`; `gesture rotate` is for two-finger on-screen rotation gestures, not changing device orientation).
 - After rotating, call `await phone.describe()` / `await phone.observe()` (or `agent-device snapshot -i`) so geometry and element coordinates match the new orientation.
 - On physical iOS, hardware orientation is accelerometer-driven; `phone.describe()` reports the current orientation (`portrait`, `portrait_upside_down`, `landscape_left`, `landscape_right`) for coordinate mapping.
 

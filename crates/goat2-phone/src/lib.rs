@@ -52,6 +52,6 @@ pub use provision::{
     is_packaged_host, provision_sidecar, provision_sidecar_with_ops,
 };
 pub use sidecar::{
-    MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle, SidecarConfig, SidecarTransport, UdsError,
-    UdsRequest, UdsResponse,
+    MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle, SidecarConfig, SidecarDaemonProvider,
+    SidecarTransport, UdsError, UdsRequest, UdsResponse,
 };

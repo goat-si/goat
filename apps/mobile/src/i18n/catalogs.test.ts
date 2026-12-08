@@ -1,9 +1,20 @@
 // @effect-diagnostics nodeBuiltinImport:off - reads the committed catalogs and screen sources.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { BOAT_MACHINE_STATUS_LABEL, type BoatMachineStatus } from "@goat/client-runtime/cloud-machines";
+import {
+  presentFleetConnection,
+  presentFleetMachineConnection,
+} from "@goat/client-runtime/state/fleet-connection";
+import {
+  fleetMachineSubtitle,
+  fleetMachineWork,
+} from "@goat/client-runtime/state/fleet-machine-description";
+import type { EnvironmentMachineKind, ExecutionEnvironmentPlatformOs } from "@goat/contracts";
 import { hashSource } from "generaltranslation/id";
 import { describe, expect, it } from "vite-plus/test";
 
+import { localizedFleetConnectionLabel } from "../features/usage/fleet/fleetLocalization";
 import {
   extractIcuPlaceholders,
   scanGtCallsInSource,
@@ -168,5 +179,94 @@ describe("mobile translation catalogs", () => {
       .filter(([, value]) => /제공업체|공급자|포크/.test(value))
       .map(([key, value]) => `${key}: ${value}`);
     expect(offenders).toEqual([]);
+  });
+
+  it("covers every shared Fleet machine description and connection label in en.json", () => {
+    const english = readCatalog("en");
+    const observedSources = new Set<string>();
+    const capture = (source: string) => {
+      observedSources.add(source);
+      return source;
+    };
+
+    const kinds: ReadonlyArray<EnvironmentMachineKind | null> = [
+      "laptop",
+      "desktop",
+      "server",
+      "cloud",
+      "linux",
+      "mac-mini",
+      "mac-studio",
+      null,
+    ];
+    const oses: ReadonlyArray<ExecutionEnvironmentPlatformOs | null> = [
+      "darwin",
+      "linux",
+      "windows",
+      null,
+    ];
+    const boatStatuses = Object.keys(BOAT_MACHINE_STATUS_LABEL) as ReadonlyArray<BoatMachineStatus>;
+
+    for (const os of oses) {
+      for (const machineKind of kinds) {
+        fleetMachineSubtitle(
+          { os, machineKind, subtitle: null, boat: null, viaLabel: "hub" },
+          capture,
+        );
+      }
+    }
+    for (const status of boatStatuses) {
+      fleetMachineSubtitle(
+        {
+          os: "linux",
+          machineKind: "cloud",
+          subtitle: null,
+          boat: { status, source: "record" },
+          viaLabel: null,
+        },
+        capture,
+      );
+    }
+
+    fleetMachineWork({ running: 0, attention: 0, reported: 0 }, capture);
+    fleetMachineWork({ running: 2, attention: 1, reported: 3 }, capture);
+
+    const connectionInputs = [
+      null,
+      { phase: "connected" as const, error: null, unreachable: false },
+      { phase: "connecting" as const, error: null, unreachable: false },
+      { phase: "reconnecting" as const, error: null, unreachable: false },
+      { phase: "reconnecting" as const, error: "timed out", unreachable: true },
+      { phase: "reconnecting" as const, error: "auth", unreachable: false },
+      { phase: "error" as const, error: "auth", unreachable: false },
+      { phase: "unsupported" as const, error: "old", unreachable: false },
+      { phase: "offline" as const, error: null, unreachable: false },
+      { phase: "available" as const, error: null, unreachable: false },
+    ];
+    const untranslatedLabels: string[] = [];
+    const checkConnectionLabel = (label: string) => {
+      let called = false;
+      localizedFleetConnectionLabel(label, (source) => {
+        called = true;
+        observedSources.add(source);
+        return source;
+      });
+      if (!called) untranslatedLabels.push(label);
+    };
+    for (const input of connectionInputs) {
+      checkConnectionLabel(presentFleetConnection(input).label);
+    }
+    for (const status of boatStatuses) {
+      checkConnectionLabel(presentFleetMachineConnection({ status, source: "record" }, null).label);
+    }
+    expect(untranslatedLabels).toEqual([]);
+
+    const missing = [...observedSources]
+      .sort()
+      .flatMap((source) => {
+        const key = hashSource({ source, dataFormat: "ICU" });
+        return english[key] === source ? [] : [`"${source}" needs ${key}`];
+      });
+    expect(missing).toEqual([]);
   });
 });

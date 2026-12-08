@@ -155,6 +155,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::PullRequestMilestoneCandidates { .. }
         | ClientFrame::PullRequestAssigneeCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
+        | ClientFrame::IssueGet { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestDeployments { .. }
         | ClientFrame::PullRequestTimeline { .. }
@@ -882,6 +883,7 @@ async fn execute_forge_panel(
         | ClientFrame::PullRequestMilestoneCandidates { .. }
         | ClientFrame::PullRequestAssigneeCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
+        | ClientFrame::IssueGet { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestDeployments { .. }
         | ClientFrame::PullRequestTimeline { .. }
@@ -903,6 +905,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestMilestoneCandidates { cwd, .. }
                 | ClientFrame::PullRequestAssigneeCandidates { cwd, .. }
                 | ClientFrame::PullRequestCheckLog { cwd, .. }
+                | ClientFrame::IssueGet { cwd, .. }
                 | ClientFrame::PullRequestWorkflowRuns { cwd, .. }
                 | ClientFrame::PullRequestDeployments { cwd, .. }
                 | ClientFrame::PullRequestTimeline { cwd, .. }
@@ -932,6 +935,7 @@ async fn execute_forge_panel(
                     | ClientFrame::PullRequestMilestoneCandidates { cwd, .. }
                     | ClientFrame::PullRequestAssigneeCandidates { cwd, .. }
                     | ClientFrame::PullRequestCheckLog { cwd, .. }
+                    | ClientFrame::IssueGet { cwd, .. }
                     | ClientFrame::PullRequestWorkflowRuns { cwd, .. }
                     | ClientFrame::PullRequestDeployments { cwd, .. }
                     | ClientFrame::PullRequestTimeline { cwd, .. }

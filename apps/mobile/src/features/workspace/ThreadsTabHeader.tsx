@@ -3,6 +3,7 @@ import { useRef } from "react";
 import { Keyboard, View, type TextInputInstance } from "react-native";
 
 import { CompactBrandTitle } from "../../components/CompactBrandTitle";
+import { useSafeGT } from "../../i18n/safeGT";
 import { WorkspaceConnectionTitle } from "../home/WorkspaceConnectionTitle";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { openSettings } from "../settings/settings-navigation";
@@ -19,10 +20,11 @@ import {
  * (v1 apps/mobile/src/features/workspace/WorkspaceRootScreen.tsx:53-73 at aff016ec448).
  */
 export function ThreadsTabTitle() {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   return (
     <WorkspaceConnectionTitle
-      brand={<CompactBrandTitle accessibilityLabel="GOAT, Threads" />}
+      brand={<CompactBrandTitle accessibilityLabel={gt("GOAT, {tab}", { tab: gt("Threads") })} />}
       onPress={() => openSettings(navigation, "SettingsEnvironments")}
     />
   );
@@ -33,6 +35,7 @@ export function ThreadsTabTitle() {
  * workspace's Threads search state, as the native header's search bar does elsewhere.
  */
 export function ThreadsTabHeader(props: { readonly onOpenAccountMenu: () => void }) {
+  const gt = useSafeGT();
   const workspace = useWorkspaceTabs()!;
   const input = useRef<TextInputInstance>(null);
   const tab = workspace.state.tabs.threads;
@@ -64,8 +67,7 @@ export function ThreadsTabHeader(props: { readonly onOpenAccountMenu: () => void
       title={<ThreadsTabTitle />}
       trailing={
         <WorkspaceTabHeaderButton
-          // Same untranslated labels as the native Threads search (WorkspaceToolbar.ios.tsx SEARCH_LABELS).
-          accessibilityLabel={searching ? "Cancel search" : "Search threads"}
+          accessibilityLabel={searching ? gt("Cancel search") : gt("Search threads")}
           icon={searching ? "xmark" : "magnifyingglass"}
           onPress={searching ? cancelSearch : openSearch}
         />

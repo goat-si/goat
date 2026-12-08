@@ -63,6 +63,21 @@ impl ForgeHost {
         };
         result.map_err(Into::into)
     }
+    pub async fn issue_get(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+    ) -> Result<goat2_contracts::IssueDetail, ForgeHostError> {
+        match self
+            .pr_read(cwd, reference.clone(), PrReadParams::Issue)
+            .await?
+        {
+            ForgeRead::Issue(value) if super::issue_validation::valid_issue(&value, &reference) => {
+                Ok(*value)
+            }
+            _ => Err(ForgeHostError::Failed("invalid issue response".into())),
+        }
+    }
     pub async fn pull_request_viewed_files(
         &self,
         cwd: PathBuf,

@@ -2,6 +2,7 @@
 use super::*;
 
 pub enum PrRead {
+    Issue(goat2_contracts::PullRequestRef),
     Timeline(goat2_contracts::PullRequestRef),
     ViewedFiles(goat2_contracts::PullRequestRef),
     CheckLog(goat2_contracts::PullRequestRef, String),
@@ -28,6 +29,20 @@ pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
             cwd,
             thread_id,
             PrRead::Deployments(pull_request),
+        ),
+        ClientFrame::IssueGet {
+            req_id,
+            client_request_id,
+            cwd,
+            issue,
+            thread_id,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            PrRead::Issue(issue.into()),
         ),
         ClientFrame::PullRequestWorkflowRuns {
             req_id,
@@ -179,6 +194,14 @@ pub async fn execute(
             result.pull_request_deployments = Some(Box::new(
                 forge
                     .pull_request_deployments(cwd, reference)
+                    .await
+                    .map_err(map_forge_error)?,
+            ));
+        }
+        PrRead::Issue(reference) => {
+            result.issue = Some(Box::new(
+                forge
+                    .issue_get(cwd, reference)
                     .await
                     .map_err(map_forge_error)?,
             ));

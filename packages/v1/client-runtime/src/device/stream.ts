@@ -127,6 +127,8 @@ export type DeviceHardwareButton = "home" | "back" | "recents" | "power" | "appS
 
 const RETRY_DELAY_MS = 1_000;
 const FIRST_FRAME_TIMEOUT_MS = 15_000;
+const IOS_KEYFRAME_WAIT_TIMEOUT_MS = 4_000;
+const IOS_DECODER_STALL_TIMEOUT_MS = 8_000;
 // A WebRTC feed that shows no frame for this long is reconnected; checked
 // every WEBRTC_STALL_CHECK_MS, so a transient `disconnected` peer that
 // recovers is left alone.
@@ -438,6 +440,9 @@ export function createDeviceStreamClient(
   let decoderEpoch = 0;
   let frameTimer: ReturnType<typeof setTimeout> | null = null;
   let videoReadTimer: ReturnType<typeof setTimeout> | null = null;
+  let keyframeWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  let decoderStallTimer: ReturnType<typeof setTimeout> | null = null;
+  let awaitingKeyframeSince: number | null = null;
   let mjpegImage: HTMLImageElement | null = null;
   let releaseImage: (() => void) | null = null;
   let videoGeneration = 0;
@@ -589,8 +594,65 @@ export function createDeviceStreamClient(
     frameReceived();
   };
 
+  let pendingFrame: VideoFrame | null = null;
+  let pendingFrameRaf: number | null = null;
+  const clearPendingFrame = () => {
+    if (pendingFrameRaf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pendingFrameRaf);
+    }
+    pendingFrameRaf = null;
+    if (pendingFrame) {
+      try {
+        pendingFrame.close();
+      } catch {}
+      pendingFrame = null;
+    }
+  };
+
+  const clearDecodeWatchdogs = () => {
+    if (keyframeWaitTimer !== null) {
+      clearTimeout(keyframeWaitTimer);
+      keyframeWaitTimer = null;
+    }
+    if (decoderStallTimer !== null) {
+      clearTimeout(decoderStallTimer);
+      decoderStallTimer = null;
+    }
+    awaitingKeyframeSince = null;
+  };
+
+  const abortIosForFreshKeyframe = () => {
+    clearDecodeWatchdogs();
+    if (stopped || platform !== "ios" || mjpeg) return;
+    controller?.abort();
+    closeDecoder();
+  };
+
+  const armKeyframeWaitWatchdog = () => {
+    if (stopped || platform !== "ios" || mjpeg) return;
+    if (awaitingKeyframeSince === null) awaitingKeyframeSince = Date.now();
+    if (keyframeWaitTimer !== null) return;
+    keyframeWaitTimer = setTimeout(() => {
+      keyframeWaitTimer = null;
+      if (stopped || !awaitingKeyframe) return;
+      abortIosForFreshKeyframe();
+    }, IOS_KEYFRAME_WAIT_TIMEOUT_MS);
+  };
+
+  const armDecoderStallWatchdog = () => {
+    if (stopped || platform !== "ios" || mjpeg) return;
+    if (decoderStallTimer !== null) return;
+    decoderStallTimer = setTimeout(() => {
+      decoderStallTimer = null;
+      if (stopped) return;
+      abortIosForFreshKeyframe();
+    }, IOS_DECODER_STALL_TIMEOUT_MS);
+  };
+
   const closeDecoder = () => {
     decoderEpoch++;
+    clearDecodeWatchdogs();
+    clearPendingFrame();
     try {
       videoDecoder?.close();
     } catch {}
@@ -611,16 +673,49 @@ export function createDeviceStreamClient(
     const feedGeneration = videoGeneration;
     const decoder = new VideoDecoder({
       output: (frame) => {
-        try {
-          if (
-            videoDecoder === decoder &&
-            (platform !== "ios" || feedGeneration === videoGeneration)
-          ) {
+        if (
+          videoDecoder !== decoder ||
+          (platform === "ios" && feedGeneration !== videoGeneration)
+        ) {
+          frame.close();
+          return;
+        }
+        clearDecodeWatchdogs();
+        if (typeof requestAnimationFrame !== "function") {
+          try {
             decodedVideoGeneration = feedGeneration;
             paint(frame, frame.displayWidth, frame.displayHeight);
+          } finally {
+            frame.close();
           }
-        } finally {
-          frame.close();
+          return;
+        }
+        const prev = pendingFrame;
+        pendingFrame = frame;
+        if (prev) {
+          try {
+            prev.close();
+          } catch {}
+        }
+        if (pendingFrameRaf === null) {
+          pendingFrameRaf = requestAnimationFrame(() => {
+            pendingFrameRaf = null;
+            const latest = pendingFrame;
+            pendingFrame = null;
+            if (!latest) return;
+            try {
+              if (
+                !stopped &&
+                videoDecoder === decoder &&
+                (platform !== "ios" || feedGeneration === videoGeneration)
+              ) {
+                decodedVideoGeneration = feedGeneration;
+                paint(latest, latest.displayWidth, latest.displayHeight);
+              }
+            } finally {
+              latest.close();
+            }
+          });
         }
       },
       error: () => {
@@ -661,8 +756,24 @@ export function createDeviceStreamClient(
   const decode = (isKey: boolean, data: Uint8Array, pts?: number | null) => {
     if (!videoDecoder || videoDecoder.state !== "configured") return;
     if (awaitingKeyframe) {
-      if (!isKey) return;
+      if (!isKey) {
+        if (platform === "ios") {
+          armKeyframeWaitWatchdog();
+          if (
+            awaitingKeyframeSince !== null &&
+            Date.now() - awaitingKeyframeSince >= IOS_KEYFRAME_WAIT_TIMEOUT_MS
+          ) {
+            abortIosForFreshKeyframe();
+          }
+        }
+        return;
+      }
       awaitingKeyframe = false;
+      awaitingKeyframeSince = null;
+      if (keyframeWaitTimer !== null) {
+        clearTimeout(keyframeWaitTimer);
+        keyframeWaitTimer = null;
+      }
     }
     if (videoDecoder.decodeQueueSize > SOFT_DECODE_QUEUE) {
       if (platform !== "ios") {
@@ -676,6 +787,7 @@ export function createDeviceStreamClient(
       return;
     }
     try {
+      if (platform === "ios") armDecoderStallWatchdog();
       videoDecoder.decode(
         new EncodedVideoChunk({
           type: isKey ? "key" : "delta",
@@ -750,68 +862,77 @@ export function createDeviceStreamClient(
       }
       if (!response.ok || !response.body) throw new Error(`stream ${response.status}`);
       const reader = response.body.getReader();
-      for (;;) {
-        // An AVCC body can stay open after its helper stops producing frames.
-        const timer = setTimeout(() => {
-          if (!isCurrent()) return;
-          retryDetail = "Device stream stopped receiving video. Reconnecting…";
-          videoController.abort();
-        }, FIRST_FRAME_TIMEOUT_MS);
-        videoReadTimer = timer;
-        let result: ReadableStreamReadResult<Uint8Array>;
-        try {
-          result = await reader.read();
-        } finally {
-          clearTimeout(timer);
-          if (videoReadTimer === timer) videoReadTimer = null;
-        }
-        const { done, value } = result;
-        if (!isCurrent()) return;
-        if (done) break;
-        for (const chunk of demuxer.push(value)) {
+      const cancelReaderOnAbort = () => {
+        void reader.cancel().catch(() => {});
+      };
+      videoController.signal.addEventListener("abort", cancelReaderOnAbort, { once: true });
+      try {
+        for (;;) {
           if (videoController.signal.aborted) break;
-          switch (chunk.type) {
-            case "seed":
-              void createImageBitmap(new Blob([chunk.payload as BlobPart], { type: "image/jpeg" }))
-                .then((bitmap) => {
-                  try {
-                    if (isCurrent() && decodedVideoGeneration !== feedGeneration)
-                      paint(bitmap, bitmap.width, bitmap.height);
-                  } finally {
-                    bitmap.close();
-                  }
-                })
-                .catch(() => {});
-              break;
-            case "description": {
-              awaitingKeyframe = true;
-              const configured = await configureDecoder(
-                {
-                  codec: avcCodecString(chunk.payload),
-                  description: chunk.payload,
-                },
-                isCurrent,
-              );
-              if (!isCurrent()) return;
-              if (!configured) {
-                await reader.cancel().catch(() => {});
+          // An AVCC body can stay open after its helper stops producing frames.
+          const timer = setTimeout(() => {
+            if (!isCurrent()) return;
+            retryDetail = "Device stream stopped receiving video. Reconnecting…";
+            videoController.abort();
+          }, FIRST_FRAME_TIMEOUT_MS);
+          videoReadTimer = timer;
+          let result: ReadableStreamReadResult<Uint8Array>;
+          try {
+            result = await reader.read();
+          } finally {
+            clearTimeout(timer);
+            if (videoReadTimer === timer) videoReadTimer = null;
+          }
+          const { done, value } = result;
+          if (!isCurrent()) return;
+          if (done || videoController.signal.aborted) break;
+          for (const chunk of demuxer.push(value)) {
+            if (videoController.signal.aborted) break;
+            switch (chunk.type) {
+              case "seed":
+                void createImageBitmap(new Blob([chunk.payload as BlobPart], { type: "image/jpeg" }))
+                  .then((bitmap) => {
+                    try {
+                      if (isCurrent() && decodedVideoGeneration !== feedGeneration)
+                        paint(bitmap, bitmap.width, bitmap.height);
+                    } finally {
+                      bitmap.close();
+                    }
+                  })
+                  .catch(() => {});
+                break;
+              case "description": {
+                awaitingKeyframe = true;
+                const configured = await configureDecoder(
+                  {
+                    codec: avcCodecString(chunk.payload),
+                    description: chunk.payload,
+                  },
+                  isCurrent,
+                );
                 if (!isCurrent()) return;
-                if (target.videoOnly)
-                  setStatus(
-                    "error",
-                    `This browser cannot decode the Duo panel's ${avcCodecString(chunk.payload)} stream.`,
-                  );
-                else fallBackToMjpeg();
-                return;
+                if (!configured) {
+                  await reader.cancel().catch(() => {});
+                  if (!isCurrent()) return;
+                  if (target.videoOnly)
+                    setStatus(
+                      "error",
+                      `This browser cannot decode the Duo panel's ${avcCodecString(chunk.payload)} stream.`,
+                    );
+                  else fallBackToMjpeg();
+                  return;
+                }
+                break;
               }
-              break;
+              case "keyframe":
+              case "delta":
+                decode(chunk.type === "keyframe", chunk.payload);
+                break;
             }
-            case "keyframe":
-            case "delta":
-              decode(chunk.type === "keyframe", chunk.payload);
-              break;
           }
         }
+      } finally {
+        videoController.signal.removeEventListener("abort", cancelReaderOnAbort);
       }
     } catch (cause) {
       if (!isCurrent()) return;
@@ -1349,6 +1470,7 @@ export function createDeviceStreamClient(
     mjpeg = false;
     mjpegIfWebRtcStalls = false;
     clearFrameTimer();
+    clearDecodeWatchdogs();
     if (videoReadTimer !== null) clearTimeout(videoReadTimer);
     videoReadTimer = null;
     releaseImage?.();

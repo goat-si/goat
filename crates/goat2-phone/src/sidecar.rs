@@ -91,6 +91,23 @@ pub struct UdsResponse {
     pub error: Option<UdsError>,
 }
 
+/// Shared lazy supervisor for a single `agent-iphone serve` daemon process.
+///
+/// Allows host subsystems (`PhysicalIosService` and `Goat2PhoneEngine`) to share one
+/// supervised daemon socket and WebSocket endpoint instead of spawning competing children
+/// against the same USB CoreDevice tunnel.
+#[async_trait::async_trait]
+pub trait SidecarDaemonProvider: Send + Sync + std::fmt::Debug {
+    /// Ensures the shared daemon is running and returns its UDS socket path.
+    async fn ensure_socket(&self) -> Result<PathBuf, PhoneError>;
+
+    /// Returns `true` when the shared daemon child is currently alive (never spawns).
+    async fn is_running(&self) -> bool;
+
+    /// Gracefully stops and seals the shared daemon.
+    async fn shutdown(&self);
+}
+
 /// Configuration for [`SidecarTransport`].
 #[derive(Debug, Clone)]
 pub struct SidecarConfig {
@@ -98,6 +115,8 @@ pub struct SidecarConfig {
     /// without spawning a child process (ideal for external daemons and integration tests).
     pub socket_path: Option<PathBuf>,
     pub attach_existing_socket: bool,
+    /// Optional shared daemon supervisor used instead of spawning a private child.
+    pub daemon_provider: Option<Arc<dyn SidecarDaemonProvider>>,
     pub data_dir: Option<PathBuf>,
     pub host_exe: Option<PathBuf>,
     pub dex_path: Option<PathBuf>,
@@ -110,6 +129,7 @@ impl Default for SidecarConfig {
         Self {
             socket_path: None,
             attach_existing_socket: false,
+            daemon_provider: None,
             data_dir: None,
             host_exe: std::env::current_exe().ok(),
             dex_path: None,
@@ -137,6 +157,14 @@ impl SidecarConfig {
         Self {
             socket_path: Some(socket_path.into()),
             attach_existing_socket: true,
+            ..Self::default()
+        }
+    }
+
+    /// Delegates lazy daemon lifecycle to a shared [`SidecarDaemonProvider`].
+    pub fn with_daemon_provider(provider: Arc<dyn SidecarDaemonProvider>) -> Self {
+        Self {
+            daemon_provider: Some(provider),
             ..Self::default()
         }
     }
@@ -215,8 +243,11 @@ impl SidecarTransport {
         self.config.attach_existing_socket && self.config.socket_path.is_some()
     }
 
-    /// Returns `true` when a lazily spawned sidecar child process is currently alive.
+    /// Returns `true` when a lazily spawned or shared supervised sidecar child is currently alive.
     pub async fn has_running_child(&self) -> bool {
+        if let Some(provider) = &self.config.daemon_provider {
+            return provider.is_running().await;
+        }
         let mut guard = self.spawned.lock().await;
         if let Some(existing) = guard.as_mut() {
             matches!(existing.child.try_wait(), Ok(None))
@@ -227,6 +258,10 @@ impl SidecarTransport {
 
     /// Gracefully stops any lazily spawned `agent-iphone` sidecar child and reaps it cleanly.
     pub async fn shutdown(&self) {
+        if let Some(provider) = &self.config.daemon_provider {
+            provider.shutdown().await;
+            return;
+        }
         let spawned = {
             let mut guard = self.spawned.lock().await;
             guard.take()
@@ -244,6 +279,9 @@ impl SidecarTransport {
     }
 
     async fn ensure_socket(&self) -> Result<PathBuf, PhoneError> {
+        if let Some(provider) = &self.config.daemon_provider {
+            return provider.ensure_socket().await;
+        }
         if self.config.attach_existing_socket {
             return self.config.socket_path.clone().ok_or_else(|| {
                 PhoneError::InvalidArgument(
@@ -425,7 +463,20 @@ impl SidecarTransport {
     }
 
     pub async fn observe(&self, target: &CommandTarget) -> Result<CommandReceipt, PhoneError> {
-        let val = self.call_result("observe", target_params(target)).await?;
+        self.observe_with_image(target, false).await
+    }
+
+    pub async fn observe_with_image(
+        &self,
+        target: &CommandTarget,
+        include_image: bool,
+    ) -> Result<CommandReceipt, PhoneError> {
+        let mut params = target_params(target);
+        if include_image && let Some(map) = params.as_object_mut() {
+            map.insert("includeImage".to_owned(), Value::Bool(true));
+            map.insert("includeScreenshot".to_owned(), Value::Bool(true));
+        }
+        let val = self.call_result("observe", params).await?;
         serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid observe receipt: {e}")))
     }

@@ -1253,6 +1253,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::PullRequestMilestoneCandidates { .. }
                                 | ClientFrame::PullRequestAssigneeCandidates { .. }
                                 | ClientFrame::PullRequestCheckLog { .. }
+                                | ClientFrame::IssueGet { .. }
                                 | ClientFrame::PullRequestWorkflowRuns { .. }
                                 | ClientFrame::PullRequestDeployments { .. }
                                 | ClientFrame::PullRequestTimeline { .. }
@@ -1285,6 +1286,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::PullRequestMilestoneCandidates { .. }
                                     | ClientFrame::PullRequestAssigneeCandidates { .. }
                                     | ClientFrame::PullRequestCheckLog { .. }
+                                    | ClientFrame::IssueGet { .. }
                                     | ClientFrame::PullRequestWorkflowRuns { .. }
                                     | ClientFrame::PullRequestDeployments { .. }
                                 | ClientFrame::PullRequestTimeline { .. }

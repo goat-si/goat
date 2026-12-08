@@ -86,7 +86,7 @@ export function demoWorld(): FakeWorld {
     [at(15, 3, 0), tool("t-review-7712", "run-c1", "c1-2", at(15, 3, 0), "Read", "3 changed files +42 −7")],
     [at(15, 5, 0), tool("t-review-7712", "run-c1", "c1-3", at(15, 5, 0), "Ran", "pnpm test 81 passed")],
     [at(15, 6, 0), tool("t-review-7712", "run-c1", "c1-4", at(15, 6, 0), "Commented", "12 review comments")],
-    [at(15, 6, 22), say("t-review-7712", "run-c1", "c1-a", at(15, 6, 22), "81 passed. One catch: if the account list fails to load, the model list shows up empty. Keeping the previous list looks safer.")],
+    [at(15, 6, 22), say("t-review-7712", "run-c1", "c1-a", at(15, 6, 22), "81 passed. One catch: if the account list fails to load, the model list shows up empty. Keeping the previous list looks safer. Track the follow-up in https://github.com/goat-si/goat/issues/7688.")],
     [at(15, 6, 22), { type: "run.finished", runId: "run-c1", outcome: "completed" }],
   ]));
   const cfix = { ...blankCard("t-fix-empty", "worker", "Fix empty list fallback", at(15, 39), { botId: "reviewer", parent: parent("r2-tool"), model: MODEL.model, cwd: "~/Developer/opencodex", projectId: "opencodex" }), status: "running" as const };

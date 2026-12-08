@@ -538,9 +538,14 @@ async fn start_inner(
         ));
     }
     if real_engine {
-        opts.phone_engine = Some(std::sync::Arc::new(
-            crate::screen::phone_port::Goat2PhoneEngine::for_host(&data_dir),
-        ));
+        let shared_daemon = crate::device::shared_native_phone_daemon(&data_dir);
+        opts.shared_phone_daemon = shared_daemon.clone();
+        opts.phone_engine = Some(std::sync::Arc::new(match shared_daemon {
+            Some(daemon) => {
+                crate::screen::phone_port::Goat2PhoneEngine::for_daemon_provider(daemon)
+            }
+            None => crate::screen::phone_port::Goat2PhoneEngine::for_host(&data_dir),
+        }));
     }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;

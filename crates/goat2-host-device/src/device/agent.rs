@@ -556,7 +556,7 @@ pub fn agent_device_quick_start(
             format!("  {executable} fill @e5 \"text\" {target}")
         },
         format!("  {executable} screenshot /tmp/shot.png {target}        # or call goat_device_screenshot"),
-        format!("  {executable} orientation <portrait|landscape> {target}  # rotate screen (renamed from rotate; use 'gesture rotate' for two-finger rotation)"),
+        format!("  {executable} orientation <portrait|portrait-upside-down|landscape-left|landscape-right> {target}  # rotate screen (renamed from rotate; use 'gesture rotate' for two-finger rotation)"),
         format!("  {executable} install <app> <path-to-.app-or-.apk> {target}"),
         format!(
             "Prefer snapshot refs over coordinates. Run {executable} help for workflow guides and {executable} <command> --help for flags."

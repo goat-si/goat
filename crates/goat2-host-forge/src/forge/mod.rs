@@ -93,6 +93,7 @@ pub struct PullRequestSearchRef {
 /// All parameters that affect a PR read belong to its flight and cache key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PrReadParams {
+    Issue,
     CheckoutInfo,
     Timeline,
     ViewedFiles,
@@ -120,6 +121,7 @@ pub enum PrReadParams {
 impl PrReadParams {
     fn operation(&self) -> ForgeOperation {
         match self {
+            Self::Issue => ForgeOperation::IssueGet,
             Self::CheckoutInfo => ForgeOperation::PullRequestCheckoutInfo,
             Self::Timeline => ForgeOperation::PullRequestTimeline,
             Self::ViewedFiles => ForgeOperation::PullRequestViewedFiles,
@@ -295,6 +297,7 @@ impl DispatchFence {
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(untagged)]
 pub enum ForgeRead {
+    Issue(Box<goat2_contracts::IssueDetail>),
     CheckoutInfo(checkout_info::CheckoutInfo),
     Summary(PullRequestSummary),
     Detail(PullRequestDetail),
@@ -331,6 +334,7 @@ pub struct ExecutionContext {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ForgeOperation {
+    IssueGet,
     PullRequestCheckoutInfo,
     PullRequestSummary,
     PullRequestDetail,
@@ -1019,7 +1023,8 @@ impl ForgeService {
                             .map_err(map_backend_error)?;
                         if !matches!(
                             (params, &read),
-                            (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
+                            (PrReadParams::Issue, ForgeRead::Issue(_))
+                                | (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
                                 | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
@@ -1059,6 +1064,7 @@ impl ForgeService {
                             .map(ForgeRead::Providers),
                         ForgeOperation::PullRequestList
                         | ForgeOperation::PullRequestSearch
+                        | ForgeOperation::IssueGet
                         | ForgeOperation::PullRequestCheckoutInfo
                         | ForgeOperation::PullRequestTimeline
                         | ForgeOperation::PullRequestViewedFiles
@@ -1143,7 +1149,8 @@ impl ForgeService {
                     let valid = match &key.request {
                         RequestKey::PrRead(_, params) => matches!(
                             (params, &result),
-                            (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
+                            (PrReadParams::Issue, ForgeRead::Issue(_))
+                                | (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
                                 | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
@@ -1239,7 +1246,8 @@ impl ForgeService {
                         MERGED_DETAIL_TTL
                     }
                     ForgeRead::Providers(_) | ForgeRead::CheckoutInfo(_) => Duration::ZERO,
-                    ForgeRead::Diff(_)
+                    ForgeRead::Issue(_)
+                    | ForgeRead::Diff(_)
                     | ForgeRead::DiffFileContents(_)
                     | ForgeRead::CheckLog(_)
                     | ForgeRead::Deployments(_)

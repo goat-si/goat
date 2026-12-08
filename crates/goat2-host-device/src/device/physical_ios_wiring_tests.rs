@@ -1926,6 +1926,12 @@ async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_r
             .quick_start
             .contains("/api/device/physical-ios/")
     );
+    assert!(
+        target_info
+            .quick_start
+            .contains(r#"{"command": {"type": "launchApp", "bundleId": "com.apple.Preferences"}}"#),
+        "physical-ios quick_start must show exact /act {{\"command\": ...}} wrapper shape"
+    );
     let cfg_idx = target_info
         .target_args
         .iter()
