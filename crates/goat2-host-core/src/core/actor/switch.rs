@@ -409,6 +409,7 @@ impl Actor {
                 },
             )));
         }
+        events.extend(self.withdraw_usage_limit_events("provider switched"));
         self.write_durable(events)?;
         Ok(())
     }
@@ -443,6 +444,7 @@ impl Actor {
             || (self.held && self.start_only.is_none())
             || !self.fork_holds.is_empty()
             || self.resend_blocked()
+            || self.usage_limit_retry_pending()
             || self.is_fenced()
         {
             return;

@@ -1369,7 +1369,7 @@ function ThreadDetailBody(
             }
           />
           <MobileAutomationStrip
-            key={`${props.environmentId}:${props.selectedThread.id}`}
+            key={`automation:${props.environmentId}:${props.selectedThread.id}`}
             environmentId={props.environmentId}
             threadId={props.selectedThread.id}
             feed={props.selectedThreadFeed}

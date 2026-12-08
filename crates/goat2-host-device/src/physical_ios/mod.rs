@@ -105,6 +105,7 @@ pub enum PhysicalIosError {
     ControlDisabled,
     DevicePaused,
     BlockedBundle,
+    LaunchRejected,
     DeviceLocked,
     ForegroundUnknown,
     IncomingCallActive,
@@ -141,6 +142,7 @@ impl PhysicalIosError {
             Self::ControlDisabled => "control_disabled",
             Self::DevicePaused => "device_paused",
             Self::BlockedBundle => "blocked_bundle",
+            Self::LaunchRejected => "launch_rejected",
             Self::DeviceLocked => "device_locked",
             Self::ForegroundUnknown => "foreground_unknown",
             Self::IncomingCallActive => "incoming_call_active",
@@ -170,6 +172,7 @@ impl PhysicalIosError {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             Self::UpstreamError(_) => StatusCode::BAD_GATEWAY,
+            Self::LaunchRejected => StatusCode::CONFLICT,
             _ => StatusCode::CONFLICT,
         }
     }
@@ -183,6 +186,7 @@ impl PhysicalIosError {
             Self::ControlDisabled => "Control is disabled",
             Self::DevicePaused => "Device is paused",
             Self::BlockedBundle => "App is blocked",
+            Self::LaunchRejected => "Application could not be launched on this device",
             Self::DeviceLocked => "Device is locked",
             Self::ForegroundUnknown => "Foreground app is unknown",
             Self::IncomingCallActive => "Incoming call is active",

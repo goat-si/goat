@@ -136,12 +136,11 @@ export const REMOTE_THREAD_OPS = {
   memory_search: { remote: "owner", since: "remoteMemory", what: "Searching memory of" },
 } as const satisfies { readonly [T in ThreadScopedFrameType]: OpFor<T> };
 
-/**
- * Frames that can carry the machine but that clients still refuse for another machine (see the entries' comments).
- * mcp_app_request: the host relays it to the owner (#4631, ui_thread_control.mcp_apps/1), but no host serves MCP app
- * views yet (P3-R; the owner answers not_available), so the client keeps refusing it with its reason.
- */
-export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = ["mcp_app_request"];
+/** Frames that can carry the machine but that the host still refuses for another machine (see the entries' comments). */
+export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = [
+  // #4631 relays the frame with its machine over Pen 2; the shell keeps refusing it remotely until P3-R lands.
+  "mcp_app_request",
+];
 
 /**
  * The remote behaviour of a frame type on a host with these capabilities (host status flags), or null when the type

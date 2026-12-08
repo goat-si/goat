@@ -14,6 +14,7 @@ export function Sheet(props: SheetProps) {
     <FormSheet
       isOpen={isOpen}
       detents={[0.5, 0.9]}
+      preferredCornerRadius={28}
       prefersGrabberVisible
       nativeContainerStyle={containerStyle}
       onDismiss={props.onClose}

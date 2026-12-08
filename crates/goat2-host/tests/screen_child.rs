@@ -86,12 +86,15 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
         .await
         .unwrap();
     assert_eq!(result["status"], "failed", "{result}");
-    assert_eq!(result["error"]["code"], "browser_unavailable");
+    // A bare child runs with the deny-all browser policy (#4625): agent tab calls are refused
+    // before any browser is looked up.
+    assert_eq!(result["error"]["code"], "browser_disabled");
     assert_eq!(
         result["error"]["message"],
-        "No GOAT desktop browser is attached to this host; nothing was sent."
+        "Agent browser access is turned off on this host; nothing was sent."
     );
     assert_eq!(result["error"]["effectStarted"], false);
+    assert_eq!(result["error"]["nothingSent"], true);
     child.kill().await;
 }
 

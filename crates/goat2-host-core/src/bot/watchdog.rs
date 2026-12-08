@@ -211,6 +211,7 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
                 }
                 if e.asks.is_empty()
                     && !e.asks_unread
+                    && !e.waiting_usage_limit
                     && !e.stall_alerted
                     && now_ms - e.last_progress_at_ms >= cfg.stall_ms
                 {
@@ -783,6 +784,7 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
     let mut structural = false;
     let mut progressed = false;
     let mut queued = false;
+    let waiting_limit = has_open_usage_limit(host, card);
     if card.active_run_id.is_some() {
         let machine = card.machine.as_ref().map(|m| m.node_id.clone());
         let asks = open_asks(host, card);
@@ -830,6 +832,7 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
                 Some(asks) => l.sync_asks(thread, asks, now_ms),
                 None => l.asks_unread(thread),
             };
+            structural |= l.set_waiting_usage_limit(thread, waiting_limit, now_ms);
         });
         if let Some(run) = run_of(card) {
             // The run a launched worker's report must belong to (from the card, so a report
@@ -842,6 +845,19 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
                 l.set_run(thread, run)
             });
         }
+    } else if waiting_limit && card.latest_run_outcome != Some(LatestRunOutcome::StoppedByPerson) {
+        // An idle worker holding an open `RequestKind::UsageLimit` is paused waiting for quota
+        // reset: keep its lane occupied as `WorkState::Running` (`WaitingReset`) across run
+        // failure and restart instead of settling it as ended.
+        let machine = card.machine.as_ref().map(|m| m.node_id.clone());
+        work_ledger::with(host, |l| {
+            if tracked.is_none() {
+                let _ = l.observe_worker(&bot, &card.title, thread, machine, now_ms);
+                structural = true;
+            }
+            l.note_card(thread, card.card_seq);
+            structural |= l.set_waiting_usage_limit(thread, true, now_ms);
+        });
     } else if tracked == Some((WorkState::Running, true)) {
         structural = true;
         work_ledger::with(host, |l| {
@@ -938,6 +954,8 @@ pub(crate) struct RunEnd {
     pub(crate) by_person: bool,
     /// `started_at_ms` is the run's own `run.started` (false: inferred, [fill_starts]).
     pub(crate) start_exact: bool,
+    /// True when this run opened a `RequestKind::UsageLimit` request (`usage_limit:<gen>:<run_id>`).
+    pub(crate) usage_limited: bool,
 }
 
 /// Every run of `thread` that finished at or after `since_ms`, oldest first, each with its
@@ -955,6 +973,8 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
     let mut before = last + 1;
     let mut ends: Vec<RunEnd> = Vec::new();
     let mut starts: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    let mut usage_limited_runs: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     loop {
         let (lines, older) = host
             .store()
@@ -975,12 +995,22 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
                         started_at_ms: None,
                         by_person: f.stopped_by == Some(goat2_contracts::StoppedBy::Person),
                         start_exact: false,
+                        usage_limited: false,
                     }),
                     _ => past_window = true,
                 },
                 LogEvent::RunStarted(s) => {
                     if let Some(at) = at {
                         starts.insert(s.run_id.to_string(), at);
+                    }
+                }
+                LogEvent::RequestOpened(r)
+                    if r.kind == goat2_contracts::RequestKind::UsageLimit =>
+                {
+                    if let Some(run_id) =
+                        crate::core::actor::usage_limit::parse_usage_limit_run_id(&r.request_id)
+                    {
+                        usage_limited_runs.insert(run_id.to_string());
                     }
                 }
                 _ => {}
@@ -995,6 +1025,9 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
         }
     }
     ends.reverse();
+    for end in &mut ends {
+        end.usage_limited = usage_limited_runs.contains(&end.run_id);
+    }
     fill_starts(&mut ends, &starts, since_ms);
     Ok(ends)
 }
@@ -1069,7 +1102,7 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> Optio
         return Some(false);
     }
     // Each run that ended without the person stopping it: did its own result reach the bot?
-    let judged: Vec<(work_ledger::RunWatch, bool, u64)> = fresh
+    let judged: Vec<(work_ledger::RunWatch, bool, u64, bool)> = fresh
         .iter()
         .filter(|(e, _)| !e.by_person && Some(&e.run_id) != active.as_ref())
         .map(|(e, until_ms)| {
@@ -1080,10 +1113,11 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> Optio
                 until_ms: *until_ms,
             };
             let (reported, scanned) = report_seen(host, &parent, card, Some(&watch), 0);
-            (watch, reported, scanned)
+            (watch, reported, scanned, e.usage_limited)
         })
         .collect();
     let idle = card.active_run_id.is_none();
+    let waiting_limit = has_open_usage_limit(host, card);
     let mut queued = false;
     work_ledger::with(host, |l| {
         for (e, _) in &fresh {
@@ -1114,9 +1148,17 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> Optio
                 }
             }
         }
-        for (watch, reported, scanned) in judged {
+        for (watch, reported, scanned, usage_limited) in judged {
             let latest = Some(&watch.run_id) == latest_id.as_ref();
-            if latest && idle && l.has_live(&card.id) {
+            if latest && idle && waiting_limit {
+                // Worker failed on a usage limit and is still waiting for reset: hold its lane
+                // in `WorkState::Running` (`WaitingReset`) instead of settling as ended.
+                if l.has_live(&card.id) {
+                    l.set_run(&card.id, watch);
+                    l.set_report_checked(&card.id, scanned);
+                    l.set_waiting_usage_limit(&card.id, true, now_ms);
+                }
+            } else if latest && idle && l.has_live(&card.id) {
                 // A tracked worker, idle now: its latest run's end decides its live entry (lane
                 // freed, done or waiting for its report).
                 l.set_run(&card.id, watch);
@@ -1125,7 +1167,7 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> Optio
                     enqueue_promotion(l, p, now_ms);
                     queued = true;
                 }
-            } else if !reported {
+            } else if !reported && !usage_limited {
                 l.record_ended(&bot, &card.title, &card.id, watch, now_ms, scanned);
             }
         }
@@ -1631,12 +1673,25 @@ pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow
                     let needs = card.as_ref().and_then(|c| c.needs_you.as_ref());
                     let started = e.started_at_ms.unwrap_or(e.requested_at_ms);
                     match needs {
-                        Some(n) if n.kind == RequestKind::UsageLimit => (
-                            BotWorkState::WaitingReset,
-                            started,
-                            card.as_ref().and_then(|c| c.needs_you_at.clone()),
-                            None,
-                        ),
+                        Some(n) if n.kind == RequestKind::UsageLimit => {
+                            let wait = e.thread_id.as_ref().and_then(|t| usage_limit_wait(host, t));
+                            let req_info = e
+                                .thread_id
+                                .as_ref()
+                                .and_then(|t| usage_limit_request_info(host, t));
+                            let since = wait
+                                .as_ref()
+                                .map(|w| w.since.0.clone())
+                                .or_else(|| {
+                                    req_info.as_ref().and_then(|(opened, _)| opened.clone())
+                                })
+                                .or_else(|| card.as_ref().and_then(|c| c.needs_you_at.clone()));
+                            let resume_at = wait
+                                .and_then(|w| w.failure)
+                                .and_then(|f| f.reset_at.flatten())
+                                .or_else(|| req_info.and_then(|(_, expires)| expires));
+                            (BotWorkState::WaitingReset, started, since, resume_at)
+                        }
                         Some(_) => (
                             BotWorkState::WaitingForYou,
                             started,
@@ -1660,6 +1715,18 @@ pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow
                                     Some(wait.since.0),
                                     wait.failure.and_then(|f| f.reset_at.flatten()),
                                 ),
+                                None if e.waiting_usage_limit => {
+                                    let req_info = e
+                                        .thread_id
+                                        .as_ref()
+                                        .and_then(|t| usage_limit_request_info(host, t));
+                                    (
+                                        BotWorkState::WaitingReset,
+                                        started,
+                                        req_info.as_ref().and_then(|(opened, _)| opened.clone()),
+                                        req_info.and_then(|(_, expires)| expires),
+                                    )
+                                }
                                 None => (BotWorkState::Working, started, None, None),
                             }
                         }
@@ -1686,6 +1753,32 @@ pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow
             }
         })
         .collect()
+}
+
+/// True when `card` holds an open `RequestKind::UsageLimit` request (either as its newest
+/// `needs_you` or underneath another open request in its fold).
+fn has_open_usage_limit(host: &Host, card: &ThreadCard) -> bool {
+    let Some(needs) = card.needs_you.as_ref() else {
+        return false;
+    };
+    if needs.kind == goat2_contracts::RequestKind::UsageLimit {
+        return true;
+    }
+    host.store().fold(&card.id).is_some_and(|fold| {
+        fold.open_requests
+            .iter()
+            .any(|r| r.kind == goat2_contracts::RequestKind::UsageLimit)
+    })
+}
+
+/// `(opened_at, expires_at)` of the active `RequestKind::UsageLimit` request on `thread`, if any.
+fn usage_limit_request_info(
+    host: &Host,
+    thread: &ThreadId,
+) -> Option<(Option<String>, Option<String>)> {
+    let fold = host.store().fold(thread)?;
+    let req = crate::core::actor::usage_limit::active_usage_limit_request(&fold.open_requests)?;
+    Some((req.opened_at.clone(), req.expires_at.clone()))
 }
 
 /// The worker's run waits on a provider usage limit the engine is retrying (or the host gave up

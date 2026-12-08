@@ -5,10 +5,12 @@ import { diskPressureAtom, storageUsageAtom, scanStorage, cleanUpStorageItems } 
 import {
   AcpRegistryAcceptUrlAuthResult,
   type StorageCleanupReport,
+  AcpRegistryListSessionsResult,
   AcpRegistryManagedBinaryUninstallResult,
   AcpRegistryPrepareResult,
   AcpRegistrySearchResult,
   type AcpRegistryAcceptUrlAuthInput,
+  type AcpRegistryListSessionsInput,
   type AcpRegistryManagedBinaryUninstallInput,
   type AcpRegistryPrepareInput,
   type AcpRegistrySearchInput,
@@ -673,6 +675,11 @@ export const serverEnvironment = {
     "environment-data:server:acp-registry:accept-url-auth",
     "server.acceptAcpRegistryUrlAuth",
     decoder(AcpRegistryAcceptUrlAuthResult),
+  ),
+  listAcpRegistrySessions: command<AcpRegistryListSessionsInput, AcpRegistryListSessionsResult>(
+    "environment-data:server:acp-registry:list-sessions",
+    "server.listAcpRegistrySessions",
+    decoder(AcpRegistryListSessionsResult),
   ),
 };
 

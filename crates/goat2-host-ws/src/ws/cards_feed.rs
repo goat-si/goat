@@ -20,18 +20,7 @@ pub(super) async fn cards(
         host.remote_cards()
             .map(|hub| RemoteSide::new(hub, after.is_some(), wait))
     });
-    let (push, mut open_rx) = match push {
-        Some(CardsPush {
-            policy,
-            options,
-            open,
-        }) => (Some((policy, options)), Some(open)),
-        None => (None, None),
-    };
-    let fold = push
-        .as_ref()
-        .filter(|(_, o)| o.fold_launched == Some(true))
-        .map(|(_, o)| push_fold::LaunchFolds::new(host.this_machine().map(|m| m.node_id), &o.open));
+    let push = push.map(|CardsPush { policy, options }| (policy, options));
     let mut client = CardsClient {
         cursor: after,
         bots: HashSet::new(),
@@ -39,12 +28,9 @@ pub(super) async fn cards(
         held: push::HeldCards::default(),
         local_sent: None,
         known: push.and_then(|(_, o)| o.known),
-        fold,
-        answer_sent: Vec::new(),
         whole_next: true,
     };
     let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
-    client.refold(&host, remote.as_ref(), &tx, &sub_id);
     // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill). A peer stream's writer
     // (ws/peer.rs) skips this marker: a peer's cards never start the UI backfill.
     let _ = full.inner.send(Outgoing {
@@ -69,10 +55,6 @@ pub(super) async fn cards(
                         flush_push(&tx, &sub_id, &mut client, None);
                         None
                     }
-                    Some(open) = recv_or_never(&mut open_rx) => {
-                        client.set_open(&tx, &sub_id, &open);
-                        None
-                    }
                 },
                 // Unbiased: a steady local flood must not starve the remote receiver into its catch-up path
                 // (lane E P3 on 24168a6ca0). Order between sources is free; each source keeps its own.
@@ -93,10 +75,6 @@ pub(super) async fn cards(
                     }
                     () = sleep_or_never(held_until) => {
                         flush_push(&tx, &sub_id, &mut client, Some(r));
-                        None
-                    }
-                    Some(open) = recv_or_never(&mut open_rx) => {
-                        client.set_open(&tx, &sub_id, &open);
                         None
                     }
                 },
@@ -120,9 +98,6 @@ pub(super) async fn cards(
                     client.local_live(card_seq);
                     client.held.forget(&(None, thread_id.clone()));
                     client.flush_held(&tx, &sub_id);
-                    if let Some(fold) = client.fold.as_mut() {
-                        fold.on_removed(&(None, thread_id.clone()));
-                    }
                     send(
                         &tx,
                         HostFrame::CardRemoved {
@@ -132,8 +107,6 @@ pub(super) async fn cards(
                             card_seq,
                         },
                     );
-                    client.release_unfolded(&tx, &sub_id);
-                    client.send_folds(&tx, &sub_id);
                 }
                 Some(Ok(CardUpdate::BotChanged(bot))) => {
                     client.flush_held(&tx, &sub_id);
@@ -143,16 +116,6 @@ pub(super) async fn cards(
                         HostFrame::BotChanged {
                             sub_id: sub_id.clone(),
                             bot: Box::new((*bot).clone()),
-                        },
-                    );
-                }
-                Some(Ok(CardUpdate::BotProposalChanged(proposal))) => {
-                    client.flush_held(&tx, &sub_id);
-                    send(
-                        &tx,
-                        HostFrame::BotProposalChanged {
-                            sub_id: sub_id.clone(),
-                            proposal: Box::new((*proposal).clone()),
                         },
                     );
                 }
@@ -203,7 +166,6 @@ pub(super) async fn cards(
                 r.rx = r.hub.subscribe();
             }
             seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
-            client.refold(&host, remote.as_ref(), &tx, &sub_id);
             tx.burst_done();
         } else if remote_lag && let Some(r) = remote.as_mut() {
             // the remote answer starts from the delivered marks, which count what is held: send it first
@@ -225,12 +187,10 @@ pub(super) async fn cards(
                     cursor.remotes = r.delivered();
                     cursor
                 });
-            let sent = client.fold.is_some().then_some(&mut client.answer_sent);
-            r.answer(&full, &sub_id, after.as_ref(), None, sent);
+            r.answer(&full, &sub_id, after.as_ref(), None);
             if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
                 r.caught_up(&full, &sub_id, &mut client);
             }
-            client.refold(&host, Some(&*r), &tx, &sub_id);
             tx.burst_done();
         }
     }

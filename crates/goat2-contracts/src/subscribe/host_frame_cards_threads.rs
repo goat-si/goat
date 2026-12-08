@@ -180,17 +180,6 @@ macro_rules! host_frame_cards_threads {
                 #[schemars(length(min = 1, max = 256))]
                 cards: Vec<ThreadCard>,
             },
-            /// How the threads folded under one launcher stand, on a `foldLaunched` cards subscription: sent
-            /// after the launcher's own card for every launcher with folded threads (again after each answer
-            /// for the client's cursor), then whenever the summary changes; `summary` absent when none is
-            /// folded under it any more.
-            LaunchFold {
-                sub_id: String,
-                launcher: crate::CardKey,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                summary: Option<crate::LaunchFoldSummary>,
-            },
             /// A deleted thread.
             CardRemoved {
                 /// Forwarded origin; absent for this host.

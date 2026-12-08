@@ -25,6 +25,9 @@ const { mocks, Children } = vi.hoisted(() => ({
 }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("react-native", () => ({ View: Children }));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
 vi.mock("@react-navigation/native", () => {
   const navigation = {
     goBack: () => {

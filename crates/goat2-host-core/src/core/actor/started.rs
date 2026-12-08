@@ -430,6 +430,7 @@ impl Actor {
                                     interrupted_by: None,
                                     steers: RunSteers::default(),
                                     digest_capture: Box::default(),
+                                    usage_limited: false,
                                 });
                             } else {
                                 self.host.refuse_start_gate(&self.id, &run_id);

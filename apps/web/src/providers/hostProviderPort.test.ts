@@ -68,6 +68,24 @@ describe("hostProviderPort + fake host", () => {
     expect(refreshes().at(-1)).toMatchObject({ type: "refresh_providers", instanceId: "antigravity", refreshModels: true });
   });
 
+  // v1 server.listAcpRegistrySessions -> list_acp_registry_sessions; the page comes back from command_result.acpSessions.
+  it("lists an ACP registry instance's sessions page by page and passes an unsupported agent's refusal through", async () => {
+    const { port, fake } = setup();
+    await tick(5);
+    const first = await port.call("server.listAcpRegistrySessions", { instanceId: "acp-kimi-code", projectId: "project-1" }) as
+      { sessions: Array<{ sessionId: string }>; nextCursor: string | null; canLoad: boolean };
+    expect(fake.received.at(-1)).toMatchObject({ type: "list_acp_registry_sessions", instanceId: "acp-kimi-code", projectId: "project-1" });
+    expect(fake.received.at(-1)).not.toHaveProperty("cursor");
+    expect(first.sessions.map((s) => s.sessionId)).toEqual(["demo-1", "demo-2"]);
+    expect(first.canLoad).toBe(true);
+    const second = await port.call("server.listAcpRegistrySessions", { instanceId: "acp-kimi-code", projectId: "project-1", cursor: first.nextCursor }) as
+      { sessions: Array<{ sessionId: string }>; nextCursor: string | null };
+    expect(fake.received.at(-1)).toMatchObject({ type: "list_acp_registry_sessions", cursor: "demo-page-2" });
+    expect(second).toMatchObject({ sessions: [{ sessionId: "demo-3" }], nextCursor: null });
+    await expect(port.call("server.listAcpRegistrySessions", { instanceId: "acp-kilo", projectId: "project-1" }))
+      .rejects.toThrow("This ACP agent does not list its sessions.");
+  });
+
   it("searches and prepares registry agents, then adds one as an instance", async () => {
     const { port, fake } = setup();
     await tick(5);
@@ -371,6 +389,7 @@ describe("provider CLI lifecycle capability table (U-28)", () => {
     "server.searchAcpRegistry",
     "server.prepareAcpRegistryAgent",
     "server.acceptAcpRegistryUrlAuth",
+    "server.listAcpRegistrySessions",
     "goat2.setProviderInstance",
     "goat2.deleteProviderInstance",
     "providerInstall.start",

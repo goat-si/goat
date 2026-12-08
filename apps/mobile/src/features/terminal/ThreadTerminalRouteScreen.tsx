@@ -745,11 +745,9 @@ function ThreadTerminal(props: {
               Platform.OS === "android"
                 ? themeVariables["--color-card-alt"]
                 : terminalTheme.background,
-            // Measured top reservation is zero when UIKit already inset the body or moved the bar.
-            paddingTop:
-              Platform.OS === "ios" ? (nativeColumnMetrics?.safeArea.top ?? insets.top) : 0,
-            paddingBottom:
-              Platform.OS === "android" && !keyboardState.isVisible ? insets.bottom : 0,
+            // ThreadTerminal uses an opaque header outside transparent iOS workspace columns.
+            paddingTop: Platform.OS === "ios" ? (nativeColumnMetrics?.safeArea.top ?? 0) : 0,
+            paddingBottom: !keyboardState.isVisible ? insets.bottom : 0,
           }}
         >
           {!isEnvironmentReady ? (
@@ -866,7 +864,9 @@ function ThreadTerminal(props: {
                     onPress={handleShowKeyboard}
                   />
                 </View>
-              ) : Platform.OS !== "android" && hasNativeTerminalSurface() ? (
+              ) : Platform.OS !== "android" &&
+                !keyboardState.isVisible &&
+                hasNativeTerminalSurface() ? (
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
@@ -936,7 +936,7 @@ function ThreadTerminal(props: {
                   accessibilityRole="button"
                   onPress={handleShowKeyboard}
                   style={({ pressed }) => ({
-                    bottom: 16,
+                    bottom: insets.bottom + 16,
                     borderRadius: 28,
                     opacity: pressed ? 0.72 : 1,
                     position: "absolute",

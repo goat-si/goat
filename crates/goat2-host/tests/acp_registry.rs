@@ -2081,3 +2081,194 @@ async fn an_instance_keeps_its_driver_and_agent() {
     command(&s.host, codex(Some("stray"), true)).await;
     command(&s.host, codex(None, false)).await;
 }
+
+/// A project for `root` (created by the host, like Add project in the app).
+async fn project(host: &Host, root: &Path) -> goat2_contracts::ProjectId {
+    std::fs::create_dir_all(root).unwrap();
+    command(
+        host,
+        ClientFrame::CreateProject {
+            req_id: "r".into(),
+            client_request_id: key(),
+            title: goat2_contracts::ProjectText::parse("Sessions").unwrap(),
+            workspace_root: Some(
+                goat2_contracts::ProjectText::parse(&root.display().to_string()).unwrap(),
+            ),
+            create_workspace_root_if_missing: Some(false),
+            default_model_selection: None,
+            scripts: None,
+            machine: None,
+        },
+    )
+    .await
+    .project_created
+    .unwrap()
+    .project
+    .id
+}
+
+fn list_sessions(
+    instance: &str,
+    project_id: &goat2_contracts::ProjectId,
+    cursor: Option<&str>,
+) -> ClientFrame {
+    ClientFrame::ListAcpRegistrySessions {
+        req_id: "r".into(),
+        client_request_id: key(),
+        instance_id: instance.into(),
+        project_id: project_id.clone(),
+        cursor: cursor.map(Into::into),
+        machine: None,
+    }
+}
+
+/// The `session/list` requests the mock agent logged, as their cursors.
+fn listed_cursors(log: &Path) -> Vec<Value> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|m| m["method"] == "session/list")
+        .map(|m| m["params"]["cursor"].clone())
+        .collect()
+}
+
+/// v1 `server.listAcpRegistrySessions` end to end: the frame reaches the instance's agent for the
+/// project's folder, a 300-session agent page comes back as 256 plus a host token, the token's
+/// page comes from the host's store without asking the agent again, and the agent's own cursor
+/// then reaches the agent.
+#[tokio::test]
+async fn list_acp_registry_sessions_pages_through_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("requests.jsonl");
+    let s = setup(&[
+        ("GOAT_ACP_SESSION_LIST", "300".into()),
+        ("GOAT_ACP_REQUEST_LOG_PATH", log.display().to_string()),
+    ])
+    .await;
+    command(&s.host, prepare("example-agent")).await;
+    command(&s.host, add_agent("example-agent")).await;
+    row(&s.host, "acp-example-agent", settled).await;
+    let folder = s.data.parent().unwrap().join("work");
+    let project_id = project(&s.host, &folder).await;
+    std::fs::write(&log, "").unwrap();
+
+    let first = command(
+        &s.host,
+        list_sessions("acp-example-agent", &project_id, None),
+    )
+    .await
+    .acp_sessions
+    .expect("acpSessions");
+    assert_eq!(first.sessions.len(), 256);
+    assert_eq!(first.sessions[0].session_id, "s-0");
+    assert_eq!(first.sessions[0].cwd, folder.display().to_string());
+    assert_eq!(first.sessions[0].title.as_deref(), Some("Session 0"));
+    assert!(first.can_load);
+    let token = first.next_cursor.clone().expect("continuation token");
+    assert_ne!(token, "agent-2");
+
+    let second = command(
+        &s.host,
+        list_sessions("acp-example-agent", &project_id, Some(&token)),
+    )
+    .await
+    .acp_sessions
+    .unwrap();
+    assert_eq!(second.sessions.len(), 44);
+    assert_eq!(second.sessions[0].session_id, "s-256");
+    assert_eq!(second.next_cursor.as_deref(), Some("agent-2"));
+    assert_eq!(
+        listed_cursors(&log),
+        vec![Value::Null],
+        "the token page came from the store"
+    );
+
+    let third = command(
+        &s.host,
+        list_sessions("acp-example-agent", &project_id, Some("agent-2")),
+    )
+    .await
+    .acp_sessions
+    .unwrap();
+    let ids: Vec<&str> = third
+        .sessions
+        .iter()
+        .map(|x| x.session_id.as_str())
+        .collect();
+    assert_eq!(ids, ["t-0", "t-1"]);
+    assert_eq!(third.next_cursor, None);
+    assert_eq!(listed_cursors(&log), vec![Value::Null, json!("agent-2")]);
+
+    // Another project's folder never reads this one's token.
+    let other = project(&s.host, &s.data.parent().unwrap().join("other")).await;
+    let expired = s
+        .host
+        .command(list_sessions("acp-example-agent", &other, Some(&token)))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        expired.reason,
+        goat2_host::api::Reason::InvalidRequest.as_str()
+    );
+}
+
+/// An agent that does not advertise `sessionCapabilities.list` is never asked: the command says
+/// so (`not_available`) instead of an empty list. Unknown projects and instances are refused.
+#[tokio::test]
+async fn list_acp_registry_sessions_is_honest_about_unsupported_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("requests.jsonl");
+    let s = setup(&[("GOAT_ACP_REQUEST_LOG_PATH", log.display().to_string())]).await;
+    command(&s.host, prepare("example-agent")).await;
+    command(&s.host, add_agent("example-agent")).await;
+    row(&s.host, "acp-example-agent", settled).await;
+    let project_id = project(&s.host, &s.data.parent().unwrap().join("work")).await;
+
+    let refused = s
+        .host
+        .command(list_sessions("acp-example-agent", &project_id, None))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.reason,
+        goat2_host::api::Reason::NotAvailable.as_str()
+    );
+    assert_eq!(
+        refused.message,
+        "This ACP agent does not list its sessions."
+    );
+    assert!(listed_cursors(&log).is_empty(), "the agent was asked");
+
+    let unknown_project = s
+        .host
+        .command(list_sessions(
+            "acp-example-agent",
+            &goat2_contracts::ProjectId::new("missing-project"),
+            None,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unknown_project.message,
+        "Project missing-project was not found."
+    );
+    let unknown_instance = s
+        .host
+        .command(list_sessions("acp-nope", &project_id, None))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unknown_instance.reason,
+        goat2_host::api::Reason::ProviderNotFound.as_str()
+    );
+    let not_registry = s
+        .host
+        .command(list_sessions("codex", &project_id, None))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        not_registry.reason,
+        goat2_host::api::Reason::InvalidRequest.as_str()
+    );
+}

@@ -310,6 +310,28 @@ impl Actor {
         self.accept_with_ceiling(input, pre, automatic, None, None, None)
     }
 
+    /// Accept a usage-limit retry input under a deterministic `retry_input_id` (persisted on
+    /// `QueuedInput.input_id` so partial-admission holds and single-run replay grouping survive
+    /// checkpoints, compaction and restarts). Timer-driven auto-resume passes `automatic = true`
+    /// so it never clears a manual snooze; manual `RetryThread` passes `automatic = false`.
+    #[inline(never)]
+    pub(super) fn accept_with_retry(
+        &mut self,
+        input: NewInput,
+        retry_input_id: InputId,
+        automatic: bool,
+    ) -> BoxFuture<'_, Result<InputAck, Refusal>> {
+        Box::pin(self.accept_with_ceiling_inner(
+            input,
+            Vec::new(),
+            automatic,
+            None,
+            None,
+            None,
+            Some(retry_input_id),
+        ))
+    }
+
     #[inline(never)]
     pub(super) fn accept_with_ceiling<'a>(
         &'a mut self,
@@ -327,9 +349,12 @@ impl Actor {
             runtime_mode_ceiling,
             child_report,
             approved,
+            None,
         ))
     }
 
+    // discipline-allow: suppression-reason internal admission helper shared by accept_with_ceiling and accept_with_retry
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn accept_with_ceiling_inner(
         &mut self,
         input: NewInput,
@@ -338,6 +363,7 @@ impl Actor {
         runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
         child_report: Option<(&ChildOutcome, &str)>,
         approved: Option<&crate::bot::escalation::Pending>,
+        retry_input_id: Option<InputId>,
     ) -> Result<InputAck, Refusal> {
         if matches!(input.from, InputSource::System)
             && let Some(origin) = input
@@ -514,17 +540,20 @@ impl Actor {
             && (input.from.is_human() || matches!(input.from, InputSource::System))
             && !input.client_request_id.starts_with(CONTINUATION_PREFIX)
             && input.kind != Some(InputKind::MergeBack);
-        let input_id = InputId::new(new_id("in"));
+        let is_retry_admission = retry_input_id.is_some();
+        let input_id = retry_input_id.unwrap_or_else(|| InputId::new(new_id("in")));
         let automatic = automatic || matches!(input.from, InputSource::Child { .. });
         let person_on_bot = card.kind == ThreadKind::Bot
             && input.from.is_human()
             && input.created_by != Some(goat2_contracts::Actor::Agent);
-        let starts_run = self.admits_start(
-            &input.from,
-            &mode,
-            self.held && !releases_hold,
-            person_on_bot,
-        );
+        let suppress_retry_start = is_retry_admission && self.has_open_usage_limit();
+        let starts_run = !suppress_retry_start
+            && self.admits_start(
+                &input.from,
+                &mode,
+                self.held && !releases_hold,
+                person_on_bot,
+            );
         let accepted = InputAccepted {
             created_by: input.created_by,
             sender_thread_id: input.sender_thread_id,
@@ -770,6 +799,16 @@ impl Actor {
         self.note_run_activity();
         if releases_hold {
             self.set_held(false);
+        }
+        // A new non-retry human message supersedes an idle usage-limit wait (unless a partial
+        // retry admission is still in progress under the open usage-limit hold).
+        if !is_retry_admission
+            && !automatic
+            && input.from.is_human()
+            && self.has_open_usage_limit()
+            && !self.usage_limit_retry_pending()
+        {
+            self.on_usage_limit_cleared("new message received");
         }
         self.starts_admitted |= starts_run;
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from, &input.text);

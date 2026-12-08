@@ -13,7 +13,6 @@ import type { BotId } from "./BotId.ts";
 import type { BotSessionCapabilities } from "./BotSessionCapabilities.ts";
 import type { BotTools } from "./BotTools.ts";
 import type { CardCursor } from "./CardCursor.ts";
-import type { CardKey } from "./CardKey.ts";
 import type { CardsOptions } from "./CardsOptions.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
@@ -638,6 +637,15 @@ machine?: MachineRef, } | { "type": "prepare_acp_registry_agent", reqId: string,
  * `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
  * credential store and install folder; this host only relays the frame.
  */
+machine?: MachineRef, } | { "type": "list_acp_registry_sessions", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, projectId: ProjectId,
+/**
+ * A `nextCursor` an earlier page of the same instance and project returned (v1's 2,048 bound).
+ */
+cursor?: string,
+/**
+ * List on another Pen-linked machine (only sent when `host_status.remoteProviderFlows` is
+ * true): that machine resolves its own project and asks its own agent.
+ */
 machine?: MachineRef, } | { "type": "set_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, driver: string, acpAgentId?: string, enabled: boolean, displayName?: string,
 /**
  * v1 `ProviderUpdateInput.config`: driver settings merged key by key, `null` removes one.
@@ -666,7 +674,7 @@ includeRemote?: boolean,
  * Push budget opt-ins (capability [crate::PUSH_CAPABILITY]; [crate::CardsOptions]). Absent-only
  * (null is invalid); a host without the capability ignores it.
  */
-options?: CardsOptions, } | { "type": "set_push", coalesceMs: number, } | { "type": "set_cards_open", subId: string, open: Array<CardKey>, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
+options?: CardsOptions, } | { "type": "set_push", coalesceMs: number, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
 /**
  * Destination machine; omitted for this host.
  */

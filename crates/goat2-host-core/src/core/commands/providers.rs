@@ -305,3 +305,116 @@ pub(super) async fn accept_url_auth(
         .await
         .is_ok()
 }
+
+/// v1 `server.listAcpRegistrySessions` (probeManagement.ts:183-260): one page of the sessions the
+/// agent of `acpRegistry` instance `instance_id` keeps for project `project_id`'s folder, through the
+/// instance's own [goat2_engine_acp::registry::session_pages::SessionPageStore]. An agent without
+/// `sessionCapabilities.list` is never asked: a passing `not_available`.
+pub(super) async fn list_acp_sessions(
+    host: &Host,
+    instance_id: &ProviderInstanceId,
+    project_id: &goat2_contracts::ProjectId,
+    cursor: Option<&str>,
+) -> Result<goat2_contracts::AcpRegistryListSessionsResult, Refused> {
+    use goat2_engine_acp::registry::session_list::ListSessionsError;
+    use goat2_engine_acp::registry::session_pages::SessionPageError;
+    if cursor.is_some_and(|c| c.encode_utf16().count() > 2_048) {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "cursor is longer than 2048 characters",
+        )
+        .into());
+    }
+    let registry = acp_registry(host)?;
+    if host
+        .inner
+        .providers
+        .instance(instance_id.as_str())
+        .is_none()
+    {
+        let _ = host
+            .providers_ready(crate::providers::FIRST_LIST_WAIT)
+            .await;
+    }
+    let instance = host
+        .inner
+        .providers
+        .instance(instance_id.as_str())
+        .ok_or_else(|| {
+            command_error(
+                Reason::ProviderNotFound,
+                format!("No provider instance {instance_id}."),
+            )
+        })?;
+    if instance.driver != crate::providers::ACP_REGISTRY {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "Only ACP Registry agents list their sessions.",
+        )
+        .into());
+    }
+    if !instance.enabled {
+        return Err(Refused::passing(
+            Reason::NotAvailable,
+            format!("provider {instance_id} is turned off in settings"),
+        ));
+    }
+    let root = {
+        let projects = host.inner.projects.as_ref().map_err(|_| {
+            Refused::passing(
+                Reason::NotAvailable,
+                "projects are not available in this host",
+            )
+        })?;
+        let project = projects.get(project_id, false).ok_or_else(|| {
+            command_error(
+                Reason::InvalidRequest,
+                format!("Project {project_id} was not found."),
+            )
+        })?;
+        std::path::PathBuf::from(project.workspace_root.as_str())
+    };
+    let engine = registry
+        .factory_for_instance(
+            &instance.instance_id,
+            instance.acp_agent_id.as_deref(),
+            &instance.config,
+        )
+        .ok_or_else(|| {
+            command_error(
+                Reason::InvalidRequest,
+                "This ACP Registry instance names no agent.",
+            )
+        })?;
+    let target = host
+        .inner
+        .providers
+        .target_of(&instance)
+        .map_err(|m| command_error(Reason::DriverUnavailable, m))?;
+    let page = engine
+        .list_sessions(&target, &root, cursor)
+        .await
+        .map_err(|error| match error {
+            ListSessionsError::Unsupported => {
+                Refused::passing(Reason::NotAvailable, error.to_string())
+            }
+            ListSessionsError::Page(SessionPageError::ContinuationExpired) => {
+                command_error(Reason::InvalidRequest, error.to_string()).into()
+            }
+            ListSessionsError::Page(_)
+            | ListSessionsError::Agent(_)
+            | ListSessionsError::TimedOut => {
+                command_error(Reason::DriverUnavailable, error.to_string()).into()
+            }
+        })?;
+    // The engine crate's v1 shape as the wire's (same JSON).
+    serde_json::to_value(&page)
+        .and_then(serde_json::from_value)
+        .map_err(|_| {
+            command_error(
+                Reason::NotAvailable,
+                crate::engine::acp::REGISTRY_SHAPE_MISMATCH,
+            )
+            .into()
+        })
+}

@@ -388,9 +388,11 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
+      # Hosted only: on mac-studio rust-cache restores over CARGO_HOME and deletes ~/.cargo/bin/kache, the rustc-wrapper there.
       - uses: Swatinem/rust-cache@v2
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
-          key: macos${{ runner.environment == 'self-hosted' && '-mac-studio' || '' }}
+          key: macos
           cache-on-failure: true
 
       - name: Check and lint workspace targets (Clippy)

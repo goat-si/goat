@@ -209,8 +209,8 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
 /// ([slack_channel_policy]).
 pub const PHONE_CAP_SLACK_CHANNEL: &str = "slack_channel";
 
-/// [phone_mesh_hello_for] plus push/1 when this host serves it (lane goat2_perf_host_push: `set_push`,
-/// `set_cards_open` and `subscribe_cards.options`), and `slack_channel` when it serves Slack.
+/// [phone_mesh_hello_for] plus push/1 when this host serves it (lane goat2_perf_host_push: `set_push`
+/// and `subscribe_cards.options`), and `slack_channel` when it serves Slack.
 pub fn phone_hello_for(services: &PhoneServices, push: bool, slack_channel: bool) -> MeshHello {
     phone_hello_for_live_view(services, push, slack_channel, mobile_live_view_mode())
 }
@@ -1204,7 +1204,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ReadPage { .. }
         | ClientFrame::ResyncItem { .. }
         | ClientFrame::SubscribeCards { .. }
-        | ClientFrame::SetCardsOpen { .. }
         | ClientFrame::SubscribeProjects { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
@@ -1506,6 +1505,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::AcceptAcpRegistryUrlAuth { .. }
         | ClientFrame::SearchAcpRegistry { .. }
         | ClientFrame::PrepareAcpRegistryAgent { .. }
+        | ClientFrame::ListAcpRegistrySessions { .. }
         | ClientFrame::SetProviderInstance { .. }
         | ClientFrame::DeleteProviderInstance { .. }
         // - Storage cleanup, machine trust/admin, CUA app revocation & resume (StopComputerUse is allowed above)
@@ -2227,7 +2227,6 @@ mod tests {
         let allowed_samples = [
             json!({"type": "subscribe_cards", "subId": "c1"}),
             json!({"type": "set_push", "coalesceMs": 300}),
-            json!({"type": "set_cards_open", "subId": "c1", "open": [{"threadId": "th-1"}]}),
             json!({"type": "subscribe_thread", "subId": "t1", "threadId": "th-1"}),
             json!({"type": "unsubscribe", "subId": "c1"}),
             json!({"type": "pong", "at": "2026-12-01T00:00:00Z"}),

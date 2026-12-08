@@ -222,6 +222,7 @@ fn deserialize_ui_provider_flow_accepts_every_provider_step_and_nothing_else() {
         json!({ "type": "accept_acp_registry_url_auth", "reqId": "r7", "clientRequestId": "c7", "instanceId": "x", "elicitationId": "e" }),
         json!({ "type": "search_acp_registry", "reqId": "r8", "clientRequestId": "c8", "query": "q" }),
         json!({ "type": "prepare_acp_registry_agent", "reqId": "r9", "clientRequestId": "c9", "agentId": "a" }),
+        json!({ "type": "list_acp_registry_sessions", "reqId": "r10", "clientRequestId": "c10", "instanceId": "x", "projectId": "p", "cursor": "next" }),
     ];
     for raw in steps {
         let parsed: ProviderFlowEnvelope = serde_json::from_value(json!({ "frame": raw.clone() }))
@@ -230,7 +231,7 @@ fn deserialize_ui_provider_flow_accepts_every_provider_step_and_nothing_else() {
         assert!(provider_flow_machine(&parsed.frame).is_none());
         assert_eq!(
             is_mutating_provider_flow_frame(&parsed.frame),
-            raw["type"] != "search_acp_registry"
+            raw["type"] != "search_acp_registry" && raw["type"] != "list_acp_registry_sessions"
         );
     }
     for raw in [

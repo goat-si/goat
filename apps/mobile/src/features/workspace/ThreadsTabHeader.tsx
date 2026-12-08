@@ -1,14 +1,16 @@
 import { useNavigation } from "@react-navigation/native";
 import { useRef } from "react";
-import { Keyboard, View, type TextInputInstance } from "react-native";
+import { Keyboard, Platform, View, type TextInputInstance } from "react-native";
 
 import { CompactBrandTitle } from "../../components/CompactBrandTitle";
 import { useSafeGT } from "../../i18n/safeGT";
+import { useHardwareBack } from "../../lib/backHandler";
 import { WorkspaceConnectionTitle } from "../home/WorkspaceConnectionTitle";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { openSettings } from "../settings/settings-navigation";
 import { WorkspaceSearchField } from "./WorkspaceSearchField";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
+import { androidInlineSearchBackAction } from "./workspace-tabs-state";
 import {
   WORKSPACE_TAB_HEADER,
   WorkspaceTabHeader,
@@ -61,6 +63,17 @@ export function ThreadsTabHeader(props: { readonly onOpenAccountMenu: () => void
     workspace.dispatch({ type: "cancel", tab: "threads" });
   };
   useHardwareKeyboardCommand("focusSearch", openSearch);
+  useHardwareBack(Platform.OS === "android" && searching, () => {
+    const action = androidInlineSearchBackAction({
+      platform: Platform.OS,
+      searchOpen: searching,
+      keyboardVisible: Keyboard.isVisible(),
+    });
+    if (action === "ignore") return false;
+    if (action === "dismiss-keyboard") Keyboard.dismiss();
+    else cancelSearch();
+    return true;
+  });
   return (
     <WorkspaceTabHeader
       onOpenAccountMenu={props.onOpenAccountMenu}

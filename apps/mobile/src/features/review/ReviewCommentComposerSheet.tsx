@@ -182,7 +182,11 @@ export function ReviewCommentComposerSheet(props: ReviewCommentComposerSheetProp
           className="flex-1 px-5"
           style={{
             paddingTop: isAndroid ? insets.top + 8 : 8,
-            paddingBottom: target ? (isAndroid ? 72 : 0) : Math.max(insets.bottom, 18),
+            paddingBottom: target
+              ? isAndroid
+                ? 8 + 48 + Math.max(insets.bottom, 10)
+                : 0
+              : Math.max(insets.bottom, 18),
           }}
         >
           <View className="flex-row items-center justify-between py-2">

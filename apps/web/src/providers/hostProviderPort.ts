@@ -120,6 +120,11 @@ export function toCommand(method: HostProviderMethod, payload: unknown): HostPro
       return { type: "prepare_acp_registry_agent", agentId: str(p, "agentId") ?? "" };
     case "server.acceptAcpRegistryUrlAuth":
       return { type: "accept_acp_registry_url_auth", instanceId, elicitationId: str(p, "elicitationId") ?? "" };
+    // v1 AcpRegistryListSessionsInput: GOAT 2 hands out its continuation tokens as nextCursor, so a page is asked with cursor.
+    case "server.listAcpRegistrySessions": {
+      const cursor = str(p, "cursor");
+      return { type: "list_acp_registry_sessions", instanceId, projectId: str(p, "projectId") ?? "", ...(cursor !== undefined ? { cursor } : {}) };
+    }
     case "goat2.setProviderInstance":
       return {
         type: "set_provider_instance", instanceId, driver: str(p, "driver") ?? "", enabled: p.enabled !== false,
@@ -149,6 +154,7 @@ function toResult(method: ProviderPortMethod, value: ProviderCommandValue): unkn
     case "server.searchAcpRegistry": return value.registrySearch;
     case "server.prepareAcpRegistryAgent": return value.registryPrepare;
     case "server.acceptAcpRegistryUrlAuth": return { accepted: value.accepted === true };
+    case "server.listAcpRegistrySessions": return value.acpSessions;
     case "providerInstall.start": case "providerInstall.cancel": return value.installState;
     case "providerAuth.start": case "providerAuth.cancel": case "providerAuth.logout": case "providerAuth.respond": return value.authState;
     default: return undefined;

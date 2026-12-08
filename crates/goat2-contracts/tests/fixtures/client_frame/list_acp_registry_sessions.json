@@ -1,0 +1,8 @@
+{
+  "type": "list_acp_registry_sessions",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "instanceId": "acp-example-agent",
+  "projectId": "p",
+  "cursor": ""
+}

@@ -27,11 +27,8 @@ fn options_are_absent_only_and_closed() {
     let base = json!({"type":"subscribe_cards","subId":"c","after":null});
     for bad in [
         json!(null),
-        json!({"foldLaunched": null}),
         json!({"known": null}),
         json!({"surprise": true}),
-        json!({"open": [{"threadId": "t", "nodeId": null}]}),
-        json!({"open": [{"threadId": "t", "nodeId": "-bad"}]}),
         json!({"known": {"epoch": "e", "cards": [{"threadId": "t"}]}}),
     ] {
         let mut v = base.clone();
@@ -41,7 +38,7 @@ fn options_are_absent_only_and_closed() {
 }
 
 #[test]
-fn options_check_bounds_known_and_open() {
+fn options_check_bounds_known() {
     let known = |remotes: Vec<KnownRemote>, n: usize| KnownCards {
         epoch: Epoch::from("e"),
         remotes,
@@ -59,35 +56,21 @@ fn options_check_bounds_known_and_open() {
     };
     let ok = CardsOptions {
         known: Some(known(vec![remote("a"), remote("b")], KNOWN_CARDS_MAX)),
-        ..Default::default()
     };
     assert_eq!(ok.check(false), Ok(()));
     assert!(ok.check(true).is_err(), "known only without a cursor");
     let unsorted = CardsOptions {
         known: Some(known(vec![remote("b"), remote("a")], 1)),
-        ..Default::default()
     };
     assert!(unsorted.check(false).is_err());
     let repeated = CardsOptions {
         known: Some(known(vec![remote("a"), remote("a")], 1)),
-        ..Default::default()
     };
     assert!(repeated.check(false).is_err());
     let too_many = CardsOptions {
         known: Some(known(vec![], KNOWN_CARDS_MAX + 1)),
-        ..Default::default()
     };
     assert!(too_many.check(false).is_err());
-    let open = CardsOptions {
-        open: (0..=CARDS_OPEN_MAX)
-            .map(|i| CardKey {
-                thread_id: ThreadId::from(format!("t{i}")),
-                node_id: None,
-            })
-            .collect(),
-        ..Default::default()
-    };
-    assert!(open.check(false).is_err());
 }
 
 #[test]
@@ -101,23 +84,6 @@ fn coalesce_range() {
 }
 
 #[test]
-fn routine_fields_are_card_wire_names() {
-    let card: Value =
-        serde_json::from_str(include_str!("fixtures/host_frame/card_changed.json")).unwrap();
-    let names: Vec<String> = card["card"].as_object().unwrap().keys().cloned().collect();
-    for field in ROUTINE_CARD_FIELDS {
-        // optional fields absent from the example are checked against the generated TypeScript
-        let ts = include_str!("../../../packages/contracts-rs/src/generated/ThreadCard.ts");
-        assert!(
-            names.iter().any(|n| n == field)
-                || ts.contains(&format!("{field}?:"))
-                || ts.contains(&format!("{field}:")),
-            "{field} is a ThreadCard field"
-        );
-    }
-}
-
-#[test]
 fn host_status_push_is_omitted_when_false() {
     let mut v: Value =
         serde_json::from_str(include_str!("fixtures/host_frame/host_status.json")).unwrap();
@@ -128,11 +94,30 @@ fn host_status_push_is_omitted_when_false() {
     assert_eq!(serde_json::to_value(&f).unwrap()["push"], json!(true));
 }
 
+/// The launch-fold opt-in (`foldLaunched`, `open`, `set_cards_open`, `launch_fold`) and the
+/// `bot_proposal_changed` push were retired: no client used them (devlog
+/// 2026-12-09-unwired-frames-ratchet-lock). A frame or option naming them is refused like any unknown one.
 #[test]
-fn launch_fold_without_summary_clears_it() {
-    let f: HostFrame = serde_json::from_value(
+fn retired_launch_fold_and_proposal_push_are_refused() {
+    let base = json!({"type":"subscribe_cards","subId":"c","after":null});
+    for retired in [
+        json!({"foldLaunched": true}),
+        json!({"open": [{"threadId": "t"}]}),
+    ] {
+        let mut v = base.clone();
+        v["options"] = retired.clone();
+        assert!(frame(v).is_err(), "{retired}");
+    }
+    assert!(frame(json!({"type":"set_cards_open","subId":"c","open":[{"threadId":"t"}]})).is_err());
+    for retired in [
         json!({"type":"launch_fold","subId":"c","launcher":{"threadId":"l"}}),
-    )
-    .unwrap();
-    assert!(matches!(f, HostFrame::LaunchFold { summary: None, .. }));
+        json!({"type":"bot_proposal_changed","subId":"c","proposal":{
+            "proposalId":"p","name":"Helper","face":{"shape":"squircle","color":"zinc","goat":false},
+            "purpose":"Help","reason":"Because","expiresAt":"2026-12-16T00:00:00.000Z","status":"pending"}}),
+    ] {
+        assert!(
+            serde_json::from_value::<HostFrame>(retired.clone()).is_err(),
+            "{retired}"
+        );
+    }
 }

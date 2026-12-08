@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { Pressable, TextInput, type TextInputInstance, View } from "react-native";
+import { Platform, Pressable, TextInput, type TextInputInstance, View } from "react-native";
 
 import { SymbolView } from "./AppSymbol";
 import { useAndroidControlSizing } from "./useAndroidControlSizing";
@@ -59,7 +59,7 @@ export function SearchField({
         <Pressable
           accessibilityLabel={clearAccessibilityLabel}
           accessibilityRole="button"
-          hitSlop={10}
+          hitSlop={Platform.OS === "android" ? 15 : 10}
           onPress={() => {
             onChangeText("");
             inputRef.current?.focus();

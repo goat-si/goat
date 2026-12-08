@@ -4,12 +4,6 @@
   "after": null,
   "includeRemote": true,
   "options": {
-    "foldLaunched": true,
-    "open": [
-      {
-        "threadId": "launcher"
-      }
-    ],
     "known": {
       "epoch": "local-epoch",
       "remotes": [

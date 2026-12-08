@@ -686,6 +686,15 @@
       "@v1/hint-tooltip": [
         "./src/v1/seam/goat2/HintTooltip.tsx"
       ],
+      "@v1/rail-prefs": [
+        "./src/v1/seam/goat2/railPrefsEntry.ts"
+      ],
+      "@v1/solar": [
+        "./src/v1/seam/goat2/solarEntry.ts"
+      ],
+      "@v1/ui-helpers": [
+        "./src/v1/seam/goat2/uiHelpersEntry.ts"
+      ],
       "vite-plus/test": [
         "./src/v1/seam/npm/vite-plus-test.ts"
       ]

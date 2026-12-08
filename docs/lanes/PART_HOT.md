@@ -2,7 +2,7 @@
 
 Owner decision 2026-12-03 (evening): split the goat2-host god crate as far as it pays, in one push across the fleet, then carry repo conventions for many concurrent lanes. UI lanes pause while this runs. Design: coordinator draft, measured and corrected by a Claude Fable 5.2 review (read-only, `origin/goat2` `a9bed88c6ae`), plus public best-practice research (sources at the end). Every lane reads `AGENTS.md`, `docs/lanes/PART1.md` and this file.
 
-State: **done**. Wave 2 finished with W2-core `e152788a075`; backlog P0 'goat2-host is a god crate' closed by `c8dff9d56ef`. Each wave's landing SHAs are in the Landed column of §5; the Wave 2 lanes are in `docs/lanes/PART_HOT_W2.md`.
+State: **done**. Wave 2 finished with W2-core `e152788a075`; backlog P0 'goat2-host is a god crate' closed by `c8dff9d56ef`. Each wave's landing SHAs are in the Landed column of §5; the Wave 2 lanes are in `docs/lanes/PART_HOT_W2.md`. The post-W3 stage (Wave 4: `Inner` domain sub-structs, the limits of a further host-core split, the forge-helper v1 copy and the web v1 seam) is designed in [PART_HOT_W4.md](PART_HOT_W4.md) (state: design).
 
 ## 1. Why
 
@@ -61,6 +61,7 @@ Rules: a crate depends only on lower layers; same-layer dependencies are listed 
 | T+6.5-8.5h | 1c | 4 | cua (Mac), projects, forge, terminal | 1 train | done: cua `2db144b54c7`, projects `ae18972b82a`, forge `6801273f8ad`, terminal `bbbf40ac3de` |
 | T+8.5-10h | close | 1 | Drop unused deps, crate READMEs, full gate (Mac + Linux + Windows check), parity, `build-dev-app.sh --with-tests` | full | no separate close lane landed; Wave 2 followed |
 | next session | 2 | 13 | core, ws, mcp, cli and the ports between them (`docs/lanes/PART_HOT_W2.md`) | per lane | done: W2-core `e152788a075` was the last of 13 lanes |
+| after W3 | 4 | 4 streams | `Inner` sub-structs (serial train), host-core dependency hygiene and Host-free leaves, forge-helper v1 copy, web v1 seam; ratchets first ([PART_HOT_W4.md](PART_HOT_W4.md)) | per lane | design |
 
 - Lane gate: fmt, `cargo check --workspace --all-targets --locked`, clippy `-D warnings` on the new crate and goat2-host, the new crate's tests plus the facade tests left for that module, layer check, `git diff -M90%` rename summary, test count unchanged (`-- --list` totals equal before and after). Light review once (same reviewer for follow-ups).
 - Train gate: `lane-merge --full-tests` on Mac (`RUST_TEST_THREADS=4`), Linux `cargo build -p goat2-screen-cell && cargo test -p 'goat2-host*'` (goat2-host and every goat2-host-* crate), parity.

@@ -492,6 +492,17 @@ pub(super) async fn execute_7(
             accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
             ..Default::default()
         }),
+        Command::ListAcpRegistrySessions {
+            instance_id,
+            project_id,
+            cursor,
+            ..
+        } => Ok(CommandValue {
+            acp_sessions: Some(
+                list_acp_sessions(host, &instance_id, &project_id, cursor.as_deref()).await?,
+            ),
+            ..Default::default()
+        }),
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
     }
 }

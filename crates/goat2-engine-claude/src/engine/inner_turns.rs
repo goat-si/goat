@@ -166,9 +166,18 @@ impl Inner {
             "rate_limit_event" => {
                 if let Some(info) = message.get("rate_limit_info") {
                     let rejected = info.get("status").and_then(Value::as_str) == Some("rejected");
-                    if rejected && let Some(turn) = state.turn.as_mut() {
-                        turn.usage_limit = true;
-                    }
+                    let direct_reset_at = info
+                        .get("resetsAt")
+                        .or_else(|| info.get("resets_at"))
+                        .and_then(|value| match value {
+                            Value::Number(num) => {
+                                let secs = num.as_f64()?;
+                                (secs.is_finite() && secs > 0.0)
+                                    .then(|| util::rfc3339_ms((secs * 1000.0).round() as i64))
+                            }
+                            Value::String(text) => util::normalize_rfc3339(text),
+                            _ => None,
+                        });
                     let merged_windows = self.usage_cache.lock().ok().and_then(|mut cache| {
                         let entry = cache.entry(self.provider_instance_id.clone()).or_default();
                         let window = usage::claude_rate_limit_event_to_window(info, &entry.names)?;
@@ -188,6 +197,25 @@ impl Inner {
                                 status: None,
                                 status_detail: None,
                             },
+                        });
+                    }
+                    if rejected {
+                        let reset_at =
+                            direct_reset_at.or_else(|| self.cached_usage_limit_reset_at());
+                        let turn_id = if let Some(turn) = state.turn.as_mut() {
+                            turn.usage_limit = true;
+                            if reset_at.is_some() {
+                                turn.usage_limit_reset_at = reset_at.clone();
+                            }
+                            turn.usage_limit_emitted = true;
+                            Some(turn.id.clone())
+                        } else {
+                            None
+                        };
+                        self.emit(EngineEvent::UsageLimited {
+                            turn_id,
+                            message: "Claude API rate limit reached. Try again later.".to_string(),
+                            reset_at,
                         });
                     }
                 }

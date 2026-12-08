@@ -162,6 +162,7 @@ export abstract class HostClientState {
     "accept_acp_registry_url_auth",
     "search_acp_registry",
     "prepare_acp_registry_agent",
+    "list_acp_registry_sessions",
   ]);
   /** Settings > Skills & MCP for another machine: sent only when the host says it forwards these (host_status
    * remoteSkillsMcp). An older host drops the unknown machine and would act on itself. A rescan with a thread is the

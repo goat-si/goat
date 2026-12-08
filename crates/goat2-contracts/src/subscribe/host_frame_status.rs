@@ -349,7 +349,7 @@ macro_rules! host_frame_status {
                 #[ts(as = "Option<bool>", optional)]
                 decision_free_text: bool,
                 /// This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
-                /// `set_cards_open`, `subscribe_cards.options`). Omitted when false.
+                /// `subscribe_cards.options`). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 push: bool,

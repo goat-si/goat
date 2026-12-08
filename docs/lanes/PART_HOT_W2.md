@@ -132,6 +132,10 @@ service (`fleet_updater` at `core/mod.rs:728`, `ssh_transport`); 1 is peer (`ove
 domain structs gives no build-time gain (everything that touches `Inner` is core anyway) and is a behaviour risk; it is
 listed under §7.
 
+Revisited after W3 in [PART_HOT_W4.md](PART_HOT_W4.md) §2 at `9a3113c5b50`: `Inner` has grown to 156 fields and
+61 mutexes. The build-time half of this decision still holds (Stage A gives about 0 s); W4 regroups the fields into
+domain sub-structs so domain-local locks become private, and keeps the shutdown-fence locks flat.
+
 ### 1.6 Paths other crates use
 
 `crates/goat2-host/tests` (87 files) name 185 distinct `goat2_host::<a>::<b>` paths, 1,091 times. The most used:
@@ -574,7 +578,7 @@ pure moves on top of reviewed lanes).
 
 ## 7. Later, not in Wave 2
 
-Splitting `Inner` into domain structs; splitting `McpHost` by role; returning Wave 1 glue (worktree's five files,
+Splitting `Inner` into domain structs (designed in [PART_HOT_W4.md](PART_HOT_W4.md)); splitting `McpHost` by role; returning Wave 1 glue (worktree's five files,
 `cua/desk.rs`, `projects/scripts.rs`) into its feature crates behind small ports; one integration-test binary per crate
 and cargo-nextest `rdeps()` filters (PART_HOT §8). Not measured here: test-binary build times, and build times on an idle
 machine.

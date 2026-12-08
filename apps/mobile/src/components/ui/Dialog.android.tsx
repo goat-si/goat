@@ -10,7 +10,7 @@ import {
   Text,
   useNativeState,
 } from "@expo/ui/jetpack-compose";
-import { verticalScroll } from "@expo/ui/jetpack-compose/modifiers";
+import { imePadding, verticalScroll } from "@expo/ui/jetpack-compose/modifiers";
 
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
@@ -182,12 +182,12 @@ function DialogPresentation(props: DialogPresentationProps) {
           containerColor: isDestructive
             ? destructiveFill
             : isPrimary
-              ? colors["--color-prominent-action"]
+              ? colors["--color-primary"]
               : "#00000000",
           contentColor: isDestructive
             ? "#ffffff"
             : isPrimary
-              ? colors["--color-prominent-action-foreground"]
+              ? colors["--color-primary-foreground"]
               : colors["--color-foreground"],
         }}
       >
@@ -195,13 +195,15 @@ function DialogPresentation(props: DialogPresentationProps) {
       </Component>
     );
   };
+  const hasTextInput = props.inputInitialValue !== undefined;
   return (
     <NativeThemeHost ignoreSafeAreaKeyboardInsets style={{ height: 0, width: 0 }}>
       <AlertDialog
         onDismissRequest={props.onCancel}
         properties={{
-          dismissOnBackPress: props.dismissable ?? true,
-          dismissOnClickOutside: props.dismissable ?? true,
+          dismissOnBackPress: props.dismissable ?? false,
+          dismissOnClickOutside: props.dismissable ?? false,
+          ...(hasTextInput ? { decorFitsSystemWindows: false } : {}),
         }}
         tonalElevation={0}
         colors={{
@@ -222,9 +224,9 @@ function DialogPresentation(props: DialogPresentationProps) {
             <Text style={titleTypography}>{props.request.title}</Text>
           </Column>
         </AlertDialog.Title>
-        {props.inputInitialValue !== undefined ? (
+        {hasTextInput ? (
           <AlertDialog.Text>
-            <Column verticalArrangement={{ spacedBy: 16 }}>
+            <Column modifiers={[imePadding()]} verticalArrangement={{ spacedBy: 16 }}>
               {props.request.message ? (
                 <Text style={bodyTypography}>{props.request.message}</Text>
               ) : null}
@@ -246,9 +248,6 @@ function DialogPresentation(props: DialogPresentationProps) {
                   cursorColor: colors["--color-focus"],
                 }}
               >
-                <OutlinedTextField.Label>
-                  <Text style={bodyTypography}>{props.request.title}</Text>
-                </OutlinedTextField.Label>
                 {props.inputPlaceholder ? (
                   <OutlinedTextField.Placeholder>
                     <Text style={bodyTypography}>{props.inputPlaceholder}</Text>

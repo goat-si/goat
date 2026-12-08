@@ -766,7 +766,7 @@ export const ThreadFeed = memo(function ThreadFeed({
                   // Manual contentInset zeroes UIKit's automatic header inset and scroll-edge region; derive it from the transparent header.
                   scrollIndicatorInsets: { top: 0, left: 0, right: 0, bottom: 0 },
                 }
-              : { scrollIndicatorInsets: { top: topContentInset, bottom: 0 } })}
+              : { scrollIndicatorInsets: { top: topContentInset, bottom: bottomContentInset } })}
             {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
             // Patched LegendList math must allow -headerInset so short-content end scrolls rest below the header.
             contentInsetStartAdjustment={usesNativeAutomaticInsets ? anchorTopInset : 0}

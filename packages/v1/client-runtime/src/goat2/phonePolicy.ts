@@ -120,6 +120,7 @@ export const GOAT2_PHONE_LOCAL_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   WS_METHODS.serverPrepareAcpRegistryAgent,
   WS_METHODS.serverUninstallAcpRegistryManagedBinary,
   WS_METHODS.serverAcceptAcpRegistryUrlAuth,
+  WS_METHODS.serverListAcpRegistrySessions,
   WS_METHODS.serverSetAcpRegistryProvider,
   WS_METHODS.serverDisableAcpRegistryProvider,
   WS_METHODS.serverLogoutAcpRegistry,

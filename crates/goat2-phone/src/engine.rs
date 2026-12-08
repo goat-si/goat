@@ -2095,6 +2095,7 @@ fn error_code_for(err: &PhoneError) -> &'static str {
     match err {
         PhoneError::Unimplemented(_) => "unimplemented",
         PhoneError::StaleSnapshot { .. } => "stale_snapshot",
+        PhoneError::PolicyDenied { code, .. } if code == "launch_rejected" => "launch_rejected",
         PhoneError::PolicyDenied { .. } => "policy_denied",
         PhoneError::TaintedSession { .. } => "tainted_session",
         PhoneError::ControlLocked(_) => "control_locked",

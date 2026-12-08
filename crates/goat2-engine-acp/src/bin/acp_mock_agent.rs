@@ -24,6 +24,8 @@
 //!   the file (a FIFO), keeps the file open and stays alive after stdin closes, until it is killed.
 //!   `GOAT_ACP_SESSION_DELETE_CLOSE_STDOUT=1` (GOAT 2) closes its stdout first (stderr stays open).
 //! - `GOAT_ACP_EMIT_COMMANDS=1` (GOAT 2): send `available_commands_update` (`/review`) right after `session/new`.
+//! - `GOAT_ACP_SESSION_LIST=<n>` (GOAT 2): advertise `sessionCapabilities.list`; `session/list` answers `n`
+//!   sessions `s-<i>` in the asked `cwd` with `nextCursor: "agent-2"`, and two sessions `t-<i>` for that cursor.
 //! - `GOAT_ACP_REQUEST_LOG_PATH=<file>` (GOAT 2): append every inbound message as a JSON line.
 //! - `GOAT_ACP_HOLD_STDIN_AFTER=<method>` with `GOAT_ACP_HOLD_STDIN_RELEASE=<file>` (GOAT 2): after the
 //!   first inbound message with this method (its answer still goes out), append `{"hold": true}` to the
@@ -447,6 +449,9 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
             if flag("GOAT_ACP_SESSION_DELETE") {
                 caps["sessionCapabilities"]["delete"] = json!({});
             }
+            if env("GOAT_ACP_SESSION_LIST").is_some() {
+                caps["sessionCapabilities"]["list"] = json!({});
+            }
             if let Some(meta_json) = env("GOAT_ACP_CAPABILITIES_META_JSON")
                 && let Ok(meta) = serde_json::from_str::<Value>(&meta_json)
             {
@@ -608,6 +613,27 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
             }
         }
         "session/delete" if flag("GOAT_ACP_SESSION_DELETE") => agent.respond(&id, json!({})),
+        "session/list" if env("GOAT_ACP_SESSION_LIST").is_some() => {
+            let count: usize = env("GOAT_ACP_SESSION_LIST")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            let cwd = params.get("cwd").cloned().unwrap_or(Value::Null);
+            let result = match params.get("cursor").and_then(Value::as_str) {
+                None => json!({
+                    "sessions": (0..count)
+                        .map(|i| json!({"sessionId": format!("s-{i}"), "cwd": cwd, "title": format!("Session {i}")}))
+                        .collect::<Vec<_>>(),
+                    "nextCursor": "agent-2",
+                }),
+                Some("agent-2") => json!({
+                    "sessions": (0..2)
+                        .map(|i| json!({"sessionId": format!("t-{i}"), "cwd": cwd}))
+                        .collect::<Vec<_>>(),
+                }),
+                Some(_) => return agent.error(&id, -32602, "bad cursor"),
+            };
+            agent.respond(&id, result);
+        }
         "session/load" | "session/resume" => {
             let session = params
                 .get("sessionId")

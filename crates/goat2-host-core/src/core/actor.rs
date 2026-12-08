@@ -893,6 +893,12 @@ pub enum Msg {
     IdleCheck(u64),
     /// The run's wait on its model is due a look ([super::provider_wait]).
     ProviderWaitCheck,
+    /// Timer-driven auto-resume for a usage-limited thread after its `reset_at` has passed.
+    AutoResumeUsageLimited {
+        request_id: RequestId,
+        reset_at: String,
+        reply: oneshot::Sender<AutoResumeOutcome>,
+    },
     /// [Host::restart_stale_sessions]: stop this thread's engine session if it is idle (no run,
     /// no start in flight) and runs a program that changed since it started, under the idle
     /// stop's conditions (see [Actor::stale_session_restartable]). Answers whether it stopped.
@@ -964,6 +970,7 @@ impl std::fmt::Debug for Msg {
             Msg::ApproveWorktreeScript(..) => "approve_worktree_script",
             Msg::IdleCheck(_) => "idle_check",
             Msg::ProviderWaitCheck => "provider_wait_check",
+            Msg::AutoResumeUsageLimited { .. } => "auto_resume_usage_limited",
             Msg::RestartIfStale(_) => "restart_if_stale",
             Msg::StopIdleForWorkspace(_, _) => "stop_idle_for_workspace",
             Msg::StopForProviderLogout(_) => "stop_for_provider_logout",
@@ -1227,6 +1234,9 @@ struct ActiveRun {
     digest_capture: Box<RunDigestCapture>,
     /// The run's wait on its model: retries the engine announced, silence ([super::provider_wait]).
     wait: Box<super::provider_wait::ProviderWatch>,
+    /// True once this run reported a provider usage limit (`EngineEvent::UsageLimited` or
+    /// `ProviderRetry` with `ProviderFailureClass::UsageLimit`).
+    usage_limited: bool,
 }
 
 /// Captured structured digest fields for an active run (zero raw tool dumps).
@@ -1607,6 +1617,12 @@ struct Actor {
     idle_gen: u64,
     /// When the armed provider-wait timer fires (one at a time; see [Self::arm_wait_check]).
     wait_timer_at: Option<Instant>,
+    /// Snooze `(snoozed_until, snoozed_at)` placed by `snooze_limited_threads`, cleared on any
+    /// manual snooze/unsnooze/settle/pin/archive so user snoozes are never mistaken for actor-owned.
+    usage_limit_snooze: Option<(String, String)>,
+    /// Reset timestamp we already attempted to auto-snooze for in the current episode, so manual
+    /// unsnooze is not overwritten by a subsequent retry notification for the same reset.
+    usage_limit_snooze_attempted_until: Option<String>,
     /// When an engine's AuthRequired last re-probed this thread's provider instance.
     auth_reprobed_at: Option<Instant>,
     /// `signin` requests the engine raised outside any turn, closed when the session ends.
@@ -1767,6 +1783,7 @@ fn msg_part(msg: &Msg) -> u8 {
         | Msg::RetryPreparation(..)
         | Msg::ApproveWorktreeScript(..)
         | Msg::ProviderWaitCheck
+        | Msg::AutoResumeUsageLimited { .. }
         | Msg::IdleCheck(..) => 4,
         #[cfg(test)]
         Msg::InspectPreparation(..) => 4,
@@ -1831,6 +1848,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         restore_failure: None,
         idle_gen: 0,
         wait_timer_at: None,
+        usage_limit_snooze: None,
+        usage_limit_snooze_attempted_until: None,
         auth_reprobed_at: None,
         session_signins: Vec::new(),
         preserved_signins: Vec::new(),
@@ -2010,6 +2029,9 @@ fn refuse_deleted(msg: Msg) {
         Msg::StopForProviderLogout(reply) => drop(reply.send(false)),
         Msg::StopForCapabilityChange(_, reply) => drop(reply.send(Err(gone()))),
         Msg::StartQueued(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::AutoResumeUsageLimited { reply, .. } => {
+            let _ = reply.send(AutoResumeOutcome::Done);
+        }
         _ => {}
     }
 }
@@ -2264,6 +2286,7 @@ impl Actor {
             || self.not_before.is_some_and(|t| Instant::now() < t)
             || self.disk_retry_until.is_some_and(|t| Instant::now() < t)
             || self.resend_blocked()
+            || self.usage_limit_retry_pending()
             || self.preparation_failed()
         {
             return false;
@@ -2629,6 +2652,8 @@ mod started;
 mod steer;
 mod stop;
 mod switch;
+pub(crate) mod usage_limit;
+pub use usage_limit::AutoResumeOutcome;
 mod waits;
 
 /// The persisted `request.opened` summary of a sign-in. It is constant: an engine message can

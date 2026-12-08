@@ -2,8 +2,8 @@ import type { ViewStyle } from "react-native";
 import type { MobileThemeVariables } from "../../lib/mobileTheme";
 
 export const THREAD_LIST_V2_MONO_FONT = "monospace";
-export const THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME = "px-3 py-2.5";
-export const THREAD_LIST_V2_ROW_DIVIDERS = false;
+export const THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME = "px-5 py-2.5";
+export const THREAD_LIST_V2_ROW_DIVIDERS = true;
 export const THREAD_LIST_V2_SIDEBAR_ROW_STYLE = {
   borderRadius: 20,
   paddingHorizontal: 12,
@@ -12,7 +12,6 @@ export const THREAD_LIST_V2_SIDEBAR_ROW_STYLE = {
 export const THREAD_LIST_V2_SIDEBAR_ROW_CONTAINER_STYLE = {
   borderRadius: 20,
   overflow: "hidden",
-  marginHorizontal: 8,
   marginVertical: 2,
 } satisfies ViewStyle;
 
@@ -34,14 +33,18 @@ export function getThreadListV2RowAppearance(
 ) {
   const selectedBackgroundColor = theme["--color-thread-selected"];
   const backgroundColor = theme[sidebarPane ? "--color-drawer" : "--color-screen"];
-  const style: ViewStyle = {
-    backgroundColor: selected ? selectedBackgroundColor : backgroundColor,
-    borderRadius: THREAD_LIST_V2_SIDEBAR_ROW_STYLE.borderRadius,
-  };
-  const swipeContainerStyle = THREAD_LIST_V2_SIDEBAR_ROW_CONTAINER_STYLE;
+  const style: ViewStyle | undefined = sidebarPane
+    ? {
+        backgroundColor: selected ? selectedBackgroundColor : backgroundColor,
+        borderRadius: THREAD_LIST_V2_SIDEBAR_ROW_STYLE.borderRadius,
+      }
+    : undefined;
+  const swipeContainerStyle: ViewStyle | undefined = sidebarPane
+    ? THREAD_LIST_V2_SIDEBAR_ROW_CONTAINER_STYLE
+    : undefined;
 
   return {
-    className: undefined,
+    className: sidebarPane ? undefined : "bg-screen",
     interactionClassName: sidebarPane ? "bg-thread-hover" : "bg-row-hover",
     interactionOpacity: selected ? 0 : 1,
     foregroundClassName: sidebarPane ? "text-drawer-foreground" : "text-foreground",
@@ -58,9 +61,13 @@ export function getThreadListV2RowAppearance(
       ? "accent-drawer-foreground-muted"
       : "accent-foreground-tertiary",
     style,
-    cardStyle: sidebarPane ? { ...style, ...THREAD_LIST_V2_SIDEBAR_ROW_STYLE } : style,
+    cardStyle: sidebarPane ? { ...style, ...THREAD_LIST_V2_SIDEBAR_ROW_STYLE } : undefined,
     swipeContainerStyle,
     swipeBackgroundColor: backgroundColor,
-    providerIconSurfaceColor: selected ? selectedBackgroundColor : backgroundColor,
+    providerIconSurfaceColor: sidebarPane
+      ? selected
+        ? selectedBackgroundColor
+        : backgroundColor
+      : backgroundColor,
   };
 }
