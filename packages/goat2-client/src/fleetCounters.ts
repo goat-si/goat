@@ -140,13 +140,25 @@ function countField(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+export type MachineCounterFields = Omit<MachineThreadCounts, "running" | "attention">;
+
+/** The Plane ① counter field names, in a fixed order (fleet summaries, `FleetMachineWork`). */
+export const MACHINE_COUNTER_FIELDS = [
+  "completed",
+  "completedUnread",
+  "failed",
+  "total",
+  "storeEpoch",
+  "counterSeq",
+] as const satisfies ReadonlyArray<keyof MachineCounterFields>;
+
 /**
- * Reads a host's `FleetMachineWork` as counts, taking the Plane ① fields (completed, completedUnread, failed, total,
- * storeEpoch, counterSeq) when the host sends them, so clients pick them up once the host does without a migration.
- * A malformed optional field is left out, never guessed.
+ * Reads the Plane ① fields (completed, completedUnread, failed, total, storeEpoch, counterSeq) a host sends on a
+ * fleet summary or `FleetMachineWork`, so clients pick them up once the host does without a migration. A malformed
+ * field is left out, never guessed.
  */
-export function machineCountsOfWork(work: FleetMachineWork): MachineThreadCounts {
-  const extra = work as FleetMachineWork & Readonly<Record<string, unknown>>;
+export function machineCounterFields(source: object): MachineCounterFields {
+  const extra = source as Readonly<Record<string, unknown>>;
   const completed = countField(extra.completed);
   const completedUnread = countField(extra.completedUnread);
   const failed = countField(extra.failed);
@@ -155,8 +167,6 @@ export function machineCountsOfWork(work: FleetMachineWork): MachineThreadCounts
   const storeEpoch =
     typeof extra.storeEpoch === "string" && extra.storeEpoch.length > 0 ? extra.storeEpoch : undefined;
   return {
-    running: work.running,
-    attention: work.attention,
     ...(completed !== undefined ? { completed } : {}),
     ...(completedUnread !== undefined ? { completedUnread } : {}),
     ...(failed !== undefined ? { failed } : {}),
@@ -166,7 +176,19 @@ export function machineCountsOfWork(work: FleetMachineWork): MachineThreadCounts
   };
 }
 
-/** Per-machine counter entries kept through the monotonic reducer, keyed by the client's machine key. */
+/** Reads a host's `FleetMachineWork` as counts, with the Plane ① fields it carries (`machineCounterFields`). */
+export function machineCountsOfWork(work: FleetMachineWork): MachineThreadCounts {
+  return { running: work.running, attention: work.attention, ...machineCounterFields(work) };
+}
+
+/** Store epochs a key remembers as retired; a rebuilt host store gets a new epoch, so a few cover delayed frames. */
+export const RETIRED_EPOCHS_KEPT = 8;
+
+/**
+ * Per-machine counter entries kept through the monotonic reducer, keyed by the client's machine key. Each key also
+ * remembers the store epochs it moved away from: a delayed frame of a retired epoch is rejected instead of adopted as a
+ * "new" epoch, so e1 -> e2 -> late e1 never flips the counts back.
+ */
 export interface MachineCounterStore {
   /** Applies an update and returns the entry now held (the previous one when the update is out of order). */
   apply(key: string, next: MachineCounterEntry): MachineCounterEntry;
@@ -177,15 +199,29 @@ export interface MachineCounterStore {
 
 export function createMachineCounterStore(): MachineCounterStore {
   const byKey = new Map<string, MachineCounterEntry>();
+  const retiredByKey = new Map<string, string[]>();
   return {
     apply(key, next) {
       const prev = byKey.get(key);
+      const retired = retiredByKey.get(key);
+      if (next.counts.storeEpoch !== undefined && retired?.includes(next.counts.storeEpoch) && prev !== undefined) {
+        return prev;
+      }
       const held = applyMachineCounterUpdate(prev, next);
-      if (held !== prev) byKey.set(key, held);
+      if (held === prev) return held;
+      const left = prev?.counts.storeEpoch;
+      if (left !== undefined && left !== held.counts.storeEpoch) {
+        const kept = [...(retired ?? []).filter((epoch) => epoch !== held.counts.storeEpoch), left];
+        retiredByKey.set(key, kept.slice(-RETIRED_EPOCHS_KEPT));
+      }
+      byKey.set(key, held);
       return held;
     },
     get: (key) => byKey.get(key),
-    delete: (key) => void byKey.delete(key),
+    delete: (key) => {
+      byKey.delete(key);
+      retiredByKey.delete(key);
+    },
     entries: () => byKey.entries(),
   };
 }

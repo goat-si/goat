@@ -37,6 +37,16 @@ Baseline `9b5825bc41` (`goat2_fleet_p0a_summary_work_fix`, PR #4487, which carri
   `hostCounted`, and the hot-shell merge leaves them alone.
 - `machineCountsOfWork` reads the Plane ① fields from `FleetMachineWork` when present and drops malformed ones; they
   ride on `FleetEnvironmentInput.hostCounts`. No screen renders completed/failed counts or freshness yet.
+- Review round 1 (Codex gpt-6.1-terra xhigh, 2 P1 + 2 P2, all fixed; red cases committed first in `4c3eedea88`):
+  - P1: the paired host's own `work` was skipped, so loaded cards drove its row. Its work now becomes the transport
+    row's `hostCounts`.
+  - P1: the compact summary feed dropped counter fields (`fleetMachineOfSummary`) and `sameFleetMembers` ignored
+    counter-only changes, so `FleetInterestSession.update` did not publish seq 10 and a later stale seq 7 won.
+    Summaries now carry the fields (`machineCounterFields`) into `work`, and any counter field change compares
+    changed.
+  - P2: a delayed frame of an older epoch was adopted as a "new" epoch. The store keeps the last
+    `RETIRED_EPOCHS_KEPT` (8) epochs per key and rejects them; this assumes the host never reuses an epoch id.
+  - P2: the session store kept every key forever. `fleetSnapshotEnvironments` drops keys no snapshot lists.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |

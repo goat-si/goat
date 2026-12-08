@@ -323,34 +323,59 @@ function hostCountsOf(counts: MachineThreadCounts): FleetHostCounts {
   return { ...rest, waiting: attention };
 }
 
+/**
+ * Lists the fleet's remote machines as environments and gives each machine the host counts from its `work`, the
+ * paired host's own row included. Every work update passes the monotonic reducer once; keys of machines no snapshot
+ * lists any more are dropped from the counter store.
+ */
 export function fleetSnapshotEnvironments(
   environments: ReadonlyArray<FleetEnvironmentInput>,
   fleetSnapshots: ReadonlyArray<MobileFleetSnapshot>,
   counters: FleetHostCounters = sessionFleetHostCounters,
   nowMs: number = Date.now(),
 ): ReadonlyArray<FleetEnvironmentInput> {
+  const listedKeys = new Set<string>();
+  for (const snapshot of fleetSnapshots) {
+    for (const { status } of snapshot.machines) {
+      listedKeys.add(
+        status.machine.nodeId === snapshot.localNodeId
+          ? snapshot.environmentId
+          : String(remoteMachineKey(snapshot.environmentId as EnvironmentId, status.machine.nodeId)),
+      );
+    }
+  }
+  for (const [key] of [...counters.store.entries()]) {
+    if (!listedKeys.has(key)) counters.store.delete(key);
+  }
+  const hostCountsFor = (key: string, machine: MobileFleetSnapshot["machines"][number]): FleetHostCounts | undefined => {
+    const { status, work } = machine;
+    if (!work) return undefined;
+    const held = counters.applied.has(work) ? counters.store.get(key) : undefined;
+    const entry =
+      held ??
+      counters.store.apply(key, {
+        nodeId: status.machine.nodeId,
+        counts: machineCountsOfWork(work),
+        receivedAtMs: nowMs,
+        offline: status.state !== "online",
+      });
+    counters.applied.add(work);
+    return hostCountsOf(entry.counts);
+  };
   const remoteEnvironments: FleetEnvironmentInput[] = [];
+  const localHostCounts = new Map<string, FleetHostCounts>();
   for (const snapshot of fleetSnapshots) {
     const transport = environments.find((env) => String(env.environmentId) === snapshot.environmentId);
     if (!transport) continue;
-    for (const { status, work } of snapshot.machines) {
-      if (status.machine.nodeId === snapshot.localNodeId) continue;
-      const environmentId = remoteMachineKey(transport.environmentId, status.machine.nodeId);
-      let hostCounts: FleetHostCounts | undefined;
-      if (work) {
-        const key = String(environmentId);
-        const held = counters.applied.has(work) ? counters.store.get(key) : undefined;
-        const entry =
-          held ??
-          counters.store.apply(key, {
-            nodeId: status.machine.nodeId,
-            counts: machineCountsOfWork(work),
-            receivedAtMs: nowMs,
-            offline: status.state !== "online",
-          });
-        counters.applied.add(work);
-        hostCounts = hostCountsOf(entry.counts);
+    for (const machine of snapshot.machines) {
+      const { status } = machine;
+      if (status.machine.nodeId === snapshot.localNodeId) {
+        const own = hostCountsFor(snapshot.environmentId, machine);
+        if (own) localHostCounts.set(snapshot.environmentId, own);
+        continue;
       }
+      const environmentId = remoteMachineKey(transport.environmentId, status.machine.nodeId);
+      const hostCounts = hostCountsFor(String(environmentId), machine);
       remoteEnvironments.push({
         environmentId,
         label: status.machine.name,
@@ -361,9 +386,12 @@ export function fleetSnapshotEnvironments(
     }
   }
   const fleetById = new Map(remoteEnvironments.map((env) => [env.environmentId, env]));
-  return mergeFleetEnvironmentInputs([environments, remoteEnvironments]).map(
-    (env) => fleetById.get(env.environmentId) ?? env,
-  );
+  return mergeFleetEnvironmentInputs([environments, remoteEnvironments]).map((env) => {
+    const remote = fleetById.get(env.environmentId);
+    if (remote) return remote;
+    const own = localHostCounts.get(String(env.environmentId));
+    return own ? { ...env, hostCounts: own } : env;
+  });
 }
 
 /**

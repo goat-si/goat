@@ -123,6 +123,7 @@ import { remoteMachineKey } from "./threadMachine";
 import {
   applyHotShellSummariesToNonLiveMachines,
   createBoundedFleetThreadShellsAtom,
+  createFleetHostCounters,
   fleetSnapshotEnvironments,
   useFleetMachines,
 } from "./useFleetMachines";
@@ -394,6 +395,27 @@ describe("Plane ① authoritative host counts", () => {
     } finally {
       fleet.close();
     }
+  });
+
+  it("drops the counters of machines that leave the fleet", () => {
+    const environmentId = EnvironmentId.make("p1-prune");
+    const counters = createFleetHostCounters();
+    const machine = (nodeId: string) => ({
+      status: { machine: { nodeId, name: nodeId }, state: "online" },
+      work: { running: 1, attention: 0, agents: [] },
+    });
+    const keys = (machines: ReadonlyArray<ReturnType<typeof machine>>) => {
+      fleetSnapshotEnvironments(
+        [{ environmentId, label: "Paired", connectionState: "connected" }],
+        [{ environmentId: String(environmentId), localNodeId: "paired", machines: [machine("paired"), ...machines] } as never],
+        counters,
+      );
+      return [...counters.store.entries()].map(([key]) => key).sort();
+    };
+    expect(keys([machine("a"), machine("b")])).toEqual(
+      ["p1-prune", String(remoteMachineKey(environmentId, "a")), String(remoteMachineKey(environmentId, "b"))].sort(),
+    );
+    expect(keys([machine("a")])).toEqual(["p1-prune", String(remoteMachineKey(environmentId, "a"))].sort());
   });
 });
 
