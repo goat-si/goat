@@ -66,17 +66,13 @@ export function useMobileBotChatTabs(
       const execute = runAction();
       if (!bot || !execute) return;
       setBusy(true);
-      try {
-        const result = await execute(bot, action);
-        if ("error" in result) {
-          Alert.alert(gt("Chats"), result.error);
-          return;
-        }
-        if (action.op === "close") after?.();
-        else remember(result.threadId);
-      } finally {
-        setBusy(false);
+      const result = await execute(bot, action).finally(() => setBusy(false));
+      if ("error" in result) {
+        Alert.alert(gt("Chats"), result.error);
+        return;
       }
+      if (action.op === "close") after?.();
+      else remember(result.threadId);
     },
     [bot, gt, remember, runAction],
   );
