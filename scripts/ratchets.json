@@ -22,7 +22,7 @@
       "description": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)"
     },
     "non-null-assertions": {
-      "max": 320,
+      "max": 313,
       "description": "Non-null assertions (x!) outside tests (goat/code-budget)"
     },
     "casts-to-any": {
@@ -62,7 +62,7 @@
       "description": "Raw engine.cwd reads in goat2-host/web outside the resolver and explicit allowlist"
     },
     "goat2-host-src-lines": {
-      "max": 14396,
+      "max": 14381,
       "description": "Lines in crates/goat2-host/src: the facade only shrinks while it is split (PART_HOT)"
     },
     "crates-without-layer": {
@@ -130,7 +130,7 @@
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)"
     },
     "forge-helper-v1-files": {
-      "max": 315,
+      "max": 0,
       "description": "Files under apps/forge-helper/v1, the second v1 copy (PART_HOT_W4.md §5)"
     },
     "web-v1-inward-imports": {
