@@ -14,7 +14,7 @@ const BUDGET: usize = 16_000;
 const COVERAGE: &str = "Digest of the thread that made this change, oldest first.";
 
 #[derive(Clone)]
-pub(crate) struct Message {
+pub struct Message {
     pub role: &'static str,
     pub kind: &'static str,
     pub thread: String,
@@ -83,7 +83,7 @@ pub(crate) fn select(messages: &[Message]) -> Option<String> {
     select_with_budget(messages, BUDGET)
 }
 
-pub(crate) fn select_with_budget(messages: &[Message], budget: usize) -> Option<String> {
+pub fn select_with_budget(messages: &[Message], budget: usize) -> Option<String> {
     if messages.is_empty() {
         return None;
     }
@@ -153,7 +153,7 @@ pub(crate) fn select_with_budget(messages: &[Message], budget: usize) -> Option<
 }
 
 /// v1 keeps the last 2,000 UTF-16 units of command output.
-pub(crate) fn command_tail(output: &str) -> String {
+pub fn command_tail(output: &str) -> String {
     let units: Vec<u16> = output.encode_utf16().collect();
     if units.len() <= 2_000 {
         return output.to_owned();
@@ -166,7 +166,7 @@ pub(crate) fn command_tail(output: &str) -> String {
 }
 
 /// Translate visible v1 historicalMessage item types; reasoning and dynamic tools are excluded.
-pub(crate) fn from_item(
+pub fn from_item(
     item: &TurnItem,
     blob: Option<&str>,
     redact: &dyn Fn(&str) -> String,
