@@ -165,10 +165,31 @@ vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
 vi.mock("../../features/threads/ThreadComputerUseHistory", () => ({
   ThreadComputerUseHistory: () => null,
 }));
+// The app bar's header menus, rendered as a real call site; the header itself only lays out the
+// trailing controls here, and its header icon button stays the real one.
+vi.mock("./AndroidScreenHeader", async () => {
+  const actual =
+    await vi.importActual<typeof import("./AndroidScreenHeader")>("./AndroidScreenHeader");
+  return {
+    ...actual,
+    AndroidScreenHeader: (props: { trailing?: ReactNode }) => props.trailing ?? null,
+  };
+});
+vi.mock("./useToolbarLayout", () => ({
+  useToolbarLayout: () => ({ paddingTop: 0, paddingBottom: 0 }),
+}));
+vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
+vi.mock("../../features/layout/workspace-sidebar-toolbar", () => ({
+  AndroidWorkspaceSidebarButton: () => null,
+}));
+vi.mock("./SearchField", () => ({ SearchField: () => null }));
+vi.mock("./AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
+vi.mock("./NativeAppBar.android", () => ({ NativeAppBar: () => null }));
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { Pressable } from "react-native";
 import { ThreadInspectorHistory } from "../../features/threads/useThreadHistoryMenu";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu";
+import { AppBar } from "./AppBar.android";
 import { FloatingActionButton } from "./FloatingActionButton.android";
 import { IconButton } from "./IconButton.android";
 import { Menu } from "./Menu.android";
@@ -348,4 +369,22 @@ it("the Android thread actions menu is one button that opens the menu", () => {
   );
   activate(expectOneControl(container, "Thread actions"));
   expect(menuItems(container)).toEqual(["Computer use history"]);
+});
+
+it("an Android app bar header menu is one button that opens the menu", () => {
+  const container = render(
+    <AppBar
+      title="Notes"
+      sidebar={false}
+      menus={[
+        {
+          title: "Sort notes",
+          icon: "ellipsis",
+          items: [{ id: "recent", title: "Most recent", onPress: () => {} }],
+        },
+      ]}
+    />,
+  );
+  activate(expectOneControl(container, "Sort notes"));
+  expect(menuItems(container)).toEqual(["Most recent"]);
 });
