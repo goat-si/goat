@@ -122,3 +122,5 @@ Rebased onto integration `8d524eb7b6` with the issue-read contract and template 
 both preserved. Generated-contract checks passed all six tests; the focused fake-host/port
 unit suite passed 54 tests, and both picker browser suites passed 14. Formatting and
 `git diff --check` passed. The refreshed workspace and remaining Rust gates are in progress.
+The refreshed round-trip suite passed all 44 tests. Workspace typecheck, ratchets and
+v1-lift also passed on `8d524eb7b6`.
