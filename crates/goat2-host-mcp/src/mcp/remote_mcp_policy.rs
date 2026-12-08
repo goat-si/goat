@@ -43,7 +43,6 @@ pub fn is_local_only_control_plane(path: &str, effect: Option<&str>) -> bool {
         || path.starts_with("remote_mcp.")
         || path.starts_with("secret.")
         || path.starts_with("handoff.")
-        || path.starts_with("remote_update.")
     {
         return true;
     }
@@ -600,7 +599,6 @@ mod tests {
             "ssh.host_forget",
             "ssh.host_prepare",
             "ssh.thread_launch",
-            "remote_update.apply_staged_restart",
             "environment.settings_update",
             "appearance.theme_set",
             "provider.set_enabled",

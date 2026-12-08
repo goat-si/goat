@@ -423,6 +423,22 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stopped_by: Option<goat2_contracts::StoppedBy>,
     },
+    /// Agent-origin `host.diagnostics` of this peer ([crate::peer::MESH_CAP_REMOTE_DIAGNOSTICS]):
+    /// the read-only snapshot with the log filters only (no rescans for another machine). The
+    /// receiver redacts the answer before sending it; `callerThreadId` names the asking thread
+    /// for the receiver's log only and grants nothing.
+    HostDiagnostics {
+        caller_thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_logs: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        log_limit: Option<usize>,
+        /// A `HostLogLevel` name (`debug`, `info`, `warn`, `error`), checked by the receiver.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_log_level: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        log_category: Option<String>,
+    },
     /// Agent-origin `thread.interrupt` of one run of a thread the caller launched on this peer
     /// (`MESH_CAP_REMOTE_STOP`); another run, or none, is left alone.
     InterruptThread {
@@ -542,6 +558,8 @@ impl PeerRpcBody {
             | Self::WaitThread { .. }
             | Self::DecisionList { .. }
             | Self::DecisionRead { .. }
+            // Reads this machine's diagnostics snapshot (no rescans for another machine): no write.
+            | Self::HostDiagnostics { .. }
             // Reading a file of a thread the caller may read: no write.
             | Self::ArtifactOpen { .. }
             | Self::ArtifactRead { .. } => false,

@@ -218,6 +218,11 @@ pub(super) async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS),
+        supports_remote_diagnostics: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_DIAGNOSTICS),
         supports_ui_start,
         supports_ui_start_interaction: hello
             .hello

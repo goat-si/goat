@@ -279,7 +279,7 @@ fn reply_waits_outlast_the_host_bound_at_the_edge() {
 }
 
 #[test]
-fn circuit_key_for_call_covers_environment_usage_and_remote_update() {
+fn circuit_key_for_call_covers_environment_usage() {
     // `environment.usage`: remote host is guarded; local, omitted, and fleet rollup are not.
     let usage_remote = circuit_key_for_call("environment.usage", &json!({ "host": "Peer-East" }))
         .expect("remote environment.usage must produce a circuit key");
@@ -289,34 +289,10 @@ fn circuit_key_for_call_covers_environment_usage_and_remote_update() {
     assert!(circuit_key_for_call("environment.usage", &json!({})).is_none());
     assert!(circuit_key_for_call("environment.usage", &json!({ "host": "local" })).is_none());
     assert!(circuit_key_for_call("environment.usage", &json!({ "fleet": true })).is_none());
-
-    // `remote_update.*`: guarded whenever scoped to a non-local target.
-    for path in [
-        "remote_update.status",
-        "remote_update.pre_stage",
-        "remote_update.apply_staged_restart",
-        "remote_update.rollback",
-    ] {
-        let key = circuit_key_for_call(path, &json!({ "target": "Dev-Linux-1" }))
-            .unwrap_or_else(|| panic!("{path} with remote target must produce a circuit key"));
-        assert_eq!(key.provider, "remote_update:dev-linux-1");
-        assert_eq!(key.tool, path);
-    }
-    assert!(circuit_key_for_call("remote_update.status", &json!({})).is_none());
-    assert!(
-        circuit_key_for_call("remote_update.status", &json!({ "target": "localhost" })).is_none()
-    );
-    assert!(
-        circuit_key_for_call(
-            "remote_update.pre_stage",
-            &json!({ "target": "bad target\n" })
-        )
-        .is_none()
-    );
 }
 
 #[test]
-fn should_trip_circuit_recognizes_providers_fleet_usage_and_remote_update_outages() {
+fn should_trip_circuit_recognizes_provider_fleet_and_transport_outages() {
     for reason in [
         "provider_unavailable",
         "providers_unavailable",

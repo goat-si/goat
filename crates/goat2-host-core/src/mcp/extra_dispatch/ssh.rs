@@ -252,14 +252,28 @@ pub(super) async fn handle_ssh_host_prepare(
 /// machine's SSH keys, so only a top-level owner thread may call them (child and worker threads are refused).
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type (moved unchanged)
 pub(crate) fn authorize_ssh_host_write(host: &Host, caller: &Caller) -> Result<(), SurfaceResult> {
-    let ru_caller = mcp_remote_update_caller(host, caller);
-    crate::remote_update::authorize_remote_update(
-        &ru_caller,
-        crate::remote_update::RemoteUpdateAction::PreStage,
-    )
-    .map_err(|err| {
-        remote_update_response_to_surface(
-            crate::remote_update_dispatch::RemoteUpdateResponse::from_error(None, err),
-        )
-    })
+    let card = host.store().card(&caller.thread_id);
+    let has_parent = card.as_ref().is_some_and(|c| c.parent.is_some());
+    let is_user_thread = caller.kind == goat2_contracts::ThreadKind::User
+        && card
+            .as_ref()
+            .is_some_and(|c| c.kind == goat2_contracts::ThreadKind::User);
+    let is_child_or_worker = has_parent
+        || caller.kind == goat2_contracts::ThreadKind::Worker
+        || card
+            .as_ref()
+            .is_some_and(|c| c.kind == goat2_contracts::ThreadKind::Worker);
+    if is_user_thread && !is_child_or_worker {
+        Ok(())
+    } else {
+        Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            format!(
+                "unauthorized SSH caller 'mcp:{}': only a top-level owner thread may invoke ssh.host_prepare, ssh.host_add, or ssh.host_forget",
+                caller.thread_id
+            ),
+            false,
+        ))
+    }
 }

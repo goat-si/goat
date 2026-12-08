@@ -54,8 +54,6 @@ pub use goat2_host_core::pressure;
 pub use goat2_host_core::projects;
 pub use goat2_host_core::providers;
 pub use goat2_host_core::remote_links;
-pub use goat2_host_core::remote_update;
-pub use goat2_host_core::remote_update_dispatch;
 pub use goat2_host_core::sandbox;
 pub use goat2_host_core::scheduled_tasks;
 pub use goat2_host_core::screen;

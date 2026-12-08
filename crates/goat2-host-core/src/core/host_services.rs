@@ -80,34 +80,6 @@ impl Host {
         self.inner.forge.clone()
     }
 
-    /// Remote update coordinator for fleet staging, restart, and atomic rollback.
-    pub fn remote_update(&self) -> Arc<crate::remote_update::RemoteUpdateCoordinator> {
-        self.inner.remote_update.clone()
-    }
-
-    /// Configured remote update transport executor (defaults to fail-closed unconfigured).
-    pub fn remote_update_executor(
-        &self,
-    ) -> Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor> {
-        self.inner
-            .remote_update_executor
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-    }
-
-    /// Installs a live remote update transport executor on this host.
-    pub fn set_remote_update_executor(
-        &self,
-        executor: Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor>,
-    ) {
-        *self
-            .inner
-            .remote_update_executor
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = executor;
-    }
-
     /// Configured SSH transport used by `ssh_host_prepare` / `ssh.host_prepare`.
     pub fn ssh_transport(&self) -> Arc<dyn crate::ssh::host_prepare::SshTransport> {
         self.inner

@@ -48,8 +48,6 @@ pub mod projects;
 pub mod providers;
 pub mod push;
 pub mod remote_links;
-pub mod remote_update;
-pub mod remote_update_dispatch;
 pub mod runtime_locations;
 pub mod sandbox;
 pub mod scheduled_tasks;

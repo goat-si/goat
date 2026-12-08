@@ -1,5 +1,5 @@
-//! Machine alias normalization, shared by the remote update coordinator (`goat2_host::remote_update`)
-//! and the fleet updater (goat2-host-service); moved out of `remote_update.rs` (PART_HOT Wave 2).
+//! Machine alias normalization for the fleet updater (goat2-host-service); first written for the
+//! remote update coordinator (removed 2026-12-08) and moved out of it (PART_HOT Wave 2).
 
 /// Normalizes a machine alias (trims whitespace, lowercases ASCII, strips trailing DNS dots and
 /// surrounding IPv6 brackets). Returns `None` when empty.

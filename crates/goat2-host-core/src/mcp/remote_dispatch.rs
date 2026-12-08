@@ -188,6 +188,8 @@ pub(crate) struct PeerRpcClient {
     supports_remote_resend: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS].
     supports_remote_decisions: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DIAGNOSTICS].
+    supports_remote_diagnostics: bool,
     supports_ui_start: bool,
     supports_ui_start_interaction: bool,
     supports_ui_new_thread_options: bool,
@@ -397,6 +399,16 @@ use remote_launch::*;
 
 mod remote_control;
 pub use remote_control::*;
+
+mod remote_task_cancel;
+pub use remote_task_cancel::*;
+
+mod remote_diagnostics;
+use remote_diagnostics::handle_remote_diagnostics;
+pub use remote_diagnostics::host_diagnostics_remote;
+
+#[cfg(test)]
+mod remote_diagnostics_tests;
 
 mod remote_read;
 pub use remote_read::*;

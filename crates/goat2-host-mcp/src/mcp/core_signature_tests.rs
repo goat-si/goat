@@ -111,9 +111,6 @@ fn plan_mode_blocks_every_non_read_listed_path_except_explicit_allowlist() {
         "ssh.thread_launch",
         "ssh.host_add",
         "ssh.host_forget",
-        "remote_update.pre_stage",
-        "remote_update.apply_staged_restart",
-        "remote_update.rollback",
         "decision.request",
     ] {
         let entry =

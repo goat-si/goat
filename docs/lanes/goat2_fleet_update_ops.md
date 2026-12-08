@@ -44,7 +44,7 @@ values: access `person`). The "auto-update state" column is `~/.goat2/auto-updat
 
 GOAT's fleet path could not be used from an agent: GOAT refuses to control its own desktop window (`app_excluded`),
 so the Update dialog's fleet update is person-only; no CLI or MCP path sends `fleet_update_apply`; and
-`remote_update.status` returns an empty snapshot (no remote update transport configured). Every machine was updated
+`remote_update.status` returned an empty snapshot (no remote update transport configured; the `remote_update.*` tools were removed on 2026-12-08). Every machine was updated
 with the documented per-machine command `~/.local/bin/goat2 update apply --yes` (default nightly feed
 `https://raw.githubusercontent.com/goat-si/goat2-releases/main/feeds/host-nightly.json`), from a GOAT task on that
 machine or over this Mac's existing SSH alias. No binary was copied by hand.

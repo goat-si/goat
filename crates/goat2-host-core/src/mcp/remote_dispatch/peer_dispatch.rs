@@ -745,6 +745,24 @@ pub(super) async fn handle_peer_rpc_body(
             caller_thread_id,
             thread_id,
         } => handle_remote_stop(host, peer, caller_thread_id, thread_id).await,
+        PeerRpcBody::HostDiagnostics {
+            caller_thread_id,
+            include_logs,
+            log_limit,
+            min_log_level,
+            log_category,
+        } => {
+            handle_remote_diagnostics(
+                host,
+                peer,
+                caller_thread_id,
+                include_logs,
+                log_limit,
+                min_log_level,
+                log_category,
+            )
+            .await
+        }
         PeerRpcBody::CancelThread {
             caller_thread_id,
             thread_id,

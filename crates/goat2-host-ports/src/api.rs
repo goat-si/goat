@@ -507,16 +507,6 @@ pub trait WsHost: Send + Sync + 'static {
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
         None
     }
-    /// Remote update coordinator; `None` when remote update dispatch is not wired on this host.
-    fn remote_update(&self) -> Option<Arc<crate::remote_update::RemoteUpdateCoordinator>> {
-        None
-    }
-    /// Pluggable remote update transport executor (defaults to fail-closed unconfigured).
-    fn remote_update_executor(
-        &self,
-    ) -> Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor> {
-        Arc::new(crate::remote_update_dispatch::DefaultRemoteUpdateExecutor)
-    }
     /// This machine's paired phones (R-D): the subscribe_phones feed. None = this host serves no phones.
     fn phones(&self) -> Option<Arc<crate::phones::Phones>> {
         None

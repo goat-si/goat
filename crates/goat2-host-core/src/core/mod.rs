@@ -773,10 +773,6 @@ pub struct Inner {
     pub fleet_observers: Arc<std::sync::atomic::AtomicUsize>,
     /// Remote thread dispatch over Pen 2 (`/mesh/rpc`), scope bindings, and origin report routing.
     pub remote_dispatch: Arc<crate::mcp::remote_dispatch::RemoteDispatchService>,
-    /// Remote update coordinator (canonical deduplication, auth checks, atomic rollback).
-    pub remote_update: Arc<crate::remote_update::RemoteUpdateCoordinator>,
-    /// Pluggable transport executor for remote update mutations (defaults to fail-closed unconfigured).
-    pub remote_update_executor: Mutex<Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor>>,
     /// Pluggable SSH transport for `ssh_host_prepare` / `ssh.host_prepare`.
     pub ssh_transport: Mutex<Arc<dyn crate::ssh::host_prepare::SshTransport>>,
     /// Add a machine over SSH (\`ssh_hosts_list\`, \`ssh_connect\`, \`ssh_forget\`): made on first use; holds the
