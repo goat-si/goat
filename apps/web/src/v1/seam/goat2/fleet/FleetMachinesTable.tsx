@@ -219,6 +219,7 @@ export interface FleetMachinesTableProps {
   readonly onOpenSettings: (machineId: string) => void;
   readonly onToggleCordon?: ((machineId: string) => void) | undefined;
   readonly onToggleDrain?: ((machineId: string) => void) | undefined;
+  readonly onFinishDrain?: ((machineId: string) => void) | undefined;
   readonly dotOf: (view: Goat2FleetView, id: string, live: boolean) => string;
   readonly machineLine: (view: Goat2FleetView, machine: FleetMachine, live: boolean) => string;
 }
@@ -398,6 +399,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             controlMode={controlMode}
             onToggleCordon={props.onToggleCordon}
             onToggleDrain={props.onToggleDrain}
+            onFinishDrain={props.onFinishDrain}
             onOpenSettings={props.onOpenSettings}
           />
         </div>

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import {
+  FLEET_DRAINING_REFRESH_MS,
   fetchControlPlaneHealth,
   fetchFleetDrainStates,
   mergeSnapshotDrainStates,
@@ -38,8 +39,88 @@ function jsonResponse(body: unknown, status = 200): Response {
 afterEach(() => {
   delete window.goat2Host;
   document.body.innerHTML = "";
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+async function flushHostIo(): Promise<void> {
+  for (let i = 0; i < 12; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+interface ProbeHarness {
+  readonly latest: { current: FleetControlSyncResult | null };
+  readonly render: (snap: FleetSnapshot | null) => Promise<void>;
+  readonly unmount: () => void;
+}
+
+function mountSyncProbe(): ProbeHarness {
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+  const latest: { current: FleetControlSyncResult | null } = { current: null };
+  function Probe({ snap }: { readonly snap: FleetSnapshot | null }) {
+    latest.current = useFleetControlSync(snap, true);
+    return null;
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  return {
+    latest,
+    render: async (snap) => {
+      await act(async () => {
+        root.render(createElement(Probe, { snap }));
+        await flushHostIo();
+      });
+    },
+    unmount: () => {
+      act(() => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+/** A live-host fetch stand-in that keeps one machine's drain state and answers the fleet routes like the host does. */
+function fakeFleetHost(initial: Record<string, string>) {
+  const states: Record<string, string> = { ...initial };
+  const calls: string[] = [];
+  let activeRuns = 0;
+  const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = String(input);
+    const route = url.replace(/^https?:\/\/[^/]+/u, "");
+    calls.push(route);
+    if (route === "/api/fleet/drain-state") return jsonResponse({ drainStates: { ...states }, corrupt: false });
+    if (route === "/health") return jsonResponse({ controlPlane: { state: "disabled", isLeader: false, voters: 0 } });
+    if (route === "/api/fleet/complete-drain") {
+      const { nodeId } = JSON.parse(String(init?.body)) as { nodeId: string };
+      if (activeRuns > 0) {
+        return jsonResponse(
+          {
+            status: "error",
+            error: {
+              code: "failed_precondition",
+              reason: "active_runs_remaining",
+              message: `Cannot complete drain while ${activeRuns} active run(s) remain.`,
+              retryable: true,
+            },
+          },
+          409,
+        );
+      }
+      states[nodeId] = "drained";
+      return jsonResponse({ status: "ok", value: { nodeId, drainState: "drained", acceptingPlacements: false } });
+    }
+    return jsonResponse({}, 404);
+  };
+  return {
+    states,
+    calls,
+    fetchImpl,
+    setActiveRuns: (n: number) => {
+      activeRuns = n;
+    },
+  };
+}
 
 describe("fleetControlClient", () => {
   it("resolves host HTTP config from window.goat2Host or query params and returns null in fake-host mode", () => {
@@ -265,5 +346,89 @@ describe("fleetControlClient", () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  it("finishes a drain through POST /api/fleet/complete-drain and keeps draining when the host refuses", async () => {
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:9911/ws", token: "ui-secret" };
+    const host = fakeFleetHost({ "dev-1": "draining" });
+    const spyFetch = vi.spyOn(globalThis, "fetch").mockImplementation(host.fetchImpl);
+    const probe = mountSyncProbe();
+    await probe.render(sampleSnapshot);
+    expect(readHostDrainStates(probe.latest.current?.snapshot ?? null).get("dev-1")).toBe("draining");
+    expect(typeof probe.latest.current?.onCompleteDrain).toBe("function");
+
+    // The host refuses while runs are active: the promise rejects with the host's message and state stays draining.
+    host.setActiveRuns(2);
+    let refusal: unknown = null;
+    await act(async () => {
+      await probe.latest.current?.onCompleteDrain?.("dev-1").catch((err: unknown) => {
+        refusal = err;
+      });
+      await flushHostIo();
+    });
+    expect(refusal).toBeInstanceOf(Error);
+    expect((refusal as Error).message).toBe("Cannot complete drain while 2 active run(s) remain.");
+    expect(readHostDrainStates(probe.latest.current?.snapshot ?? null).get("dev-1")).toBe("draining");
+
+    host.setActiveRuns(0);
+    await act(async () => {
+      await probe.latest.current?.onCompleteDrain?.("dev-1");
+      await flushHostIo();
+    });
+    expect(spyFetch).toHaveBeenCalledWith("http://127.0.0.1:9911/api/fleet/complete-drain", {
+      method: "POST",
+      headers: { Authorization: "Bearer ui-secret", "Content-Type": "application/json" },
+      body: JSON.stringify({ nodeId: "dev-1" }),
+    });
+    expect(readHostDrainStates(probe.latest.current?.snapshot ?? null).get("dev-1")).toBe("drained");
+    probe.unmount();
+  });
+
+  it("refreshes drain states on a bounded interval only while a machine is draining", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:9911/ws", token: "ui-secret" };
+    const host = fakeFleetHost({ "dev-1": "draining" });
+    vi.spyOn(globalThis, "fetch").mockImplementation(host.fetchImpl);
+    const drainStateFetches = () => host.calls.filter((route) => route === "/api/fleet/drain-state").length;
+    const probe = mountSyncProbe();
+    await probe.render(sampleSnapshot);
+    expect(drainStateFetches()).toBe(1);
+
+    // Still draining: each interval asks the host again.
+    await act(async () => {
+      vi.advanceTimersByTime(FLEET_DRAINING_REFRESH_MS);
+      await flushHostIo();
+    });
+    expect(drainStateFetches()).toBe(2);
+    expect(readHostDrainStates(probe.latest.current?.snapshot ?? null).get("dev-1")).toBe("draining");
+
+    // The host finishes the drain on its own: the next tick shows drained without a manual refresh.
+    host.states["dev-1"] = "drained";
+    await act(async () => {
+      vi.advanceTimersByTime(FLEET_DRAINING_REFRESH_MS);
+      await flushHostIo();
+    });
+    expect(drainStateFetches()).toBe(3);
+    expect(readHostDrainStates(probe.latest.current?.snapshot ?? null).get("dev-1")).toBe("drained");
+
+    // Nothing drains any more: the interval is cleared.
+    await act(async () => {
+      vi.advanceTimersByTime(FLEET_DRAINING_REFRESH_MS * 3);
+      await flushHostIo();
+    });
+    expect(drainStateFetches()).toBe(3);
+    probe.unmount();
+
+    // Unmount clears a running interval too.
+    host.states["dev-1"] = "draining";
+    const second = mountSyncProbe();
+    await second.render({ ...sampleSnapshot });
+    const before = drainStateFetches();
+    second.unmount();
+    await act(async () => {
+      vi.advanceTimersByTime(FLEET_DRAINING_REFRESH_MS * 3);
+      await flushHostIo();
+    });
+    expect(drainStateFetches()).toBe(before);
   });
 });
