@@ -104,7 +104,7 @@ impl ForgeHost {
                 let verified = self.git_repository_parent(&cwd).await?;
                 let parent = verified.parent.as_ref().ok_or_else(|| ForgeHostError::Precondition("This repository is not a fork with a known parent.".into()))?;
                 let remote = self.git_repository_parent_remote(&cwd, &verified).await?.ok_or_else(|| ForgeHostError::Precondition("Add and fetch a remote for the fork parent before creating a pull request there.".into()))?;
-                Ok(super::git_actions::ValidatedForkTarget {
+                Ok(crate::forge::git_actions::ValidatedForkTarget {
                     remote,
                     primary_remote: verified.remote,
                     parent: format!("{}/{parent}", verified.host),

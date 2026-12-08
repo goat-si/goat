@@ -261,6 +261,7 @@ mod vcs_status;
 pub use config::*;
 pub use discovery::*;
 pub use gh_cli::*;
+pub(super) use origin::parse_origin;
 use origin::*;
 pub use thread_links::*;
 
