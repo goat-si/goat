@@ -81,7 +81,7 @@ packages/contracts/src/backgroundActivitySettings.ts
 packages/contracts/src/baseSchemas.ts
 packages/contracts/src/blockedBrowserHosts.ts
 packages/contracts/src/botPackage.ts
-adapted:packages/contracts/src/botProfile.ts 0ebc392721355de6816fea938cabd892f6ed5fec7afb35781d035a92fe33a31e  # GOAT 2 ab50b64a3e (bot settings S2f): optional excludeSharedMemory; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
+adapted:packages/contracts/src/botProfile.ts e9dedab40b6de9f9e84c14982cb9ec33465c08fd9d55bd241971077e2f8de826  # GOAT 2 ab50b64a3e (bot settings S2f): optional excludeSharedMemory; #4407: optional runtimeMode; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
 packages/contracts/src/browserClaims.ts
 packages/contracts/src/browserClaimsRpc.ts
 packages/contracts/src/browserImport.ts
@@ -97,7 +97,7 @@ packages/contracts/src/channelChildWork.ts
 packages/contracts/src/channelCommon.ts
 packages/contracts/src/channelDeliverableRetry.ts
 packages/contracts/src/channelDeliverables.ts
-adapted:packages/contracts/src/channelGateway.ts 705fa50a3a9b5b45e562a90650be4e340909504f2c7b65a3a60a660d54a58da6  # GOAT 2 ab50b64a3e (bot settings S2f): optional excludeSharedMemory on channel.updateBot; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
+adapted:packages/contracts/src/channelGateway.ts 540e8181e829dcd6061937d64481184dea4069277115e4f7d09bf5fab5c1d6eb  # GOAT 2 ab50b64a3e (bot settings S2f): optional excludeSharedMemory on channel.updateBot; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
 packages/contracts/src/channelLedger.ts
 packages/contracts/src/channelReception.ts
 packages/contracts/src/channelRpc.ts

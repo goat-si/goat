@@ -447,6 +447,8 @@ export class FakeHost implements Transport {
     stoppedAt: null,
   };
   private settings: HostSettings = defaultFakeHostSettings();
+  /** The settings as the host holds them now (tests read them). */
+  settingsSnapshot(): HostSettings { return this.settings; }
   /** In-memory secret store for FakeHost external MCP servers (never emitted on settings frames). */
   private mcpSecrets = new Map<string, string>();
   private globalSkillsDir = "/demo/.goat/skills";
@@ -538,6 +540,11 @@ export class FakeHost implements Transport {
   /** R-D phones as goat2-host serves them (e2e/fleet.spec.ts): host_status.phones, the list, one live invite, waiting
    * pairings. Off until servePhones(), as on a host without Pen. */
   private phonesServed = false;
+  /** Whether this machine has a relay a phone may dial (signed in). Without one a phone reaches it only over Pen's
+   * direct listener, so with connections on this network off create_phone_invite is refused (phones.rs NoPath). */
+  private phoneRelay = true;
+  /** create_phone_invite calls the host took (tests read them). */
+  phoneInviteCalls = 0;
   private phoneSubs = new Set<string>();
   private phoneList: PhoneRow[] = [];
   private phoneInvite: PhoneInvite | null = null;
@@ -586,8 +593,9 @@ export class FakeHost implements Transport {
     this.touch(w, { status: "running", activeRunId: runId });
     return runId;
   }
-  servePhones() {
+  servePhones(opts: { readonly relay?: boolean } = {}) {
     this.phonesServed = true;
+    this.phoneRelay = opts.relay !== false;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   /** A phone scanned the live QR: it waits for the person with its code. */
@@ -624,6 +632,8 @@ export class FakeHost implements Transport {
   /** GOAT Artifacts P1-D (scene "artifacts"): host_status.artifacts and remoteArtifacts, the artifact frames and feed
    * answered from fakeArtifacts.ts. Off until enabled, as on a host without the store. */
   private artifacts: FakeArtifacts | null = null;
+  /** E2E (ART-UX): the demo artifact store, to make a machine answer late or not at all. */
+  get artifactsStore(): FakeArtifacts | null { return this.artifacts; }
   enableArtifacts(): FakeArtifacts {
     this.artifacts = new FakeArtifacts((frame) => this.emit(frame), () => Date.parse(this.opts.now()));
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
@@ -687,24 +697,34 @@ export class FakeHost implements Transport {
   /** Connections on this network as goat2-host reports them (host_status.lanConnections, docs/design/pen-lan-off.md):
    * the person's setting from update_settings, Add a machine leases from lan_lease, Windows relay only, and the
    * relayless reason while the setting is on. Off until serveLanConnections(). */
-  private lanScene: { readonly relayOnly: boolean; readonly relayless: boolean; readonly leases: Set<string> } | null = null;
+  private lanScene: { readonly relayOnly: boolean; readonly relayless: boolean; readonly bindError: string | null; holdListener: boolean; readonly leases: Set<string> } | null = null;
   readonly lanLeaseCalls: Array<{ readonly leaseId: string; readonly release: boolean }> = [];
-  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean } = {}) {
-    this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, leases: new Set() };
+  /** bindError: Pen's listener fails to open (a taken port) whenever the switch wants it on. holdListener: Pen has not
+   * applied the switch yet (direct stays "off") until openLanListener(). */
+  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean; readonly bindError?: string; readonly holdListener?: boolean } = {}) {
+    this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, bindError: opts.bindError ?? null, holdListener: opts.holdListener === true, leases: new Set() };
     if (opts.setting !== undefined) this.settings = { ...this.settings, lanConnections: opts.setting };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** Pen applies the switch (direct.set answered): its listener follows the setting and leases from now on. */
+  openLanListener() {
+    if (this.lanScene === null) return;
+    this.lanScene.holdListener = false;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   private lanStatus() {
     const scene = this.lanScene!;
     const setting = scene.relayOnly ? false : this.settings.lanConnections;
     const leased = !scene.relayOnly && scene.leases.size > 0;
+    const wanted = !scene.relayOnly && (leased || setting !== false) && !scene.holdListener;
     return {
       enabled: !scene.relayOnly && (leased || (setting ?? true)),
       ...(setting !== undefined ? { setting } : {}),
       ...(leased ? { leased: true } : {}),
       ...(setting === true && scene.relayless ? { reason: "relayless" } : {}),
       ...(scene.relayOnly ? { relayOnly: true } : {}),
-      direct: !scene.relayOnly && (leased || setting !== false) ? "192.0.2.10:47021" : "off",
+      direct: wanted ? (scene.bindError !== null ? "failed" : "192.0.2.10:47021") : "off",
+      ...(wanted && scene.bindError !== null ? { directError: scene.bindError } : {}),
     };
   }
   private devImportStatus: DevImportStatus | null = null;
@@ -1153,6 +1173,13 @@ export class FakeHost implements Transport {
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
+  /** Tests: host_status frames wait (a reconnect before the host's first status) until releaseHostStatus(). */
+  private hostStatusHeld = false;
+  holdHostStatus() { this.hostStatusHeld = true; }
+  releaseHostStatus() {
+    this.hostStatusHeld = false;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   /** Tests: the thread's native engine session (the real host sets it when the engine starts a session). */
   setEngineRef(threadId: string, engineRef: ThreadCard["engineRef"]) {
     const t = this.world.threads[threadId];
@@ -1364,6 +1391,8 @@ export class FakeHost implements Transport {
       case "subscribe_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) { this.emit({ type: "thread_reset", subId: frame.subId, threadId: frame.threadId, reason: "thread_missing", epoch: this.world.epoch }); return; }
+        // A thread on another machine (ART-UX): the connected host relays its frames naming that machine (store.ts keys them).
+        const relayed = frame.machine ? { machine: frame.machine } : {};
         this.threadSubs.set(frame.subId, frame.threadId);
         const last = t.lines.at(-1)?.seq ?? 0;
         const resetReason = frame.after && frame.after.epoch !== t.card.epoch ? "epoch_changed" as const : frame.after && frame.after.seq > last ? "invalid_cursor" as const : undefined;
@@ -1372,11 +1401,11 @@ export class FakeHost implements Transport {
         const after = fresh ? 0 : frame.after?.seq ?? 0;
         const compact = frame.compactWindow === true;
         const replay = fresh ? fakeFreshTail(t.lines, Math.max(1, frame.maxTurns ?? (compact ? 3 : 10)), Math.min(REPLAY_MAX_BYTES, Math.max(4096, frame.maxBytes ?? (compact ? 128 * 1024 : REPLAY_MAX_BYTES))), compact) : t.lines.filter((line) => line.seq > after);
-        for (const l of replay) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l });
+        for (const l of replay) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l, ...relayed } as HostFrame);
         const inherited = frame.includeInherited && fresh
           ? replay[0]?.seq === 1 ? this.inheritedHistory(frame.threadId) : t.card.forkedFrom ? { status: "pending" as const, segments: [] } : undefined
           : undefined;
-        this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}) });
+        this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}), ...relayed } as HostFrame);
         for (const [tabId, owner] of this.browserOwners.get(frame.threadId) ?? []) this.emit({ type: "browser_tab_owner", subId: frame.subId, threadId: frame.threadId, tabId, ...owner });
         this.emit({ type: "browser_tab_owners_caught_up", subId: frame.subId, threadId: frame.threadId, ownerEpoch: this.browserOwnerEpoch });
         for (const r of t.running ?? []) {
@@ -1404,7 +1433,7 @@ export class FakeHost implements Transport {
         return;
       case "subscribe_host_status": {
         this.hostStatusSubs.add(frame.subId);
-        this.emitHostStatus(frame.subId);
+        if (!this.hostStatusHeld) this.emitHostStatus(frame.subId);
         return;
       }
       case "subscribe_fleet": {
@@ -2526,6 +2555,10 @@ export class FakeHost implements Transport {
         return this.fail("not_available", "storage cleanup is not available on this host yet");
       case "create_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
+        this.phoneInviteCalls += 1;
+        if (!this.phoneRelay && (this.lanScene === null || !/:\d+$/.test(this.lanStatus().direct))) {
+          return this.fail("not_available", "this machine has no relay a phone may dial and no private or Tailscale address");
+        }
         this.phoneInvite = { inviteId: `demo-invite-${String(++this.phoneSeq).padStart(4, "0")}`, qr: "goat-pair-demo", expiresAt: new Date(Date.now() + 600_000).toISOString() };
         return this.ok({ phoneInvite: this.phoneInvite });
       case "answer_phone_pairing":
@@ -2592,6 +2625,9 @@ export class FakeHost implements Transport {
       case "list_bots":
         // Settings > Bots & Channels on another machine: the demo has none.
         return this.fail("not_available", "another machine's bots are not available in the demo");
+      case "fleet_routing":
+        // Fleet > Routing's Remote MCP Connect on another machine: the demo has none.
+        return this.fail("not_available", "another machine's Remote MCP Connect is not available in the demo");
       case "computer_use_permissions":
         if (this.computerUsePermissionsFixture !== null) {
           return this.ok({ computerUsePermissions: this.computerUsePermissionsFixture });
@@ -2859,6 +2895,15 @@ export class FakeHost implements Transport {
         }
         this.append(t, { type: "thread.changed", ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
         this.touch(t, { engine: { ...t.card.engine, ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}) }, ...(frame.interactionMode ? { interactionMode: frame.interactionMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
+        if (frame.runtimeMode) {
+          const i = this.world.bots.findIndex((bot) => bot.sessionThreadId === frame.threadId);
+          const previousBot = this.world.bots[i];
+          if (previousBot) {
+            const bot = { ...previousBot, runtimeMode: frame.runtimeMode };
+            this.world.bots[i] = bot;
+            for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
+          }
+        }
         return this.ok({ threadId: t.card.id });
       }
       case "delete_thread": {
@@ -3107,9 +3152,17 @@ export class FakeHost implements Transport {
           ...(frame.purpose !== undefined ? { purpose: frame.purpose } : {}),
           ...(frame.face !== undefined ? { face: frame.face } : {}),
           ...(frame.defaultModelSelection !== undefined ? { defaultModelSelection: frame.defaultModelSelection } : {}),
+          ...(frame.runtimeMode !== undefined ? { runtimeMode: frame.runtimeMode } : {}),
           ...(frame.instructions !== undefined ? { instructions: frame.instructions } : {}),
         };
         this.world.bots[i] = bot;
+        if (frame.runtimeMode !== undefined) {
+          const t = this.world.threads[bot.sessionThreadId];
+          if (t) {
+            this.append(t, { type: "thread.changed", runtimeMode: frame.runtimeMode });
+            this.touch(t, { engine: { ...t.card.engine, runtimeMode: frame.runtimeMode } });
+          }
+        }
         if (frame.defaultModelSelection !== undefined) {
           const t = this.world.threads[bot.sessionThreadId];
           if (t) {

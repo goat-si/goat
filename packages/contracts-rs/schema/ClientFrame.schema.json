@@ -1057,6 +1057,173 @@
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
     },
+    "FleetRoutingRequest": {
+      "description": "One Fleet > Routing step on the machine named by the frame.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Remote MCP Connect status and its client tokens (`GET /api/fleet/remote-mcp/status`).",
+          "properties": {
+            "kind": {
+              "const": "remoteMcpStatus",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turn Remote MCP Connect on or off, or change its default scope\n(`POST /api/fleet/remote-mcp/settings`).",
+          "properties": {
+            "defaultScope": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabled": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "remoteMcpSettings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Create one client token (`POST /api/fleet/remote-mcp/grants`). The answer carries the token\nonce, for the person to paste into their MCP client.",
+          "properties": {
+            "confirmAutonomous": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "remoteMcpGrant",
+              "type": "string"
+            },
+            "label": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "scope": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "ttlDays": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "label",
+            "scope",
+            "ttlDays"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Revoke one client token (`POST /api/fleet/remote-mcp/revoke`).",
+          "properties": {
+            "grantId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "remoteMcpRevoke",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "grantId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turn Remote MCP Connect off and revoke every client token\n(`POST /api/fleet/remote-mcp/revoke-all`).",
+          "properties": {
+            "kind": {
+              "const": "remoteMcpRevokeAll",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Managed relay, Tailscale, OpenCodex and CLI proxy status (`GET /api/fleet/runtime-status`).",
+          "properties": {
+            "kind": {
+              "const": "runtimeStatus",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Tailscale proxy routing, the CLI proxy switch and its endpoint\n(`POST /api/fleet/routing-settings`). An empty `cliProxyEndpoint` clears it; the endpoint is\nchecked there, fail-closed (loopback or Tailscale only).",
+          "properties": {
+            "cliProxyEnabled": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "cliProxyEndpoint": {
+              "maxLength": 256,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "routingSettings",
+              "type": "string"
+            },
+            "tailscaleProxyRouting": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "FollowUpModeKnown": {
       "enum": [
         "steer",
@@ -7510,6 +7677,17 @@
           "minLength": 1,
           "type": "string"
         },
+        "runtimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bot thread's runtime mode (`BotProfile.runtimeMode`): absent leaves it\nunchanged. Applied to the bot's own thread like a runtime mode picked in its chat."
+        },
         "tools": {
           "anyOf": [
             {
@@ -9693,6 +9871,10 @@
           "description": "When true, also consult the linked/open PR for the current branch (default false: zero\nforge I/O on passive status reads).",
           "type": "boolean"
         },
+        "includeRepositoryParent": {
+          "description": "Explicitly read the primary GitHub remote's fork parent.",
+          "type": "boolean"
+        },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
         },
@@ -9700,6 +9882,10 @@
           "description": "Request PR templates from this base branch; an empty string selects the default base.",
           "maxLength": 256,
           "type": "string"
+        },
+        "prTemplatesTargetParent": {
+          "description": "Resolve the template base in the verified fork parent repository.",
+          "type": "boolean"
         },
         "refreshUpstream": {
           "description": "When true, run an isolated non-interactive upstream fetch before reading local status\nso `behindCount` reflects recent remote pushes (default false).",
@@ -9821,6 +10007,10 @@
           "type": "string"
         },
         "prDraft": {
+          "type": "boolean"
+        },
+        "prTargetParent": {
+          "description": "Create in the verified fork parent rather than the primary remote.",
           "type": "boolean"
         },
         "prTemplatePath": {
@@ -12625,6 +12815,39 @@
     },
     {
       "additionalProperties": false,
+      "description": "Fleet > Routing on another Pen-linked machine (only sent with `machine`, when\n`host_status.remoteFleetRouting`): one Remote MCP Connect step of that machine, the same as its\nlocal `/api/fleet/remote-mcp/*` route of that name. Answer: `command_result` with `fleetRouting`\n(that route's JSON; a new client token once, never kept). Closed; never echoes input.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/FleetRoutingRequest"
+        },
+        "type": {
+          "const": "fleet_routing",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Settings > Devices on another Pen-linked machine (only sent when\n`host_status.remoteDevices`): one step of that machine's device service, the same as its local\n`/api/device/*` route of that name. Answer: `command_result` with `deviceSettings` (that route's JSON). Reads\nrun again on a repeat; setup changes are keyed writes. Closed; never echoes input.",
       "properties": {
         "clientRequestId": {
@@ -13459,6 +13682,17 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "runtimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bot thread's runtime mode (`BotProfile.runtimeMode`): absent leaves it\nunchanged. Applied to the bot's own thread like a runtime mode picked in its chat."
         },
         "type": {
           "const": "create_bot",

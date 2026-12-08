@@ -72,6 +72,42 @@ it("accepts a redirect but rejects a load superseded by another navigate", async
       return Promise.reject(aborted());
     }
     if (url.endsWith("/failed")) return Promise.reject(Object.assign(new Error("DNS"), { errno: -105 }));
+    if (url.endsWith("/unexplained-abort")) return Promise.reject(aborted());
+    if (url.endsWith("/blocked-redirect")) {
+      const ev = {
+        isMainFrame: true,
+        isSameDocument: false,
+        url: "http://169.254.169.254/latest/meta-data",
+        defaultPrevented: false,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+      };
+      contents.once("will-redirect", (e: { preventDefault?: () => void }) => e.preventDefault?.());
+      contents.emit("will-redirect", ev);
+      return Promise.reject(aborted());
+    }
+    if (url.endsWith("/will-redirect")) {
+      contents.emit("will-redirect", {
+        isMainFrame: true,
+        isSameDocument: false,
+        url: "https://shoppinghow.kakao.com/top",
+        defaultPrevented: false,
+      });
+      return Promise.reject(aborted());
+    }
+    if (url === "https://shoppinghow.kakao.com/") {
+      contents.emit("did-start-navigation", {
+        isMainFrame: true,
+        isSameDocument: false,
+        url: "https://shoppinghow.kakao.com/top",
+      });
+      return Promise.reject(aborted());
+    }
+    if (url.endsWith("/commit-then-redirect")) {
+      contents.emit("did-navigate", {}, url, 200, "OK");
+      return Promise.reject(Object.assign(new Error("ERR_ABORTED"), { code: "ERR_ABORTED" }));
+    }
     rejectFirst(aborted());
     return Promise.resolve();
   });
@@ -86,7 +122,12 @@ it("accepts a redirect but rejects a load superseded by another navigate", async
   await manager.navigate("navigation-test", "https://example.com/second");
   assert.equal(await first, "failure");
   await manager.navigate("navigation-test", "https://example.com/redirect");
-  for (const name of ["unload", "subframe", "failed"]) {
+  // BR-N2: immediate server (`will-redirect`) and client-side (`location.replace("/top")` /
+  // `did-start-navigation` #2 / post-commit redirect) same-tab redirects settle cleanly.
+  await manager.navigate("navigation-test", "https://example.com/will-redirect");
+  await manager.navigate("navigation-test", "https://shoppinghow.kakao.com");
+  await manager.navigate("navigation-test", "https://example.com/commit-then-redirect");
+  for (const name of ["unload", "subframe", "failed", "unexplained-abort", "blocked-redirect"]) {
     await assert.rejects(manager.navigate("navigation-test", `https://example.com/${name}`), {
       _tag: "PreviewOperationError",
       operation: "navigate.loadURL",

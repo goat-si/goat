@@ -161,6 +161,7 @@ async fn wait_for_active_caller(host: &Host, thread: &ThreadId, kind: ThreadKind
 async fn bot_caller(host: &Host, key: &str) -> Caller {
     let reply = host
         .command(ClientFrame::CreateBot {
+            runtime_mode: None,
             machine: None,
             req_id: format!("req-{key}"),
             client_request_id: format!("cid-{key}"),
@@ -482,6 +483,7 @@ async fn a_bots_workers_inherit_its_exact_model_selection() {
     };
     let reply = host
         .command(ClientFrame::CreateBot {
+            runtime_mode: None,
             machine: None,
             req_id: "req-same".into(),
             client_request_id: "cid-same".into(),

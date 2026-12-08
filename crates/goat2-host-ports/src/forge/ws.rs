@@ -494,6 +494,8 @@ pub enum ForgeReadRequest {
         include_branch_changes: bool,
         refresh_upstream: bool,
         pr_templates_base: Option<String>,
+        pr_templates_target_parent: bool,
+        include_repository_parent: bool,
     },
     VcsRefreshUpstream {
         cwd: PathBuf,
@@ -594,6 +596,8 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             include_branch_changes,
             refresh_upstream,
             pr_templates_base,
+            pr_templates_target_parent,
+            include_repository_parent,
             ..
         } => Ok(TakenRead {
             req_id,
@@ -606,6 +610,8 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
                 include_branch_changes: include_branch_changes == Some(true),
                 refresh_upstream: refresh_upstream == Some(true),
                 pr_templates_base,
+                pr_templates_target_parent: pr_templates_target_parent == Some(true),
+                include_repository_parent: include_repository_parent == Some(true),
             },
         }),
         ClientFrame::VcsRefreshUpstream {
@@ -891,6 +897,8 @@ pub async fn execute_read_scoped(
             include_branch_changes,
             refresh_upstream,
             pr_templates_base,
+            pr_templates_target_parent,
+            include_repository_parent,
         } => {
             validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
             let mut status = forge
@@ -905,13 +913,44 @@ pub async fn execute_read_scoped(
                 )
                 .await
                 .map_err(map_forge_error)?;
-            if let Some(base) = pr_templates_base {
-                status.pr_templates = Some(
+            let parent = if include_repository_parent
+                || (pr_templates_target_parent && pr_templates_base.is_some())
+            {
+                Some(
                     forge
-                        .git_pr_templates(&cwd, (!base.is_empty()).then_some(base.as_str()))
+                        .git_repository_parent(&cwd)
                         .await
                         .map_err(map_forge_error)?,
-                );
+                )
+            } else {
+                None
+            };
+            let parent_remote = if let Some(parent) = parent.as_ref() {
+                forge
+                    .git_repository_parent_remote(&cwd, parent)
+                    .await
+                    .map_err(map_forge_error)?
+            } else {
+                None
+            };
+            if let Some(base) = pr_templates_base {
+                let base = (!base.is_empty()).then_some(base.as_str());
+                let templates = if pr_templates_target_parent {
+                    let remote = parent_remote.as_deref().ok_or_else(|| {
+                        map_forge_error(ForgeHostError::Precondition(
+                            "Add and fetch a remote for the fork parent before reading its templates."
+                                .into(),
+                        ))
+                    })?;
+                    forge.git_pr_templates_from_remote(&cwd, base, remote).await
+                } else {
+                    forge.git_pr_templates(&cwd, base).await
+                };
+                status.pr_templates = Some(templates.map_err(map_forge_error)?);
+            }
+            if include_repository_parent && let Some(parent) = parent {
+                status.repository_parent_remote = parent_remote;
+                status.repository_parent = Some((parent.repository, parent.parent));
             }
             Ok(CommandValue {
                 git_status: Some(Box::new(status)),

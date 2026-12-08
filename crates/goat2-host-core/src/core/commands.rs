@@ -6,10 +6,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{
-    BotId, BotProfile, BotRole, ChatAttachment, ChildStarted, EngineConfig, FollowUpMode,
-    InputSource, ItemId, LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RequestId, RunId,
-    RuntimeMode, ThreadCard, ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadStatus,
-    TurnItemBody,
+    BotId, BotProfile, ChatAttachment, ChildStarted, EngineConfig, FollowUpMode, InputSource,
+    ItemId, LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RequestId, RunId, RuntimeMode,
+    ThreadCard, ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadStatus, TurnItemBody,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, oneshot};
@@ -1617,6 +1616,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ComputerUsePermissions { .. }
         | Command::ListComputerUseApps { .. }
         | Command::DeviceSettings { .. }
+        | Command::FleetRouting { .. }
         | Command::ListBots { .. }
         | Command::ListDesktopApps { .. }
         | Command::RevokeComputerUseApp { .. }
@@ -2831,6 +2831,12 @@ impl WsHost for Host {
 
     fn uploads(&self) -> Option<Arc<crate::assets::uploads::AttachmentUploads>> {
         Some(self.inner.uploads.clone())
+    }
+
+    fn artifact_render(
+        &self,
+    ) -> Option<Arc<goat2_host_assets::artifact_render::ArtifactRenderService>> {
+        self.inner.artifact_render.clone()
     }
 
     fn cards_caught_up(&self) {

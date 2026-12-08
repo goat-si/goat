@@ -404,6 +404,7 @@ mod part2_tests {
 
     fn bot(instructions: Option<String>) -> BotProfile {
         BotProfile {
+            runtime_mode: None,
             tools: None,
             bot_id: BotId::from("bot-1"),
             name: "Bot".into(),

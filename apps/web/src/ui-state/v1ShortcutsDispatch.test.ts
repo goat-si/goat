@@ -143,6 +143,18 @@ describe("dispatchDailyShortcut -> composer controls and queue steer (GOAT 1 com
     return shell;
   }
 
+  it("Cmd+Shift+A opens the runtime mode menu of the bot chat the person is in", () => {
+    const shell = composer('<div data-composer-variant="bot"><textarea></textarea><button data-composer-shortcut="composer.mode">Mode</button></div>');
+    const trigger = shell.querySelector<HTMLButtonElement>('[data-composer-shortcut="composer.mode"]')!;
+    const click = vi.fn();
+    trigger.addEventListener("click", click);
+    shell.querySelector("textarea")!.focus();
+    const evt = makeEvent("a", { metaKey: true, shiftKey: true, code: "KeyA" });
+    expect(dispatchDailyShortcut(evt, makeDeps("bots"))).toBe(true);
+    expect(evt.prevented()).toBe(true);
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+
   it("Cmd+Shift+E opens the reasoning control of the composer the person is in", () => {
     const other = composer('<button data-composer-shortcut="composer.effort">Other</button>');
     const mine = composer('<textarea></textarea><button data-composer-shortcut="composer.effort">Reasoning</button>');

@@ -68,6 +68,15 @@ vi.mock("react-native", () => ({
 import { MobileBotProfileSheet } from "./MobileBotProfileSheet";
 import { SafeGTContext } from "../../i18n/safeGT";
 
+it("saves a bot's selected runtime mode", async () => {
+  const onSubmit = vi.fn(async (_changes: object) => null);
+  await mount(onSubmit);
+  expect(container.querySelector('button[aria-label="Full access"]')?.getAttribute("aria-checked")).toBe("true");
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Supervised"]')!.click());
+  await act(async () => save().click());
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ runtimeMode: "approval-required" });
+});
+
 it("does not offer a face picker for the main bot or send an avatar when renaming", async () => {
   const onSubmit = vi.fn(async (_changes: object) => null);
   await mount(onSubmit, true, "edit", undefined, { isMainBot: true });

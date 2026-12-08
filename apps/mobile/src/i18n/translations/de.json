@@ -2542,5 +2542,12 @@
   "5af45aa8d6764ae9": "letzter Stand gerade eben",
   "17e06e7e918d80b9": "letzter Stand vor {count} Min.",
   "8e56b5ab2be513ad": "letzter Stand vor {count} Std.",
-  "308ba8369bf20722": "letzter Stand vor {count} T."
+  "308ba8369bf20722": "letzter Stand vor {count} T.",
+  "15ca2d6e518cfe96": "Ausführungsmodus",
+  "a38c25e7b8565f15": "Mit Bestätigung",
+  "cceea5cef0684b31": "Bearbeitungen automatisch zulassen",
+  "fd064d8807f0aaa2": "Automatisch",
+  "1eed3d794eed6b65": "Vollzugriff",
+  "ce2d6fc7e0cc101a": "Das sieht nach einem GOAT 2-Computer aus. Adresse und Code sind für GOAT 1-Hubs. Um GOAT 2 zu koppeln, öffne auf dem Computer Einstellungen › Maschinen › Gerät koppeln und scanne dann den QR-Code oder füge unten den Kopplungslink ein.",
+  "2e091fd9fa3a987f": "Adresse und Code koppeln einen GOAT 1-Hub. Ein GOAT 2-Computer wird per QR-Code oder Kopplungslink gekoppelt."
 }

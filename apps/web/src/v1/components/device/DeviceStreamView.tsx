@@ -723,7 +723,7 @@ export function DeviceStreamView(props: {
               name={props.deviceName ?? "Device"}
               description={props.deviceDescription ?? ""}
               stage="stream"
-              message={status === "error" ? (streamError ? `${t(streamError.code === "sensor_conflict_9022" ? "deviceUi.sensorBusy" : "deviceUi.streamError")} (${streamError.code}: ${streamError.message})` : (detail ?? "Stream failed.")) : "Connecting video…"}
+              message={status === "error" ? (streamError ? `${t(streamError.code === "sensor_conflict_9022" ? "deviceUi.sensorBusy" : "deviceUi.streamError")} (${streamError.code}: ${streamError.message})` : (detail ?? "Stream failed.")) : (detail?.trim() ? detail : "Connecting video…")}
               error={status === "error"}
             >
               {status === "error" ? (

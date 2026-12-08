@@ -417,7 +417,7 @@ export function makePenFetch(options: PenFetchOptions): PenFetch {
     return new Response(body, {
       status: head.status,
       statusText: head.statusText,
-      headers: head.headers.map(([name, value]) => [name, value]),
+      headers: head.headers.map(([name, value]): [string, string] => [name, value]),
     });
   };
 }

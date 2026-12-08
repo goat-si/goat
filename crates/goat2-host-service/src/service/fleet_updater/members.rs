@@ -1,0 +1,401 @@
+//! Applies for Pen members that apply their own updates over Pen (`fleet_update_apply`,
+//! [crate::service::fleet_member]): each such machine gets its selected rows in one request, keyed as
+//! it reports them (`local:server`, `local:<runtime>`), and its answer is keyed back to this fleet.
+//!
+//! One request per machine keeps its own order (servers, then runtimes, then its own server restart
+//! last, after it answered). Across machines the fleet's order holds: a request goes out in the phase
+//! its rows belong to. A machine with a Hub server (or no server row) and no OpenCodex Child row goes
+//! with the Hub servers; one with a child server row after them (its server checked against the Hubs
+//! as any child server); one with an OpenCodex Child row after every OpenCodex Home (that row skipped
+//! when a Home failed).
+
+use super::*;
+use crate::service::fleet_member::{MemberApply, MemberReader};
+
+/// Whose apply this is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ApplyMode {
+    /// This machine's own: the Update dialog or automatic updates. It orders the fleet.
+    Fleet,
+    /// Another machine asked this one, a Pen member, for its own rows ([FleetUpdater::member_apply]):
+    /// only this machine's rows, and the asker already ordered the fleet.
+    Member,
+}
+
+impl ApplyMode {
+    /// Whether an apply of this kind may update `target`.
+    pub(super) fn reaches(self, target: &FleetTarget) -> bool {
+        self == Self::Fleet || target.is_local
+    }
+}
+
+/// One Pen member's selected rows.
+pub(super) struct MemberBatch {
+    target: FleetTarget,
+    /// (request index, row).
+    servers: Vec<(usize, FleetServerUpdateEntry)>,
+    runtimes: Vec<FleetRuntimeUpdateEntry>,
+    /// Results already settled here (skipped by the fleet's order).
+    settled: BatchResults,
+}
+
+/// What a set of member requests settled.
+#[derive(Default)]
+pub(super) struct BatchResults {
+    pub(super) servers: Vec<(usize, FleetApplyItemResult)>,
+    /// With each row's OpenCodex role as this machine read it.
+    pub(super) runtimes: Vec<(Option<OpenCodexRole>, FleetApplyItemResult)>,
+}
+
+impl BatchResults {
+    fn extend(&mut self, other: BatchResults) {
+        self.servers.extend(other.servers);
+        self.runtimes.extend(other.runtimes);
+    }
+}
+
+/// The selected rows of every member that applies its own updates, by target id.
+#[derive(Default)]
+pub(super) struct MemberBatches(BTreeMap<String, MemberBatch>);
+
+/// [MemberBatches] by the phase they go out in.
+#[derive(Default)]
+pub(super) struct Phased {
+    /// With the Hub servers.
+    pub(super) hubs: Vec<MemberBatch>,
+    /// With the child servers.
+    pub(super) child_servers: Vec<MemberBatch>,
+    /// With the OpenCodex Children.
+    pub(super) children: Vec<MemberBatch>,
+}
+
+impl MemberBatches {
+    fn batch(&mut self, target: &FleetTarget) -> &mut MemberBatch {
+        self.0
+            .entry(target.id.clone())
+            .or_insert_with(|| MemberBatch {
+                target: target.clone(),
+                servers: Vec::new(),
+                runtimes: Vec::new(),
+                settled: BatchResults::default(),
+            })
+    }
+
+    pub(super) fn add_server(
+        &mut self,
+        target: &FleetTarget,
+        idx: usize,
+        entry: FleetServerUpdateEntry,
+    ) {
+        self.batch(target).servers.push((idx, entry));
+    }
+
+    pub(super) fn add_runtime(&mut self, target: &FleetTarget, entry: FleetRuntimeUpdateEntry) {
+        self.batch(target).runtimes.push(entry);
+    }
+
+    /// Splits the batches by phase; `hub_hosts` as [FleetUpdater::apply] reads them.
+    pub(super) fn phase(self, hub_hosts: &HashSet<String>) -> Phased {
+        let mut phased = Phased::default();
+        for batch in self.0.into_values() {
+            if batch.has_child() {
+                phased.children.push(batch);
+            } else if batch
+                .servers
+                .iter()
+                .all(|(_, entry)| hub_hosts.contains(&entry.host))
+            {
+                phased.hubs.push(batch);
+            } else {
+                phased.child_servers.push(batch);
+            }
+        }
+        phased
+    }
+}
+
+impl MemberBatch {
+    pub(super) fn has_child(&self) -> bool {
+        self.runtimes.iter().any(|entry| {
+            entry.kind == FleetRuntimeKind::Opencodex
+                && entry.open_codex_role == Some(OpenCodexRole::Child)
+        })
+    }
+
+    /// Skips each server row `block` names a reason for (the child-server order).
+    pub(super) fn gate_servers(
+        &mut self,
+        block: impl Fn(&FleetServerUpdateEntry) -> Option<String>,
+    ) {
+        let (blocked, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.servers)
+            .into_iter()
+            .map(|(idx, entry)| (block(&entry), idx, entry))
+            .partition(|(reason, _, _)| reason.is_some());
+        self.servers = kept
+            .into_iter()
+            .map(|(_, idx, entry)| (idx, entry))
+            .collect();
+        for (reason, idx, entry) in blocked {
+            let reason = reason.unwrap_or_default();
+            self.settled.servers.push((
+                idx,
+                FleetApplyItemResult {
+                    id: entry.id,
+                    host: entry.host,
+                    target: server_kind_target_name(entry.kind).to_string(),
+                    status: FleetApplyItemStatus::Skipped,
+                    from_version: entry.current_version,
+                    to_version: None,
+                    open_codex_role: None,
+                    error: Some(format!("skipped child server update: {reason}")),
+                },
+            ));
+        }
+    }
+
+    /// Skips the OpenCodex Child row because `home_failure`.
+    pub(super) fn skip_children(&mut self, home_failure: &str) {
+        let (children, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.runtimes)
+            .into_iter()
+            .partition(|entry| {
+                entry.kind == FleetRuntimeKind::Opencodex
+                    && entry.open_codex_role == Some(OpenCodexRole::Child)
+            });
+        self.runtimes = kept;
+        for entry in children {
+            self.settled.runtimes.push((
+                Some(OpenCodexRole::Child),
+                FleetApplyItemResult {
+                    id: entry.id,
+                    host: entry.host,
+                    target: entry.runtime,
+                    status: FleetApplyItemStatus::Skipped,
+                    from_version: entry.current_version,
+                    to_version: None,
+                    open_codex_role: Some(OpenCodexRole::Child),
+                    error: Some(format!(
+                        "skipped OpenCodex Child update because {home_failure}"
+                    )),
+                },
+            ));
+        }
+    }
+}
+
+/// Sends each batch to its machine (all at once: each is one request there) and keys the answers
+/// back to this fleet.
+pub(super) async fn run_member_batches(
+    reader: Option<Arc<dyn MemberReader>>,
+    batches: Vec<MemberBatch>,
+    wait: Duration,
+) -> BatchResults {
+    let mut results = BatchResults::default();
+    let mut set: JoinSet<BatchResults> = JoinSet::new();
+    let mut sent = Vec::new();
+    for batch in batches {
+        let reader = reader.clone();
+        sent.push((batch.servers.clone(), batch.runtimes.clone()));
+        set.spawn(async move { run_member_batch(reader.as_deref(), batch, wait).await });
+    }
+    let mut done = 0usize;
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(batch) => {
+                done += 1;
+                results.extend(batch);
+            }
+            Err(err) => tracing::warn!(error = %err, "fleet member apply task aborted"),
+        }
+    }
+    if done < sent.len() {
+        // A task that ended without a result may have sent its request: its rows say so.
+        let answered: HashSet<String> = results
+            .servers
+            .iter()
+            .map(|(_, r)| r.id.clone())
+            .chain(results.runtimes.iter().map(|(_, r)| r.id.clone()))
+            .collect();
+        let lost = "the request to that machine was lost; it may still have run there, so check again before retrying";
+        for (servers, runtimes) in sent {
+            for (idx, entry) in servers {
+                if !answered.contains(&entry.id) {
+                    results
+                        .servers
+                        .push((idx, failed_server_result(&entry, lost.to_owned())));
+                }
+            }
+            for entry in runtimes {
+                if !answered.contains(&entry.id) {
+                    results.runtimes.push((
+                        entry.open_codex_role,
+                        failed_runtime_result(&entry, lost.to_owned()),
+                    ));
+                }
+            }
+        }
+    }
+    results
+}
+
+/// The id a member gives its own server row of `kind`.
+fn own_server_id(kind: FleetServerKind) -> String {
+    format!("local:{}", server_kind_target_name(kind))
+}
+
+async fn run_member_batch(
+    reader: Option<&dyn MemberReader>,
+    batch: MemberBatch,
+    wait: Duration,
+) -> BatchResults {
+    let MemberBatch {
+        target,
+        servers,
+        runtimes,
+        settled: mut results,
+    } = batch;
+    let mut send_runtimes = Vec::new();
+    for entry in runtimes {
+        match check_runtime_entry_actionable(&entry) {
+            Some(settled) => results.runtimes.push((entry.open_codex_role, settled)),
+            None => send_runtimes.push(entry),
+        }
+    }
+    if servers.is_empty() && send_runtimes.is_empty() {
+        return results;
+    }
+    let server_ids = servers
+        .iter()
+        .map(|(_, entry)| own_server_id(entry.kind))
+        .collect();
+    let runtime_ids = send_runtimes
+        .iter()
+        .map(|entry| format!("local:{}", entry.runtime))
+        .collect();
+    let answer = match reader {
+        Some(reader) => reader.apply(&target, server_ids, runtime_ids, wait).await,
+        None => MemberApply::NotRun("this machine cannot ask other machines to update".into()),
+    };
+    let failure = match &answer {
+        MemberApply::Applied(_) => None,
+        MemberApply::NotRun(why) => Some(format!("{} did not update: {why}", target.machine_label)),
+        MemberApply::Unknown(why) => Some(format!(
+            "{} did not answer the update ({why}); it may still have run there, so check again before retrying",
+            target.machine_label
+        )),
+    };
+    let applied = match answer {
+        MemberApply::Applied(result) => Some(result),
+        _ => None,
+    };
+    let missing = || {
+        format!(
+            "{} answered without a result for this update; check again",
+            target.machine_label
+        )
+    };
+    for (idx, entry) in servers {
+        let own = own_server_id(entry.kind);
+        let result = match (&failure, &applied) {
+            (Some(why), _) => failed_server_result(&entry, why.clone()),
+            (None, Some(applied)) => applied
+                .servers
+                .iter()
+                .find(|item| item.id.eq_ignore_ascii_case(&own))
+                .map(|item| keyed(item.clone(), &entry.id, &entry.host))
+                .unwrap_or_else(|| failed_server_result(&entry, missing())),
+            (None, None) => failed_server_result(&entry, missing()),
+        };
+        results.servers.push((idx, result));
+    }
+    for entry in send_runtimes {
+        let own = format!("local:{}", entry.runtime);
+        let result = match (&failure, &applied) {
+            (Some(why), _) => failed_runtime_result(&entry, why.clone()),
+            (None, Some(applied)) => applied
+                .runtimes
+                .iter()
+                .find(|item| item.id.eq_ignore_ascii_case(&own))
+                .map(|item| keyed(item.clone(), &entry.id, &entry.host))
+                .unwrap_or_else(|| failed_runtime_result(&entry, missing())),
+            (None, None) => failed_runtime_result(&entry, missing()),
+        };
+        results.runtimes.push((entry.open_codex_role, result));
+    }
+    results
+}
+
+/// A member's result for its own row, keyed to this fleet's row.
+fn keyed(mut item: FleetApplyItemResult, id: &str, host: &str) -> FleetApplyItemResult {
+    id.clone_into(&mut item.id);
+    host.clone_into(&mut item.host);
+    item
+}
+
+/// Why OpenCodex Children must not update after this Home row's outcome; None when the Home is done.
+pub(super) fn home_failure_of(outcome: &FleetApplyItemResult) -> Option<String> {
+    if matches!(
+        outcome.status,
+        FleetApplyItemStatus::Updated | FleetApplyItemStatus::AlreadyCurrent
+    ) {
+        return None;
+    }
+    let why = outcome
+        .error
+        .clone()
+        .filter(|e| !e.trim().is_empty())
+        .unwrap_or_else(|| "it gave no reason".to_owned());
+    Some(if outcome.status == FleetApplyItemStatus::Failed {
+        format!("Home failed on `{}`: {why}", outcome.host)
+    } else {
+        format!("Home on `{}` was not updated: {why}", outcome.host)
+    })
+}
+
+/// Every requested row failed with `why`, nothing ran.
+pub(super) fn refused_apply(
+    server_ids: &[String],
+    runtime_ids: &[String],
+    why: &str,
+) -> FleetUpdateApplyResult {
+    let failed = |id: &String| FleetApplyItemResult {
+        id: id.clone(),
+        host: "local".to_owned(),
+        target: id
+            .split_once(':')
+            .map_or(id.as_str(), |(_, t)| t)
+            .to_owned(),
+        status: FleetApplyItemStatus::Failed,
+        from_version: None,
+        to_version: None,
+        open_codex_role: None,
+        error: Some(why.to_owned()),
+    };
+    let servers: Vec<_> = server_ids.iter().map(failed).collect();
+    let runtimes: Vec<_> = runtime_ids.iter().map(failed).collect();
+    FleetUpdateApplyResult {
+        open_codex_order_enforced: true,
+        failed: u32::try_from(servers.len() + runtimes.len()).unwrap_or(u32::MAX),
+        servers,
+        runtimes,
+        succeeded: 0,
+        skipped: 0,
+    }
+}
+
+/// A snapshot with no rows (no check has recorded one).
+pub(super) fn empty_snapshot() -> CachedFleetSnapshot {
+    CachedFleetSnapshot {
+        check_result: FleetUpdateCheckResult {
+            checked_at: crate::util::now_rfc3339(),
+            checking_more: false,
+            app_and_servers: Vec::new(),
+            runtimes: Vec::new(),
+            timed_out_hosts: Vec::new(),
+            errors: Vec::new(),
+            auto_update: Vec::new(),
+        },
+        server_targets: HashMap::new(),
+        runtime_targets: HashMap::new(),
+        self_applying: HashSet::new(),
+    }
+}

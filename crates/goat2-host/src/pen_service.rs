@@ -30,7 +30,9 @@ use crate::ws::phone::{
 };
 
 // The service name and this host's Pen channel and node live in goat2-host-peer (PART_HOT Wave 2 W2-boot).
-pub use goat2_host_peer::pen::{SERVICE, pen_channel, pen_node};
+pub use goat2_host_peer::pen::{SERVICE, pen_channel, pen_node, should_supervise};
+pub use goat2_host_peer::pen_retry::RaftReconnectPolicy;
+use goat2_host_peer::pen_retry::{RETRY, RaftReconnectBackoff, Reopens, next_restart};
 
 pub(crate) fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushTarget> {
     let cfg = goat2_host_core::push::config::PushRelayConfig::load(data_dir)?;
@@ -52,121 +54,6 @@ pub(crate) fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushT
 /// control-plane service registers on Pen as `goat2-raft` (`goat2_control::wire::SERVICE`).
 pub const RAFT_SERVICE: &str = crate::control_plane::RAFT_SERVICE;
 
-/// When no node runs here (or it is in no mesh), look again this much later; also the longest wait after a run ended.
-const RETRY: Duration = Duration::from_secs(30);
-/// A run that ended (its registration, watch or identity changed) starts again after this, doubling up to [RETRY]
-/// while runs keep ending quickly; a flat 30 s dropped every link for 30 s (lane D G1b, 200 members).
-const RESTART_FIRST: Duration = Duration::from_secs(1);
-/// A run that lasted this long resets the restart wait.
-const STABLE_RUN: Duration = Duration::from_secs(60);
-
-/// Watch reopens within one run: the first after [REOPEN_FIRST], doubling to [REOPEN_MAX] while they keep coming within
-/// [REOPEN_QUIET]; [REOPEN_BURST] in [REOPEN_WINDOW] end the run (then the run's restart backoff applies).
-#[derive(Default)]
-struct Reopens {
-    wait: Duration,
-    last: Option<std::time::Instant>,
-    recent: std::collections::VecDeque<std::time::Instant>,
-}
-
-const REOPEN_FIRST: Duration = Duration::from_millis(250);
-const REOPEN_MAX: Duration = Duration::from_secs(4);
-const REOPEN_QUIET: Duration = Duration::from_secs(30);
-const REOPEN_WINDOW: Duration = Duration::from_secs(60);
-const REOPEN_BURST: usize = 8;
-
-impl Reopens {
-    /// The wait before the next reopen at now, or None when the run should end.
-    fn next(&mut self, now: std::time::Instant) -> Option<Duration> {
-        while self
-            .recent
-            .front()
-            .is_some_and(|t| now.duration_since(*t) > REOPEN_WINDOW)
-        {
-            self.recent.pop_front();
-        }
-        if self.recent.len() >= REOPEN_BURST {
-            return None;
-        }
-        self.recent.push_back(now);
-        self.wait = match self.last {
-            Some(last) if now.duration_since(last) < REOPEN_QUIET => {
-                (self.wait * 2).clamp(REOPEN_FIRST, REOPEN_MAX)
-            }
-            _ => REOPEN_FIRST,
-        };
-        self.last = Some(now);
-        Some(self.wait)
-    }
-}
-
-/// The wait before the next run, after one that ended having lasted ran, when the previous wait was wait.
-fn next_restart(wait: Duration, ran: Duration) -> Duration {
-    if ran >= STABLE_RUN {
-        RESTART_FIRST
-    } else {
-        (wait * 2).clamp(RESTART_FIRST, RETRY)
-    }
-}
-
-/// Bounded exponential backoff policy for re-registering `goat2-raft` within an active Pen run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RaftReconnectPolicy {
-    pub initial_delay: Duration,
-    pub max_delay: Duration,
-    /// A registration that stayed healthy for at least this duration resets the next delay back
-    /// to `initial_delay`.
-    pub stable_after: Duration,
-}
-
-impl Default for RaftReconnectPolicy {
-    fn default() -> Self {
-        Self {
-            initial_delay: Duration::from_millis(250),
-            max_delay: Duration::from_secs(30),
-            stable_after: Duration::from_secs(60),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct RaftReconnectBackoff {
-    policy: RaftReconnectPolicy,
-    current_delay: Duration,
-    attempts: u32,
-}
-
-impl RaftReconnectBackoff {
-    pub(crate) fn new(policy: RaftReconnectPolicy) -> Self {
-        Self {
-            policy,
-            current_delay: Duration::ZERO,
-            attempts: 0,
-        }
-    }
-
-    /// Records a failed registration or unexpected disconnect after `connected_for` and returns
-    /// the bounded backoff delay before the next registration attempt.
-    pub(crate) fn on_failure(&mut self, connected_for: Option<Duration>) -> Duration {
-        self.attempts = self.attempts.saturating_add(1);
-        let floor = self.policy.initial_delay.max(Duration::from_millis(1));
-        let cap = self.policy.max_delay.max(floor);
-        let next = if connected_for.is_some_and(|d| d >= self.policy.stable_after)
-            || self.current_delay.is_zero()
-        {
-            floor
-        } else {
-            self.current_delay.saturating_mul(2).clamp(floor, cap)
-        };
-        self.current_delay = next;
-        next
-    }
-
-    pub(crate) fn attempts(&self) -> u32 {
-        self.attempts
-    }
-}
-
 /// Builds a [`crate::pen_supervisor::SupervisorConfig`] for `data_dir` when a channel-matching
 /// `goat2-pen` binary is available on this machine.
 pub fn supervisor_config(data_dir: &Path) -> Option<crate::pen_supervisor::SupervisorConfig> {
@@ -177,53 +64,92 @@ pub fn supervisor_config(data_dir: &Path) -> Option<crate::pen_supervisor::Super
     ))
 }
 
-/// Pen's `down` marker: the user explicitly stopped the Pen daemon (`goat2-pen down`), so the
-/// host supervisor must not respawn it while this marker is present.
-fn down_marker_present(node: &PenNode) -> bool {
-    node.dir.join("down").exists()
-}
-
 /// Starts a host-managed `goat2-pen` supervisor for `data_dir` when the Pen node directory is
-/// initialized for this host's channel, has not left its mesh or been marked down, and the
-/// binary is installed.
+/// initialized for this host's channel (or not made yet, see [should_supervise]), has not left its
+/// mesh or been marked down, and the binary is installed.
 pub fn spawn_supervisor(data_dir: &Path) -> Option<crate::pen_supervisor::PenSupervisor> {
-    let node = pen_node(data_dir);
-    if node.check_channel().is_err() || node.left_mesh() || down_marker_present(&node) {
+    if !should_supervise(&pen_node(data_dir)) {
         return None;
     }
     let config = supervisor_config(data_dir)?;
     Some(crate::pen_supervisor::PenSupervisor::start(config))
 }
 
+/// Finds the supervisor configuration for a data folder (None: no matching `goat2-pen` here).
+type SupervisorConfigFor =
+    Box<dyn Fn(&Path) -> Option<crate::pen_supervisor::SupervisorConfig> + Send + Sync>;
+
+/// How [spawn_managed] finds and starts its `goat2-pen`: production uses [supervisor_config] and
+/// [crate::pen_supervisor::PenSupervisor::start]; tests inject a fake child.
+struct ManagedPen {
+    config: SupervisorConfigFor,
+    spawner: Option<Arc<dyn crate::pen_supervisor::ProcessSpawner>>,
+}
+
+impl ManagedPen {
+    fn production() -> Self {
+        Self {
+            config: Box::new(supervisor_config),
+            spawner: None,
+        }
+    }
+
+    fn start(
+        &self,
+        config: crate::pen_supervisor::SupervisorConfig,
+    ) -> crate::pen_supervisor::PenSupervisor {
+        match &self.spawner {
+            Some(spawner) => {
+                crate::pen_supervisor::PenSupervisor::start_with_spawner(config, spawner.clone())
+            }
+            None => crate::pen_supervisor::PenSupervisor::start(config),
+        }
+    }
+}
+
 /// Spawns both the Pen service loop and a managed [`crate::pen_supervisor::PenSupervisor`]
 /// lifecycle loop for `data_dir`.
 ///
-/// The supervisor starts only when `<data_dir>/pen` is initialized for this host's channel and
-/// has neither left its mesh nor been marked down, checks periodically so a node initialized
-/// later is picked up and a node that leaves or is marked down stops cleanly, and tears down
-/// both the supervisor and the service task when the returned [`tokio::task::JoinHandle`] is
-/// aborted on host shutdown.
+/// The supervisor starts when `<data_dir>/pen` is initialized for this host's channel, or on a
+/// fresh install where no node exists yet (after connections on this network were stored off, so
+/// the first Pen never listens on the LAN), and never when the node left its mesh, was marked down
+/// or belongs to another channel ([should_supervise]). It checks periodically so a node that leaves
+/// or is marked down stops cleanly, and tears down both the supervisor and the service task when
+/// the returned [`tokio::task::JoinHandle`] is aborted on host shutdown.
 pub fn spawn_managed(
     host: Arc<dyn WsHost>,
     data_dir: PathBuf,
     options: WsOptions,
     mesh: MeshParts,
 ) -> tokio::task::JoinHandle<()> {
+    spawn_managed_with(host, data_dir, options, mesh, ManagedPen::production())
+}
+
+fn spawn_managed_with(
+    host: Arc<dyn WsHost>,
+    data_dir: PathBuf,
+    options: WsOptions,
+    mesh: MeshParts,
+    pen: ManagedPen,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let lan = mesh.lan.clone();
         let diagnostics = mesh.diagnostics.clone();
-        let _service = AbortOnDrop(spawn(host, data_dir.clone(), options, mesh));
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let service = spawn_woken(host, data_dir.clone(), options, mesh, Some(wake.clone()));
+        let _service = AbortOnDrop(service);
         let node = pen_node(&data_dir);
         // A fresh install (no Pen node yet) has nothing to migrate: its setting is stored off before any Pen starts
         // (docs/design/pen-lan-off.md, slice 2b review r2).
+        let fresh = node.check_channel().is_err();
         if let Some(lan) = &lan {
-            lan.settle_fresh_install(node.check_channel().is_ok());
+            lan.settle_fresh_install(!fresh);
         }
         let mut supervisor: Option<crate::pen_supervisor::PenSupervisor> = None;
+        let mut _ready = None;
         loop {
-            let should_supervise =
-                node.check_channel().is_ok() && !node.left_mesh() && !down_marker_present(&node);
-            if !should_supervise {
+            if !should_supervise(&node) {
+                _ready = None;
                 if let Some(sup) = supervisor.take() {
                     tracing::info!(
                         dir = %node.dir.display(),
@@ -233,7 +159,8 @@ pub fn spawn_managed(
                     sup.stop().await;
                 }
             } else if supervisor.is_none()
-                && let Some(mut config) = supervisor_config(&data_dir)
+                && fresh_install_settled(lan.as_ref(), fresh)
+                && let Some(mut config) = (pen.config)(&data_dir)
             {
                 config.spawn_env = lan_spawn_env(lan.clone(), node.channel);
                 config.node_report = diagnostics.clone().map(|d| {
@@ -244,11 +171,49 @@ pub fn spawn_managed(
                     channel = ?node.channel,
                     "starting managed goat2-pen supervisor"
                 );
-                supervisor = Some(crate::pen_supervisor::PenSupervisor::start(config));
+                let sup = pen.start(config);
+                _ready = Some(AbortOnDrop(tokio::spawn(wake_when_healthy(
+                    sup.subscribe(),
+                    wake.clone(),
+                ))));
+                supervisor = Some(sup);
             }
             tokio::time::sleep(RETRY).await;
         }
     })
+}
+
+/// Wakes the service loop each time the managed Pen turns healthy (its control socket answers), so a node it just
+/// made registers at once instead of after [RETRY].
+async fn wake_when_healthy(
+    mut health: watch::Receiver<crate::pen_supervisor::PenHealthSnapshot>,
+    wake: Arc<tokio::sync::Notify>,
+) {
+    let mut was = false;
+    loop {
+        let healthy =
+            health.borrow_and_update().state == crate::pen_supervisor::PenHealthState::Healthy;
+        if healthy && !was {
+            wake.notify_one();
+        }
+        was = healthy;
+        if health.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// A host run that found no node starts its first Pen only once connections on this network are stored (off), trying
+/// to store it again each time: a Pen started while the setting is undecided would listen, now or after a restart that
+/// no longer looks fresh. True when that is settled or this is no fresh install.
+fn fresh_install_settled(lan: Option<&crate::pen_lan::LanParts>, fresh: bool) -> bool {
+    match lan {
+        Some(lan) if fresh => {
+            lan.settle_fresh_install(false);
+            lan.settings.get().lan_connections.is_some()
+        }
+        _ => true,
+    }
 }
 
 /// GOAT2_PEN_DIRECT for a Pen the host starts: nothing while the switch is not live (lan None), so Pen gets it as the
@@ -299,6 +264,17 @@ pub fn spawn(
     options: WsOptions,
     mesh: MeshParts,
 ) -> tokio::task::JoinHandle<()> {
+    spawn_woken(host, data_dir, options, mesh, None)
+}
+
+/// [spawn], also trying again as soon as wake is notified (the managed Pen turned healthy).
+fn spawn_woken(
+    host: Arc<dyn WsHost>,
+    data_dir: PathBuf,
+    options: WsOptions,
+    mesh: MeshParts,
+    wake: Option<Arc<tokio::sync::Notify>>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let node = pen_node(&data_dir);
         let mut restart = Duration::ZERO;
@@ -342,7 +318,15 @@ pub fn spawn(
                     last_channel_mismatch = None;
                 }
             }
-            tokio::time::sleep(RETRY).await;
+            tokio::select! {
+                () = tokio::time::sleep(RETRY) => {}
+                () = async {
+                    match &wake {
+                        Some(wake) => wake.notified().await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
+            }
         }
     })
 }
@@ -439,6 +423,9 @@ async fn session(
         push_target: Some(Arc::new(move || {
             push_data_dir.as_deref().and_then(push_target)
         })),
+        artifacts: host
+            .artifact_render()
+            .map(|svc| goat2_host_assets::artifact_render::router(Some(svc))),
     };
     let phone_server = tokio::spawn(serve_phones(
         phone_rx,
@@ -1150,6 +1137,34 @@ mod tests {
         );
     }
 
+    // Review r2 P1: a fresh install whose off cannot be stored (a frozen settings file) starts no Pen, which would
+    // listen now or after the next host run; once stored, or for an existing node, the start goes ahead.
+    #[test]
+    fn a_fresh_install_starts_pen_only_once_its_lan_setting_is_stored() {
+        let parts = |frozen: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            if frozen {
+                std::fs::write(dir.path().join("settings.json"), r#"{"version":999}"#).unwrap();
+            }
+            let lan = crate::pen_lan::LanParts {
+                switch: Arc::new(goat2_host_kit::lan_switch::LanSwitch::new(false)),
+                settings: Arc::new(goat2_host_kit::settings::SettingsStore::open(dir.path())),
+            };
+            (dir, lan)
+        };
+        let (_frozen_dir, frozen) = parts(true);
+        assert!(!fresh_install_settled(Some(&frozen), true));
+        assert_eq!(frozen.settings.get().lan_connections, None);
+        assert!(
+            fresh_install_settled(Some(&frozen), false),
+            "an existing node migrates as before"
+        );
+        let (_dir, ok) = parts(false);
+        assert!(fresh_install_settled(Some(&ok), true));
+        assert_eq!(ok.settings.get().lan_connections, Some(false));
+        assert!(fresh_install_settled(None, true), "the switch is not live");
+    }
+
     #[test]
     fn phone_push_target_tracks_scratch_credentials() {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -1198,38 +1213,6 @@ mod tests {
         // a scratch data folder (every test host) finds no node: nothing is registered anywhere
         let scratch = tempfile::tempdir().unwrap();
         assert!(pen_node(scratch.path()).check_channel().is_err());
-    }
-
-    /// A run that ends quickly restarts after 1 s, doubling to 30 s; one that lasted a minute starts over at 1 s.
-    #[test]
-    fn a_run_that_ended_restarts_soon_and_backs_off() {
-        let s = Duration::from_secs;
-        assert_eq!(next_restart(Duration::ZERO, s(2)), s(1));
-        assert_eq!(next_restart(s(1), s(2)), s(2));
-        assert_eq!(next_restart(s(16), s(2)), s(30));
-        assert_eq!(next_restart(s(30), s(2)), s(30));
-        assert_eq!(next_restart(s(30), s(61)), s(1));
-    }
-
-    /// Reopens keep a floor: 250 ms, doubling to 4 s while they keep coming, back to 250 ms after 30 s of quiet; the
-    /// eighth within a minute ends the run instead (lane E P2 on 1720d106688: no hot loop).
-    #[test]
-    fn watch_reopens_keep_a_floor_and_a_burst_ends_the_run() {
-        let t0 = std::time::Instant::now();
-        let ms = Duration::from_millis;
-        let mut r = Reopens::default();
-        assert_eq!(r.next(t0), Some(ms(250)));
-        assert_eq!(r.next(t0 + ms(300)), Some(ms(500)));
-        assert_eq!(r.next(t0 + ms(900)), Some(ms(1000)));
-        assert_eq!(r.next(t0 + ms(2000)), Some(ms(2000)));
-        assert_eq!(r.next(t0 + ms(4100)), Some(ms(4000)));
-        assert_eq!(r.next(t0 + ms(8200)), Some(ms(4000)));
-        assert_eq!(r.next(t0 + ms(12300)), Some(ms(4000)));
-        assert_eq!(r.next(t0 + ms(16400)), Some(ms(4000)));
-        assert_eq!(r.next(t0 + ms(20500)), None, "eight in a minute");
-        let mut quiet = Reopens::default();
-        assert_eq!(quiet.next(t0), Some(ms(250)));
-        assert_eq!(quiet.next(t0 + Duration::from_secs(31)), Some(ms(250)));
     }
 
     /// What a fake node's watch connection number n sends: these lines, then it closes (true) or holds the line open.
@@ -1323,31 +1306,11 @@ mod tests {
     #[cfg(unix)]
     async fn run_until_applied(script: WatchScript, relay: &str) -> usize {
         let (_dir, data, mut events) = fake_pen(script).await;
-        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
-        let host = crate::core::Host::open(
-            crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-            crate::stall::StallRecorder::open(&data).unwrap(),
-        )
-        .unwrap();
+        let host = scratch_host(&data);
         let phones = Arc::new(crate::phones::Phones::in_memory());
-        let mesh = MeshParts {
-            links: crate::remote_links::RemoteLinks::new(),
-            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
-            alerts: Arc::new(Default::default()),
-            current: Arc::new(std::sync::Mutex::new(None)),
-            phones: phones.clone(),
-            on_change: None,
-            lan: None,
-            control_plane: None,
-            drain_registry: None,
-            local_device_id: None,
-            raft_reconnect_policy: RaftReconnectPolicy::default(),
-            speech: None,
-            diagnostics: None,
-        };
-        let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
+        let mut mesh = scratch_mesh(&data, None);
+        mesh.phones = phones.clone();
+        let run = spawn(host, data.clone(), WsOptions::default(), mesh);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             let relays = phones.node_for_test().map(|n| n.relays);
@@ -1860,32 +1823,11 @@ mod tests {
         .unwrap();
         cp.wait_for_leader(Duration::from_secs(10)).await.unwrap();
 
-        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
-        let host = crate::core::Host::open(
-            crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-            crate::stall::StallRecorder::open(&data).unwrap(),
-        )
-        .unwrap();
-        let phones = Arc::new(crate::phones::Phones::in_memory());
-        let mesh = MeshParts {
-            links: crate::remote_links::RemoteLinks::new(),
-            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
-            alerts: Arc::new(Default::default()),
-            current: Arc::new(std::sync::Mutex::new(None)),
-            phones,
-            on_change: None,
-            lan: None,
-            control_plane: Some(cp.clone()),
-            drain_registry: None,
-            local_device_id: None,
-            raft_reconnect_policy: RaftReconnectPolicy::default(),
-            speech: None,
-            diagnostics: None,
-        };
+        let host = scratch_host(&data);
+        let mut mesh = scratch_mesh(&data, None);
+        mesh.control_plane = Some(cp.clone());
 
-        let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
+        let run = spawn(host, data.clone(), WsOptions::default(), mesh);
         let mut seen = BTreeSet::new();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while seen.len() < 2 {
@@ -1910,9 +1852,10 @@ mod tests {
 
     #[test]
     fn spawn_supervisor_returns_none_for_uninitialized_and_left_mesh_dirs() {
-        // 1. Scratch data directory without `<data_dir>/pen/channel` never spawns a supervisor.
+        // 1. A scratch data directory without `<data_dir>/pen` is a fresh install: it is supervised (the managed
+        //    goat2-pen makes the node), see a_fresh_install_starts_its_managed_pen_with_lan_off.
         let scratch = tempfile::tempdir().unwrap();
-        assert!(spawn_supervisor(scratch.path()).is_none());
+        assert!(should_supervise(&pen_node(scratch.path())));
 
         // 2. Initialized node that has left its mesh (`pen/left` present) never spawns a supervisor.
         let left = tempfile::tempdir().unwrap();
@@ -1935,69 +1878,161 @@ mod tests {
         assert!(spawn_supervisor(down.path()).is_none());
     }
 
-    #[tokio::test]
-    async fn spawn_managed_runs_and_aborts_cleanly_in_scratch_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().to_path_buf();
-        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
-        let host = crate::core::Host::open(
-            crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-            crate::stall::StallRecorder::open(&data).unwrap(),
-        )
-        .unwrap();
-        let mesh = MeshParts {
+    fn scratch_mesh(data: &Path, lan: Option<crate::pen_lan::LanParts>) -> MeshParts {
+        MeshParts {
             links: crate::remote_links::RemoteLinks::new(),
-            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
+            bindings: Arc::new(crate::pen_links::Bindings::load(data)),
             alerts: Arc::new(Default::default()),
             current: Arc::new(std::sync::Mutex::new(None)),
             phones: Arc::new(crate::phones::Phones::in_memory()),
             on_change: None,
-            lan: None,
+            lan,
             control_plane: None,
             drain_registry: None,
             local_device_id: None,
             raft_reconnect_policy: RaftReconnectPolicy::default(),
             speech: None,
             diagnostics: None,
-        };
+        }
+    }
 
+    fn scratch_host(data: &Path) -> Arc<dyn WsHost> {
+        let (store, _) = crate::store::LaneAStore::open_unsynced(data).unwrap();
+        Arc::new(
+            crate::core::Host::open(
+                crate::core::HostOptions::new(data.to_path_buf(), 1, "t".into(), "/tmp".into()),
+                Arc::new(store),
+                Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+                crate::stall::StallRecorder::open(data).unwrap(),
+            )
+            .unwrap(),
+        )
+    }
+
+    // P0 fresh install (the sign-in catch-22): on a new machine (no <data>/pen at all) the host starts its managed
+    // goat2-pen at once, with this node's folder and connections on this network stored and passed off, so the
+    // control socket the account routes need comes up. The fake child stands in for goat2-pen: it records what it was
+    // started with and claims the folder like Pen's state.OpenDir.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_fresh_install_starts_its_managed_pen_with_lan_off() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let proof = root.path().join("started");
+        let script = format!(
+            "mkdir -p \"$GOAT2_PEN_HOME\" && echo release > \"$GOAT2_PEN_HOME/channel\" && \
+             printf '%s\\n%s\\n%s\\n' \"$$\" \"$GOAT2_PEN_HOME\" \"$GOAT2_PEN_DIRECT\" > '{p}.tmp' && \
+             mv '{p}.tmp' '{p}'; trap 'exit 0' TERM INT; while true; do sleep 1; done",
+            p = proof.display()
+        );
+        let lan = crate::pen_lan::LanParts {
+            switch: Arc::new(goat2_host_kit::lan_switch::LanSwitch::new(false)),
+            settings: Arc::new(goat2_host_kit::settings::SettingsStore::open(&data)),
+        };
+        assert_eq!(lan.settings.get().lan_connections, None);
+        let pen = ManagedPen {
+            config: Box::new(move |dir: &Path| {
+                let mut cfg = crate::pen_supervisor::SupervisorConfig::for_data_dir(
+                    dir,
+                    PathBuf::from("/bin/sh"),
+                );
+                cfg.extra_args = vec!["-c".into(), script.clone()];
+                cfg.graceful_stop_timeout = Duration::from_secs(2);
+                Some(cfg)
+            }),
+            spawner: Some(Arc::new(crate::pen_supervisor::RealProcessSpawner::raw())),
+        };
+        let handle = spawn_managed_with(
+            scratch_host(&data),
+            data.clone(),
+            WsOptions::default(),
+            scratch_mesh(&data, Some(lan.clone())),
+            pen,
+        );
+
+        // Bounded wait for the child to prove it started.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !proof.is_file() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a fresh install did not start its managed goat2-pen"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let started = std::fs::read_to_string(&proof).unwrap();
+        let lines: Vec<&str> = started.lines().collect();
+        assert_eq!(lines[1], data.join("pen").display().to_string());
+        assert_eq!(
+            lines[2], "off",
+            "the first Pen of a fresh install never listens on the LAN"
+        );
+        assert_eq!(lan.settings.get().lan_connections, Some(false));
+        assert_eq!(pen_node(&data).check_channel(), Ok(()));
+
+        // Host shutdown stops and reaps the child.
+        let pid: u32 = lines[0].parse().unwrap();
+        handle.abort();
+        let _ = handle.await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while crate::server::process_gone(pid) != Some(true) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the managed goat2-pen outlived the host"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn spawn_managed_runs_and_aborts_cleanly_in_scratch_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let mesh = scratch_mesh(&data, None);
+        // No goat2-pen binary here (a test never starts the machine's real one).
+        let pen = ManagedPen {
+            config: Box::new(|_: &Path| None),
+            spawner: None,
+        };
         let handle: tokio::task::JoinHandle<()> =
-            spawn_managed(Arc::new(host), data, WsOptions::default(), mesh);
+            spawn_managed_with(scratch_host(&data), data, WsOptions::default(), mesh, pen);
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(!handle.is_finished());
         handle.abort();
         let _ = handle.await;
     }
 
-    #[test]
-    fn raft_reconnect_backoff_doubles_caps_and_resets_after_stable_session() {
-        let mut backoff = RaftReconnectBackoff::new(RaftReconnectPolicy {
-            initial_delay: Duration::from_millis(250),
-            max_delay: Duration::from_secs(4),
-            stable_after: Duration::from_secs(60),
-        });
-        assert_eq!(backoff.attempts(), 0);
-        assert_eq!(backoff.on_failure(None), Duration::from_millis(250));
-        assert_eq!(backoff.attempts(), 1);
-        assert_eq!(
-            backoff.on_failure(Some(Duration::from_secs(1))),
-            Duration::from_millis(500)
+    // Fresh install, review P2: the service loop found no node and waits RETRY; the managed Pen turning healthy (it
+    // made the node and its socket answers) wakes it, so the node's control socket is dialled at once. Paused clock:
+    // without the wake the dial would come only after RETRY.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_managed_pen_turning_healthy_wakes_the_service_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        std::fs::create_dir_all(data.join("pen")).unwrap();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let mesh = scratch_mesh(&data, None);
+        let run = spawn_woken(
+            scratch_host(&data),
+            data.clone(),
+            WsOptions::default(),
+            mesh,
+            Some(wake.clone()),
         );
-        assert_eq!(
-            backoff.on_failure(Some(Duration::from_secs(2))),
-            Duration::from_secs(1)
-        );
-        assert_eq!(backoff.on_failure(None), Duration::from_secs(2));
-        assert_eq!(backoff.on_failure(None), Duration::from_secs(4));
-        assert_eq!(backoff.on_failure(None), Duration::from_secs(4));
-        // After a stable session >= stable_after, next failure resets back to initial_delay.
-        assert_eq!(
-            backoff.on_failure(Some(Duration::from_secs(60))),
-            Duration::from_millis(250)
-        );
-        assert_eq!(backoff.attempts(), 7);
+        let _run = AbortOnDrop(run);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        std::fs::write(data.join("pen/channel"), "release\n").unwrap();
+        let listener = tokio::net::UnixListener::bind(pen_node(&data).socket_path()).unwrap();
+        let (health, rx) = watch::channel(crate::pen_supervisor::PenHealthSnapshot::default());
+        let _ready = AbortOnDrop(tokio::spawn(wake_when_healthy(rx, wake)));
+        health.send_modify(|s| s.state = crate::pen_supervisor::PenHealthState::Healthy);
+        let started = tokio::time::Instant::now();
+        tokio::time::timeout(RETRY / 2, listener.accept())
+            .await
+            .expect("the service dials the new node before RETRY")
+            .unwrap();
+        assert!(started.elapsed() < RETRY / 2);
     }
 
     #[cfg(unix)]
@@ -2125,35 +2160,16 @@ mod tests {
         .unwrap();
         cp.wait_for_leader(Duration::from_secs(10)).await.unwrap();
 
-        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
-        let host = crate::core::Host::open(
-            crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-            crate::stall::StallRecorder::open(&data).unwrap(),
-        )
-        .unwrap();
-        let mesh = MeshParts {
-            links: crate::remote_links::RemoteLinks::new(),
-            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
-            alerts: Arc::new(Default::default()),
-            current: Arc::new(std::sync::Mutex::new(None)),
-            phones: Arc::new(crate::phones::Phones::in_memory()),
-            on_change: None,
-            lan: None,
-            control_plane: Some(cp.clone()),
-            drain_registry: None,
-            local_device_id: None,
-            raft_reconnect_policy: RaftReconnectPolicy {
-                initial_delay: Duration::from_millis(20),
-                max_delay: Duration::from_millis(100),
-                stable_after: Duration::from_secs(60),
-            },
-            speech: None,
-            diagnostics: None,
+        let host = scratch_host(&data);
+        let mut mesh = scratch_mesh(&data, None);
+        mesh.control_plane = Some(cp.clone());
+        mesh.raft_reconnect_policy = RaftReconnectPolicy {
+            initial_delay: Duration::from_millis(20),
+            max_delay: Duration::from_millis(100),
+            stable_after: Duration::from_secs(60),
         };
 
-        let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
+        let run = spawn(host, data.clone(), WsOptions::default(), mesh);
 
         // Wait until attempt 2 registers goat2-raft cleanly after attempt 1 failed.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -2458,36 +2474,18 @@ mod tests {
         .unwrap();
         cp.wait_for_leader(Duration::from_secs(10)).await.unwrap();
 
-        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
-        let host = crate::core::Host::open(
-            crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-            crate::stall::StallRecorder::open(&data).unwrap(),
-        )
-        .unwrap();
+        let host = scratch_host(&data);
         let phones = Arc::new(crate::phones::Phones::in_memory());
-        let mesh = MeshParts {
-            links: crate::remote_links::RemoteLinks::new(),
-            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
-            alerts: Arc::new(Default::default()),
-            current: Arc::new(std::sync::Mutex::new(None)),
-            phones: phones.clone(),
-            on_change: None,
-            lan: None,
-            control_plane: Some(cp.clone()),
-            drain_registry: None,
-            local_device_id: None,
-            raft_reconnect_policy: RaftReconnectPolicy {
-                initial_delay: Duration::from_millis(20),
-                max_delay: Duration::from_millis(100),
-                stable_after: Duration::from_secs(60),
-            },
-            speech: None,
-            diagnostics: None,
+        let mut mesh = scratch_mesh(&data, None);
+        mesh.phones = phones.clone();
+        mesh.control_plane = Some(cp.clone());
+        mesh.raft_reconnect_policy = RaftReconnectPolicy {
+            initial_delay: Duration::from_millis(20),
+            max_delay: Duration::from_millis(100),
+            stable_after: Duration::from_secs(60),
         };
 
-        let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
+        let run = spawn(host, data.clone(), WsOptions::default(), mesh);
 
         // Wait until goat2-raft registration is actively stalled inside the child task.
         tokio::time::timeout(Duration::from_secs(5), raft_started_rx.recv())
@@ -2625,31 +2623,8 @@ mod tests {
         });
 
         let open_host = |dir: &Path| {
-            let (store, _) = crate::store::LaneAStore::open_unsynced(dir).unwrap();
-            let host = crate::core::Host::open(
-                crate::core::HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
-                Arc::new(store),
-                Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-                crate::stall::StallRecorder::open(dir).unwrap(),
-            )
-            .unwrap();
-            let phones = Arc::new(crate::phones::Phones::in_memory());
-            let mesh = MeshParts {
-                links: crate::remote_links::RemoteLinks::new(),
-                bindings: Arc::new(crate::pen_links::Bindings::load(dir)),
-                alerts: Arc::new(Default::default()),
-                current: Arc::new(std::sync::Mutex::new(None)),
-                phones: phones.clone(),
-                on_change: None,
-                lan: None,
-                control_plane: None,
-                drain_registry: None,
-                local_device_id: None,
-                raft_reconnect_policy: RaftReconnectPolicy::default(),
-                speech: None,
-                diagnostics: None,
-            };
-            (Arc::new(host), phones, mesh)
+            let mesh = scratch_mesh(dir, None);
+            (scratch_host(dir), mesh.phones.clone(), mesh)
         };
 
         let (nightly_host, nightly_phones, nightly_mesh) = open_host(&nightly_data);
@@ -2777,31 +2752,8 @@ mod tests {
             }
         });
 
-        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
-        let host: Arc<dyn WsHost> = Arc::new(
-            crate::core::Host::open(
-                crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
-                Arc::new(store),
-                Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-                crate::stall::StallRecorder::open(&data).unwrap(),
-            )
-            .unwrap(),
-        );
-        let mesh = MeshParts {
-            links: crate::remote_links::RemoteLinks::new(),
-            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
-            alerts: Arc::new(Default::default()),
-            current: Arc::new(std::sync::Mutex::new(None)),
-            phones: Arc::new(crate::phones::Phones::in_memory()),
-            on_change: None,
-            lan: None,
-            control_plane: None,
-            drain_registry: None,
-            local_device_id: None,
-            raft_reconnect_policy: RaftReconnectPolicy::default(),
-            speech: None,
-            diagnostics: None,
-        };
+        let host = scratch_host(&data);
+        let mesh = scratch_mesh(&data, None);
         let node = pen_node(&data);
         let reason = tokio::time::timeout(
             Duration::from_secs(5),

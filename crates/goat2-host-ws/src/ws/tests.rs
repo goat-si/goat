@@ -930,6 +930,7 @@ async fn list_refs_answers_the_folders_refs_or_is_repo_false() {
 async fn a_cards_answer_carries_the_bots_work_rows() {
     let (_dir, host, url) = setup().await;
     let bot = BotProfile {
+        runtime_mode: None,
         bot_id: "b".into(),
         name: "Ops".into(),
         purpose: "test".into(),
@@ -1016,6 +1017,7 @@ async fn cards_initial_live_and_epoch_reset() {
         .unwrap();
     assert_eq!(read(&mut ws).await["card"]["title"], "next");
     let bot = BotProfile {
+        runtime_mode: None,
         tools: None,
         bot_id: "b".into(),
         name: "bot".into(),
@@ -5024,6 +5026,7 @@ async fn a_client_that_stops_reading_large_deltas_resumes_too() {
 
 fn test_bot(bot_id: &str, instructions: Option<String>) -> BotProfile {
     BotProfile {
+        runtime_mode: None,
         tools: None,
         bot_id: bot_id.into(),
         name: "bot".into(),

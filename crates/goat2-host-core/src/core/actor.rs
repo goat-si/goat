@@ -1166,6 +1166,9 @@ fn stop_fence_matches(expected: Option<&RunId>, active: Option<&RunId>) -> bool 
 #[cfg(test)]
 mod stall_stop_fence_tests;
 
+#[cfg(test)]
+mod checkpoint_stop_tests;
+
 struct ActiveRun {
     run_id: RunId,
     turn_id: String,
@@ -1565,6 +1568,9 @@ struct Actor {
     tui_check_needed: bool,
     /// Queued work waits for the terminal UI: one waiter is armed (see [Msg::TuiReleased]).
     tui_wait_armed: bool,
+    /// A pre-run checkpoint a Stop stopped waiting for: it runs to its end on its own task (its
+    /// revert invalidation and undo refs are never cut short), and the next start waits for it.
+    abandoned_checkpoint: Option<crate::checkpoint::StartTask>,
     not_before: Option<Instant>,
     disk_retry_until: Option<Instant>,
     disk_retry_wait: Option<tokio::task::AbortHandle>,
@@ -1794,6 +1800,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         pending_starts: 0,
         tui_check_needed: true,
         tui_wait_armed: false,
+        abandoned_checkpoint: None,
         not_before: None,
         disk_retry_until: None,
         disk_retry_wait: None,

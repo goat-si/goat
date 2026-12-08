@@ -20,6 +20,11 @@ final class SessionDriver {
     self.pid = pid; self.input = input; self.output = output
   }
 
+  var isReaped: Bool {
+    lock.lock(); defer { lock.unlock() }
+    return reaped
+  }
+
   func signal(_ number: Int32) {
     lock.lock(); defer { lock.unlock() }
     if !reaped { kill(pid, number) }
@@ -281,6 +286,18 @@ final class AgentSessions {
   func native(of attachment: Attachment) -> McpNativeSession? {
     lock.lock(); defer { lock.unlock() }
     return attachment.ended ? nil : attachment.native
+  }
+
+  /// True when `pid` is a currently live (non-ended, unreaped) driver child of any active session.
+  func isLiveDriverPid(_ pid: Int64) -> Bool {
+    guard pid > 0 else { return false }
+    lock.lock(); defer { lock.unlock() }
+    return sessions.values.contains { session in
+      guard let live = session.live, !live.ended, let driver = live.driver, !driver.isReaped else {
+        return false
+      }
+      return Int64(driver.pid) == pid
+    }
   }
 }
 

@@ -197,3 +197,150 @@ pub(super) async fn uds_roundtrip(
         "UDS sidecar transport requires a Unix host".to_owned(),
     ))
 }
+
+pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
+    let Some(err) = err else {
+        return PhoneError::Transport("UDS error response missing error details".to_owned());
+    };
+    match err.code.as_str() {
+        "unimplemented" | "method_not_found" => PhoneError::Unimplemented(err.message),
+        "device_not_found" => PhoneError::DeviceNotFound(err.message),
+        "invalid_argument" => PhoneError::InvalidArgument(err.message),
+        "stale_control_epoch" => PhoneError::StaleControlEpoch {
+            expected: 0,
+            current: 0,
+        },
+        "control_locked"
+        | "control_paused"
+        | "device_paused"
+        | "emergency_stopped"
+        | "missing_control_epoch"
+        | "privacy_curtain_active"
+        | "wait_auth_pending" => PhoneError::ControlLocked(err.message),
+        "policy_denied" | "blocked_bundle" => PhoneError::PolicyDenied {
+            code: err.code,
+            reason: err.message,
+        },
+        "tainted_session" => PhoneError::TaintedSession {
+            call_id: 0,
+            reason: err.message,
+        },
+        "stale_snapshot" | "no_active_snapshot" | "element_not_found" | "stale_reference" => {
+            PhoneError::StaleSnapshot {
+                expected: "fresh".to_owned(),
+                got: err.message,
+            }
+        }
+        "secret_not_found" => PhoneError::SecretNotFound(err.message),
+        "secret_unavailable" => PhoneError::SecretUnavailable(err.message),
+        _ => PhoneError::Transport(format!("{}: {}", err.code, err.message)),
+    }
+}
+
+pub(super) fn uds_err_to_lock_denied(
+    device_id: &str,
+    err: Option<super::UdsError>,
+) -> crate::guards::ControlLockDenied {
+    use crate::guards::ControlLockDenied;
+    let code = err.as_ref().map(|e| e.code.as_str()).unwrap_or("");
+    match code {
+        "control_paused" | "device_paused" | "emergency_stopped" => ControlLockDenied::Paused {
+            device_id: device_id.to_owned(),
+        },
+        "device_not_found" => ControlLockDenied::DeviceNotFound {
+            device_id: device_id.to_owned(),
+        },
+        "control_lock_denied" | "already_held" => ControlLockDenied::AlreadyHeld {
+            device_id: device_id.to_owned(),
+        },
+        "owner_mismatch" => ControlLockDenied::OwnerMismatch {
+            device_id: device_id.to_owned(),
+        },
+        "stale_control_epoch" => ControlLockDenied::StaleControlEpoch {
+            device_id: device_id.to_owned(),
+            expected: 0,
+            current: 0,
+        },
+        "invalid_argument" => ControlLockDenied::InvalidOwner,
+        _ => ControlLockDenied::ReadOnly {
+            device_id: device_id.to_owned(),
+        },
+    }
+}
+
+pub(super) fn phone_err_to_lock_denied(
+    device_id: &str,
+    err: PhoneError,
+) -> crate::guards::ControlLockDenied {
+    use crate::guards::ControlLockDenied;
+    match err {
+        PhoneError::DeviceNotFound(_) => ControlLockDenied::DeviceNotFound {
+            device_id: device_id.to_owned(),
+        },
+        PhoneError::StaleControlEpoch { expected, current } => {
+            ControlLockDenied::StaleControlEpoch {
+                device_id: device_id.to_owned(),
+                expected,
+                current,
+            }
+        }
+        PhoneError::ControlLocked(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("pause") || lower.contains("emergency") || lower.contains("curtain") {
+                ControlLockDenied::Paused {
+                    device_id: device_id.to_owned(),
+                }
+            } else if lower.contains("already") || lower.contains("held") {
+                ControlLockDenied::AlreadyHeld {
+                    device_id: device_id.to_owned(),
+                }
+            } else if lower.contains("owner") {
+                ControlLockDenied::OwnerMismatch {
+                    device_id: device_id.to_owned(),
+                }
+            } else {
+                ControlLockDenied::ReadOnly {
+                    device_id: device_id.to_owned(),
+                }
+            }
+        }
+        PhoneError::InvalidArgument(_) => ControlLockDenied::InvalidOwner,
+        _ => ControlLockDenied::ReadOnly {
+            device_id: device_id.to_owned(),
+        },
+    }
+}
+
+pub(super) async fn wait_for_sidecar_ready(
+    child: &mut tokio::process::Child,
+    socket_path: &Path,
+) -> Result<(), PhoneError> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let Some(stdout) = child.stdout.take() else {
+        return Err(PhoneError::Transport(
+            "sidecar stdout pipe unavailable".to_owned(),
+        ));
+    };
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    match tokio::time::timeout(super::SIDECAR_START_TIMEOUT, reader.read_line(&mut line)).await {
+        Ok(Ok(0)) => Err(PhoneError::Transport(
+            "agent-iphone sidecar exited before reporting ready".to_owned(),
+        )),
+        Ok(Ok(_)) => {
+            if std::fs::symlink_metadata(socket_path).is_ok() {
+                Ok(())
+            } else {
+                Err(PhoneError::Transport(
+                    "agent-iphone sidecar reported ready without binding UDS socket".to_owned(),
+                ))
+            }
+        }
+        Ok(Err(e)) => Err(PhoneError::Transport(format!(
+            "failed reading sidecar readiness line: {e}"
+        ))),
+        Err(_) => Err(PhoneError::Transport(
+            "timed out waiting for agent-iphone sidecar readiness".to_owned(),
+        )),
+    }
+}

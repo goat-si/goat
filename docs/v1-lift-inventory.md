@@ -1565,6 +1565,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/toolActivity | LIFT | packages/shared/src/toolActivity.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/path | LIFT | packages/shared/src/path.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | ./turnThreadTargets | LIFT | apps/web/src/components/chat/turnThreadTargets.ts |
+| apps/web/src/components/chat/MessagesTimeline.logic.ts | ../../seam/components/chat/turnArtifactTargets | SEAM | apps/web/src/v1/seam/components/chat/turnArtifactTargets.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | ./timelineMinimapGeometry | LIFT | apps/web/src/components/chat/timelineMinimapGeometry.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | ./assistantMessageCopyState | LIFT | apps/web/src/components/chat/assistantMessageCopyState.ts |
 | apps/web/src/components/chat/MessagesTimeline.toolCallVisibility.ts | @goat/client-runtime/work-log/presentation | LIFT | packages/client-runtime/src/work-log/presentation.ts |
@@ -1592,6 +1593,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./timelineSelection | LIFT | apps/web/src/components/chat/timelineSelection.ts |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./useSentCallReveal | LIFT | apps/web/src/components/chat/useSentCallReveal.ts |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./TurnThreadCards | LIFT | apps/web/src/components/chat/TurnThreadCards.tsx |
+| apps/web/src/components/chat/MessagesTimeline.tsx | ../../seam/components/chat/TurnArtifactCards | SEAM | apps/web/src/v1/seam/components/chat/TurnArtifactCards.tsx |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./ThreadFindProvider | BRIDGE | apps/web/src/components/chat/ThreadFindProvider.tsx |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./markdownFindContext | LIFT | apps/web/src/components/chat/markdownFindContext.ts |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./ChatCanvasContext | LIFT | apps/web/src/components/chat/ChatCanvasContext.ts |
@@ -1952,6 +1954,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | ./timelineRowContext | LIFT | apps/web/src/components/chat/timelineRowContext.ts |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | ./TimelineRowParts | LIFT | apps/web/src/components/chat/TimelineRowParts.tsx |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | ../../seam/components/chat/chatMarkdownVisualScope | SEAM | apps/web/src/v1/seam/components/chat/chatMarkdownVisualScope.ts |
+| apps/web/src/components/chat/TimelineAssistantRows.tsx | ../../seam/components/chat/TurnArtifactCards | SEAM | apps/web/src/v1/seam/components/chat/TurnArtifactCards.tsx |
 | apps/web/src/components/chat/TimelineHistoryControl.tsx | ./MessagesTimeline | LIFT | apps/web/src/components/chat/MessagesTimeline.tsx |
 | apps/web/src/components/chat/TimelineListFooter.tsx | react | EXTERNAL | react |
 | apps/web/src/components/chat/TimelineMinimap.tsx | ./timelineMinimapItems | LIFT | apps/web/src/components/chat/timelineMinimapItems.ts |
@@ -5479,6 +5482,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | packages/contracts/src/botProfile.ts | effect/Schema | EXTERNAL | effect |
 | packages/contracts/src/botProfile.ts | ./baseSchemas.ts | LIFT | packages/contracts/src/baseSchemas.ts |
 | packages/contracts/src/botProfile.ts | ./modelSelection.ts | LIFT | packages/contracts/src/modelSelection.ts |
+| packages/contracts/src/botProfile.ts | ./providerPolicy.ts | LIFT | packages/contracts/src/providerPolicy.ts |
 | packages/contracts/src/browserClaims.ts | effect/Schema | EXTERNAL | effect |
 | packages/contracts/src/browserClaims.ts | ./baseSchemas.ts | LIFT | packages/contracts/src/baseSchemas.ts |
 | packages/contracts/src/browserClaimsRpc.ts | effect/Schema | EXTERNAL | effect |

@@ -1220,6 +1220,20 @@ export const client_frame__edit_queued = {
   "type": "edit_queued"
 } satisfies ClientFrame;
 
+export const client_frame__fleet_routing = {
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Mac Studio",
+    "nodeId": "dev-b"
+  },
+  "reqId": "r",
+  "request": {
+    "defaultScope": "mcp:read",
+    "kind": "remoteMcpSettings"
+  },
+  "type": "fleet_routing"
+} satisfies ClientFrame;
+
 export const client_frame__fleet_update_apply = {
   "clientRequestId": "cli-fleet-apply-1",
   "reqId": "req-fleet-apply-1",
@@ -1373,6 +1387,7 @@ export const client_frame__git_run_action = {
   "featureBranch": false,
   "prBaseBranch": "main",
   "prDraft": false,
+  "prTargetParent": true,
   "prTemplatePath": ".github/PULL_REQUEST_TEMPLATE/bug.md",
   "prTitle": "Add forge wiring",
   "reqId": "r",
@@ -1384,7 +1399,9 @@ export const client_frame__git_status = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
   "includePr": true,
+  "includeRepositoryParent": true,
   "prTemplatesBase": "main",
+  "prTemplatesTargetParent": true,
   "reqId": "r",
   "threadId": "t1",
   "type": "git_status"

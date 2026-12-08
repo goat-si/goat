@@ -152,8 +152,9 @@ Matching v1 `.github/workflows/goat-nightly.yml:9-15`, stable promotion builds f
 Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `prepare` job (before scheduling any build runner) enforce gates fail-closed with no bypass flag:
 
 1. **Ancestry on `goat2`**: `<sha>` resolves to a 40-character commit on `origin/goat2` (`compare/goat2...<sha>` is `behind` or `identical` with `ahead_by == 0`, plus local `git merge-base --is-ancestor` in `scripts/goat2-release.ts`).
-2. **Exact-commit green full GitHub Actions `CI` run**: A completed, successful `ci.yml` workflow run on `goat-si/goat` for the exact `<sha>` where all 6 required jobs passed (`status == "completed"` and `conclusion == "success"`). Push and pull-request runs carry only the fast checks and never have these jobs, so only a dispatched `lane=full` run satisfies this gate (see [Full CI before a release](#0-full-ci-before-a-release)):
+2. **Exact-commit green full GitHub Actions `CI` run**: A completed, successful `ci.yml` workflow run on `goat-si/goat` for the exact `<sha>` where all 7 required jobs passed (`status == "completed"` and `conclusion == "success"`). Push and pull-request runs carry only the fast checks and never have these jobs, so only a dispatched `lane=full` run satisfies this gate (see [Full CI before a release](#0-full-ci-before-a-release)):
    - `Rust`
+   - `Cross-platform` (Windows cross-lint, Windows unit tests, macOS lint & tests)
    - `Pen (Go)`
    - `Web & Desktop`
    - `Web browser`
@@ -210,7 +211,7 @@ Always run from a clean checkout at the exact commit you are releasing (`git fet
 
 ### 0. Full CI before a release
 
-A push to `goat2` runs only the fast CI checks (Repo Hygiene, `Fast TypeScript checks`: `pnpm -r typecheck` and `pnpm check:ratchets`, `Fast Rust check`: `cargo fmt --check` and `cargo check --workspace --all-targets --locked`). Before a release (nightly, dry run or stable), dispatch the full suite on the candidate SHA and wait for it to be green:
+A PR merge to `goat2` runs no CI job (force pushes and direct pushes/branch merges run the fast subset; each PR already passed the fast CI checks on its exact head: Repo Hygiene, `Fast TypeScript checks`: `pnpm -r typecheck` and `pnpm check:ratchets`, `Fast Rust check`: `cargo fmt --check` and `cargo check --workspace --all-targets --locked`). Before a release (nightly, dry run or stable), dispatch the full suite on the candidate SHA and wait for it to be green:
 
 ```bash
 scripts/ci-full.sh <40-char-sha>        # pushes ci/full-<sha12> at that commit, then dispatches ci.yml lane=full there

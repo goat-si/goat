@@ -147,6 +147,13 @@ pub fn helper_path() -> io::Result<PathBuf> {
         .with_file_name(format!("goat2-screen-cell{}", std::env::consts::EXE_SUFFIX)))
 }
 
+#[derive(Clone)]
+pub(super) struct EmergencyStopWatch {
+    pub(super) state:
+        Option<tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>>,
+    pub(super) generation: tokio::sync::watch::Receiver<u64>,
+}
+
 impl ScreenChild {
     pub async fn spawn(path: &Path) -> Result<Self, ChildError> {
         Self::spawn_inner(path, None).await
@@ -391,6 +398,7 @@ impl ScreenChild {
             secret_requests,
             SecretVaultPolicy::Allowed,
             vault_policy,
+            None,
             bindings,
             landed,
             images,
@@ -410,6 +418,7 @@ impl ScreenChild {
         secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
         secret_policy: SecretVaultPolicy,
         vault_policy: Option<super::supervisor::VaultPolicy>,
+        emergency_stop: Option<EmergencyStopWatch>,
         bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
         landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
         images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
@@ -1229,6 +1238,41 @@ impl ScreenChild {
                                 if let Some(method) =
                                     super::tabs::TabMethod::route(method_name, tab_target)
                                 {
+                                    let start_stop_gen = emergency_stop
+                                        .as_ref()
+                                        .map(|estop| *estop.generation.borrow());
+                                    if emergency_stop.as_ref().is_some_and(|estop| {
+                                        estop
+                                            .state
+                                            .as_ref()
+                                            .is_some_and(|rx| rx.borrow().emergency_stopped)
+                                    }) {
+                                        actions.lock().unwrap().note_tab(method);
+                                        let err_obj = json!({
+                                            "code": "computer_use_emergency_stopped",
+                                            "message": "Computer use emergency stop is active; nothing was sent.",
+                                            "nextStep": "Resume computer use explicitly before using browser automation.",
+                                            "effectStarted": false,
+                                            "nothingSent": true,
+                                        });
+                                        record_screen_call(
+                                            &actions,
+                                            &frame,
+                                            &json!({"error": err_obj}),
+                                            call_started,
+                                        );
+                                        send_frame(
+                                            input,
+                                            &json!({
+                                                "t": "reply",
+                                                "cellId": cell_id,
+                                                "callId": frame["callId"],
+                                                "error": err_obj,
+                                            }),
+                                        )
+                                        .await?;
+                                        continue;
+                                    }
                                     let vault_permit = if matches!(
                                         method,
                                         super::tabs::TabMethod::FillSecret
@@ -1279,15 +1323,86 @@ impl ScreenChild {
                                         upload_roots,
                                         site_notes,
                                     };
-                                    let reply_outcome = super::tabs::call_with_delivery(
-                                        tab_port.as_deref(),
-                                        &ctx,
-                                        method,
-                                        &frame,
-                                        &bindings,
-                                        &images,
-                                    )
-                                    .await;
+                                    let mut estop_watch = emergency_stop.clone();
+                                    let wait_estop = async {
+                                        let Some(estop) = estop_watch.as_mut() else {
+                                            return std::future::pending::<()>().await;
+                                        };
+                                        let start_gen = start_stop_gen.unwrap_or(0);
+                                        let mut state_rx = estop.state.take();
+                                        let gen_rx = &mut estop.generation;
+                                        let wait_gen = async {
+                                            if *gen_rx.borrow_and_update() != start_gen {
+                                                return;
+                                            }
+                                            while gen_rx.changed().await.is_ok() {
+                                                if *gen_rx.borrow() != start_gen {
+                                                    return;
+                                                }
+                                            }
+                                            std::future::pending::<()>().await
+                                        };
+                                        let wait_state = async {
+                                            match state_rx.as_mut() {
+                                                Some(rx) => {
+                                                    if rx.borrow_and_update().emergency_stopped {
+                                                        return;
+                                                    }
+                                                    while rx.changed().await.is_ok() {
+                                                        if rx.borrow().emergency_stopped {
+                                                            return;
+                                                        }
+                                                    }
+                                                    std::future::pending::<()>().await
+                                                }
+                                                None => std::future::pending::<()>().await,
+                                            }
+                                        };
+                                        tokio::select! {
+                                            biased;
+                                            _ = wait_gen => {}
+                                            _ = wait_state => {}
+                                        }
+                                    };
+                                    let reply_outcome = tokio::select! {
+                                        biased;
+                                        _ = wait_estop => {
+                                            // Dropping the in-flight tab future immediately runs
+                                            // `TabRelay::PendingGuard` (`HostFrame::ScreenTabCancel`)
+                                            // and `BrowserHelperClient::PendingGuard` (`cancel`).
+                                            let may_have_landed = method.effecting();
+                                            let err_obj = if may_have_landed {
+                                                json!({
+                                                    "code": "computer_use_emergency_stopped",
+                                                    "message": "Computer use emergency stop interrupted this browser call; inspect the target before retrying.",
+                                                    "nextStep": "Resume computer use explicitly and inspect the page before retrying.",
+                                                    "effectStarted": true,
+                                                    "nothingSent": false,
+                                                })
+                                            } else {
+                                                json!({
+                                                    "code": "computer_use_emergency_stopped",
+                                                    "message": "Computer use emergency stop interrupted this browser call.",
+                                                    "nextStep": "Resume computer use explicitly before using browser automation.",
+                                                    "effectStarted": false,
+                                                    "nothingSent": false,
+                                                })
+                                            };
+                                            super::tabs::TabCallReply {
+                                                body: json!({"error": err_obj}),
+                                                may_have_landed,
+                                                delivered_site_note_origin: None,
+                                            }
+                                        }
+                                        outcome = super::tabs::call_with_delivery(
+                                            tab_port.as_deref(),
+                                            &ctx,
+                                            method,
+                                            &frame,
+                                            &bindings,
+                                            &images,
+                                        ) => outcome,
+                                    };
                                     drop(vault_permit);
                                     let body = reply_outcome.body;
                                     let may_have_landed = reply_outcome.may_have_landed;

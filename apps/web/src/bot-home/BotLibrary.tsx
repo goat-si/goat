@@ -198,7 +198,7 @@ export function BotLibrary({ threadId, botName, onOpenMemory }: { readonly threa
       now={now()}
       onOpenMemory={onOpenMemory}
       artifacts={artifacts}
-      onOpenArtifact={(artifact) => { openInArtifacts({ artifactId: artifact.artifactId, machine: null }); }}
+      onOpenArtifact={(artifact) => { openInArtifacts({ artifactId: artifact.artifactId, machine: null, title: artifact.title }); }}
     />
   );
 }

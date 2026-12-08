@@ -224,3 +224,70 @@ fn elicitation_cases() {
         }
     }
 }
+
+fn questions(v: Value) -> Vec<UserInputQuestion> {
+    serde_json::from_value(v).unwrap()
+}
+
+/// #4407: Codex asks an MCP tool approval as a requestUserInput question when its
+/// tool_call_mcp_elicitation feature is off. Full access answers it "Allow" (this call only), as it
+/// already auto-accepts the elicitation form; every other mode and every other question stays the
+/// person's.
+#[test]
+fn full_access_answers_only_codex_mcp_tool_approval_questions() {
+    let mcp = questions(json!([{
+        "id": "mcp_tool_call_approval_call-1",
+        "header": "Approve app tool call?",
+        "question": "Allow the goat MCP server to run tool \"goat_call\"?",
+        "isOther": false,
+        "options": [
+            {"label": "Allow", "description": "Run the tool and continue."},
+            {"label": "Allow for this session", "description": "Remember."},
+            {"label": "Cancel", "description": "Cancel this tool call."}
+        ]
+    }]));
+    assert_eq!(
+        full_access_mcp_tool_approval_answer(M::FullAccess, &mcp),
+        Some(json!({"answers": {"mcp_tool_call_approval_call-1": {"answers": ["Allow"]}}}))
+    );
+    for mode in [
+        M::ApprovalRequired,
+        M::AutoAcceptEdits,
+        M::Auto,
+        M::Unknown("later".into()),
+    ] {
+        assert_eq!(full_access_mcp_tool_approval_answer(mode, &mcp), None);
+    }
+    // A model's own question that merely offers "Allow" is never answered for the person.
+    let other = questions(json!([{
+        "id": "q-deploy", "header": "Deploy?", "question": "Deploy now?",
+        "options": [{"label": "Allow", "description": "Deploy."}, {"label": "Cancel", "description": "Stop."}]
+    }]));
+    assert_eq!(
+        full_access_mcp_tool_approval_answer(M::FullAccess, &other),
+        None
+    );
+    // A free-text or multi-question request, or one without the accept option, stays the person's.
+    let free = questions(json!([{
+        "id": "mcp_tool_call_approval_call-2", "header": "h", "question": "q", "isOther": true,
+        "options": [{"label": "Allow", "description": "d"}]
+    }]));
+    assert_eq!(
+        full_access_mcp_tool_approval_answer(M::FullAccess, &free),
+        None
+    );
+    let no_accept = questions(json!([{
+        "id": "mcp_tool_call_approval_call-3", "header": "h", "question": "q",
+        "options": [{"label": "Cancel", "description": "d"}]
+    }]));
+    assert_eq!(
+        full_access_mcp_tool_approval_answer(M::FullAccess, &no_accept),
+        None
+    );
+    let mut two = mcp.clone();
+    two.extend(mcp.clone());
+    assert_eq!(
+        full_access_mcp_tool_approval_answer(M::FullAccess, &two),
+        None
+    );
+}

@@ -159,6 +159,14 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       catch (error) { if (signal.aborted) throw new ForgeError("cancelled"); return []; }
       return adapter.pauseUpdates ? adapter.pauseUpdates(credential, signal) : [];
     },
+    async refusalReport(credential, signal) {
+      if (signal.aborted) throw new ForgeError("cancelled");
+      const pending = instances.get(credential.provider);
+      if (!pending) return [];
+      let adapter: ProviderAdapter;
+      try { adapter = await wait(pending, signal); } catch { if (signal.aborted) throw new ForgeError("cancelled"); return []; }
+      return adapter.refusalReport ? adapter.refusalReport(credential, signal) : [];
+    },
     async quotaReport(credential, signal) {
       if (signal.aborted) throw new ForgeError("cancelled");
       const pending = instances.get(credential.provider);
@@ -229,6 +237,13 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       if (signal.aborted) throw new ForgeError("cancelled");
       if (!adapter.getPullRequestActivity) throw new ForgeError("unavailable");
       return adapter.getPullRequestActivity(key, context.credential!, signal);
+    },
+    async getRepositoryParent(key, signal, context) {
+      const credential = context.credential;
+      if (!credential) throw new ForgeError("unauthenticated");
+      const adapter = await select(credential.provider, signal);
+      if (!adapter.getRepositoryParent) throw new ForgeError("unavailable");
+      return adapter.getRepositoryParent(key, credential, signal);
     },
     async getCheckoutInfo(key, signal, context) {
       const credential = context.credential;

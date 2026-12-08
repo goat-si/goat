@@ -57,7 +57,7 @@ pub(super) fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) 
 /// Applies a `ThreadChanged` update; when `runtime_mode` is being changed, routes the append
 /// through the target thread actor (`Msg::ChangeThread`) so it serializes against any concurrent
 /// `InterruptWithCeiling` / `InputWithCeiling` / `OrganizeWithCeiling`.
-pub(super) async fn change_maybe_serialized(
+pub(crate) async fn change_maybe_serialized(
     host: &Host,
     thread_id: &ThreadId,
     changed: ThreadChanged,

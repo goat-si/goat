@@ -903,3 +903,28 @@ it("says how to pair over Tailscale and that alerts need GOAT open without an ac
   expect(screen.container.textContent).toContain(TAILSCALE_LINE);
   expect(screen.container.textContent).toContain(ALERTS_LINE);
 });
+
+const GOAT2_MANUAL_HINT =
+  "This looks like a GOAT 2 computer. Address and code are for GOAT 1 hubs. To pair GOAT 2, open Settings › Machines › Pair a device on the computer, then scan its QR code or paste its pairing link below.";
+
+it("tells a GOAT 2 computer's six-digit code or Pen address apart from a hub pairing code and dials nothing", async () => {
+  using screen = setup();
+  harness.connect.mockClear();
+  screen.edit("Address", "100.101.102.103");
+  screen.edit("Code", "482 913");
+  await screen.submit();
+  expect(harness.connect).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain(GOAT2_MANUAL_HINT);
+
+  screen.edit("Address", "100.101.102.103:47021");
+  screen.edit("Code", "anything");
+  await screen.submit();
+  expect(harness.connect).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain(GOAT2_MANUAL_HINT);
+
+  // A GOAT 1 hub's opaque pairing code still dials.
+  screen.edit("Address", "100.101.102.103:3773");
+  screen.edit("Code", "pairing-token");
+  await screen.submit();
+  expect(harness.connect).toHaveBeenCalledTimes(1);
+});

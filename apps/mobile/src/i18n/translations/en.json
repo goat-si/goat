@@ -2542,5 +2542,12 @@
   "5af45aa8d6764ae9": "last state just now",
   "17e06e7e918d80b9": "last state {count} min ago",
   "8e56b5ab2be513ad": "last state {count} h ago",
-  "308ba8369bf20722": "last state {count} d ago"
+  "308ba8369bf20722": "last state {count} d ago",
+  "15ca2d6e518cfe96": "Runtime mode",
+  "a38c25e7b8565f15": "Supervised",
+  "cceea5cef0684b31": "Auto-accept edits",
+  "fd064d8807f0aaa2": "Auto",
+  "1eed3d794eed6b65": "Full access",
+  "ce2d6fc7e0cc101a": "This looks like a GOAT 2 computer. Address and code are for GOAT 1 hubs. To pair GOAT 2, open Settings › Machines › Pair a device on the computer, then scan its QR code or paste its pairing link below.",
+  "2e091fd9fa3a987f": "Address and code pair a GOAT 1 hub. A GOAT 2 computer pairs with its QR code or pairing link."
 }

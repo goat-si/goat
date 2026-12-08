@@ -1,11 +1,13 @@
+import { createHash } from "node:crypto";
 import { isIssueResult, isIssueCommentPage, isIssueSearchPage, validIssueCreatedSince, validIssueAccountId } from "./drivers/github-issue.ts";
+import { isRepositoryParent } from "./drivers/github-repository-parent.ts";
 import {
   errorFrame, ForgeError, HelperCredentialFence, hasOnlyKeys, isId, isObject, MAX_FRAME_LENGTH, MAX_PENDING,
   MAX_WRITER_BYTES, MAX_WRITER_FRAMES, PROTOCOL_VERSION, type ErrorCode, type ForgeDriver,
   type CredentialSnapshot, type PullRequestKey,
   type QuotaReport,
 } from "./protocol.ts";
-import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseQuotaReport, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
+import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseQuotaReport, parseRefusalReport, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest, parseRepositoryParentRequest } from "./validation.ts";
 import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult, PullRequestSearchResult } from "@goat2/contracts-rs";
 import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError, PartialRerunUnknown } from "./pr-writes.ts";
@@ -82,6 +84,26 @@ export function createServer(options: ServerOptions) {
   let closing: Promise<void> | undefined;
   let disposal: Promise<void> | undefined;
   const credentialFence = new HelperCredentialFence();
+  // Serialize snapshots per admitted credential. The revision is global to this helper
+  // generation, so it remains monotonic for each credential without retaining its secret.
+  const snapshotQueues = new Map<string, Promise<void>>();
+  let nextSnapshotRevision = 0;
+  async function withSnapshot<T>(credential: CredentialSnapshot, capture: () => Promise<T>): Promise<{ value: T; revision: number }> {
+    const key = createHash("sha256").update(JSON.stringify([credential.provider, credential.origin, credential.account, credential.sourceFingerprint, credential.credentialId ?? null, credential.generation ?? null, credential.value])).digest("hex");
+    const previous = snapshotQueues.get(key);
+    let release: () => void = () => {};
+    const tail = new Promise<void>((resolve) => { release = resolve; });
+    snapshotQueues.set(key, tail);
+    try {
+      if (previous) await previous;
+      const value = await capture();
+      if (nextSnapshotRevision >= Number.MAX_SAFE_INTEGER) throw new ForgeError("transport");
+      return { value, revision: ++nextSnapshotRevision };
+    } finally {
+      release();
+      if (snapshotQueues.get(key) === tail) snapshotQueues.delete(key);
+    }
+  }
   const dispose = (): Promise<void> => {
     if (disposal !== undefined) return disposal;
     try { disposal = Promise.resolve(driver?.dispose?.()).then(() => {}, () => {}); }
@@ -207,35 +229,46 @@ export function createServer(options: ServerOptions) {
       operations.delete(entry);
       entry.releaseOperation();
       late.delete(id);
-      entry.finish(entry.abort.signal.aborted ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "cancelled") } : frame);
+      entry.finish(entry.abort.signal.aborted ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "cancelled"), ...(isObject(frame) && Array.isArray(frame.refusals) ? { refusals: frame.refusals } : {}), ...(isObject(frame) && Array.isArray(frame.pauses) ? { pauses: frame.pauses } : {}), ...(isObject(frame) && Array.isArray(frame.quota) ? { quota: frame.quota } : {}), ...(isObject(frame) && typeof frame.snapshotRevision === "number" ? { snapshotRevision: frame.snapshotRevision } : {}) } : frame);
     };
     const respond = async (result: unknown, cause?: unknown) => {
       let pauses: unknown[] = [];
       // Present whenever the driver reports pauses: an empty list tells the host they are lifted.
       let reported = false;
       let quota: ReadonlyArray<QuotaReport> | undefined;
+      let refusals: ReturnType<typeof parseRefusalReport> | undefined;
       try {
-        if (heldCredential !== undefined && driver?.quotaReport && !entry.abort.signal.aborted) {
-          quota = parseQuotaReport(await driver.quotaReport(heldCredential, entry.abort.signal));
-          if (credentialFence.contains(quota)) throw new ForgeError("transport");
-        }
-        if (heldCredential !== undefined && driver?.pauseUpdates && !entry.abort.signal.aborted) {
-          reported = true;
-          const updates = parsePauses(await driver.pauseUpdates(heldCredential, entry.abort.signal));
-          const identity = {
-            provider: heldCredential.provider, origin: heldCredential.origin, account: heldCredential.account,
-            sourceFingerprint: heldCredential.sourceFingerprint,
-            ...(heldCredential.credentialId === undefined ? {} : { credentialId: heldCredential.credentialId, generation: heldCredential.generation }),
-          };
-          pauses = updates.map((update) => ({ identity, ...update }));
-          if (credentialFence.contains(pauses)) throw new ForgeError("transport");
+        let snapshotRevision: number | undefined;
+        if (heldCredential !== undefined && (driver?.refusalReport || driver?.quotaReport || driver?.pauseUpdates)) {
+          const held = heldCredential;
+          const snapshot = await withSnapshot(held, async () => {
+            if (driver?.refusalReport) {
+              const observed = parseRefusalReport(await driver.refusalReport(held, AbortSignal.timeout(1_000)));
+              if (credentialFence.contains(observed)) throw new ForgeError("transport");
+              refusals = observed;
+            }
+            if (driver?.quotaReport) {
+              const observed = parseQuotaReport(await driver.quotaReport(held, AbortSignal.timeout(1_000)));
+              if (credentialFence.contains(observed)) throw new ForgeError("transport");
+              quota = observed;
+            }
+            if (driver?.pauseUpdates) {
+              const updates = parsePauses(await driver.pauseUpdates(held, AbortSignal.timeout(1_000)));
+              const identity = { provider: held.provider, origin: held.origin, account: held.account, sourceFingerprint: held.sourceFingerprint, ...(held.credentialId === undefined ? {} : { credentialId: held.credentialId, generation: held.generation }) };
+              const observed = updates.map((update) => ({ identity, ...update }));
+              if (credentialFence.contains(observed)) throw new ForgeError("transport");
+              pauses = observed;
+              reported = true;
+            }
+          });
+          snapshotRevision = snapshot.revision;
         }
         const code = safeCode(cause);
         const retryAt = cause instanceof ForgeError ? cause.retryAt : undefined;
         const acceptedRuns = cause instanceof ForgeError ? cause.acceptedRuns : undefined;
         const observed = pauses.map((pause) => (pause as { until: number }).until);
         const retry = retryAt ?? (observed.length ? Math.max(...observed) : undefined);
-        const extra = { ...(reported ? { pauses } : {}), ...(quota === undefined ? {} : { quota }) };
+        const extra = { ...(reported ? { pauses } : {}), ...(quota === undefined ? {} : { quota }), ...(refusals === undefined ? {} : { refusals }), ...(snapshotRevision === undefined ? {} : { snapshotRevision }) };
         if (cause === undefined && method === "pr.list" && result !== undefined && !credentialFence.contains(result)) {
           const key = parsePullRequestListRequest(params).key;
           let page = result as PullRequestListResult;
@@ -272,7 +305,7 @@ export function createServer(options: ServerOptions) {
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry, acceptedRuns), ...extra }
           : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "transport"), ...extra }
           : { id, result, ...extra });
-      } catch (error) { complete({ id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : safeCode(error)), ...(pauses.length ? { pauses } : {}) }); }
+      } catch (error) { complete({ id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : safeCode(error)), ...(refusals === undefined ? {} : { refusals }) }); }
     };
     try {
       Promise.resolve(credentialFence.run(() => operation(entry.abort.signal, hold), releaseCredentials)).then(
@@ -374,6 +407,21 @@ export function createServer(options: ServerOptions) {
           const result: unknown = structuredClone(page);
           if (!isSearchResultFor(key, result) || !(result as PullRequestSearchResult).items.every(isSummary) ||
               containsCredential(result, context.credential)) throw new ForgeError("transport");
+          return result;
+        });
+      }
+      case "repository.parent": {
+        if (driver === undefined) throw new ForgeError("bad_request");
+        const { key, context } = parseRepositoryParentRequest(params);
+        hold(context.credential);
+        const run = () => {
+          const operation = driver?.getRepositoryParent?.(key, signal, context);
+          if (!operation) throw new ForgeError("unavailable");
+          return operation;
+        };
+        return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((value) => {
+          const result: unknown = structuredClone(value);
+          if (!isRepositoryParent(result, key.repository) || containsCredential(result, context.credential)) throw new ForgeError("transport");
           return result;
         });
       }
@@ -585,7 +633,7 @@ export function createServer(options: ServerOptions) {
         return;
       }
       const target = pending.get(frame.params.targetId);
-if (target !== undefined && (["issue.get", "issue.comments", "issue.search", "pr.get", "pr.detail", "pr.activity", "pr.list", "pr.search", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.deployments", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
+if (target !== undefined && (["issue.get", "issue.comments", "issue.search", "pr.get", "pr.detail", "pr.activity", "pr.list", "pr.search", "pr.timeline", "pr.check_log", "pr.workflow_runs", "pr.deployments", "pr.viewed_files", "pr.diff", "pr.diff_file_contents", "forge.providers", "credential.gitlab_cli", "pr.checkout_info", "repository.parent"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
         // One waiting acknowledgement per target keeps reservations bounded by the
         // admission limit; a repeated cancel is refused instead of queued.
         if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }

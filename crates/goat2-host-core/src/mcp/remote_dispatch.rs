@@ -1728,6 +1728,8 @@ pub(crate) struct PeerRpcClient {
     /// Peer accepts deployment reads and review actions.
     supports_ui_remote_pr_deployments: bool,
     supports_ui_remote_pr_templates: bool,
+    supports_ui_remote_repository_parent: bool,
+    supports_ui_remote_create_pr_fork: bool,
     supports_ui_remote_settings: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT] (lane RP).
     supports_ui_remote_add_project: bool,
@@ -1748,6 +1750,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_computer_use: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES].
     supports_ui_remote_devices: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING].
+    supports_ui_remote_fleet_routing: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MEMORY].
     supports_ui_remote_memory: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_BOTS].
@@ -1787,6 +1791,8 @@ pub(crate) struct PeerRpcClient {
     supports_fleet_update_report: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN] (#4438).
     supports_machine_drain: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_APPLY].
+    supports_fleet_update_apply: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY].
     supports_wait_reply: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS].
@@ -2097,6 +2103,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN),
+        supports_fleet_update_apply: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_APPLY),
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,
@@ -2146,6 +2157,16 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_TEMPLATES),
+        supports_ui_remote_repository_parent: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_REPOSITORY_PARENT),
+        supports_ui_remote_create_pr_fork: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_CREATE_PR_FORK),
         supports_ui_remote_settings,
         supports_ui_remote_add_project: hello
             .hello
@@ -2197,6 +2218,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES),
+        supports_ui_remote_fleet_routing: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING),
         supports_ui_remote_memory: hello
             .hello
             .capabilities
@@ -2666,6 +2692,35 @@ async fn handle_peer_rpc_body(
                 );
             }
             crate::control::machine::apply_peer_drain_action(host, action, if_fence.as_deref())
+        }
+        PeerRpcBody::FleetUpdateApply {
+            server_ids,
+            runtime_ids,
+        } => {
+            // Another machine's Update dialog applies this machine's own updates: full peers only (checked again
+            // here for callers without the stream gate). The answer is returned before a server update here
+            // restarts this host (FleetBackend::start_staged_server_update).
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteUpdate)) {
+                return PeerRpcResponse::from_surface(
+                    req_id,
+                    SurfaceResult::err(
+                        ErrorCode::PermissionDenied,
+                        "not_allowed",
+                        "Only a full peer may update this machine",
+                        false,
+                    ),
+                );
+            }
+            let result = host
+                .fleet_updater()
+                .member_apply(server_ids, runtime_ids)
+                .await;
+            match serde_json::to_value(&result) {
+                Ok(value) => SurfaceResult::ok(value),
+                Err(err) => {
+                    SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
+                }
+            }
         }
         PeerRpcBody::UiAttachmentOffer {
             thread_id,

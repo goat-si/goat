@@ -1,0 +1,7 @@
+{
+  "type": "fleet_routing",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "request": { "kind": "remoteMcpSettings", "defaultScope": "mcp:read" },
+  "machine": { "nodeId": "dev-b", "name": "Mac Studio" }
+}

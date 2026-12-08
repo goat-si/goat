@@ -4,7 +4,9 @@ import {
   parseHevcAnnexBNalus,
   parseHevcLengthPrefixedNalus,
   parseGhevFrame,
+  unwrapPfwsFrame,
   extractHevcNalus,
+  PFWS_HEADER_BYTES,
   GHEV_FLAG_KEYFRAME,
   GHEV_FLAG_HAS_PARAM_SETS,
   GHEV_FLAG_DISCONTINUITY,
@@ -17,6 +19,15 @@ import {
   nalusToAnnexBAu,
   createHevcStreamClient,
 } from './hevcStreamClient';
+
+function encodePfws(payload: Uint8Array, version = 1, flags = 0, controlEpoch = 1n): ArrayBuffer {
+  const out = new Uint8Array(PFWS_HEADER_BYTES + payload.length);
+  out.set([0x50, 0x46, 0x57, 0x53, version, flags, 0, 0], 0);
+  const view = new DataView(out.buffer);
+  view.setBigUint64(8, controlEpoch, false);
+  out.set(payload, PFWS_HEADER_BYTES);
+  return out.buffer;
+}
 
 function encodeGhev(payload: Uint8Array, flags: number, timestampUs = 1000): ArrayBuffer {
   const out = new Uint8Array(16 + payload.length);
@@ -111,6 +122,36 @@ describe('HEVC framing', () => {
     expect(extractHevcNalus(new Uint8Array(inlineDupBuf)).nalus.map((n) => ((n[0] ?? 0) >> 1) & 63)).toEqual([
       32, 33, 34, 19,
     ]);
+  });
+
+  it('unwraps 16-byte PFWS v1 envelopes carrying GHEV or Annex-B payloads and drops malformed/unsupported PFWS frames', () => {
+    const ghevPayload = new Uint8Array(
+      encodeGhev(
+        nalusToLengthPrefixedAu([vps, sps, pps, key]),
+        GHEV_FLAG_KEYFRAME | GHEV_FLAG_HAS_PARAM_SETS | GHEV_FLAG_HVCC_LENGTH_PREFIXED,
+        77_000,
+      ),
+    );
+    const pfwsGhev = new Uint8Array(encodePfws(ghevPayload, 1, 0, 42n));
+    expect(unwrapPfwsFrame(pfwsGhev)?.byteLength).toBe(ghevPayload.byteLength);
+    const extractedGhev = extractHevcNalus(pfwsGhev);
+    expect(extractedGhev.timestampUs).toBe(77_000);
+    expect(extractedGhev.nalus.map((n) => ((n[0] ?? 0) >> 1) & 63)).toEqual([32, 33, 34, 19]);
+
+    const annexbPayload = nalusToAnnexBAu([vps, sps, pps, key]);
+    const pfwsAnnexB = new Uint8Array(encodePfws(annexbPayload, 1, 0, 43n));
+    expect(extractHevcNalus(pfwsAnnexB).nalus.map((n) => ((n[0] ?? 0) >> 1) & 63)).toEqual([32, 33, 34, 19]);
+
+    // Truncated (< 16 bytes), empty payload (=== 16 bytes), or unsupported version (!== 1) drop cleanly.
+    const truncated = Uint8Array.of(0x50, 0x46, 0x57, 0x53, 1, 0, 0, 0, 0, 0);
+    const emptyPayload = new Uint8Array(encodePfws(new Uint8Array(0), 1));
+    const badVersion = new Uint8Array(encodePfws(ghevPayload, 2));
+    expect(unwrapPfwsFrame(truncated)).toBeNull();
+    expect(unwrapPfwsFrame(emptyPayload)).toBeNull();
+    expect(unwrapPfwsFrame(badVersion)).toBeNull();
+    expect(extractHevcNalus(truncated).nalus).toEqual([]);
+    expect(extractHevcNalus(emptyPayload).nalus).toEqual([]);
+    expect(extractHevcNalus(badVersion).nalus).toEqual([]);
   });
 });
 
@@ -633,6 +674,219 @@ describe('HEVC stream client', () => {
 
       client.stop();
       expect(openFrames).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('decodes PFWS v1 + GHEV frames end-to-end and ignores malformed PFWS packets without configuring decoder', async () => {
+    const t = setup();
+    const badVer = encodePfws(new Uint8Array(au(vps, sps, pps, key)), 2);
+    t.socket.send(badVer);
+    await tick();
+    expect(t.decoder).toBeUndefined();
+
+    const ghevKey = new Uint8Array(
+      encodeGhev(
+        nalusToLengthPrefixedAu([vps, sps, pps, key]),
+        GHEV_FLAG_KEYFRAME | GHEV_FLAG_HAS_PARAM_SETS | GHEV_FLAG_HVCC_LENGTH_PREFIXED,
+        12_000,
+      ),
+    );
+    t.socket.send(encodePfws(ghevKey, 1, 0, 9n));
+    await tick();
+    expect(t.decoder.configure).toHaveBeenCalledTimes(1);
+    expect(t.decoder.decode).toHaveBeenCalledTimes(1);
+    t.client.stop();
+  });
+
+  it('serializes ArrayBuffer frames behind queued Blob frames so ArrayBuffers cannot overtake Blobs', async () => {
+    const t = setup();
+    let resolveBlob!: (buf: ArrayBuffer) => void;
+    const keyBlob = new Blob();
+    keyBlob.arrayBuffer = () =>
+      new Promise<ArrayBuffer>((resolve) => {
+        resolveBlob = resolve;
+      });
+
+    // Blob keyframe arrives first, followed immediately by an ArrayBuffer delta before Blob resolves.
+    t.socket.send(keyBlob);
+    t.socket.send(au(delta));
+    await tick();
+    // Delta must wait behind the queued Blob rather than running early and being dropped.
+    expect(t.decoder).toBeUndefined();
+
+    resolveBlob(au(vps, sps, pps, key));
+    await tick();
+    expect(t.decoder.decode).toHaveBeenCalledTimes(2);
+    expect(
+      t.decoder.decode.mock.calls.map((c) => (c[0] as { init: EncodedVideoChunkInit }).init.type),
+    ).toEqual(['key', 'delta']);
+    t.client.stop();
+  });
+
+  it('arms firstFrameTimer on connect() handshake stall and keyframeWaitTimer when VCL arrives before SPS/PPS', async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: FakeSocket[] = [];
+      const onReconnecting = vi.fn();
+      class FakeSocket {
+        binaryType = '';
+        onmessage: ((e: { data: unknown }) => void) | null = null;
+        onerror: ((e: unknown) => void) | null = null;
+        onclose: ((e: unknown) => void) | null = null;
+        onopen: (() => void) | null = null;
+        close = vi.fn();
+        constructor() { sockets.push(this); }
+      }
+      class FakeDecoder {
+        static isConfigSupported = vi.fn(async (config: VideoDecoderConfig) => ({ supported: true, config }));
+        state = 'unconfigured';
+        decodeQueueSize = 0;
+        configure = vi.fn(() => { this.state = 'configured'; });
+        decode = vi.fn();
+        close = vi.fn(() => { this.state = 'closed'; });
+      }
+      class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+
+      const client = createHevcStreamClient({
+        url: 'ws://test/stream.hevc',
+        sink: { present: () => true },
+        onFallback: vi.fn(),
+        onReconnecting,
+        firstFrameTimeoutMs: 2_000,
+        keyframeWaitTimeoutMs: 1_000,
+        WebSocket: FakeSocket as unknown as typeof WebSocket,
+        VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
+        EncodedVideoChunk: FakeChunk as unknown as typeof EncodedVideoChunk,
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+      });
+      client.start();
+      expect(sockets).toHaveLength(1);
+
+      // 1. Socket never fires onopen -> firstFrameTimeoutMs armed in connect() must still trigger reconnect.
+      vi.advanceTimersByTime(1_999);
+      expect(onReconnecting).toHaveBeenCalledTimes(0);
+      vi.advanceTimersByTime(1);
+      expect(onReconnecting).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(500);
+      expect(sockets).toHaveLength(2);
+
+      // 2. VCL delta arrives without SPS/PPS -> keyframeWaitTimeoutMs must trigger reconnect cleanly.
+      sockets[1]!.onmessage?.({ data: au(delta) });
+      await tick();
+      vi.advanceTimersByTime(999);
+      expect(onReconnecting).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      expect(onReconnecting).toHaveBeenCalledTimes(2);
+
+      // 3. stop() clears timers cleanly.
+      client.stop();
+      vi.advanceTimersByTime(30_000);
+      expect(sockets).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('toggles preferAnnexB across reconnect attempts when hvcc decoder stalls with 0 decoded frames', async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: FakeSocket[] = [];
+      const configuredConfigs: VideoDecoderConfig[] = [];
+      const decodedPayloads: Uint8Array[] = [];
+      const onReconnecting = vi.fn();
+
+      class FakeSocket {
+        binaryType = '';
+        onmessage: ((e: { data: unknown }) => void) | null = null;
+        onerror: ((e: unknown) => void) | null = null;
+        onclose: ((e: unknown) => void) | null = null;
+        onopen: (() => void) | null = null;
+        close = vi.fn();
+        constructor() { sockets.push(this); }
+        send(data: ArrayBuffer) { this.onmessage?.({ data }); }
+      }
+      class FakeDecoder {
+        static isConfigSupported = vi.fn(async (config: VideoDecoderConfig) => ({ supported: true, config }));
+        state = 'unconfigured';
+        decodeQueueSize = 0;
+        configure = vi.fn((config: VideoDecoderConfig) => {
+          configuredConfigs.push(config);
+          this.state = 'configured';
+        });
+        decode = vi.fn((chunk: { init: EncodedVideoChunkInit }) => {
+          decodedPayloads.push(chunk.init.data as Uint8Array);
+          // Emit 0 frames to simulate hardware decoder stall.
+        });
+        close = vi.fn(() => { this.state = 'closed'; });
+      }
+      class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
+
+      const client = createHevcStreamClient({
+        url: 'ws://test/stream.hevc',
+        sink: { present: () => true },
+        onFallback: vi.fn(),
+        onReconnecting,
+        decoderStallTimeoutMs: 1_000,
+        firstFrameTimeoutMs: 2_500,
+        WebSocket: FakeSocket as unknown as typeof WebSocket,
+        VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
+        EncodedVideoChunk: FakeChunk as unknown as typeof EncodedVideoChunk,
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+      });
+      client.start();
+
+      // Attempt 1: defaults to hvcc (description present). Stalls with 0 decoded frames.
+      sockets[0]!.send(au(vps, sps, pps, key));
+      await tick();
+      expect(configuredConfigs).toHaveLength(1);
+      expect(configuredConfigs[0]!.description).toBeInstanceOf(Uint8Array);
+      expect(Array.from(decodedPayloads[0]!.slice(0, 4))).toEqual([0, 0, 0, 3]);
+
+      vi.advanceTimersByTime(1_000); // decoderStallTimeoutMs triggers reconnect & toggles preferAnnexB -> true
+      expect(onReconnecting).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(500);
+      expect(sockets).toHaveLength(2);
+
+      // Attempt 2: preferAnnexB === true -> configures Annex-B (no description) and sends start-code prefixed AU.
+      sockets[1]!.send(au(vps, sps, pps, key));
+      await tick();
+      expect(configuredConfigs).toHaveLength(2);
+      expect(configuredConfigs[1]!.description).toBeUndefined();
+      expect(Array.from(decodedPayloads[1]!.slice(0, 4))).toEqual([0, 0, 0, 1]);
+
+      // Disable decoderStallTimeoutMs path via a fresh client to prove firstFrameTimeoutMs also toggles preferAnnexB.
+      client.stop();
+      sockets.length = 0;
+      configuredConfigs.length = 0;
+
+      const client2 = createHevcStreamClient({
+        url: 'ws://test/stream.hevc',
+        sink: { present: () => true },
+        onFallback: vi.fn(),
+        onReconnecting,
+        decoderStallTimeoutMs: 0,
+        firstFrameTimeoutMs: 1_500,
+        WebSocket: FakeSocket as unknown as typeof WebSocket,
+        VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
+        EncodedVideoChunk: FakeChunk as unknown as typeof EncodedVideoChunk,
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+      });
+      client2.start();
+      sockets[0]!.send(au(vps, sps, pps, key));
+      await tick();
+      expect(configuredConfigs[0]!.description).toBeInstanceOf(Uint8Array);
+
+      vi.advanceTimersByTime(1_500); // firstFrameTimeoutMs with fed hvcc frames toggles preferAnnexB -> true
+      vi.advanceTimersByTime(500);
+      sockets[1]!.send(au(vps, sps, pps, key));
+      await tick();
+      expect(configuredConfigs[1]!.description).toBeUndefined();
+      client2.stop();
     } finally {
       vi.useRealTimers();
     }

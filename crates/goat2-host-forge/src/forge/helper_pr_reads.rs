@@ -503,6 +503,8 @@ mod tests {
             closing: AtomicBool::new(false),
             timeout: Duration::from_secs(10),
             restored: Mutex::new(std::collections::HashSet::new()),
+            refusal_sequences: Mutex::new(std::collections::HashMap::new()),
+            snapshot_revisions: Mutex::new(std::collections::HashMap::new()),
         });
         let backend = HelperBackend::new(HelperConfig {
             program: "unused".into(),
@@ -601,6 +603,8 @@ mod tests {
             closing: AtomicBool::new(false),
             timeout: Duration::from_secs(10),
             restored: Mutex::new(std::collections::HashSet::new()),
+            refusal_sequences: Mutex::new(std::collections::HashMap::new()),
+            snapshot_revisions: Mutex::new(std::collections::HashMap::new()),
         });
         let backend = HelperBackend::new(HelperConfig {
             program: "unused".into(),

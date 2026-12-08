@@ -93,6 +93,8 @@
   "settings.bot.picker.unsaved": "未保存",
   "settings.bot.remoteOn": "{machine} のボットとチャネルです。読み取りと変更はそちらで行われます。",
   "settings.bot.remoteUnavailable": "{machine} のボットとチャネルを今はここから開けません。{machine} がオフラインか、このマシンの GOAT 2 の更新が必要です。",
+  "settings.bot.runtimeMode.supervised": "監督あり",
+  "settings.bot.runtimeMode.title": "実行モード",
   "settings.bot.save": "保存",
   "settings.bot.saving": "保存中…",
   "settings.bot.subtitle": "ボットを選んで、外見、モデル、指示、メモリを変更します。",

@@ -718,7 +718,7 @@ NodeTest.test("validateReleaseGates rejects a green fast-only push run and point
     () => validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, fastOnly.ports),
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      NodeAssert.match(message, /missing passing required job\(s\): Rust, Pen \(Go\), Web & Desktop, Web browser, Mobile\./);
+      NodeAssert.match(message, /missing passing required job\(s\): Rust, Cross-platform, Pen \(Go\), Web & Desktop, Web browser, Mobile\./);
       NodeAssert.ok(message.includes(FULL_CI_HINT), message);
       NodeAssert.match(message, /scripts\/ci-full\.sh/);
       return true;
@@ -760,7 +760,13 @@ NodeTest.test("ci.yml runs every required job but Repo Hygiene only on a lane=fu
     NodeAssert.ok(block, `ci.yml has no job named ${required}`);
     const condition = /\n    if: (.+)\n/.exec(block)?.[1] ?? "";
     if (required === "Repo Hygiene") {
-      NodeAssert.equal(condition, "", "Repo Hygiene runs on every event");
+      // Every event except a push whose head commit is a PR merge (it already passed fast CI on its exact head).
+      NodeAssert.equal(
+        condition,
+        // Double-quoted: in a plain YAML scalar " #" would start a comment and cut the expression.
+        "\"${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) }}\"",
+        "Repo Hygiene runs on every event but a PR merge push",
+      );
       continue;
     }
     // The exact shape, so an added "|| github.event_name == 'push'" cannot slip through.
@@ -770,9 +776,25 @@ NodeTest.test("ci.yml runs every required job but Repo Hygiene only on a lane=fu
       `${required}: ${condition}`,
     );
   }
-  for (const fast of ["Fast TypeScript checks", "Fast Rust check"]) {
+  for (const fast of ["Fast TypeScript checks", "Fast Rust check", "Fast Windows Rust check"]) {
     NodeAssert.ok(jobs.has(fast), `ci.yml has no job named ${fast}`);
     NodeAssert.ok(!(REQUIRED_CI_JOBS as readonly string[]).includes(fast));
+  }
+  // Owner rule: the PR Fast Gate and every job it waits on run on hosted ubuntu-latest. The one exception is the
+  // FAST_CI_LIDGE switch (#4511), which moves them to lidge only for same-repository PRs; fork PRs stay hosted.
+  const fastLidgeRunsOn =
+    "\n    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"lidge\"]') || 'ubuntu-latest' }}\n";
+  const gate = jobs.get("PR Fast Gate");
+  NodeAssert.ok(gate, "ci.yml has no job named PR Fast Gate");
+  const gateNeeds = /\n    needs: \[(.+)\]\n/.exec(gate)?.[1]?.split(",").map((id) => id.trim()) ?? [];
+  NodeAssert.ok(gateNeeds.includes("fast-windows"), "PR Fast Gate must wait on fast-windows");
+  for (const id of [...gateNeeds, "ci-pr-gate"]) {
+    const block = blocks.find((candidate) => candidate.startsWith(`  ${id}:\n`));
+    NodeAssert.ok(block, `ci.yml has no job id ${id}`);
+    NodeAssert.ok(
+      block.includes("\n    runs-on: ubuntu-latest\n") || block.includes(fastLidgeRunsOn),
+      `${id} must run on ubuntu-latest (or lidge only behind FAST_CI_LIDGE for same-repository PRs)`,
+    );
   }
   NodeAssert.match(ciYml, /group: .*github\.event_name == 'workflow_dispatch' && github\.run_id/);
 

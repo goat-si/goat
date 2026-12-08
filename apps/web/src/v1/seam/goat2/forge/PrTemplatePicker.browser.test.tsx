@@ -137,3 +137,57 @@ it("keeps a manually edited body when the user switches templates", async () => 
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]?.prBody).toBe("My edits");
 });
+
+it.each([true, false])("loads and submits a template from the selected fork parent (generation=%s)", async (generation) => {
+  const sent: ForgeGitActionInput[] = [];
+  const load = vi.fn(async (input: { targetParent?: boolean }) => input.targetParent
+    ? [{ path: ".github/PULL_REQUEST_TEMPLATE/parent.md", body: "Parent template" }]
+    : [{ path: ".github/PULL_REQUEST_TEMPLATE/fork.md", body: "Fork template" }]);
+  const base = createTestForgePort({ enabled: true, onGitAction: (action) => sent.push(action) });
+  installForgePort({ ...base, supportsPrBaseSelection: () => true, supportsPrTemplates: () => true,
+    supportsRepositoryParent: () => true, supportsForkCreate: () => true,
+    getRepositoryParent: async () => ({ repository: "fork/project", parent: "upstream/project", parentRemote: "upstream" }),
+    getPrTemplates: load,
+  });
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }),
+    watchHostStatus: (callback: (status: { gitTextGeneration: boolean }) => void) => { callback({ gitTextGeneration: generation }); return () => {}; },
+    listRefs: async (input: { limit?: number }) => ({ ok: true, value: { isRepo: true, hasPrimaryRemote: true, primaryRemote: "origin", nextCursor: null, totalCount: 1, refs: input.limit === 1 ? [] : [{ name: "upstream/main", remoteName: "upstream" }] } }),
+  } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" /></V1Boundary></HostProvider>);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Create PR" }).click();
+  await expect.element(page.getByRole("option", { name: ".github/PULL_REQUEST_TEMPLATE/fork.md" })).toBeInTheDocument();
+  await page.getByRole("checkbox", { name: "Create in upstream/project" }).click();
+  await expect.element(page.getByRole("option", { name: ".github/PULL_REQUEST_TEMPLATE/parent.md" })).toBeInTheDocument();
+  await page.getByRole("combobox", { name: "Pull request template" }).selectOptions(".github/PULL_REQUEST_TEMPLATE/parent.md");
+  if (!generation) await page.getByRole("textbox", { name: "Pull request title" }).fill("Parent fix");
+  await page.getByRole("button", { name: "Create PR", exact: true }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(load).toHaveBeenCalledWith(expect.objectContaining({ targetParent: true }));
+  expect(sent[0]).toMatchObject({ prTargetParent: true, prTemplatePath: ".github/PULL_REQUEST_TEMPLATE/parent.md" });
+  expect(sent[0]?.prBody).toBe(generation ? undefined : "Parent template");
+});
+
+it("hides fork templates while parent templates are loading", async () => {
+  let release: ((choices: PrTemplateChoice[]) => void) | undefined;
+  const load = vi.fn(({ targetParent }: { targetParent?: boolean }) => targetParent
+    ? new Promise<PrTemplateChoice[]>((resolve) => { release = resolve; })
+    : Promise.resolve([{ path: ".github/fork.md", body: "Fork" }]));
+  function Example() {
+    const [targetParent, setTargetParent] = useState(false);
+    return <><button onClick={() => setTargetParent(true)}>Choose parent</button>
+      <PrTemplatePicker base="main" targetParent={targetParent} cwd="/repo" threadId="t1" load={load} value="" onChange={() => {}} />
+    </>;
+  }
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { release?.([]); root.unmount(); el.remove(); };
+  root.render(<V1Boundary><Example /></V1Boundary>);
+  await expect.element(page.getByRole("option", { name: ".github/fork.md" })).toBeInTheDocument();
+  await page.getByRole("button", { name: "Choose parent" }).click();
+  expect(document.querySelector('option[value=".github/fork.md"]')).toBeNull();
+  await expect.poll(() => !!release).toBe(true);
+  release?.([{ path: ".github/parent.md", body: "Parent" }]);
+  await expect.element(page.getByRole("option", { name: ".github/parent.md" })).toBeInTheDocument();
+});

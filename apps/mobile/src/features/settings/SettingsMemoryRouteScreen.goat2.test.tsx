@@ -264,3 +264,32 @@ it("shows the saved notice once after an app restart and clears it", async () =>
   expect(alert).toHaveBeenCalledTimes(1);
   alert.mockRestore();
 });
+
+async function renderGoat2MemoryEntry(capabilities: string[]) {
+  const h = harness = createNativeMemoryHarness();
+  // A GOAT 2 host never sets capabilities.memory; only phone_hello says it serves memory.
+  h.registry.set(h.configs(nativeEnv), { environment: { capabilities: {} }, settings: {} } as never);
+  h.registry.set(h.prepared(nativeEnv), Option.some({ target: { _tag: "Goat2PenConnectionTarget" } } as never));
+  h.registry.mount(h.transport(nativeEnv));
+  h.registry.set(h.transport(nativeEnv), Option.some({
+    client: { "goat2.phoneCapabilities": () => Effect.succeed(capabilities) },
+  } as never));
+  const { MemoryEnvironmentEntry } = await import("./SettingsMemoryRouteScreen");
+  view = renderNative(h, <MemoryEnvironmentEntry environmentId={nativeEnv} />);
+  await view.render();
+  // The capability list is read from the live session asynchronously, as on a real host.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  return { h, view };
+}
+
+it("shows the Settings Memory row for a GOAT 2 host that advertises host_memory", async () => {
+  const { h, view } = await renderGoat2MemoryEntry(["usage_ledger", "host_memory"]);
+  expect(view.container.textContent).toContain("Memory · Test hub");
+  await view.click("Memory · Test hub");
+  expect(h.navigations).toMatchObject([["SettingsMemory", { environmentId: nativeEnv }]]);
+});
+
+it("hides the Settings Memory row for a GOAT 2 host without host_memory", async () => {
+  const { view } = await renderGoat2MemoryEntry(["usage_ledger"]);
+  expect(view.container.textContent).not.toContain("Memory · Test hub");
+});

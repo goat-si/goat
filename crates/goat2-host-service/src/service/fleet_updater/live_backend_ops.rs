@@ -220,6 +220,7 @@ impl FleetBackend for LiveFleetBackend {
         target: &FleetTarget,
         entry: &FleetServerUpdateEntry,
     ) -> Result<ApplyStepOutcome, String> {
+        self.refuse_while_restarting()?;
         let Some(version_arg) = entry
             .available_version
             .as_deref()
@@ -250,26 +251,9 @@ impl FleetBackend for LiveFleetBackend {
 
         let apply_timeout = Duration::from_secs(120);
         if target.is_local {
-            let (ok, _stdout, stderr) = self
-                .run_local_command(
-                    "goat2-host",
-                    &[
-                        "update",
-                        "--yes",
-                        "--base-url",
-                        base_url,
-                        "--version",
-                        version_arg,
-                    ],
-                    apply_timeout,
-                )
+            // Staged now; the restart onto it starts once the whole apply is done, right before it answers.
+            self.stage_own_server(base_url, version_arg, apply_timeout)
                 .await?;
-            if !ok {
-                return Err(format!(
-                    "local server update failed: {}",
-                    failure_detail(&stderr)
-                ));
-            }
         } else {
             let remote_base_url = crate::update::resolve_installer_base_url(base_url)?;
             let prep_req = crate::ssh::host_prepare::SshHostPrepareRequest {
@@ -279,14 +263,7 @@ impl FleetBackend for LiveFleetBackend {
                 force_upgrade: true,
                 ..Default::default()
             };
-            // Keep inner timeouts strictly bounded below FleetUpdaterConfig::apply_timeout (300s).
-            let prep_cfg = crate::ssh::host_prepare::SshHostPrepareConfig {
-                command_timeout: Duration::from_secs(20),
-                transfer_timeout: Duration::from_secs(90),
-                install_timeout: Duration::from_secs(90),
-                health_wait_timeout: Duration::from_secs(20),
-                ..Default::default()
-            };
+            let prep_cfg = remote_update_prepare_config();
             let prep_res = crate::ssh::host_prepare::prepare_host_with_config(
                 &crate::ssh::host_prepare::ProcessSshTransport::default(),
                 &prep_req,
@@ -317,6 +294,7 @@ impl FleetBackend for LiveFleetBackend {
         target: &FleetTarget,
         entry: &FleetRuntimeUpdateEntry,
     ) -> Result<ApplyStepOutcome, String> {
+        self.refuse_while_restarting()?;
         let Some(version) = entry
             .available_version
             .as_deref()
@@ -599,6 +577,10 @@ impl FleetBackend for LiveFleetBackend {
         self.fetch_latest_server_version().await
     }
 
+    async fn start_staged_server_update(&self) -> Result<(), String> {
+        self.start_own_server_update().await
+    }
+
     async fn home_link_status(&self, home: &FleetTarget) -> Result<String, String> {
         let (facts, login_path) = self.runtime_facts(home).await?;
         let Some(ocx) = runtime_install::installs(&facts)
@@ -694,5 +676,30 @@ impl FleetBackend for LiveFleetBackend {
             let _ = done.send(end);
         });
         Ok(result)
+    }
+}
+
+/// The host-prepare timeouts of a remote server update, whose worst case stays below
+/// FleetUpdaterConfig::apply_timeout (300 s) so a slow update fails with its own stage, never the
+/// generic apply timeout. The health wait covers the restarted host and its Pen 2 route coming
+/// back, and a keepalive host (Linux without a systemd user manager) restarting within its 30 s.
+pub(crate) fn remote_update_prepare_config() -> crate::ssh::host_prepare::SshHostPrepareConfig {
+    crate::ssh::host_prepare::SshHostPrepareConfig {
+        command_timeout: Duration::from_secs(14),
+        transfer_timeout: Duration::from_secs(20),
+        install_timeout: Duration::from_secs(90),
+        health_wait_timeout: Duration::from_secs(60),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    #[test]
+    fn a_remote_update_fits_inside_the_apply_timeout() {
+        let cfg = super::remote_update_prepare_config();
+        let apply = super::super::FleetUpdaterConfig::default().apply_timeout;
+        let worst = cfg.worst_case_release_upgrade();
+        assert!(worst < apply, "{worst:?} >= {apply:?}");
     }
 }

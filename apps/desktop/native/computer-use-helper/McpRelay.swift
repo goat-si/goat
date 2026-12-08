@@ -135,7 +135,7 @@ func runMcp() -> Never {
     exit(info.si_code == CLD_EXITED ? info.si_status : 128 + info.si_status)
   }
   // The cursor overlay (Overlay.swift) runs AppKit's loop when the proxy opened its channel.
-  runOverlayIfConnected(native: native)
+  runOverlayIfConnected(native: native, driverPid: child)
   dispatchMain()
 }
 

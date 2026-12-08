@@ -483,6 +483,8 @@ async fn scan(
         is_repo: true,
         source_control_provider,
         has_primary_remote,
+        repository_parent: None,
+        repository_parent_remote: None,
         publish_pending: None,
         is_default_ref,
         ref_name,

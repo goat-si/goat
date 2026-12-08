@@ -10,6 +10,7 @@ import { HostProvider, type HostContextValue } from "../../../../host/HostProvid
 import type { PreviewFrameNoPicture } from "@goat2/contracts-rs";
 import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
+import { resetLiveDeviceFramesForTests } from "./livePictureSource.ts";
 import { noteBrowserOwner } from "../browser/personHold.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -38,12 +39,17 @@ let cleanup: (() => void) | undefined;
 afterEach(() => {
   cleanup?.();
   cleanup = undefined;
+  resetLiveDeviceFramesForTests();
   vi.useRealTimers();
   vi.restoreAllMocks();
   Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
 });
 
-async function mountWithFakeHost(initialCards: readonly PreviewCard[] = [baseCard], initialStopped = false) {
+async function mountWithFakeHost(
+  initialCards: readonly PreviewCard[] = [baseCard],
+  initialStopped = false,
+  initialDockedHidden = false,
+) {
   const fake = new FakeHost(demoWorld(), { connect: "never", runStepMs: 5 });
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
   fake.reconnect();
@@ -52,12 +58,14 @@ async function mountWithFakeHost(initialCards: readonly PreviewCard[] = [baseCar
   const root = createRoot(container);
   let cards = initialCards;
   let stopped = initialStopped;
+  let dockedHidden = initialDockedHidden;
   const render = () => {
     root.render(
       <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
         <PreviewSessionCards
           cards={cards}
           stopped={stopped}
+          dockedHidden={dockedHidden}
           onStop={() => {}}
           onTakeOver={() => {}}
           onResume={() => {}}
@@ -78,9 +86,10 @@ async function mountWithFakeHost(initialCards: readonly PreviewCard[] = [baseCar
     fake,
     client,
     container,
-    async rerender(next: { cards?: readonly PreviewCard[]; stopped?: boolean }) {
+    async rerender(next: { cards?: readonly PreviewCard[]; stopped?: boolean; dockedHidden?: boolean }) {
       if (next.cards !== undefined) cards = next.cards;
       if (next.stopped !== undefined) stopped = next.stopped;
+      if (next.dockedHidden !== undefined) dockedHidden = next.dockedHidden;
       await act(async () => {
         render();
         await flushMicrotasks();

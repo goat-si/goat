@@ -809,6 +809,58 @@ impl CommandEngine {
         Ok(epoch)
     }
 
+    /// Demotes any global emergency stop onto remaining paused local sessions without resuming them.
+    pub async fn demote_global_emergency_stop(&self) {
+        let mut state = self.state.lock().await;
+        if !state.emergency_stopped {
+            return;
+        }
+        let still_paused: Vec<String> = state
+            .sessions
+            .iter()
+            .filter(|(id, s)| s.emergency_stopped || state.locks.get(id).is_some_and(|l| l.paused))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &still_paused {
+            if let Some(session) = state.sessions.get_mut(id) {
+                session.emergency_stopped = true;
+            }
+            self.privacy_curtain.set_device_curtain(id, true);
+        }
+        state.emergency_stopped = false;
+    }
+
+    /// Resumes every local paused or emergency-stopped device and clears their per-device curtains
+    /// without touching the shared global privacy curtain (used by [`Goat2PhoneAdapter::resume_all`]
+    /// so the global curtain stays raised until sidecar resumes finish).
+    pub async fn resume_all_local(&self) -> usize {
+        let mut state = self.state.lock().await;
+        let ids: Vec<String> = state.sessions.keys().cloned().collect();
+        let mut resumed = 0usize;
+        for id in &ids {
+            let was_stopped = state.emergency_stopped
+                || state.sessions.get(id).is_some_and(|s| s.emergency_stopped)
+                || state.locks.get(id).is_some_and(|l| l.paused);
+            let _ = state.locks.resume(id);
+            if let Some(session) = state.sessions.get_mut(id) {
+                session.emergency_stopped = false;
+            }
+            self.privacy_curtain.set_device_curtain(id, false);
+            if was_stopped {
+                resumed += 1;
+            }
+        }
+        state.emergency_stopped = false;
+        resumed
+    }
+
+    /// Resumes every local paused or emergency-stopped device and clears global/per-device curtains.
+    pub async fn resume_all(&self) -> usize {
+        let resumed = self.resume_all_local().await;
+        self.privacy_curtain.set_global_curtain(false);
+        resumed
+    }
+
     pub async fn lock_state(&self, device_id: &str) -> Option<ControlLockState> {
         let state = self.state.lock().await;
         state.locks.get(device_id).cloned()

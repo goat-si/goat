@@ -304,6 +304,7 @@ fn target_enabled(host: &Host, selection: &ModelSelection) -> bool {
         .is_some_and(|i| i.enabled)
 }
 
+#[cfg(test)]
 pub(crate) fn create_bot(
     host: &Host,
     name: String,
@@ -348,6 +349,7 @@ fn create_bot_chosen_by(
         role,
         None,
         chosen_by,
+        None,
     )
 }
 
@@ -373,6 +375,31 @@ pub(crate) fn create_bot_with_id(
         role,
         instructions,
         ModelChooser::Person,
+        None,
+    )
+}
+
+/// [create_bot] for a member bot a person creates with a chosen runtime mode (#4407): its thread
+/// starts with that mode (absent = the host default), so no other mode is ever live for it.
+pub(crate) fn create_member_bot_with_runtime_mode(
+    host: &Host,
+    name: String,
+    purpose: String,
+    face: BotFace,
+    model_selection: ModelSelection,
+    runtime_mode: Option<goat2_contracts::RuntimeMode>,
+) -> Result<BotProfile, StoreError> {
+    create_bot_with_id_chosen_by(
+        host,
+        BotId::new(new_id("bot")),
+        name,
+        purpose,
+        face,
+        model_selection,
+        BotRole::Member,
+        None,
+        ModelChooser::Person,
+        runtime_mode,
     )
 }
 
@@ -387,6 +414,7 @@ fn create_bot_with_id_chosen_by(
     role: BotRole,
     instructions: Option<String>,
     chosen_by: ModelChooser,
+    runtime_mode: Option<goat2_contracts::RuntimeMode>,
 ) -> Result<BotProfile, StoreError> {
     if role != BotRole::Main
         && let Some(existing) = host.bot(&bot_id)
@@ -417,10 +445,11 @@ fn create_bot_with_id_chosen_by(
                 parent: None,
                 launched_by: None,
                 side_chat_of: None,
-                // A bot thread has no parent: the owner's default (full-access, docs/DECISIONS.md).
+                // A bot thread has no parent: the mode chosen for the bot, else the owner's default
+                // (full-access, docs/DECISIONS.md). It runs with it from its first event.
                 engine: engine_config(
                     &model_selection,
-                    start_runtime_mode(None, None),
+                    start_runtime_mode(runtime_mode.clone(), None),
                     host.options().default_cwd.clone(),
                 ),
                 bot_work_kind: None,
@@ -430,6 +459,7 @@ fn create_bot_with_id_chosen_by(
     let face = face_for(&role, face);
     let _write = WRITES.lock().expect("bot writes");
     let profile = BotProfile {
+        runtime_mode,
         tools: None,
         bot_id,
         name,
@@ -890,6 +920,7 @@ mod tests {
     #[test]
     fn bot_record_json_is_backward_compatible_with_plain_bot_profile() {
         let profile = BotProfile {
+            runtime_mode: None,
             tools: None,
             bot_id: BotId::new("goat"),
             name: "GOAT".into(),
@@ -1059,6 +1090,7 @@ mod tests {
         };
         host1
             .command(ClientFrame::UpdateBot {
+                runtime_mode: None,
                 machine: None,
                 tools: None,
                 req_id: "r".into(),
@@ -1196,6 +1228,7 @@ mod tests {
 
         host1
             .command(ClientFrame::UpdateBot {
+                runtime_mode: None,
                 machine: None,
                 tools: None,
                 req_id: "r".into(),

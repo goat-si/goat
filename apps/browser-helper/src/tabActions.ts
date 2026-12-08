@@ -3,12 +3,13 @@ import { dispatchHumanInput, executeLiveFrameCapture, isHumanTakeoverActive, rel
 import { isAllowedNavigationUrl } from "./egressPolicy.ts";
 import { buildReadPage, createDynamicSecretRedactor, evaluateCondition, finalizeLogs, finalizeObservation, findByRoleSelector, lowerObservationLimits, mergeDynamicSecrets, parseCondition, parseRoleSelector, parseTarget, redactText, redactUnknownValue, redactUrl, type AgentTabRef, type AgentTabSummary, type DynamicSecretsSnapshot, type LogEntry, type Observation, type ObservedDialog, type ScreenTabCondition, type ScreenTabOutcome, type ScreenTabTarget, type TabNavPhase } from "./observation.ts";
 import type { ModifierKey, PageDialogHandle, PageLike } from "./pageAdapter.ts";
-import { isTransientNavigationRedactionError, ScreenshotRedactionError } from "./screenshotRedaction.ts";
+import { isTransientNavigationRedactionError, ScreenshotRedactionError, sleepWithAbort } from "./screenshotRedaction.ts";
 import { detectHtml5DragSource, dispatchHtml5DragEvents, parsePointArray } from "./tabDrag.ts";
 import { executeTabFetch } from "./tabFetch.ts";
 import { resolveInlinePdfReadPage } from "./inlinePdf.ts";
 import { originOfUrl, readMainFrameLoaderId, type TabGuardStore } from "./tabGuards.ts";
 import { executeTabSecretFill } from "./tabSecretFill.ts";
+import { executeTabNavigationOp } from "./tabNavActions.ts";
 import { stageUploadFiles, trackTabUploadStaging } from "./uploadSecurity.ts";
 
 export { isAllowedNavigationUrl };
@@ -272,9 +273,11 @@ export async function executeTabOp(input: {
   readonly monotonicNow: () => number;
   readonly allowedUploadRoots?: ReadonlyArray<string>;
   readonly allowLoopbackEgress?: boolean;
+  readonly signal?: AbortSignal;
 }): Promise<ScreenTabOutcome> {
-  const { tab, op, requestId, request, deadline, monotonicNow, allowedUploadRoots, allowLoopbackEgress } = input;
-  const expired = (): boolean => monotonicNow() >= deadline;
+  const { tab, op, requestId, request, deadline, monotonicNow, signal } = input;
+  const cancelled = (): boolean => signal?.aborted === true;
+  const expired = (): boolean => cancelled() || monotonicNow() >= deadline;
 
   if (expired()) return refused("expired");
   tab.touch();
@@ -297,7 +300,7 @@ export async function executeTabOp(input: {
     if (blocked !== null && blocked !== undefined) return refused(blocked);
   }
 
-  const outcome = await dispatchTabOpCore(input, expired);
+  const outcome = await dispatchTabOpCore(input, expired, cancelled);
   if (
     isMutating &&
     op !== "claim" &&
@@ -321,85 +324,28 @@ async function dispatchTabOpCore(
     readonly monotonicNow: () => number;
     readonly allowedUploadRoots?: ReadonlyArray<string>;
     readonly allowLoopbackEgress?: boolean;
+    readonly signal?: AbortSignal;
   },
   expired: () => boolean,
+  cancelled: () => boolean,
 ): Promise<ScreenTabOutcome> {
-  const { tab, op, requestId, request, deadline, monotonicNow, allowedUploadRoots, allowLoopbackEgress } = input;
+  const { tab, op, requestId, request, deadline, monotonicNow, allowedUploadRoots, allowLoopbackEgress, signal } = input;
   switch (op) {
-    case "navigate": {
-      const url = request["url"];
-      if (typeof url !== "string" || !isAllowedNavigationUrl(url, { allowLoopback: allowLoopbackEgress ?? true })) {
-        return refused("params_not_allowed");
-      }
-      if (expired()) return refused("expired");
-      const beforeUrl = tab.page.url();
-      const beforeLoaderId = await readMainFrameLoaderId(tab.page);
-      tab.setNavState("loading");
-      try {
-        await tab.page.goto(url, remainingMs(deadline, monotonicNow));
-        const finalUrl = tab.page.url() || url;
-        const afterLoaderId = await readMainFrameLoaderId(tab.page);
-        const title = await tab.page.title().catch(() => "");
-        tab.guards?.onDocumentReplaced(tab.ref.tabId, { beforeUrl, afterUrl: finalUrl, beforeLoaderId, afterLoaderId });
-        tab.recordNavigation(finalUrl);
-        tab.setNavState("loaded", finalUrl, title);
-        return dispatchedOk(requestId);
-      } catch {
-        tab.setNavState("failed");
-        return { kind: "unknown", reason: "lost_channel" };
-      }
-    }
-
-    case "history": {
-      const direction = request["direction"];
-      if (direction !== "back" && direction !== "forward") return refused("params_not_allowed");
-      if (direction === "back" && !tab.canGoBack) return refused("no_history_entry");
-      if (direction === "forward" && !tab.canGoForward) return refused("no_history_entry");
-      if (expired()) return refused("expired");
-      const beforeUrl = tab.page.url();
-      const beforeLoaderId = await readMainFrameLoaderId(tab.page);
-      tab.setNavState("loading");
-      try {
-        const moved =
-          direction === "back"
-            ? await tab.page.goBack(remainingMs(deadline, monotonicNow))
-            : await tab.page.goForward(remainingMs(deadline, monotonicNow));
-        const finalUrl = tab.page.url();
-        const afterLoaderId = await readMainFrameLoaderId(tab.page);
-        const title = await tab.page.title().catch(() => "");
-        if (moved || finalUrl !== beforeUrl) {
-          tab.guards?.onDocumentReplaced(tab.ref.tabId, { beforeUrl, afterUrl: finalUrl, beforeLoaderId, afterLoaderId });
-          tab.stepHistory(direction, finalUrl);
-          tab.setNavState("loaded", finalUrl, title);
-          return dispatchedOk(requestId);
-        }
-        tab.setNavState("loaded", finalUrl, title);
-        return { kind: "unknown", reason: "lost_channel" };
-      } catch {
-        tab.setNavState("failed");
-        return { kind: "unknown", reason: "lost_channel" };
-      }
-    }
-
-    case "reload": {
-      const ignoreCache = request["ignoreCache"];
-      if (ignoreCache !== undefined && typeof ignoreCache !== "boolean") return refused("params_not_allowed");
-      if (expired()) return refused("expired");
-      const beforeLoaderId = await readMainFrameLoaderId(tab.page);
-      tab.setNavState("loading");
-      try {
-        await tab.page.reload(remainingMs(deadline, monotonicNow));
-        const finalUrl = tab.page.url();
-        const afterLoaderId = await readMainFrameLoaderId(tab.page);
-        const title = await tab.page.title().catch(() => "");
-        tab.guards?.onDocumentReplaced(tab.ref.tabId, { beforeLoaderId, afterLoaderId, forceCrossDoc: true });
-        tab.setNavState("loaded", finalUrl, title);
-        return dispatchedOk(requestId);
-      } catch {
-        tab.setNavState("failed");
-        return { kind: "unknown", reason: "lost_channel" };
-      }
-    }
+    case "navigate":
+    case "history":
+    case "reload":
+      return executeTabNavigationOp({
+        tab,
+        op,
+        requestId,
+        request,
+        deadline,
+        monotonicNow,
+        ...(allowLoopbackEgress !== undefined ? { allowLoopbackEgress } : {}),
+        ...(signal ? { signal } : {}),
+        expired,
+        cancelled,
+      });
 
     case "claim": {
       const transitioned = tab.guards?.claimByAgent(tab.ref.tabId) === true;
@@ -419,6 +365,7 @@ async function dispatchTabOpCore(
 
     case "status": {
       const summary = await tab.getSummary();
+      if (cancelled()) return refused("expired");
       tab.guards?.clearUnknownEffect(tab.ref.tabId);
       return { kind: "ok", value: summary };
     }
@@ -445,6 +392,7 @@ async function dispatchTabOpCore(
         };
       }
       const obs = await observeTab(tab, limitsArg);
+      if (cancelled()) return refused("expired");
       tab.guards?.markObserved(tab.ref.tabId);
       if (!fitsValueBudget(obs)) return refused("unavailable");
       return { kind: "ok", value: obs, ...(obs.truncated ? { truncated: true } : {}) };
@@ -456,6 +404,7 @@ async function dispatchTabOpCore(
         return refused("params_not_allowed");
       }
       const obs = await observeTab(tab, maxChars !== undefined ? { totalChars: maxChars + 16_384 } : undefined);
+      if (cancelled()) return refused("expired");
       tab.guards?.markObserved(tab.ref.tabId);
       const page = await resolveInlinePdfReadPage({
         obs,
@@ -475,6 +424,7 @@ async function dispatchTabOpCore(
             { url, format: "text" },
           ),
       });
+      if (cancelled()) return refused("expired");
       if ("kind" in page) return page;
       if (!fitsValueBudget(page)) return refused("unavailable");
       return { kind: "ok", value: page, ...(page.truncated ? { truncated: true } : {}) };
@@ -486,6 +436,7 @@ async function dispatchTabOpCore(
         return refused("params_not_allowed");
       }
       const secrets = await readDynamicSecrets(tab);
+      if (cancelled()) return refused("expired");
       const dynamicRedactor = secrets ? createDynamicSecretRedactor(secrets) : undefined;
       const finalized = finalizeLogs({
         ref: tab.ref,
@@ -502,9 +453,18 @@ async function dispatchTabOpCore(
       if (tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url()))) {
         return refused("redaction_refused");
       }
+      if (expired()) return refused("expired");
       try {
         const filledSecrets = tab.guards?.secretsForThread(tab.ref.threadId) ?? [];
-        const captured = await tab.page.screenshotPng(remainingMs(deadline, monotonicNow), filledSecrets.length > 0 ? { filledSecrets } : undefined);
+        const screenshotOpts = {
+          ...(filledSecrets.length > 0 ? { filledSecrets } : {}),
+          ...(signal ? { signal } : {}),
+        };
+        const captured = await tab.page.screenshotPng(
+          remainingMs(deadline, monotonicNow),
+          Object.keys(screenshotOpts).length > 0 ? screenshotOpts : undefined,
+        );
+        if (cancelled()) return refused("expired");
         tab.guards?.clearUnknownEffect(tab.ref.tabId);
         const value = {
           mimeType: "image/png",
@@ -515,6 +475,7 @@ async function dispatchTabOpCore(
         if (!fitsValueBudget(value)) return refused("unavailable");
         return { kind: "ok", value };
       } catch (err) {
+        if (cancelled()) return refused("expired");
         if (err instanceof ScreenshotRedactionError) {
           return refused(isTransientNavigationRedactionError(err) ? "transient_frame_navigation" : "redaction_refused");
         }
@@ -683,18 +644,23 @@ async function dispatchTabOpCore(
           await tab.page.mouseClick(target.point.x, target.point.y, { button: "left", clickCount: 1, modifiers: [] });
           if (expired()) return failEffect(state, "expired");
           await tab.page.pressKey("a", [process.platform === "darwin" ? "meta" : "ctrl"]);
+          if (expired()) return failEffect(state, "expired");
           await tab.page.pressKey("Backspace", []);
-          if (text.length > 0) await tab.page.insertText(text);
+          if (text.length > 0) {
+            if (expired()) return failEffect(state, "expired");
+            await tab.page.insertText(text);
+          }
           return dispatchedOk(requestId);
         } catch {
           return { kind: "unknown", reason: "lost_channel" };
         }
       }
+      if (expired()) return failEffect(state, "expired");
       const node = await resolveTargetBackendId(tab, target);
       if ("kind" in node) return node;
       if (expired()) return failEffect(state, "expired");
       try {
-        const status = await tab.page.setValueByBackendId(node.backendNodeId, text);
+        const status = await tab.page.setValueByBackendId(node.backendNodeId, text, signal);
         if (status === "ok") return dispatchedOk(requestId);
         return failEffect(state, "field_mismatch");
       } catch {
@@ -721,6 +687,7 @@ async function dispatchTabOpCore(
         if (!from || !to) return refused("params_not_allowed");
         const start = await resolveTargetPoint(tab, from, state, expired);
         if ("kind" in start) return start;
+        if (expired()) return failEffect(state, "expired");
         const end = await resolveTargetPoint(tab, to, state, expired);
         if ("kind" in end) return end;
         first = start;
@@ -733,6 +700,7 @@ async function dispatchTabOpCore(
       try {
         if (explicitPath && explicitPath.length > 2) {
           for (let idx = 0; idx < explicitPath.length - 1; idx += 1) {
+            if (idx > 0 && expired()) return failEffect(state, "expired");
             const segFrom = explicitPath[idx];
             const segTo = explicitPath[idx + 1];
             if (segFrom && segTo) await tab.page.mouseDrag(segFrom, segTo);
@@ -741,6 +709,7 @@ async function dispatchTabOpCore(
           await tab.page.mouseDrag(first, last);
         }
         if (html5Drag !== null) {
+          if (expired()) return failEffect(state, "expired");
           await dispatchHtml5DragEvents(tab.page, first, last, html5Drag);
         }
         return dispatchedOk(requestId);
@@ -817,6 +786,7 @@ async function dispatchTabOpCore(
       const condition = parseCondition(request["condition"]);
       if (!condition) return refused("params_not_allowed");
       const checked = await checkTabCondition(tab, condition);
+      if (cancelled()) return refused("expired");
       return { kind: "ok", value: checked };
     }
 
@@ -829,6 +799,7 @@ async function dispatchTabOpCore(
       ) {
         return refused("params_not_allowed");
       }
+      if (expired()) return refused("expired");
       const waitBudget = Math.min(timeoutMs ?? 5000, remainingMs(deadline, monotonicNow));
       const until = monotonicNow() + waitBudget;
       const maxPolls = Math.ceil(waitBudget / 100) + 2;
@@ -842,6 +813,7 @@ async function dispatchTabOpCore(
       while (true) {
         if (expired()) return refused("expired");
         const checked = await checkTabCondition(tab, condition);
+        if (expired()) return refused("expired");
         last = checked;
         if (checked.met) {
           return {
@@ -857,7 +829,8 @@ async function dispatchTabOpCore(
             value: { status: "timeout", met: false, url: last.url, title: last.title, navPhase: last.navPhase },
           };
         }
-        await new Promise<void>((resolve) => setTimeout(resolve, Math.min(100, left)));
+        const slept = await sleepWithAbort(Math.min(100, left), signal);
+        if (!slept || expired()) return refused("expired");
       }
     }
 
@@ -869,6 +842,7 @@ async function dispatchTabOpCore(
       if (checkBlockedEvaluateExpression(expression).blocked) return refused("redaction_refused");
       if (expired()) return refused("expired");
       const loaderId = await readMainFrameLoaderId(tab.page);
+      if (expired()) return refused("expired");
       const currentOrigin = originOfUrl(tab.page.url());
       if (tab.guards?.isSecretFenced(tab.ref.tabId, loaderId, currentOrigin)) return refused("redaction_refused");
       const preSecrets = await readDynamicSecrets(tab);
@@ -876,8 +850,8 @@ async function dispatchTabOpCore(
       const evalOrigin = originOfUrl(tab.page.url());
       if (tab.guards?.isSecretFenced(tab.ref.tabId, loaderId, evalOrigin)) return refused("redaction_refused");
       tab.guards?.recordEvaluate(tab.ref.tabId, evalOrigin, loaderId);
-      const evalRes = await tab.page.evaluateExpression(expression, remainingMs(deadline, monotonicNow));
-      if (!evalRes.ok) {
+      const evalRes = await tab.page.evaluateExpression(expression, remainingMs(deadline, monotonicNow), signal);
+      if (!evalRes.ok || cancelled()) {
         return { kind: "unknown", reason: "lost_channel" };
       }
       const postOrigin = originOfUrl(tab.page.url());
@@ -957,6 +931,7 @@ async function dispatchTabOpCore(
       if (tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url()))) {
         return refused("redaction_refused");
       }
+      if (expired()) return refused("expired");
       const res = await executeTabFetch(
         {
           page: tab.page,
@@ -967,6 +942,7 @@ async function dispatchTabOpCore(
         },
         request,
       );
+      if (cancelled()) return refused("expired");
       if (res.kind === "ok" && tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url()))) {
         return refused("redaction_refused");
       }
@@ -985,6 +961,7 @@ async function dispatchTabOpCore(
           guards: tab.guards,
           requestId,
           remainingMs: () => Math.max(0, deadline - monotonicNow()),
+          ...(signal ? { signal } : {}),
         },
         op,
         request,

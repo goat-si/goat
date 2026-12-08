@@ -82,6 +82,7 @@ fn artifact_for(thread: &ThreadId) -> CreateArtifact {
         title: "Chart".into(),
         kind: ArtifactKind::ChartJson,
         project_id: None,
+        project_from_thread: false,
         thread_id: Some(thread.clone()),
         origin: Default::default(),
         capabilities: Default::default(),

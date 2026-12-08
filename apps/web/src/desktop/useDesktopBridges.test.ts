@@ -17,6 +17,7 @@ import {
   sanitizeDeepLinkThreadId,
   startDesktopFileDrag,
   useDesktopBridges,
+  useLocalKeepAwakeSetting,
   type DesktopThreadDeepLink,
   type Goat2DesktopBridge,
   type UseDesktopBridgesOptions,
@@ -105,6 +106,8 @@ describe("useDesktopBridges", () => {
       rows: [{ botId: "bot-main", threadId: "t-bot" }],
       activeThreadId: null,
       setUi,
+      ready: true,
+      keepAwakeWhileAgentsWork: true,
     });
 
     expect(deepLinkListener).not.toBeNull();
@@ -157,6 +160,8 @@ describe("useDesktopBridges", () => {
       rows: [],
       activeThreadId: "t-root",
       setUi,
+      ready: true,
+      keepAwakeWhileAgentsWork: true,
     });
     // The map changed after the component mounted. Opening a file reads the latest workspaces.
     liveCards = cards;
@@ -285,18 +290,18 @@ describe("useDesktopBridges", () => {
     expect(hasActiveLocalRunningThread(runningLocal)).toBe(true);
 
     const setUi = vi.fn();
-    const mounted = mountHook({ cards: idleCards, rows: [], activeThreadId: null, setUi });
+    const mounted = mountHook({ cards: idleCards, rows: [], activeThreadId: null, setUi, ready: true, keepAwakeWhileAgentsWork: true });
     expect(setPowerSaveBlock).not.toHaveBeenCalled();
 
-    mounted.rerender({ cards: runningLocal, rows: [], activeThreadId: null, setUi });
+    mounted.rerender({ cards: runningLocal, rows: [], activeThreadId: null, setUi, ready: true, keepAwakeWhileAgentsWork: true });
     expect(setPowerSaveBlock).toHaveBeenCalledWith(ACTIVE_LOCAL_RUNS_POWER_KEY, "prevent-app-suspension");
 
     // Transition to idle releases hold
-    mounted.rerender({ cards: idleCards, rows: [], activeThreadId: null, setUi });
+    mounted.rerender({ cards: idleCards, rows: [], activeThreadId: null, setUi, ready: true, keepAwakeWhileAgentsWork: true });
     expect(setPowerSaveBlock).toHaveBeenLastCalledWith(ACTIVE_LOCAL_RUNS_POWER_KEY, null);
 
     // Transition back to running, then unmount releases cleanly
-    mounted.rerender({ cards: runningLocal, rows: [], activeThreadId: null, setUi });
+    mounted.rerender({ cards: runningLocal, rows: [], activeThreadId: null, setUi, ready: true, keepAwakeWhileAgentsWork: true });
     expect(setPowerSaveBlock).toHaveBeenLastCalledWith(ACTIVE_LOCAL_RUNS_POWER_KEY, "prevent-app-suspension");
     mounted.unmount();
     expect(setPowerSaveBlock).toHaveBeenLastCalledWith(ACTIVE_LOCAL_RUNS_POWER_KEY, null);
@@ -375,7 +380,7 @@ describe("useDesktopBridges", () => {
       },
     };
 
-    const mounted = mountHook({ cards: {}, rows: [], activeThreadId: null, setUi: vi.fn() });
+    const mounted = mountHook({ cards: {}, rows: [], activeThreadId: null, setUi: vi.fn(), ready: true, keepAwakeWhileAgentsWork: true });
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
@@ -392,5 +397,157 @@ describe("useDesktopBridges", () => {
     mounted.unmount();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     resetSnapShotStoreForTest();
+  });
+  it("replays a cold-start open-file once the host's cards have caught up", () => {
+    let openFileListener: ((filePath: string) => void) | null = null;
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = {
+      onOpenFile: (listener) => {
+        openFileListener = listener;
+        return () => {};
+      },
+      revealWindow: vi.fn().mockResolvedValue(undefined),
+    };
+    const openedFiles: Array<{ threadId: string; relativePath: string | null }> = [];
+    registerOpenFileInThreadHandler((req) => openedFiles.push(req));
+    const setUi = vi.fn();
+    let liveCards: Record<string, ThreadCard> = {};
+    const base = { readCards: () => liveCards, hasRunningLocal: false, rows: [], activeThreadId: null, setUi, keepAwakeWhileAgentsWork: true };
+    const mounted = mountHook({ ...base, ready: false });
+
+    // The OS hands over the file before the host has sent any card.
+    act(() => openFileListener!("/repo/app/README.md"));
+    expect(setUi).not.toHaveBeenCalled();
+    expect(openedFiles).toEqual([]);
+
+    liveCards = { "t-app": makeCard({ id: "t-app" }) };
+    mounted.rerender({ ...base, ready: true });
+    expect(setUi).toHaveBeenCalledWith({ mode: "threads", threadId: "t-app" });
+    expect(openedFiles).toEqual([{ threadId: "t-app", relativePath: "README.md" }]);
+
+    // Once caught up, later files open right away and the replayed one is not opened again.
+    act(() => openFileListener!("/repo/app/src/main.ts"));
+    expect(openedFiles).toEqual([
+      { threadId: "t-app", relativePath: "README.md" },
+      { threadId: "t-app", relativePath: "src/main.ts" },
+    ]);
+  });
+
+  it("routes a bot thread deep link that arrived before the bot rows loaded to Bot mode, in arrival order", () => {
+    let deepLinkListener: ((event: DesktopThreadDeepLink) => void) | null = null;
+    let openFileListener: ((filePath: string) => void) | null = null;
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = {
+      onDeepLink: (listener) => {
+        deepLinkListener = listener;
+        return () => {};
+      },
+      onOpenFile: (listener) => {
+        openFileListener = listener;
+        return () => {};
+      },
+    };
+    registerOpenFileInThreadHandler(() => {});
+    const setUi = vi.fn();
+    const cards = { "t-app": makeCard({ id: "t-app" }) };
+    const mounted = mountHook({ cards: {}, rows: [], activeThreadId: null, setUi, ready: false, keepAwakeWhileAgentsWork: true });
+
+    act(() => deepLinkListener!({ kind: "thread", threadId: "t-bot", url: "goat-thread://v1/t-bot" }));
+    act(() => openFileListener!("/repo/app/README.md"));
+    expect(setUi).not.toHaveBeenCalled();
+
+    mounted.rerender({
+      cards,
+      rows: [{ botId: "bot-main", threadId: "t-bot" }],
+      activeThreadId: null,
+      setUi,
+      ready: true,
+      keepAwakeWhileAgentsWork: true,
+    });
+    expect(setUi.mock.calls).toEqual([
+      [{ mode: "bots", botId: "bot-main", panelThreadId: null }],
+      [{ mode: "threads", threadId: "t-app" }],
+    ]);
+  });
+
+  it("keeps only the newest 32 events while waiting and drops the queue on unmount", () => {
+    let deepLinkListener: ((event: DesktopThreadDeepLink) => void) | null = null;
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = {
+      onDeepLink: (listener) => {
+        deepLinkListener = listener;
+        return () => {};
+      },
+    };
+    const setUi = vi.fn();
+    const mounted = mountHook({ cards: {}, rows: [], activeThreadId: null, setUi, ready: false, keepAwakeWhileAgentsWork: true });
+    act(() => {
+      for (let i = 0; i < 40; i++) deepLinkListener!({ kind: "thread", threadId: `t-${i}`, url: `goat-thread://v1/t-${i}` });
+    });
+    mounted.rerender({ cards: {}, rows: [], activeThreadId: null, setUi, ready: true, keepAwakeWhileAgentsWork: true });
+    expect(setUi.mock.calls.map(([patch]) => patch.threadId)).toEqual(Array.from({ length: 32 }, (_, i) => `t-${i + 8}`));
+
+    // A second mount that waits, then unmounts, never applies what it held.
+    mounted.unmount();
+    setUi.mockClear();
+    const second = mountHook({ cards: {}, rows: [], activeThreadId: null, setUi, ready: false, keepAwakeWhileAgentsWork: true });
+    act(() => deepLinkListener!({ kind: "thread", threadId: "t-late", url: "goat-thread://v1/t-late" }));
+    second.unmount();
+    expect(setUi).not.toHaveBeenCalled();
+  });
+
+  it("holds the power-save block only while the keep-awake setting is on", () => {
+    const setPowerSaveBlock = vi.fn().mockResolvedValue(undefined);
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = { setPowerSaveBlock };
+    const runningLocal = { t1: makeCard({ id: "t1", status: "running" }) };
+    const setUi = vi.fn();
+    const base = { cards: runningLocal, rows: [], activeThreadId: null, setUi, ready: true };
+
+    // Off, and still unknown while the settings load: never held.
+    const mounted = mountHook({ ...base, keepAwakeWhileAgentsWork: false });
+    mounted.rerender({ ...base, keepAwakeWhileAgentsWork: null });
+    expect(setPowerSaveBlock).not.toHaveBeenCalledWith(ACTIVE_LOCAL_RUNS_POWER_KEY, "prevent-app-suspension");
+
+    mounted.rerender({ ...base, keepAwakeWhileAgentsWork: true });
+    expect(setPowerSaveBlock).toHaveBeenLastCalledWith(ACTIVE_LOCAL_RUNS_POWER_KEY, "prevent-app-suspension");
+
+    mounted.rerender({ ...base, keepAwakeWhileAgentsWork: false });
+    expect(setPowerSaveBlock).toHaveBeenLastCalledWith(ACTIVE_LOCAL_RUNS_POWER_KEY, null);
+    expect(setPowerSaveBlock).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads keepAwakeWhileAgentsWork from the host settings feed, unknown until the first settings frame", () => {
+    type Settings = { readonly keepAwakeWhileAgentsWork: boolean } | null;
+    const watchers = new Set<(settings: Settings) => void>();
+    const source = {
+      watchSettings: (cb: (settings: Settings) => void) => {
+        watchers.add(cb);
+        return () => watchers.delete(cb);
+      },
+    };
+    const emit = (settings: Settings) => act(() => { for (const cb of [...watchers]) cb(settings); });
+    const seen: Array<boolean | null> = [];
+    function Probe({ enabled }: { enabled: boolean }) {
+      seen.push(useLocalKeepAwakeSetting(source, enabled));
+      return null;
+    }
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    act(() => root.render(createElement(Probe, { enabled: false })));
+    expect(watchers.size).toBe(0);
+    expect(seen.at(-1)).toBeNull();
+
+    act(() => root.render(createElement(Probe, { enabled: true })));
+    expect(watchers.size).toBe(1);
+    expect(seen.at(-1)).toBeNull();
+    emit({ keepAwakeWhileAgentsWork: false });
+    expect(seen.at(-1)).toBe(false);
+    emit({ keepAwakeWhileAgentsWork: true });
+    expect(seen.at(-1)).toBe(true);
+    // The host refused the feed: unknown again, so nothing is held.
+    emit(null);
+    expect(seen.at(-1)).toBeNull();
+
+    act(() => root.unmount());
+    host.remove();
+    expect(watchers.size).toBe(0);
   });
 });

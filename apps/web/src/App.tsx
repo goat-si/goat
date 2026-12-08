@@ -7,13 +7,14 @@ import { openPaletteProject } from "./v1/seam/goat2/palette/openPaletteProject.t
 // (src/paper/parts.tsx, scripts/paper-parts.py); this file only wires data and interaction.
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
+import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "./paper/parts.tsx";
 import { RailArtifacts } from "./artifacts/RailArtifacts.tsx";
 import { ArtifactsIcon } from "./artifacts/ArtifactIcons.tsx";
 import { useArtifactsFeed } from "./artifacts/api.ts";
-import { onOpenInArtifacts } from "./artifacts/navigation.ts";
+import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenInArtifacts } from "./artifacts/navigation.ts";
 import { shallowEqual, useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
 import { INITIAL_COMPUTER_USE_STATE } from "./host/client.ts";
 import { useDesktopAgentCursor } from "./host/useDesktopAgentCursor.ts";
@@ -40,7 +41,7 @@ import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "./bot-home/BotEmp
 import { BotLiveStatusFooter, botDeliveredResultAt, hasActiveBotTool, hasStreamedBotAssistantText } from "./bot-home/BotLiveStatusFooter.tsx";
 import { useBotActiveWork } from "./bot-home/botActiveWork.ts";
 import { hasVisibleBotChatActivity } from "./bot-home/botChatText.ts";
-import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
+import { addComposerFolders, notifyFileAttachmentsUnavailable, openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "./bot-home/BotOverviewComputers.tsx";
 import { BotSidebar } from "./bot-home/BotSidebar.tsx";
@@ -81,7 +82,7 @@ import { ProvidersProvider, useProviderEntries } from "./providers/context.tsx";
 import { useMachineProviders } from "./providers/machineProviders.ts";
 import { setProvidersOpener } from "./providers/navigation.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts";
-import { hasActiveLocalRunningThread, readGoat2DesktopBridge, useDesktopBridges } from "./desktop/useDesktopBridges.ts";
+import { hasActiveLocalRunningThread, readGoat2DesktopBridge, useDesktopBridges, useLocalKeepAwakeSetting } from "./desktop/useDesktopBridges.ts";
 import { appendSnapShotContextToMessage } from "./desktop/snapShot.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
 import { useDesktopStrings } from "./desktop/useDesktopStrings.ts";
@@ -259,7 +260,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const [ui, setUi] = useUi(store);
   // GOAT Artifacts P1-D: "Open in Artifacts" from the thread sidebar, the bot library or a saved visual's toast.
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Artifacts requests for the app's lifetime.
-  useEffect(() => onOpenInArtifacts((artifact) => setUi({ mode: "artifacts", artifact })), [setUi]);
+  useEffect(() => onOpenInArtifacts((artifact) => { openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact)); setUi({ mode: "artifacts" }); }), [setUi]);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
   useEffect(() => bindUiHistory(store), [store]);
   // v1 decision inbox summary (gap G6): the rail's Inbox count is the requests waiting on the person.
@@ -1048,8 +1049,6 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         top={renderTopBar(<TopBarTitle>{webT("artifacts.nav")}</TopBarTitle>, stamp)}
         rail={rail}
         wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
-        selected={ui.artifact ?? null}
-        onSelect={(artifact) => setUi({ artifact })}
         projectTitle={(machine, projectId) => (machine ? null : projects?.find((p) => p.id === projectId)?.title ?? null)}
         now={now}
       /><LazyRouteLoaded route="artifacts-content" /></Suspense></LazyRouteBoundary>
@@ -1272,9 +1271,12 @@ function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof useUi>[0
   useRemoteReadSync(ui.readPositions);
   const tracksPower = Boolean(readGoat2DesktopBridge()?.setPowerSaveBlock);
   const hasRunningLocal = useHostSelector((s) => tracksPower && hasActiveLocalRunningThread(s.state.cards), Object.is);
+  const cardsCaughtUp = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
+  const keepAwakeWhileAgentsWork = useLocalKeepAwakeSetting(client, tracksPower);
   useDesktopBridges({
     readCards: () => client.getSnapshot().state.cards,
     hasRunningLocal, rows, activeThreadId: ui.mode === "threads" ? ui.threadId : null, setUi,
+    ready: cardsCaughtUp, keepAwakeWhileAgentsWork,
   });
   return null;
 }
@@ -1381,6 +1383,11 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const [editingDraft, setEditingDraft] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [modePending, setModePending] = useState<{ threadId: string; mode: RuntimeModeKnown } | null>(null);
+  // ratchet-allow react-effect-hooks -- Clear the optimistic mode after the host acknowledges it or the bot changes.
+  useEffect(() => {
+    if (modePending && (modePending.threadId !== bot.threadId || modePending.mode === bot.card?.engine.runtimeMode)) setModePending(null);
+  }, [modePending, bot.threadId, bot.card?.engine.runtimeMode]);
   const [modelPickerNonce, setModelPickerNonce] = useState(0);
   const [confirmModel, setConfirmModel] = useState<{ alternateModifier?: boolean; draftSignature: string; sendAfter: boolean } | null>(null);
   useEffect(() => subscribeModelPickerToggle(() => { if (document.activeElement?.closest("[data-split-thread-pane]")) return false; setModelPickerNonce((n) => n + 1); return true; }), []);
@@ -1985,6 +1992,15 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
         {editing === null ? <BotReplyChip polish={polish} /> : null}
         <V1ThreadComposer
           variant="bot"
+          runtimeMode={modePending?.threadId === bot.threadId ? modePending.mode : bot.card?.engine.runtimeMode}
+          onRuntimeModeChange={bot.threadId && bot.card && (!bot.card.machine || client.remoteThreadCommands?.() === true) ? (mode: RuntimeModeKnown) => {
+            const threadId = bot.threadId;
+            if (!threadId) return;
+            setModePending({ threadId, mode });
+            void runCommand({ type: "change_thread", threadId, runtimeMode: mode, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }).then((result) => {
+              if (!result.ok) setModePending((pending) => pending?.threadId === threadId && pending.mode === mode ? null : pending);
+            });
+          } : null}
           statusStrip={
             showCuaStrip ? (
               <ThreadComputerUseStrip

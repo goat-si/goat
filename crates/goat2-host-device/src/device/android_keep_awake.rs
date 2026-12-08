@@ -42,7 +42,13 @@ impl AdbShell for RealAdbShell {
         full.extend_from_slice(args);
         let out = run_direct_command("adb", &full, None, ADB_STEP_TIMEOUT).await?;
         if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            let msg = if stderr.is_empty() {
+                String::from_utf8_lossy(&out.stdout).trim().to_owned()
+            } else {
+                stderr
+            };
+            return Err(msg);
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
@@ -117,6 +123,26 @@ struct SerialState {
 
 pub(crate) fn is_wireless_serial(serial: &str) -> bool {
     serial.contains(':') || serial.contains("_adb-tls-connect")
+}
+
+fn is_ephemeral_emulator_serial(serial: &str) -> bool {
+    serial.starts_with("emulator-")
+}
+
+fn is_gone_emulator_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("not found")
+        || lower.contains("no emulators found")
+        || lower.contains("no devices")
+        || lower.contains("no such file or directory")
+        || lower.contains("cannot find the file")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PutBackOutcome {
+    Restored,
+    Retry,
+    DropStaleEmulator,
 }
 
 pub(crate) struct AndroidKeepAwake {
@@ -275,15 +301,27 @@ impl AndroidKeepAwake {
         ns: &str,
         key: &str,
         original: &Original,
-    ) -> bool {
+    ) -> PutBackOutcome {
         let result = match original {
             Original::Unset => adb.shell(serial, &["settings", "delete", ns, key]).await,
             Original::Value(v) => adb.shell(serial, &["settings", "put", ns, key, v]).await,
         };
-        if let Err(err) = &result {
-            tracing::warn!(%serial, %key, error = %err, "Android keep-awake restore failed; will retry");
+        match result {
+            Ok(_) => PutBackOutcome::Restored,
+            Err(err) if is_ephemeral_emulator_serial(serial) && is_gone_emulator_error(&err) => {
+                tracing::info!(
+                    %serial,
+                    %key,
+                    error = %err,
+                    "dropping stale Android keep-awake record for gone emulator"
+                );
+                PutBackOutcome::DropStaleEmulator
+            }
+            Err(err) => {
+                tracing::warn!(%serial, %key, error = %err, "Android keep-awake restore failed; will retry");
+                PutBackOutcome::Retry
+            }
         }
-        result.is_ok()
     }
 
     /// Hold keep-awake for one viewer of `serial`; the first holder saves and applies.
@@ -353,14 +391,16 @@ impl AndroidKeepAwake {
     }
 
     /// Put back whatever is pending for this serial (caller holds its lock). Values that were
-    /// restored are dropped from the record; anything that failed stays pending.
+    /// restored are dropped from the record; anything that failed stays pending, except stale
+    /// records for ephemeral emulators that are already gone/offline.
     async fn restore_locked(&self, serial: &str, st: &mut SerialState) {
         let Some(mut record) = st.record.clone() else {
             return;
         };
         let adb = self.adb();
-        if let Some(original) = &record.stay_on
-            && Self::put_back(
+        let mut drop_stale_emulator = false;
+        if let Some(original) = &record.stay_on {
+            match Self::put_back(
                 adb.as_ref(),
                 serial,
                 "global",
@@ -368,11 +408,14 @@ impl AndroidKeepAwake {
                 original,
             )
             .await
-        {
-            record.stay_on = None;
+            {
+                PutBackOutcome::Restored => record.stay_on = None,
+                PutBackOutcome::DropStaleEmulator => drop_stale_emulator = true,
+                PutBackOutcome::Retry => {}
+            }
         }
-        if let Some(original) = &record.screen_off
-            && Self::put_back(
+        if !drop_stale_emulator && let Some(original) = &record.screen_off {
+            match Self::put_back(
                 adb.as_ref(),
                 serial,
                 "system",
@@ -380,10 +423,13 @@ impl AndroidKeepAwake {
                 original,
             )
             .await
-        {
-            record.screen_off = None;
+            {
+                PutBackOutcome::Restored => record.screen_off = None,
+                PutBackOutcome::DropStaleEmulator => drop_stale_emulator = true,
+                PutBackOutcome::Retry => {}
+            }
         }
-        if record.is_empty() {
+        if drop_stale_emulator || record.is_empty() {
             // If clearing the stored record fails, keep it pending so a retry clears it later
             // (re-putting an original value is harmless).
             if self.set_record(serial, None).is_ok() {
@@ -482,6 +528,8 @@ pub(crate) mod test_fake {
         pub(crate) settings: StdMutex<HashMap<(String, String), String>>,
         /// Commands (joined args) that fail until healed.
         pub(crate) failing: StdMutex<std::collections::HashSet<String>>,
+        /// Per-serial errors returned for any command while set (simulates gone/offline device).
+        pub(crate) serial_errors: StdMutex<HashMap<String, String>>,
         /// One command that blocks: signals `entered`, then waits for `release`.
         pub(crate) gate: StdMutex<Option<Gate>>,
     }
@@ -510,8 +558,18 @@ pub(crate) mod test_fake {
         pub(crate) fn fail(&self, command: &str) {
             self.failing.lock().unwrap().insert(command.to_owned());
         }
+        pub(crate) fn fail_serial(&self, serial: &str, error: &str) {
+            self.serial_errors
+                .lock()
+                .unwrap()
+                .insert(serial.to_owned(), error.to_owned());
+        }
+        pub(crate) fn heal_serial(&self, serial: &str) {
+            self.serial_errors.lock().unwrap().remove(serial);
+        }
         pub(crate) fn heal(&self) {
             self.failing.lock().unwrap().clear();
+            self.serial_errors.lock().unwrap().clear();
         }
         pub(crate) fn gate(
             &self,
@@ -548,6 +606,9 @@ pub(crate) mod test_fake {
                 entered.notify_one();
                 release.notified().await;
             }
+            if let Some(err) = self.serial_errors.lock().unwrap().get(serial).cloned() {
+                return Err(err);
+            }
             if self.failing.lock().unwrap().contains(&joined) {
                 return Err(format!("adb: {joined} failed"));
             }
@@ -573,361 +634,5 @@ pub(crate) mod test_fake {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::test_fake::FakeAdb;
-    use super::*;
-
-    const USB: &str = "R5CT1234ABC";
-    const WIFI: &str = "192.168.1.20:41234";
-
-    #[tokio::test]
-    async fn first_viewer_saves_and_applies_and_last_release_restores_exact_value() {
-        let adb = FakeAdb::with(&[(USB, "stay_on_while_plugged_in", "2")]);
-        let ka = AndroidKeepAwake::new(adb.clone());
-        assert!(ka.acquire(USB).await);
-        assert_eq!(
-            adb.value(USB, "stay_on_while_plugged_in").as_deref(),
-            Some("7")
-        );
-        assert!(
-            adb.calls()
-                .iter()
-                .any(|(_, c)| c == "input keyevent KEYCODE_WAKEUP")
-        );
-        let after_first = adb.calls().len();
-        assert!(ka.acquire(USB).await, "second viewer shares the hold");
-        assert_eq!(
-            adb.calls().len(),
-            after_first,
-            "refcounted: no second save/apply"
-        );
-        ka.release(USB).await;
-        assert_eq!(
-            adb.value(USB, "stay_on_while_plugged_in").as_deref(),
-            Some("7")
-        );
-        ka.release(USB).await;
-        assert_eq!(
-            adb.value(USB, "stay_on_while_plugged_in").as_deref(),
-            Some("2")
-        );
-        assert_eq!(ka.holders(USB).await, 0);
-        assert!(
-            !adb.calls()
-                .iter()
-                .any(|(_, c)| c.contains("screen_off_timeout")),
-            "USB devices keep their screen-off timeout"
-        );
-    }
-
-    #[tokio::test]
-    async fn unset_original_is_deleted_on_restore() {
-        let adb = FakeAdb::with(&[]);
-        let ka = AndroidKeepAwake::new(adb.clone());
-        assert!(ka.acquire(USB).await);
-        assert_eq!(
-            adb.value(USB, "stay_on_while_plugged_in").as_deref(),
-            Some("7")
-        );
-        ka.release(USB).await;
-        assert_eq!(adb.value(USB, "stay_on_while_plugged_in"), None);
-        assert!(
-            adb.calls()
-                .iter()
-                .any(|(_, c)| c == "settings delete global stay_on_while_plugged_in")
-        );
-    }
-
-    #[tokio::test]
-    async fn wireless_adb_also_saves_and_restores_screen_off_timeout() {
-        let adb = FakeAdb::with(&[
-            (WIFI, "stay_on_while_plugged_in", "0"),
-            (WIFI, "screen_off_timeout", "30000"),
-        ]);
-        let ka = AndroidKeepAwake::new(adb.clone());
-        assert!(ka.acquire(WIFI).await);
-        assert_eq!(
-            adb.value(WIFI, "screen_off_timeout").as_deref(),
-            Some(WIRELESS_SCREEN_OFF_TIMEOUT_MS)
-        );
-        ka.release(WIFI).await;
-        assert_eq!(
-            adb.value(WIFI, "stay_on_while_plugged_in").as_deref(),
-            Some("0")
-        );
-        assert_eq!(
-            adb.value(WIFI, "screen_off_timeout").as_deref(),
-            Some("30000")
-        );
-    }
-
-    #[tokio::test]
-    async fn forced_restore_and_shutdown_restore_ignore_remaining_holders() {
-        let adb = FakeAdb::with(&[
-            (USB, "stay_on_while_plugged_in", "1"),
-            (WIFI, "stay_on_while_plugged_in", "3"),
-        ]);
-        let ka = AndroidKeepAwake::new(adb.clone());
-        ka.acquire(USB).await;
-        ka.acquire(USB).await;
-        ka.acquire(WIFI).await;
-        ka.restore_now(WIFI).await;
-        assert_eq!(
-            adb.value(WIFI, "stay_on_while_plugged_in").as_deref(),
-            Some("3")
-        );
-        ka.restore_all().await;
-        assert_eq!(
-            adb.value(USB, "stay_on_while_plugged_in").as_deref(),
-            Some("1")
-        );
-        assert_eq!(ka.holders(USB).await, 0);
-        let before = adb.calls().len();
-        ka.release(USB).await;
-        assert_eq!(
-            adb.calls().len(),
-            before,
-            "release after shutdown restore is a no-op"
-        );
-    }
-
-    #[tokio::test]
-    async fn unrestorable_original_or_unreachable_device_is_never_mutated() {
-        let adb = FakeAdb::with(&[(USB, "stay_on_while_plugged_in", "7; reboot")]);
-        let ka = AndroidKeepAwake::new(adb.clone());
-        assert!(!ka.acquire(USB).await);
-        assert!(
-            !adb.calls()
-                .iter()
-                .any(|(_, c)| c.starts_with("settings put"))
-        );
-        ka.release(USB).await;
-        assert_eq!(adb.calls().len(), 1, "only the read happened");
-
-        let disabled = AndroidKeepAwake::new(Arc::new(DisabledAdbShell));
-        assert!(!disabled.acquire(USB).await);
-        disabled.release(USB).await;
-    }
-
-    /// Review P1: a new viewer must never observe GOAT's temporary value as the original while a
-    /// restore is still in flight; acquire and restore are serialized per serial.
-    #[tokio::test]
-    async fn acquire_waits_for_an_in_flight_restore_and_saves_the_real_original() {
-        let adb = FakeAdb::with(&[(USB, "stay_on_while_plugged_in", "2")]);
-        let ka = Arc::new(AndroidKeepAwake::new(adb.clone()));
-        assert!(ka.acquire(USB).await);
-        let (entered, release) = adb.gate("settings put global stay_on_while_plugged_in 2");
-        let releasing = {
-            let ka = ka.clone();
-            tokio::spawn(async move { ka.release(USB).await })
-        };
-        entered.notified().await;
-        let acquiring = {
-            let ka = ka.clone();
-            tokio::spawn(async move { ka.acquire(USB).await })
-        };
-        for _ in 0..50 {
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(
-            adb.count("settings get global stay_on_while_plugged_in"),
-            1,
-            "the new acquire waited for the restore instead of reading GOAT's 7"
-        );
-        release.notify_one();
-        releasing.await.unwrap();
-        assert!(acquiring.await.unwrap());
-        assert_eq!(
-            adb.value(USB, "stay_on_while_plugged_in").as_deref(),
-            Some("7")
-        );
-        ka.release(USB).await;
-        assert_eq!(
-            adb.value(USB, "stay_on_while_plugged_in").as_deref(),
-            Some("2")
-        );
-    }
-
-    /// Review P1: a failed restore keeps the original values pending; the next viewer reuses
-    /// them (never re-reading GOAT's 7) and a later release or retry puts them back.
-    #[tokio::test]
-    async fn failed_restore_keeps_originals_pending_until_a_later_restore_succeeds() {
-        let adb = FakeAdb::with(&[
-            (WIFI, "stay_on_while_plugged_in", "2"),
-            (WIFI, "screen_off_timeout", "30000"),
-        ]);
-        let ka = AndroidKeepAwake::new(adb.clone());
-        assert!(ka.acquire(WIFI).await);
-        adb.fail("settings put system screen_off_timeout 30000");
-        ka.release(WIFI).await;
-        assert_eq!(
-            adb.value(WIFI, "stay_on_while_plugged_in").as_deref(),
-            Some("2")
-        );
-        assert_eq!(
-            adb.value(WIFI, "screen_off_timeout").as_deref(),
-            Some(WIRELESS_SCREEN_OFF_TIMEOUT_MS)
-        );
-        assert!(ka.is_pending(WIFI));
-
-        let reads = adb.count("settings get system screen_off_timeout");
-        assert!(ka.acquire(WIFI).await);
-        assert_eq!(
-            adb.count("settings get system screen_off_timeout"),
-            reads,
-            "the pending original is reused, not re-read from the mutated device"
-        );
-        adb.fail("settings put system screen_off_timeout 30000");
-        ka.release(WIFI).await;
-        assert!(ka.is_pending(WIFI));
-        adb.heal();
-        ka.retry_pending().await;
-        assert_eq!(
-            adb.value(WIFI, "screen_off_timeout").as_deref(),
-            Some("30000")
-        );
-        assert_eq!(
-            adb.value(WIFI, "stay_on_while_plugged_in").as_deref(),
-            Some("2")
-        );
-        assert!(!ka.is_pending(WIFI));
-        assert!(!ka.has_pending());
-    }
-
-    /// Review P1: a host that dies (or times out on shutdown) mid-hold leaves a persisted record
-    /// that the next host restores.
-    #[tokio::test]
-    async fn persisted_record_survives_a_restart_and_is_restored() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("device").join("android-keep-awake.json");
-        let adb = FakeAdb::with(&[(USB, "stay_on_while_plugged_in", "1")]);
-        {
-            let crashed = AndroidKeepAwake::with_store(adb.clone(), Some(store.clone()));
-            assert!(crashed.acquire(USB).await);
-            assert_eq!(
-                adb.value(USB, "stay_on_while_plugged_in").as_deref(),
-                Some("7")
-            );
-        }
-        assert!(store.exists());
-        let next = AndroidKeepAwake::with_store(adb.clone(), Some(store.clone()));
-        assert!(next.has_pending());
-        next.retry_pending().await;
-        assert_eq!(
-            adb.value(USB, "stay_on_while_plugged_in").as_deref(),
-            Some("1")
-        );
-        assert!(
-            !store.exists(),
-            "nothing pending: the record file is removed"
-        );
-        assert!(!AndroidKeepAwake::with_store(adb.clone(), Some(store)).has_pending());
-    }
-
-    /// A restore cancelled mid-flight (shutdown timeout) keeps its record for the retry.
-    #[tokio::test]
-    async fn cancelled_restore_stays_pending() {
-        let adb = FakeAdb::with(&[(USB, "stay_on_while_plugged_in", "3")]);
-        let ka = Arc::new(AndroidKeepAwake::new(adb.clone()));
-        ka.acquire(USB).await;
-        let (entered, _release) = adb.gate("settings put global stay_on_while_plugged_in 3");
-        let restoring = {
-            let ka = ka.clone();
-            tokio::spawn(async move { ka.restore_all().await })
-        };
-        entered.notified().await;
-        restoring.abort();
-        let _ = restoring.await;
-        assert!(ka.is_pending(USB));
-        ka.retry_pending().await;
-        assert_eq!(
-            adb.value(USB, "stay_on_while_plugged_in").as_deref(),
-            Some("3")
-        );
-        assert!(!ka.is_pending(USB));
-    }
-
-    /// Review round 2 P1: if the restore record cannot be committed, the phone is not changed.
-    #[tokio::test]
-    async fn unwritable_store_refuses_to_change_the_phone() {
-        let dir = tempfile::tempdir().unwrap();
-        let blocker = dir.path().join("device");
-        std::fs::write(&blocker, b"not a directory").unwrap();
-        let adb = FakeAdb::with(&[(USB, "stay_on_while_plugged_in", "2")]);
-        let ka = AndroidKeepAwake::with_store(
-            adb.clone(),
-            Some(blocker.join("android-keep-awake.json")),
-        );
-        assert!(!ka.acquire(USB).await);
-        assert_eq!(
-            adb.value(USB, "stay_on_while_plugged_in").as_deref(),
-            Some("2")
-        );
-        assert!(
-            !adb.calls()
-                .iter()
-                .any(|(_, c)| c.starts_with("settings put"))
-        );
-        assert!(!ka.is_pending(USB));
-    }
-
-    /// Review round 2 P1: records of different serials are committed one at a time, so the file
-    /// always ends up holding every pending record (checked by reloading it).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn concurrent_serials_all_land_in_the_persisted_records() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("device").join("android-keep-awake.json");
-        let serials: Vec<String> = (0..24).map(|i| format!("SERIAL{i:02}")).collect();
-        let table: Vec<(String, String, String)> = serials
-            .iter()
-            .map(|s| {
-                (
-                    s.clone(),
-                    "stay_on_while_plugged_in".to_owned(),
-                    "1".to_owned(),
-                )
-            })
-            .collect();
-        let refs: Vec<(&str, &str, &str)> = table
-            .iter()
-            .map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()))
-            .collect();
-        let adb = FakeAdb::with(&refs);
-        let ka = Arc::new(AndroidKeepAwake::with_store(
-            adb.clone(),
-            Some(store.clone()),
-        ));
-        let concurrent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let max_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        ka.set_store_probe_for_test({
-            let concurrent = concurrent.clone();
-            let max_seen = max_seen.clone();
-            Arc::new(move || {
-                let now = concurrent.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                max_seen.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(1));
-                concurrent.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            })
-        });
-        let tasks: Vec<_> = serials
-            .iter()
-            .cloned()
-            .map(|serial| {
-                let ka = ka.clone();
-                tokio::spawn(async move { ka.acquire(&serial).await })
-            })
-            .collect();
-        for task in tasks {
-            assert!(task.await.unwrap());
-        }
-        assert_eq!(
-            max_seen.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "one commit at a time"
-        );
-        let reloaded = AndroidKeepAwake::with_store(adb.clone(), Some(store.clone()));
-        for serial in &serials {
-            assert!(reloaded.is_pending(serial), "{serial} lost from the store");
-        }
-    }
-}
+#[path = "android_keep_awake_tests.rs"]
+mod tests;

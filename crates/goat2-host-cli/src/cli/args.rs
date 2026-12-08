@@ -51,6 +51,7 @@ Commands:
   machines trust <pen_node_id> <device_id>
   machines forget <node_id>
   computer-use on|off
+  computer-use install-driver
   usage [--window today|7d|30d|all] [--refresh]
   service install [--dry-run] [--platform launchd|systemd] [--host-bin <path>] [--label <label>]
   service uninstall [--dry-run] [--platform launchd|systemd] [--label <label>]
@@ -336,6 +337,8 @@ pub enum CliCommand {
     ComputerUse {
         enabled: bool,
     },
+    /// `goat2 computer-use install-driver`: install the pinned, verified driver locally.
+    ComputerUseInstallDriver,
     Usage {
         window: UsageLedgerWindow,
         refresh: bool,
@@ -1415,15 +1418,16 @@ fn parse_computer_use(args: &[String], json: bool) -> Result<CliCommand, ParseEr
         [mode] => match mode.as_str() {
             "on" => Ok(CliCommand::ComputerUse { enabled: true }),
             "off" => Ok(CliCommand::ComputerUse { enabled: false }),
+            "install-driver" => Ok(CliCommand::ComputerUseInstallDriver),
             _ => Err(ParseError::new(
                 "invalid_arguments",
-                "usage: goat2 computer-use on|off",
+                "usage: goat2 computer-use on|off|install-driver",
                 json,
             )),
         },
         _ => Err(ParseError::new(
             "invalid_arguments",
-            "usage: goat2 computer-use on|off",
+            "usage: goat2 computer-use on|off|install-driver",
             json,
         )),
     }

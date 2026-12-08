@@ -17,9 +17,12 @@ import {
 import {
   ChannelQuestionId,
   ChannelTaskId,
+  CommandId,
   ProviderInstanceId,
+  ThreadId,
   type EnvironmentId,
   type GoatBotEventSubject,
+  type RuntimeMode,
 } from "@goat/contracts";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation } from "@react-navigation/native";
@@ -89,6 +92,9 @@ import { botThreadDetail, openBotThreadAction } from "./goatBotThreadNavigation"
 import { useMobileGoatBotHomeSettings } from "./useMobileGoatBotHomeSettings";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useMobileGoatBotSession } from "./useMobileGoatBotSession";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { uuidv4 } from "../../lib/uuid";
 import { GoatBotDayStamp } from "./GoatBotDayStamp";
 import { GoatBotChipFace, GoatBotHeaderFace } from "./GoatBotFace";
 import { GoatBotHeroFace } from "./GoatBotHeroFace";
@@ -764,6 +770,19 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       ? hasDraft && intake === 0
       : text.trim().length > 0 && !answerBlockedByFiles);
   const modelMenu = goatBotModelPillMenu(memberModelMenu, mainModelMenu, member !== null);
+  const setThreadRuntimeMode = useAtomCommand(threadEnvironment.setRuntimeMode);
+  const changeRuntimeMode = useCallback((runtimeMode: RuntimeMode) => {
+    if (!session.historyEnvironmentId || !session.threadId) return;
+    void setThreadRuntimeMode({
+      environmentId: session.historyEnvironmentId,
+      input: {
+        commandId: CommandId.make(uuidv4()),
+        threadId: ThreadId.make(session.threadId),
+        runtimeMode,
+        createdAt: new Date().toISOString(),
+      },
+    });
+  }, [session.historyEnvironmentId, session.threadId, setThreadRuntimeMode]);
   const openModelSettings = useGoatBotSettingsSheet({
     menu: modelMenu,
     ownerId: `goat-bot:${session.historyEnvironmentId ?? ""}:${member?.botId ?? "main"}`,
@@ -771,6 +790,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     prompt: text,
     onPromptChange: setText,
     runtimeMode: session.chatShell?.runtimeMode ?? null,
+    onUpdateRuntimeMode: session.historyEnvironmentId && session.threadId ? changeRuntimeMode : undefined,
   });
   // `$` skills, `@` threads and machines, `/` commands of the machine the message goes to.
   const triggerSources = useGoatBotTriggerSources({

@@ -146,6 +146,7 @@ impl Actor {
             EngineEvent::TurnFinished { .. }
             | EngineEvent::TurnStarted { .. }
             | EngineEvent::ProviderUsage { .. }
+            | EngineEvent::ProviderUsageRouted { .. }
             | EngineEvent::ProviderCatalog { .. }
             | EngineEvent::SessionRequestOpened { .. }
             | EngineEvent::RequestClosed { .. }

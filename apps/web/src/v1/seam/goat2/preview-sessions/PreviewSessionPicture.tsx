@@ -173,6 +173,7 @@ function scaleClientPoint(
 export function PreviewSessionPicture({
   card,
   stopped = false,
+  hidden = false,
   agentCursor = false,
   allowUnscopedCursor = true,
   interactiveLiveView = false,
@@ -182,6 +183,7 @@ export function PreviewSessionPicture({
 }: {
   readonly card: PreviewCard;
   readonly stopped?: boolean;
+  readonly hidden?: boolean;
   readonly agentCursor?: boolean;
   readonly allowUnscopedCursor?: boolean;
   readonly interactiveLiveView?: boolean;
@@ -205,6 +207,7 @@ export function PreviewSessionPicture({
   const unscopedStoppedBrowser = surface === "browser" && card.status === "stopped" && !card.tabId;
   const canWatch =
     visible &&
+    !hidden &&
     connected &&
     !stopped &&
     !hostStopped &&

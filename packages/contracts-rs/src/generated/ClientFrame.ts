@@ -24,6 +24,7 @@ import type { CursorNameLabel } from "./CursorNameLabel.ts";
 import type { DeviceSettingsRequest } from "./DeviceSettingsRequest.ts";
 import type { DiffFileChangeType } from "./DiffFileChangeType.ts";
 import type { DiffScope } from "./DiffScope.ts";
+import type { FleetRoutingRequest } from "./FleetRoutingRequest.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { ForgeGithubAppAction } from "./ForgeGithubAppAction.ts";
 import type { ForkWorktreeOptions } from "./ForkWorktreeOptions.ts";
@@ -96,6 +97,7 @@ import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
 import type { RunId } from "./RunId.ts";
+import type { RuntimeMode } from "./RuntimeMode.ts";
 import type { RuntimeModeKnown } from "./RuntimeModeKnown.ts";
 import type { ScheduledTaskNotificationPolicy } from "./ScheduledTaskNotificationPolicy.ts";
 import type { ScheduledTaskSchedule } from "./ScheduledTaskSchedule.ts";
@@ -504,6 +506,11 @@ tools?: BotTools,
  */
 approvedFallbacks?: Array<ApprovedFallback>,
 /**
+ * The bot thread's runtime mode (`BotProfile.runtimeMode`): absent leaves it
+ * unchanged. Applied to the bot's own thread like a runtime mode picked in its chat.
+ */
+runtimeMode?: RuntimeMode,
+/**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
  */
@@ -734,11 +741,23 @@ refreshUpstream?: boolean,
 /**
  * Request PR templates from this base branch; an empty string selects the default base.
  */
-prTemplatesBase?: string, machine?: MachineRef, } | { "type": "git_pull", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string,
+prTemplatesBase?: string,
+/**
+ * Resolve the template base in the verified fork parent repository.
+ */
+prTemplatesTargetParent?: boolean,
+/**
+ * Explicitly read the primary GitHub remote's fork parent.
+ */
+includeRepositoryParent?: boolean, machine?: MachineRef, } | { "type": "git_pull", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string,
 /**
  * Committed GitHub template path selected from the PR base tree.
  */
-prTemplatePath?: string, prDraft?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_create_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, startPoint?: string, checkout?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_checkout_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "publish_repository", reqId: string, clientRequestId: string, cwd: string, provider: string, repository: string, expectedAccount: string, visibility: PublishVisibility, remoteName: string, protocol: PublishProtocol, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_init", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_delete_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, force?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "forge_github_app", reqId: string, clientRequestId: string, action: ForgeGithubAppAction, host?: string,
+prTemplatePath?: string,
+/**
+ * Create in the verified fork parent rather than the primary remote.
+ */
+prTargetParent?: boolean, prDraft?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_create_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, startPoint?: string, checkout?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_checkout_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "publish_repository", reqId: string, clientRequestId: string, cwd: string, provider: string, repository: string, expectedAccount: string, visibility: PublishVisibility, remoteName: string, protocol: PublishProtocol, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_init", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "git_delete_branch", reqId: string, clientRequestId: string, cwd: string, branch: string, force?: boolean, threadId?: ThreadId, cwdOnlyIntent?: GitCwdOnlyIntent, machine?: MachineRef, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "forge_github_app", reqId: string, clientRequestId: string, action: ForgeGithubAppAction, host?: string,
 /**
  * Sign in on another Pen-linked machine (Settings > Source Control for that machine).
  */
@@ -988,7 +1007,7 @@ machine?: MachineRef, } | { "type": "delete_thread", reqId: string, clientReques
 /**
  * Machine that owns the thread; omitted for this host.
  */
-machine?: MachineRef, } | { "type": "list_delete_receipts", reqId: string, clientRequestId: string, } | { "type": "restore_deleted_thread", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "purge_delete_receipt", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "forget_machine", reqId: string, clientRequestId: string, nodeId: string, } | { "type": "trust_machine", reqId: string, clientRequestId: string, penNodeId: string, deviceId: string, } | { "type": "device_settings", reqId: string, clientRequestId: string, request: DeviceSettingsRequest, machine?: MachineRef, } | { "type": "computer_use_permissions", reqId: string, clientRequestId: string,
+machine?: MachineRef, } | { "type": "list_delete_receipts", reqId: string, clientRequestId: string, } | { "type": "restore_deleted_thread", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "purge_delete_receipt", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "forget_machine", reqId: string, clientRequestId: string, nodeId: string, } | { "type": "trust_machine", reqId: string, clientRequestId: string, penNodeId: string, deviceId: string, } | { "type": "fleet_routing", reqId: string, clientRequestId: string, request: FleetRoutingRequest, machine?: MachineRef, } | { "type": "device_settings", reqId: string, clientRequestId: string, request: DeviceSettingsRequest, machine?: MachineRef, } | { "type": "computer_use_permissions", reqId: string, clientRequestId: string,
 /**
  * Settings > Computer use for another Pen-linked machine.
  */
@@ -1058,6 +1077,11 @@ machine?: MachineRef, inputId: InputId, } | { "type": "create_bot", reqId: strin
  * `BotProfile.approvedFallbacks`, checked as on `update_bot`.
  */
 approvedFallbacks?: Array<ApprovedFallback>,
+/**
+ * The bot thread's runtime mode (`BotProfile.runtimeMode`): absent leaves it
+ * unchanged. Applied to the bot's own thread like a runtime mode picked in its chat.
+ */
+runtimeMode?: RuntimeMode,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.

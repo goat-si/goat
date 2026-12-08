@@ -19,7 +19,7 @@ This document defines GOAT 2's repository maintenance, review, contributor-attri
 - **Owner & contributor PR lifecycle (fast-only -> batched squash -> periodic full CI):**
   1. **Draft PRs (owner & contributor):** skip expensive TS/Rust compiles (`Repo Hygiene` + `Detect changed areas` + `PR Fast Gate` only) until marked **Ready for review** (`ready_for_review`) or explicitly opted in via a maintainer `ci:*` label.
   2. **Ready PRs (owner & contributor):** run **fast-only** by default — `Repo Hygiene`, path-filtered `Fast TypeScript checks`, and changed-crate-scoped `Fast Rust check` (`scripts/ci-select-rust-crates.py` computes affected crates + workspace reverse dependents from `cargo metadata --no-deps --locked`, falling back fail-open to `--workspace` on root manifest/lockfile/toolchain/CI edits).
-  3. **Fork PR runner & cache isolation:** contributor fork PRs **never** run on self-hosted `lidge` runners (`github.event.pull_request.head.repo.full_name == github.repository` keeps forks strictly on `ubuntu-latest`). `warm-hosted-rust-cache` refreshes the hosted `ubuntu-latest` `shared-key: fast-check` cache on `goat2` pushes touching Rust manifests/lockfile/toolchain (or manual `lane=warm-hosted-cache`), while PR runs set `save-if: false` so they read the warm cache without evicting the 10 GB repo cache LRU.
+  3. **Fork PR runner & cache isolation:** contributor fork PRs **never** run on self-hosted `lidge` runners (`github.event.pull_request.head.repo.full_name == github.repository` keeps forks strictly on `ubuntu-latest`). `warm-hosted-rust-cache` refreshes the hosted `ubuntu-latest` `shared-key: fast-check` cache on manual `lane=warm-hosted-cache` (dispatch it on `goat2` after Rust manifests/lockfile/toolchain change), while PR runs set `save-if: false` so they read the warm cache without evicting the 10 GB repo cache LRU.
   4. **Batched squash landing -> manual full verification:** merge green owner and contributor PRs via squash (preserving contributor commits / `Co-authored-by:` per the attribution rules below) or local `scripts/lane-merge.sh --batch`, then run **one** batched `scripts/ci-full.sh <tip-sha>` (`lane=full`) check on the `goat2` integration tip (and always before cutting a release). If the batch run turns red, pause merges on the broken surface, bisect by squash locally, fix `goat2`, and resume once green.
 - **Selective small-slice opt-in on PRs (maintainer-applied labels, standard `pull_request` — never `pull_request_target`):**
 
@@ -43,7 +43,7 @@ This document defines GOAT 2's repository maintenance, review, contributor-attri
   - Manual fast-only or hosted-cache warm: `-f lane=fast [-f crates=...]` or `-f lane=warm-hosted-cache`.
 - **Concurrency asymmetry:**
   - `pull_request`: `cancel-in-progress: true` keyed on event + ref so superseded PR pushes stop immediately.
-  - `goat2` branch pushes: `cancel-in-progress: false` so an in-flight push check finishes while newer pushes coalesce behind it.
+  - `goat2` branch pushes: `cancel-in-progress: false` so an in-flight push check finishes while newer pushes coalesce behind it. A push whose head commit is a PR merge (subject has `(#N)` or starts with `Merge pull request #`) skips every job in 0s; force pushes and direct pushes/branch merges run the fast subset (owner 2026-12-08).
   - `workflow_dispatch`: keyed on `github.run_id` with `cancel-in-progress: false` so later pushes never cancel requested batch or release evidence. Cancel superseded manual runs explicitly with `gh run cancel`.
 - **Exact-head proof:** missing, skipped, cancelled, timed-out, or older-head runs never count as passing evidence. Never rerun passing checks on unchanged code. Never allow `[skip ci]` in a squash commit subject.
 - **Policy lock:** never add macOS/Windows `pull_request` jobs or full-suite `push` triggers to CI workflows.
@@ -100,7 +100,7 @@ Before modifying or carrying a contributor pull request `#<n>`:
 
 ## Release authority & branch cleanup
 
-- **Releases:** GOAT 2 Nightly and Stable releases are maintainer-controlled via `scripts/goat2-release.ts` and `.github/workflows/goat2-release.yml` (details in [`docs/RELEASE.md`](./docs/RELEASE.md)). Every production release requires exact-commit green `ci.yml` `lane=full` evidence (all 6 `REQUIRED_CI_JOBS`), local release gates, Ed25519 feed/`SHA256SUMS.sig` signing, and Developer ID macOS signing/notarization on `mac-studio`.
+- **Releases:** GOAT 2 Nightly and Stable releases are maintainer-controlled via `scripts/goat2-release.ts` and `.github/workflows/goat2-release.yml` (details in [`docs/RELEASE.md`](./docs/RELEASE.md)). Every production release requires exact-commit green `ci.yml` `lane=full` evidence (all 7 `REQUIRED_CI_JOBS`), local release gates, Ed25519 feed/`SHA256SUMS.sig` signing, and Developer ID macOS signing/notarization on `mac-studio`.
 - **Branch & worktree cleanup:** sweep finished local lane worktrees with `scripts/sweep-lane.sh`. Before deleting any remote branch manually, verify it is not protected, not an open PR head/base, and not holding unique unlanded product code (squash merges rewrite ancestry, so verify content equivalence rather than ancestry alone; keep a tip manifest/bundle backup when bulk-cleaning).
 
 ## Security reports

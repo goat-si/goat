@@ -1,10 +1,11 @@
 // Additional sidebar list views driven by the unified Organize popover:
 // - ThreadSidebarStatusView: Pinned isolated at top + Needs you / Running / Idle sections + Snoozed (windowed); header
-//   counts take a remote machine's host ThreadCounters when it sends them (sidebarStatusCounts.ts)
+//   counts take a remote machine's host ThreadCounters when it sends them (sidebarStatusCounts.ts); other machines'
+//   live heads (#4502) without a loaded card list after the card rows of Needs you / Running (sidebarLiveHeads.ts)
 // - ThreadSidebarFlatView: Pinned isolated at top + flat chronological list + Snoozed (windowed)
 // - ThreadSidebarArchivedView: real archived threads inline (stabilized archived-only snapshot, windowed, click-to-open & Unarchive)
 import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { MachineThreadCounts } from "@goat2/client";
+import type { FleetLiveHeadRow, MachineThreadCounts } from "@goat2/client";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { ThreadPriorityRank } from "@goat/client-runtime/state/thread-list-priority";
 import { sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
@@ -23,8 +24,37 @@ import { setSidebarArchivedOnly } from "./sidebarOrganizeState.ts";
 import { sortSettledSidebarThreads, type SidebarProjectLookup } from "./sidebarProjects.ts";
 import { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, windowRows } from "./ThreadSidebarVirtualList.tsx";
 import { statusSectionCounts } from "./sidebarStatusCounts.ts";
+import { SidebarLiveHeadRow } from "./SidebarLiveHeadRow.tsx";
 
 const NO_HOST_COUNTED: ReadonlyMap<string, MachineThreadCounts> = new Map();
+const NO_LIVE_ROWS: ReadonlyArray<FleetLiveHeadRow> = [];
+
+/**
+ * A section's live head rows after its card rows: they take the room the card window leaves, the open thread's row is
+ * listed even past that room (as `windowRows` keeps the route's row), and every row the section does not show yet
+ * (cards and heads) counts toward its Show more.
+ */
+function windowLiveRows(
+  cards: { readonly shown: ReadonlyArray<unknown>; readonly hidden: number; readonly next: number },
+  live: ReadonlyArray<FleetLiveHeadRow>,
+  count: number,
+  activeKey: string | null | undefined,
+): { readonly live: ReadonlyArray<FleetLiveHeadRow>; readonly hidden: number; readonly next: number } {
+  if (live.length === 0) return { live: NO_LIVE_ROWS, hidden: cards.hidden, next: cards.next };
+  const activeAt = activeKey == null ? -1 : live.findIndex((row) => row.key === activeKey);
+  // Live rows listed for a given room, the open row included past it (windowRows' `listed`).
+  const listed = (room: number) => Math.min(live.length, room) + (activeAt >= room ? 1 : 0);
+  // Cards listed now and after one more page (windowRows' `next` is that difference), and the room each leaves.
+  const cardsTotal = cards.shown.length + cards.hidden;
+  const cardsLater = cards.shown.length + cards.next;
+  const room = cards.hidden > 0 ? 0 : Math.max(0, count - cards.shown.length);
+  const roomLater = cardsLater < cardsTotal ? 0 : Math.max(0, count + SECTION_PAGE_COUNT - cardsLater);
+  const shown = live.slice(0, room);
+  const active = activeAt >= room ? live[activeAt] : undefined;
+  if (active !== undefined) shown.push(active);
+  const hidden = cards.hidden + live.length - shown.length;
+  return { live: shown, hidden, next: cardsLater + listed(roomLater) - (cards.shown.length + listed(room)) };
+}
 
 function wakeMsOf(thread: Pick<EnvironmentThreadShell, "snoozedUntil">): number {
   const parsed = thread.snoozedUntil == null ? Number.NaN : Date.parse(thread.snoozedUntil);
@@ -278,6 +308,12 @@ export interface ThreadSidebarGroupedViewProps {
   readonly renderRow: (thread: EnvironmentThreadShell, section: SidebarSection) => ReactNode;
   /** Remote machines counted by their host's ThreadCounters, by node id (status view headers only). */
   readonly hostCountedMachines?: ReadonlyMap<string, MachineThreadCounts> | undefined;
+  /** Other machines' live heads without a loaded card (#4502), listed after the card rows (status view only). */
+  readonly liveHeadRows?: ReadonlyArray<FleetLiveHeadRow> | undefined;
+  /** Opens a live head row's machine-scoped thread key (status view only). */
+  readonly onOpenLiveHead?: ((key: string) => void) | undefined;
+  /** The open thread's key as the route holds it (`threadKey`), to mark its live head row (status view only). */
+  readonly activeThreadKey?: string | null | undefined;
 }
 
 export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
@@ -288,10 +324,12 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
   const [idleCount, setIdleCount] = useState(SECTION_INITIAL_COUNT);
 
   const { pinned, needsYou, running, idle, snoozed } = deriveStatusBuckets(props);
+  const liveRows = props.liveHeadRows ?? NO_LIVE_ROWS;
   const counts = statusSectionCounts(
     { needsYou, running, idle },
     (thread) => props.cardByKey.get(props.keyOf(thread))?.machine?.nodeId ?? null,
     props.hostCountedMachines ?? NO_HOST_COUNTED,
+    liveRows,
   );
 
   if (
@@ -300,6 +338,7 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
     running.length === 0 &&
     idle.length === 0 &&
     snoozed.length === 0 &&
+    liveRows.length === 0 &&
     counts.needsYou === 0 &&
     counts.running === 0
   ) {
@@ -320,6 +359,11 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
   const needsYouWindow = windowRows(needsYou, needsYouCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
   const runningWindow = windowRows(running, runningCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
   const idleWindow = windowRows(idle, idleCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
+  const liveNeedsYou = liveRows.filter((row) => row.status === "needs_you");
+  const liveRunning = liveRows.filter((row) => row.status === "running");
+  const needsYouLive = windowLiveRows(needsYouWindow, liveNeedsYou, needsYouCount, props.activeThreadKey);
+  const runningLive = windowLiveRows(runningWindow, liveRunning, runningCount, props.activeThreadKey);
+  const openLiveHead = props.onOpenLiveHead ?? (() => {});
   const visibleSnoozed = props.snoozedOpen
     ? snoozed
     : snoozed.filter((thread) => props.keyOf(thread) === props.activeRootKey);
@@ -341,6 +385,8 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
       readonly hidden: number;
       readonly next: number;
     };
+    /** Live head rows shown after the card rows, and the paging of cards and heads together. */
+    readonly live: { readonly live: ReadonlyArray<FleetLiveHeadRow>; readonly hidden: number; readonly next: number };
     readonly onShowMore: () => void;
     readonly section: SidebarSection;
   }> = [
@@ -348,8 +394,9 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
       id: "needs-you",
       label: t("sidebar.status.needsYou"),
       total: counts.needsYou,
-      rows: needsYou.length,
+      rows: needsYou.length + liveNeedsYou.length,
       window: needsYouWindow,
+      live: needsYouLive,
       onShowMore: () => setNeedsYouCount((n) => n + SECTION_PAGE_COUNT),
       section: "priority",
     },
@@ -357,8 +404,9 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
       id: "running",
       label: t("sidebar.status.running"),
       total: counts.running,
-      rows: running.length,
+      rows: running.length + liveRunning.length,
       window: runningWindow,
+      live: runningLive,
       onShowMore: () => setRunningCount((n) => n + SECTION_PAGE_COUNT),
       section: "active",
     },
@@ -368,6 +416,7 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
       total: counts.idle,
       rows: idle.length,
       window: idleWindow,
+      live: { live: NO_LIVE_ROWS, hidden: idleWindow.hidden, next: idleWindow.next },
       onShowMore: () => setIdleCount((n) => n + SECTION_PAGE_COUNT),
       section: "settled",
     },
@@ -404,8 +453,11 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
             </div>
             <ul role="presentation" className="flex flex-col gap-px">
               {bucket.window.shown.map((thread) => props.renderRow(thread, bucket.section))}
-              {bucket.window.hidden > 0 ? (
-                <ShowMoreRow id={`status:${bucket.id}:more`} count={bucket.window.next} onClick={bucket.onShowMore} />
+              {bucket.live.live.map((row) => (
+                <SidebarLiveHeadRow key={row.key} row={row} active={row.key === props.activeThreadKey} onOpen={openLiveHead} />
+              ))}
+              {bucket.live.hidden > 0 ? (
+                <ShowMoreRow id={`status:${bucket.id}:more`} count={bucket.live.next} onClick={bucket.onShowMore} />
               ) : null}
             </ul>
           </li>

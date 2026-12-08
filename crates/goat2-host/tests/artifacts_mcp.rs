@@ -507,6 +507,7 @@ async fn a_lost_create_answer_is_recovered_with_the_same_key() {
             title: "Lost".into(),
             kind: goat2_contracts::ArtifactKind::Html,
             project_id: None,
+            project_from_thread: false,
             thread_id: Some(r.thread.clone()),
             origin: Default::default(),
             capabilities: Default::default(),
@@ -717,4 +718,142 @@ async fn the_artifacts_prompt_and_skill_follow_the_switch() {
     assert!(!prompt.contains("<artifacts>"));
     assert!(!skills.built_in_skills.iter().any(|s| s == "artifacts"));
     assert!(skills.artifacts_skill_path.is_none());
+}
+
+/// Owner 2026-12-08: an artifact.create without projectId from a thread in a project saved no project,
+/// so it never showed under that project's "Artifacts (N)" row. It now takes the calling thread's
+/// project; an explicit projectId still wins, and a thread with no project leaves it unset.
+#[tokio::test]
+async fn create_and_promote_default_to_the_calling_threads_project() {
+    let (host, codex, _data) = make_host_with_artifacts().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let created = host
+        .command(ClientFrame::CreateProject {
+            req_id: "req-proj".into(),
+            client_request_id: "cid-proj".into(),
+            title: goat2_contracts::ProjectText::parse("goat2").unwrap(),
+            workspace_root: Some(
+                goat2_contracts::ProjectText::parse(&workspace.path().display().to_string())
+                    .unwrap(),
+            ),
+            create_workspace_root_if_missing: Some(false),
+            default_model_selection: None,
+            scripts: None,
+            machine: None,
+        })
+        .await
+        .expect("CreateProject");
+    let project = created.project_created.expect("project_created").project.id;
+    let cwd = workspace.path().display().to_string();
+    let (thread, caller) = start_thread_in_project(
+        &host,
+        &codex,
+        "in-project",
+        &cwd,
+        RuntimeMode::FullAccess,
+        None,
+        None,
+        Some(project.clone()),
+    )
+    .await;
+    let service = Service::for_test(Arc::new(host.clone()));
+    let breaker = McpCircuitBreaker::new(CircuitBreakerConfig::default()).unwrap();
+    let grant = grant_for(&thread, &caller);
+    let call = |path: &'static str, args: Value| {
+        let (service, breaker, grant) = (&service, &breaker, grant.clone());
+        async move {
+            match service.call(breaker, grant, path, args).await {
+                SurfaceResult::Ok { value, .. } => value,
+                other => panic!("{path}: {other:?}"),
+            }
+        }
+    };
+
+    let made = call(
+        "artifact.create",
+        json!({"title":"Plan","kind":"markdown","text":"# x","clientRequestId":"proj-1"}),
+    )
+    .await;
+    assert_eq!(made["artifact"]["projectId"], project.as_str(), "{made}");
+
+    // A key a build without the default committed (no project in its ledger hash) still replays its
+    // first answer: the default never turns a retry into an idempotency conflict (review r1 P1).
+    let store = host.artifact_store().unwrap().clone();
+    let before = store
+        .create(goat2_host_store::artifacts::CreateArtifact {
+            request: Some(goat2_host_store::artifacts::RequestKey {
+                host_id: store.host_id().to_owned(),
+                caller_scope: thread.as_str().to_owned(),
+                client_request_id: "pre-default".into(),
+            }),
+            title: "Old".into(),
+            kind: goat2_contracts::ArtifactKind::Markdown,
+            project_id: None,
+            project_from_thread: false,
+            thread_id: Some(thread.clone()),
+            origin: Default::default(),
+            capabilities: Default::default(),
+            text: "# old".into(),
+        })
+        .unwrap();
+    let retried = call(
+        "artifact.create",
+        json!({"title":"Old","kind":"markdown","text":"# old","clientRequestId":"pre-default"}),
+    )
+    .await;
+    assert_eq!(retried["replayed"], true, "{retried}");
+    assert_eq!(
+        retried["artifact"]["artifactId"],
+        before.artifact.artifact_id.as_str()
+    );
+    // A retry with the same key replays the same answer (the default is part of the first write).
+    let again = call(
+        "artifact.create",
+        json!({"title":"Plan","kind":"markdown","text":"# x","clientRequestId":"proj-1"}),
+    )
+    .await;
+    assert_eq!(again["replayed"], true);
+    assert_eq!(
+        again["artifact"]["artifactId"],
+        made["artifact"]["artifactId"]
+    );
+
+    let named = call(
+        "artifact.create",
+        json!({"title":"Other","kind":"markdown","text":"# y","projectId":"elsewhere","clientRequestId":"proj-2"}),
+    )
+    .await;
+    assert_eq!(named["artifact"]["projectId"], "elsewhere");
+
+    std::fs::write(workspace.path().join("page.html"), "<p>promoted</p>").unwrap();
+    let promoted = call(
+        "artifact.promote",
+        json!({"path": workspace.path().join("page.html").display().to_string(), "clientRequestId":"proj-3"}),
+    )
+    .await;
+    assert_eq!(
+        promoted["artifact"]["projectId"],
+        project.as_str(),
+        "{promoted}"
+    );
+
+    // The project's list finds them.
+    let listed = call("artifact.list", json!({"projectId": project.as_str()})).await;
+    assert_eq!(listed["artifacts"].as_array().unwrap().len(), 2, "{listed}");
+
+    // A thread outside any project still saves none.
+    let outside = rig(true).await;
+    let loose = outside
+        .ok(
+            "artifact.create",
+            json!({"title":"Loose","kind":"markdown","text":"z","clientRequestId":"loose-1"}),
+        )
+        .await;
+    assert!(
+        loose["artifact"]
+            .get("projectId")
+            .is_none_or(Value::is_null),
+        "{loose}"
+    );
+    let _ = &outside.codex;
 }

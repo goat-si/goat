@@ -1,0 +1,368 @@
+//! Media capture, keep-awake, stream endpoint, and shared privacy-curtain / pause-resume helpers
+//! for [`NativeRustIosBackend`].
+
+use goat2_phone::{LockStateReport, PhoneError};
+use serde_json::{Value, json};
+
+use super::native_backend::{NativeRustIosBackend, native_unavailable};
+use super::native_backend_map::map_phone_error;
+use super::native_backend_uds::{
+    UDS_CALL_TIMEOUT, combine_lock_state, fingerprint_diff, screen_fingerprint,
+};
+use super::{PhysicalIosError, ScreenDiff, SidecarWsEndpoint, validate_udid};
+
+fn decode_png_base64(value: Option<&Value>) -> Result<Vec<u8>, PhysicalIosError> {
+    use base64::Engine as _;
+    value
+        .and_then(Value::as_str)
+        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+        .filter(|png| png.starts_with(b"\x89PNG\r\n\x1a\n"))
+        .ok_or_else(|| PhysicalIosError::UpstreamError("screenshot unavailable".into()))
+}
+
+fn elements_clear_if_present(detail: &Value, required: bool) -> bool {
+    match detail.get("elements") {
+        Some(val) => val.as_array().is_some_and(|items| {
+            items.iter().all(|it| {
+                serde_json::from_value::<goat2_phone::ObservedElement>(it.clone())
+                    .is_ok_and(|el| !el.is_secure)
+            })
+        }),
+        None => !required,
+    }
+}
+
+impl NativeRustIosBackend {
+    /// Change against this device's previous observation, from the AX layout and foreground app
+    /// (1.0 for a first observation).
+    pub(super) fn screen_diff(
+        &self,
+        dev_id: &str,
+        detail: &Value,
+        h: f64,
+        prev: Option<String>,
+    ) -> ScreenDiff {
+        let fp = screen_fingerprint(detail, h, 0.0);
+        let before = self.update_fingerprint(dev_id, fp.clone());
+        let diff_ratio = before.map_or(1.0, |b| fingerprint_diff(&b, &fp));
+        ScreenDiff {
+            changed: diff_ratio > 0.0,
+            diff_ratio,
+            previous_observation_id: prev,
+        }
+    }
+
+    pub(super) async fn capture_observe_png(&self, dev_id: &str) -> Option<Vec<u8>> {
+        let epoch = self.pixel_epoch(dev_id)?;
+        let png = self.capture_observe_png_raw(dev_id).await?;
+        self.pixels_still_allowed(dev_id, epoch).then_some(png)
+    }
+
+    async fn capture_observe_png_raw(&self, dev_id: &str) -> Option<Vec<u8>> {
+        #[cfg(test)]
+        if let Some(hook) = self.test_observe_capture_hook() {
+            return Some(hook(dev_id))
+                .filter(|c| !c.secure_screen_detected && c.lock_state == LockStateReport::Unlocked)
+                .and_then(|c| c.screenshot_png);
+        }
+        if self.uses_daemon_uds() {
+            return self.daemon_capture_png(dev_id).await.ok();
+        }
+        if !self.direct_ios_driver() {
+            return None;
+        }
+        self.adapter()
+            .physical_ios_driver()
+            .observe_capture(dev_id, true)
+            .await
+            .ok()
+            .filter(|c| {
+                !c.observation.secure_screen_detected && c.lock_state == LockStateReport::Unlocked
+            })
+            .and_then(|c| c.screenshot_png)
+    }
+
+    /// Returns `true` when the shared privacy curtain is raised globally or for `udid` (excluding
+    /// transient RAII `acquire_device_hold` guards such as secret-fill, which continue to surface
+    /// as `control_disabled` / PNG suppression at the backend boundary).
+    pub(crate) fn native_is_privacy_curtain_active(&self, udid: &str) -> bool {
+        let curtain = self.adapter().privacy_curtain();
+        if curtain.is_global_curtain() {
+            return true;
+        }
+        let non_hold = |id: &str| curtain.is_active(id) && curtain.active_hold_count(id) == 0;
+        if non_hold(udid) {
+            return true;
+        }
+        let upper = udid.to_ascii_uppercase();
+        if upper != udid && non_hold(&upper) {
+            return true;
+        }
+        self.mapped_device_id(&upper)
+            .is_some_and(|mapped| non_hold(&mapped))
+    }
+
+    /// Raises the shared device privacy curtain and pauses the device on the adapter/daemon.
+    pub(crate) async fn native_pause_device(&self, udid: &str) -> Result<(), PhysicalIosError> {
+        let alive = self.daemon_alive().await;
+        let dev_id = if alive {
+            self.resolve_device_id(udid).await
+        } else {
+            self.cached_device_id(udid)
+        };
+        self.adapter()
+            .privacy_curtain()
+            .set_device_curtain(&dev_id, true);
+        if !alive {
+            return Ok(());
+        }
+        match self.adapter().pause(&dev_id).await {
+            Ok(_) | Err(PhoneError::DeviceNotFound(_)) => Ok(()),
+            Err(err) => Err(map_phone_error(err)),
+        }
+    }
+
+    /// Clears this device's privacy curtain and resumes it on the adapter/daemon.
+    ///
+    /// When sharing a host-supervised [`NativeDaemon`] with `Goat2PhoneEngine`, only the
+    /// per-device curtain and sidecar pause are cleared here; `Goat2PhoneEngine` owns global
+    /// curtain demotion across all managed devices so resuming one physical iPhone never
+    /// uncurtains other still-stopped simulators, emulators, or phones.
+    pub(crate) async fn native_resume_device(&self, udid: &str) -> Result<(), PhysicalIosError> {
+        let alive = self.daemon_alive().await;
+        let dev_id = if alive {
+            self.resolve_device_id(udid).await
+        } else {
+            self.cached_device_id(udid)
+        };
+        let shared = matches!(
+            &self.link,
+            Some(super::native_backend::DaemonLink::Supervised(d)) if d.is_shared()
+        );
+        if shared {
+            if alive {
+                match self.adapter().sidecar_transport().resume(&dev_id).await {
+                    Ok(_) | Err(PhoneError::DeviceNotFound(_)) => {}
+                    Err(err) => return Err(map_phone_error(err)),
+                }
+            }
+            let curtain = self.adapter().privacy_curtain();
+            curtain.set_device_curtain(&dev_id, false);
+            if dev_id != udid {
+                curtain.set_device_curtain(udid, false);
+            }
+            return Ok(());
+        }
+        if !alive {
+            let curtain = self.adapter().privacy_curtain();
+            curtain.set_device_curtain(&dev_id, false);
+            if dev_id != udid {
+                curtain.set_device_curtain(udid, false);
+            }
+            if curtain.is_global_curtain() {
+                // Demote global curtain onto any other tracked physical devices before clearing.
+                for other in self.cached_device_ids() {
+                    if !other.eq_ignore_ascii_case(&dev_id) && !other.eq_ignore_ascii_case(udid) {
+                        curtain.set_device_curtain(&other, true);
+                    }
+                }
+                curtain.set_global_curtain(false);
+            }
+            return Ok(());
+        }
+        self.adapter()
+            .resume_device_best_effort(&dev_id)
+            .await
+            .map(|_| ())
+            .map_err(map_phone_error)?;
+        if dev_id != udid {
+            self.adapter()
+                .privacy_curtain()
+                .set_device_curtain(udid, false);
+        }
+        Ok(())
+    }
+
+    /// The daemon's `/stream?deviceId=` socket. It sends self-describing GHEV v1 frames (the
+    /// HVCC-length-prefixed flag says which framing a frame carries) and the web client decodes
+    /// either framing, so `hvcc` and `annexb` viewers share it; there is no MJPEG there.
+    pub(crate) async fn native_stream_endpoint(
+        &self,
+        udid: &str,
+        format: &'static str,
+    ) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        if !matches!(format, "hvcc" | "annexb") {
+            return Err(PhysicalIosError::InvalidInput(
+                "Unsupported stream format".into(),
+            ));
+        }
+        let canonical = validate_udid(udid)?;
+        let Some(ep) = self.ws_endpoint().await? else {
+            return Err(native_unavailable("live video"));
+        };
+        let dev_id = self.resolve_device_id(&canonical).await;
+        if self.pixel_epoch(&dev_id).is_none() {
+            return Err(PhysicalIosError::ControlDisabled);
+        }
+        Ok(SidecarWsEndpoint {
+            url: ep.stream_url(&dev_id),
+            bearer_token: ep.token,
+            wifi_host: None,
+        })
+    }
+
+    /// Keep-awake through the daemon without ever minting a control lease on a read-only device.
+    /// Attaches `controlEpoch` only when an unpaused control lease already exists; tolerates
+    /// `method_not_found`/`unimplemented` gracefully for older sidecar releases.
+    pub(crate) async fn daemon_keep_awake(
+        &self,
+        dev_id: &str,
+        enabled: bool,
+    ) -> Result<bool, PhysicalIosError> {
+        let params = if !enabled {
+            json!({ "deviceId": dev_id, "action": "stop" })
+        } else {
+            match self.adapter().lock_state(dev_id).await {
+                Some(lock) if lock.allow_control && !lock.paused => json!({
+                    "deviceId": dev_id,
+                    "action": "start",
+                    "controlEpoch": lock.control_epoch,
+                }),
+                _ => json!({ "deviceId": dev_id, "action": "start" }),
+            }
+        };
+        let Some(v) = self
+            .uds_call_optional("keep_awake", params, UDS_CALL_TIMEOUT)
+            .await?
+        else {
+            return Ok(false);
+        };
+        Ok(if enabled {
+            v.get("keepAwakeActive").and_then(Value::as_bool) == Some(true)
+        } else {
+            v.get("keepAwakeActive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
+    }
+
+    /// Screenshot from the daemon: tries the lightweight `screenshot` RPC concurrently with
+    /// `lock_state`, falling back to `observe` (`includeImage`/`includeScreenshot`) when the
+    /// daemon returns `method_not_found`/`unimplemented`. Always fails closed on privacy curtain,
+    /// lock state, secure screen, or malformed/secure elements.
+    pub(crate) async fn daemon_capture_png(
+        &self,
+        dev_id: &str,
+    ) -> Result<Vec<u8>, PhysicalIosError> {
+        if self.adapter().privacy_curtain().is_active(dev_id) {
+            return Err(PhysicalIosError::DeviceLocked);
+        }
+        let (shot_res, daemon_lock) = tokio::join!(
+            self.uds_call_optional(
+                "screenshot",
+                json!({ "deviceId": dev_id }),
+                UDS_CALL_TIMEOUT,
+            ),
+            self.physical_lock_state(dev_id),
+        );
+        if let Some(resp) = shot_res? {
+            let detail = resp.get("detail").filter(|v| v.is_object());
+            // Fail closed on any conflict between top-level and `detail` flags: neither layer may
+            // assert `true` or a non-boolean value, and at least one must explicitly prove `false`.
+            let flag_unambiguously_false = |k: &str| {
+                let top = resp.get(k);
+                let nested = detail.and_then(|d| d.get(k));
+                let no_conflict =
+                    |v: Option<&Value>| v.is_none_or(|val| val.as_bool() == Some(false));
+                no_conflict(top)
+                    && no_conflict(nested)
+                    && (top.and_then(Value::as_bool) == Some(false)
+                        || nested.and_then(Value::as_bool) == Some(false))
+            };
+            let elements_ok = elements_clear_if_present(&resp, false)
+                && detail.is_none_or(|d| elements_clear_if_present(d, false));
+            if !(flag_unambiguously_false("secureScreenDetected")
+                && flag_unambiguously_false("privacyCurtainActive")
+                && elements_ok)
+            {
+                return Err(PhysicalIosError::DeviceLocked);
+            }
+            let has_lock_banner = |v: &Value| {
+                v.get("banners").is_some_and(|b| match b.as_array() {
+                    Some(arr) => arr
+                        .iter()
+                        .any(|item| item.as_str() == Some("device_locked")),
+                    None => true,
+                })
+            };
+            if has_lock_banner(&resp) || detail.is_some_and(has_lock_banner) {
+                return Err(PhysicalIosError::DeviceLocked);
+            }
+            let top_has_lock = resp.get("locked").is_some();
+            let nested_has_lock = detail.is_some_and(|d| d.get("locked").is_some());
+            let lock_ok = (top_has_lock || nested_has_lock)
+                && (!top_has_lock
+                    || combine_lock_state(&resp, daemon_lock) == LockStateReport::Unlocked)
+                && detail.is_none_or(|d| {
+                    !nested_has_lock
+                        || combine_lock_state(d, daemon_lock) == LockStateReport::Unlocked
+                });
+            if !lock_ok {
+                return Err(PhysicalIosError::DeviceLocked);
+            }
+            let b64 = resp
+                .get("pngBase64")
+                .or_else(|| resp.get("screenshotBase64"))
+                .or_else(|| detail.and_then(|d| d.get("pngBase64")))
+                .or_else(|| detail.and_then(|d| d.get("screenshotBase64")));
+            return decode_png_base64(b64);
+        }
+
+        if daemon_lock != LockStateReport::Unlocked {
+            return Err(PhysicalIosError::DeviceLocked);
+        }
+        let receipt = self
+            .uds_call(
+                "observe",
+                json!({ "deviceId": dev_id, "includeImage": true, "includeScreenshot": true }),
+                UDS_CALL_TIMEOUT,
+            )
+            .await?;
+        if receipt.get("verdict").and_then(Value::as_str) != Some("confirmed") {
+            return Err(PhysicalIosError::UpstreamError(
+                "observation not confirmed".into(),
+            ));
+        }
+        let mut detail = receipt.get("detail").cloned().unwrap_or(Value::Null);
+        let b64 = detail
+            .as_object_mut()
+            .and_then(|o| o.remove("screenshotBase64"));
+        let flag_false = |k: &str| detail.get(k).and_then(Value::as_bool) == Some(false);
+        if !(flag_false("secureScreenDetected")
+            && flag_false("privacyCurtainActive")
+            && elements_clear_if_present(&detail, true))
+        {
+            return Err(PhysicalIosError::DeviceLocked);
+        }
+        if combine_lock_state(&detail, daemon_lock) != LockStateReport::Unlocked {
+            return Err(PhysicalIosError::DeviceLocked);
+        }
+        decode_png_base64(b64.as_ref())
+    }
+
+    /// Stops the daemon's DisplayService video for one device. Only a device the daemon no
+    /// longer knows counts as having nothing to stop; any other failure is reported.
+    pub(crate) async fn daemon_stop_video(&self, dev_id: &str) -> Result<(), PhysicalIosError> {
+        match self
+            .uds_call(
+                "stop_video",
+                json!({ "deviceId": dev_id }),
+                UDS_CALL_TIMEOUT,
+            )
+            .await
+        {
+            Ok(_) | Err(PhysicalIosError::NotFound) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+}

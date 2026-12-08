@@ -39,7 +39,12 @@ pub use goat2_host_ports::mcp::control_extended::*;
 /// Rejects invalid host state (missing bot, Main Bot face mutation, unknown/disabled provider,
 /// invalid built-in skill) BEFORE opening any approval card or reserving an idempotency key.
 #[allow(clippy::result_large_err)]
-pub(crate) fn precheck_write(host: &Host, path: &str, args: &Value) -> Result<(), SurfaceResult> {
+pub(crate) fn precheck_write(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+    args: &Value,
+) -> Result<(), SurfaceResult> {
     match path {
         "bot.create" => {
             let decoded: BotCreateArgs = serde_json::from_value(args.clone())
@@ -77,12 +82,8 @@ pub(crate) fn precheck_write(host: &Host, path: &str, args: &Value) -> Result<()
             if !valid_id(&decoded.bot_id) {
                 return Err(invalid_params("botId must be a non-empty string"));
             }
-            if decoded.name.is_none()
-                && decoded.purpose.is_none()
-                && decoded.face.is_none()
-                && decoded.default_model_selection.is_none()
-                && decoded.instructions.is_none()
-            {
+            check_bot_update_runtime_mode(host, caller, decoded.runtime_mode.as_ref())?;
+            if decoded.is_empty_patch() {
                 return Err(SurfaceResult::err(
                     ErrorCode::InvalidRequest,
                     "empty_patch",
@@ -428,6 +429,7 @@ async fn handle_bot_create(host: &Host, caller: &Caller, args: Value) -> Surface
     };
 
     let frame = ClientFrame::CreateBot {
+        runtime_mode: None,
         machine: None,
         req_id: "mcp".to_owned(),
         client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
@@ -521,6 +523,48 @@ async fn handle_bot_create(host: &Host, caller: &Caller, args: Value) -> Surface
     SurfaceResult::ok(out)
 }
 
+/// A runtime mode is approval UX, never a way up: an agent may give a bot at most the mode its own
+/// thread runs with (as `task.create` refuses a broader child), and an unknown one never (#4407).
+/// Runs before the bot.write approval card opens and again in the handler.
+#[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
+fn check_bot_update_runtime_mode(
+    host: &Host,
+    caller: &Caller,
+    mode: Option<&goat2_contracts::RuntimeMode>,
+) -> Result<(), SurfaceResult> {
+    let Some(mode) = mode else {
+        return Ok(());
+    };
+    if matches!(mode, goat2_contracts::RuntimeMode::Unknown(_)) {
+        return Err(invalid_params(format!(
+            "unknown runtimeMode {}",
+            mode.as_str()
+        )));
+    }
+    let caller_mode = host
+        .store()
+        .card(&caller.thread_id)
+        .map(|card| card.engine.runtime_mode);
+    if caller_mode
+        .as_ref()
+        .is_none_or(|limit| crate::bot::routing::exceeds(limit, mode))
+    {
+        return Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "runtime_mode_escalation_denied",
+            format!(
+                "Bot runtime mode {} is broader than this thread's mode {}.",
+                mode.as_str(),
+                caller_mode
+                    .as_ref()
+                    .map_or("unknown", goat2_contracts::RuntimeMode::as_str)
+            ),
+            false,
+        ));
+    }
+    Ok(())
+}
+
 async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
     const PATH: &str = "bot.update";
 
@@ -534,12 +578,7 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
     if !valid_id(&args.bot_id) {
         return invalid_params("botId must be a non-empty string");
     }
-    if args.name.is_none()
-        && args.purpose.is_none()
-        && args.face.is_none()
-        && args.default_model_selection.is_none()
-        && args.instructions.is_none()
-    {
+    if args.is_empty_patch() {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "empty_patch",
@@ -598,7 +637,6 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
     {
         return res;
     }
-
     let gate_target = bot_update_gate_target(&args);
 
     let _fenced = match crate::control::gate::fence_and_authorize_write(
@@ -612,6 +650,11 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
         Ok(guard) => guard,
         Err(res) => return res,
     };
+    // Checked again once the person approved (the card names the mode) and right before the
+    // change: the caller's own mode may have been lowered meanwhile.
+    if let Err(refused) = check_bot_update_runtime_mode(host, caller, args.runtime_mode.as_ref()) {
+        return refused;
+    }
 
     let frame = ClientFrame::UpdateBot {
         machine: None,
@@ -627,6 +670,7 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
         exclude_shared_memory: None,
         capabilities: None,
         approved_fallbacks: None,
+        runtime_mode: args.runtime_mode,
     };
 
     let updated = match WsHost::command(host, frame).await {

@@ -590,6 +590,14 @@ pub struct MachineNewThreadOptions {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub pr_templates: bool,
+    /// The target peer accepts on-demand repository parent reads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub repository_parent: bool,
+    /// The target peer supports creating a PR in a verified fork parent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub create_pr_fork: bool,
 }
 
 /// Outcome of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
@@ -691,6 +699,15 @@ pub struct CommandValue {
     #[ts(optional, type = "unknown")]
     #[schemars(with = "serde_json::Value")]
     pub device_settings: Option<Box<serde_json::Value>>,
+    /// `fleet_routing`: that machine's Remote MCP Connect JSON for that step.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional, type = "unknown")]
+    #[schemars(with = "serde_json::Value")]
+    pub fleet_routing: Option<Box<serde_json::Value>>,
     /// `list_bots`: that machine's bots, archived ones included.
     #[serde(
         default,
@@ -2156,6 +2173,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_secrets: bool,
+        /// This host also routes `fleet_routing` with `machine` to the named Pen peer (Fleet > Routing's
+        /// Remote MCP Connect for another machine). Clients send it only when this is true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_fleet_routing: bool,
         /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
         /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
         /// the named Pen peer. Clients send those frames with `machine` only

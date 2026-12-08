@@ -179,7 +179,7 @@ export function V1ThreadComposer(props: {
 }) {
   const t = useWebT();
   const variant = props.variant ?? "thread";
-  const showRuntimeMode = variant !== "bot" && props.runtimeMode !== undefined;
+  const showRuntimeMode = props.runtimeMode !== undefined;
   const resolvedRuntimeMode = (props.runtimeMode ?? "full-access") as RuntimeMode;
 
   const statusScopeKey =

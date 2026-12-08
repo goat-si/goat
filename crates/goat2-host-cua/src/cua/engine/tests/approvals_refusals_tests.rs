@@ -124,6 +124,40 @@ async fn engine_with_binding(desk: Arc<Desk>) -> CuaAppEngine {
     engine
 }
 
+/// #4147: a real host (it has a data dir) with no driver says why for its own platform and
+/// install kind (a macOS host outside the GOAT 2 app, a Linux/Windows host that can run the
+/// verified installer, ...) instead of the generic "install a build" text, and still sends nothing.
+#[tokio::test]
+async fn real_host_without_a_driver_names_its_platform_specific_recovery() {
+    let data = tempfile::tempdir().unwrap();
+    let engine = CuaAppEngine::new_with_data_dir(
+        Some(data.path().to_path_buf()),
+        None,
+        None,
+        Arc::new(Desk::default()),
+    );
+    let ready = engine.readiness(&ThreadId::new("t")).await;
+    let AppReadiness::NotReady { code, next_step } = ready else {
+        panic!("a host without a driver must not be ready");
+    };
+    assert_eq!(code, "computer_use_driver_missing");
+    assert_ne!(
+        next_step, "Install a GOAT 2 build that includes computer use.",
+        "a real host must name its platform-specific recovery"
+    );
+    assert_eq!(next_step, DriverMissingCause::for_this_host(true).next_step());
+    let error = engine
+        .call(ctx(None, None), AppMethod::ListApps, json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "computer_use_driver_missing");
+    assert!(error.nothing_sent());
+    assert_eq!(
+        error.next_step(),
+        Some(DriverMissingCause::for_this_host(true).next_step())
+    );
+}
+
 #[tokio::test]
 async fn without_a_driver_nothing_is_sent_and_readiness_says_so() {
     let engine = CuaAppEngine::new(None, None, Arc::new(Desk::default()));

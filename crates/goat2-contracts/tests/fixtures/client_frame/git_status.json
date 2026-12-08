@@ -1,1 +1,1 @@
-{"type":"git_status","reqId":"r","clientRequestId":"c","cwd":"/work/repo","threadId":"t1","includePr":true,"prTemplatesBase":"main"}
+{"type":"git_status","reqId":"r","clientRequestId":"c","cwd":"/work/repo","threadId":"t1","includePr":true,"prTemplatesBase":"main","includeRepositoryParent":true,"prTemplatesTargetParent":true}

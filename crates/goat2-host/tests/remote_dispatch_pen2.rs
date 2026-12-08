@@ -17,6 +17,8 @@ mod artifacts;
 mod bot_remote_lanes;
 #[path = "remote_dispatch_pen2/delegation_delivery.rs"]
 mod delegation_delivery;
+#[path = "remote_dispatch_pen2/fleet_update_apply.rs"]
+mod fleet_update_apply;
 #[path = "remote_dispatch_pen2/fleet_update_report.rs"]
 mod fleet_update_report;
 #[path = "remote_dispatch_pen2/origin_wake_gate.rs"]
@@ -4755,6 +4757,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
 async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller {
     let reply = host
         .command(ClientFrame::CreateBot {
+            runtime_mode: None,
             machine: None,
             req_id: format!("req-bot-{key}"),
             client_request_id: format!("cid-bot-{key}"),
@@ -4813,6 +4816,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
     let created = peer_a
         .host
         .command(ClientFrame::CreateBot {
+            runtime_mode: None,
             machine: None,
             req_id: "cap-bot".into(),
             client_request_id: "cap-bot".into(),
@@ -4836,6 +4840,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
     peer_a
         .host
         .command(ClientFrame::UpdateBot {
+            runtime_mode: None,
             machine: None,
             capabilities: Some(Caps::INCOGNITO_CAPABILITIES),
             req_id: "cap-limit".into(),

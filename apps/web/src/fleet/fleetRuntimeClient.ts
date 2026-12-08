@@ -357,13 +357,29 @@ function emit(next: FleetRuntimeStoreSnapshot): void {
   for (const listener of storeListeners) listener();
 }
 
+/** Another machine whose routing this store reads and changes (Fleet > Routing scoped to it); null: this host. */
+let targetOverride: { readonly config: FleetHostHttpConfig; readonly fetchImpl: FetchLike } | null = null;
+/** Bumped on every target switch: an answer from an earlier target never lands in the current view. */
+let targetGeneration = 0;
+
+/** Point the store at another machine (or back at this host with null); the next read starts fresh. */
+export function setFleetRuntimeTarget(target: { readonly config: FleetHostHttpConfig; readonly fetchImpl: FetchLike } | null): void {
+  if ((target?.config.baseUrl ?? null) === (targetOverride?.config.baseUrl ?? null)) return;
+  targetOverride = target;
+  targetGeneration += 1;
+  hydratedBase = null;
+  emit(INITIAL_STATE);
+  if (storeListeners.size > 0) void refreshFleetRuntimeStatus();
+}
+
 function activeConfig(): FleetHostHttpConfig | null {
+  if (targetOverride) return targetOverride.config;
   if (testConfigOverride !== undefined) return testConfigOverride;
   return resolveHostHttpConfig();
 }
 
 function activeFetch(): FetchLike {
-  return testFetchOverride ?? globalThis.fetch;
+  return targetOverride?.fetchImpl ?? testFetchOverride ?? globalThis.fetch;
 }
 
 export function configureFleetRuntimeFakeMode(enabled: boolean, variant: "ready" | "unavailable" | "blocked" = "ready"): void {
@@ -389,13 +405,17 @@ export async function refreshFleetRuntimeStatus(): Promise<FleetRuntimeStatusPay
   if (storeState.fakeMode) return storeState.data;
   const config = activeConfig();
   if (!config) return null;
+  const gen = targetGeneration;
+  const fetchImpl = activeFetch();
   hydratedBase = config.baseUrl;
   emit({ ...storeState, phase: storeState.data ? storeState.phase : "loading", error: null });
   try {
-    const data = await fetchFleetRuntimeStatus(config, activeFetch());
+    const data = await fetchFleetRuntimeStatus(config, fetchImpl);
+    if (gen !== targetGeneration) return null;
     emit({ ...storeState, phase: "ready", data, error: null });
     return data;
   } catch (err) {
+    if (gen !== targetGeneration) return null;
     const message = err instanceof Error ? err.message : "Could not read host runtime status";
     emit({ ...storeState, phase: "error", error: message });
     return null;
@@ -438,12 +458,16 @@ export async function updateFleetRoutingSettings(
   }
   const config = activeConfig();
   if (!config) throw new Error("Local host is not connected.");
+  const gen = targetGeneration;
+  const fetchImpl = activeFetch();
   emit({ ...storeState, saving: true, error: null });
   try {
-    const data = await saveFleetRoutingSettings(config, update, activeFetch());
+    const data = await saveFleetRoutingSettings(config, update, fetchImpl);
+    if (gen !== targetGeneration) return null;
     emit({ ...storeState, phase: "ready", data, error: null, saving: false });
     return data;
   } catch (err) {
+    if (gen !== targetGeneration) return null;
     const msg = err instanceof Error ? err.message : "Could not save routing settings";
     emit({ ...storeState, saving: false, error: msg });
     throw err;

@@ -86,3 +86,40 @@ Phones are refused for now (`phone_frame_policy`): the mobile surface is Phase 2
 | shell `frame-ancestors 'none'`, frame loads with zero CSP violations, `https://evil.example` blocked | desktop CSP unit test, Playwright CSP check, P1-C host Chrome test |
 | switch on by default, `GOAT2_ARTIFACTS_STORE=0` off | `crates/goat2-host/tests/artifacts_store_switch.rs` |
 
+
+## 5. ART-UX (2026-12-08): side panel everywhere, timeline chips, steady machine list
+
+- Every place that lists artifacts opens one in a right side panel: a thread's panel (sidebar "Artifacts (N)" rows,
+  timeline chips, "Save as artifact"), or, on the Artifacts page and with no thread open, the page's own panel (the
+  thread panel under the page key `goat2-artifacts-page`). The tab may name a version (`artifact` surface `version`).
+- Timeline chips: a turn's artifact.create / update / promote calls become one chip per artifact after its answer
+  (`turnArtifactTargets.ts`, `TurnArtifactCards.tsx`). The host keeps `outputMeta.artifact` (`CompactArtifactRef`:
+  artifactId, version, kind, title) on the tool row. A visual or page saved with "Save as artifact" gets the same chip
+  under it (`savedArtifacts.ts`).
+- Another machine's artifact that cannot be reached (`remote_unreachable`, `not_available`, or the fleet lists the
+  machine as not online) shows "<machine> is offline" with Try again (`ArtifactMachineOffline.tsx`).
+- The page's machine list: every fleet machine in one order (this machine, then by name); per-machine feed holds are
+  diffed, the feed reuses a machine's list object until that machine changes, and the footer counts answered/total
+  machines with the Connect Hub card.
+- artifact.create / promote default to the calling thread's project (host side) unless the call names one.
+
+## 6. ART-UX (2026-12-08): the owner's hosted web views artifacts
+
+The hosted web (`app.trygoat.ai`, signed in with the owner's account) reaches one machine at a time through the Pen
+relay: `POST /v2/ws-ticket` -> `/v2/tunnel/<nodeId>` -> Noise_IK -> `GET /ws` (`hostedPenTransport.ts`). On that
+machine it is a same-account verified client on the phone router.
+
+- **Policy** (`phone_frame_policy`): `subscribe_artifacts`, `artifact_list`, `artifact_get`,
+  `artifact_read_text` and `artifact_render_open` without `machine` need scope `orchestration:read`; with `machine`
+  they stay local UI only (a phone or the hosted web reads another machine from that machine itself, 1-hop), and every
+  write (`artifact_create`, `promote`, `restore`) stays local UI only. `host_status.remoteArtifacts` is false there.
+- **Routes**: the phone router serves `/api/artifacts/render/...` and `/api/artifacts/storage/...` (behind the same
+  admitted-client check), so the render a hosted shell opened is read over the same E2EE session.
+- **Frame**: an iframe cannot load a URL through a JS tunnel, so the hosted web frames its own page
+  `/artifact-shell.html` (served with the route's policy: `HTML_CSP`, `frame-ancestors 'self'`, `sandbox
+  allow-scripts allow-forms`, `FRAME_PERMISSIONS_POLICY`), reads the render document through the Pen session
+  (`HostedPenTransport.httpFetch`, origin `http://goat2.pen`), and posts it once to that page, which takes one document
+  only from its parent window and writes it into itself. The storage bridge is the desktop one: the first hello with its
+  port, storage calls with the handle over the same session; a later navigation closes it. No render URL or token ever
+  reaches a frame's address.
+- **Offline**: with no open session the panel says the machine is offline.
