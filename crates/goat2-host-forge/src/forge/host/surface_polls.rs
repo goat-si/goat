@@ -35,8 +35,8 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::Instant;
 
 use super::{ForgeHost, ForgeHostError, ForgePollCadence, PrSurfaceLease};
-use crate::forge::PullRequestRef;
 use crate::forge::protocol::{PullRequestWatchFingerprint, WatchFingerprintRead};
+use crate::forge::{ForgeError, PullRequestRef, ReadStamp};
 
 /// An open pull request whose fingerprint did not change is read again after this long.
 pub const SURFACE_RECONCILE: Duration = Duration::from_secs(10 * 60);
@@ -120,10 +120,15 @@ impl Pace {
 struct Held {
     seq: u64,
     latest: Option<Result<PullRequestDetail, ForgeHostError>>,
+    /// The credential scope the held detail was read under (`None` for an error or a forge
+    /// without credentials). A joiner is painted only from a detail read under its own scope.
+    scope: Option<String>,
 }
 
 struct Group {
-    generation: u64,
+    /// The group's scope, cwd and pull request. It moves to the scope a read was actually served
+    /// under when the credential rotated (see [`rekey`]).
+    key: GroupKey,
     request: PullRequestRef,
     lease: Arc<PrSurfaceLease>,
     subscribers: usize,
@@ -134,13 +139,29 @@ struct Group {
     next_due: Instant,
     /// New or invalidated: the next pass reads detail.
     urgent: bool,
+    /// The last read was fenced by a credential rotation and is being retried once.
+    retried: bool,
 }
 
 #[derive(Default)]
 struct PollState {
-    groups: HashMap<GroupKey, Group>,
+    /// Every open group by its id.
+    groups: HashMap<u64, Group>,
+    /// The group a new subscriber of a scope, cwd and pull request joins.
+    index: HashMap<GroupKey, u64>,
     running: bool,
     next_generation: u64,
+}
+
+/// Move a group to the credential scope its read was actually served under. A later subscriber
+/// of the old scope no longer finds it; one of the new scope does, unless another group already
+/// serves that scope (this one then keeps serving its own subscribers only).
+fn rekey(index: &mut HashMap<GroupKey, u64>, id: u64, group: &mut Group, scope: String) {
+    if index.get(&group.key) == Some(&id) {
+        index.remove(&group.key);
+    }
+    group.key.scope = scope;
+    index.entry(group.key.clone()).or_insert(id);
 }
 
 /// The host's open pull request surfaces and their one poll task.
@@ -161,24 +182,30 @@ pub struct PrSurfaceSubscription {
 struct Member {
     state: Arc<Mutex<PollState>>,
     wake: Arc<Notify>,
-    key: GroupKey,
-    generation: u64,
+    id: u64,
 }
 
 impl Drop for Member {
     fn drop(&mut self) {
         let removed = {
-            let mut state = self.state.lock().expect("surface polls poisoned");
-            match state.groups.get_mut(&self.key) {
-                Some(group) if group.generation == self.generation => {
+            let mut guard = self.state.lock().expect("surface polls poisoned");
+            let state = &mut *guard;
+            match state.groups.get_mut(&self.id) {
+                Some(group) => {
                     group.subscribers -= 1;
                     if group.subscribers == 0 {
-                        state.groups.remove(&self.key)
+                        let group = state.groups.remove(&self.id);
+                        if let Some(group) = &group
+                            && state.index.get(&group.key) == Some(&self.id)
+                        {
+                            state.index.remove(&group.key);
+                        }
+                        group
                     } else {
                         None
                     }
                 }
-                _ => None,
+                None => None,
             }
         };
         if let Some(group) = removed {
@@ -211,8 +238,7 @@ impl PrSurfaceSubscription {
 }
 
 struct Target {
-    key: GroupKey,
-    generation: u64,
+    id: u64,
     request: PullRequestRef,
     lease: Arc<PrSurfaceLease>,
     urgent: bool,
@@ -264,10 +290,9 @@ fn plan(state: &Mutex<PollState>, cadence: ForgePollCadence, now: Instant) -> Pl
         .filter(|(_, group)| {
             group.urgent || group.next_due <= now + group.pace.interval(cadence) / 2
         })
-        .map(|(key, group)| {
+        .map(|(id, group)| {
             let target = Target {
-                key: key.clone(),
-                generation: group.generation,
+                id: *id,
                 request: group.request.clone(),
                 lease: group.lease.clone(),
                 urgent: group.urgent,
@@ -286,8 +311,8 @@ fn plan(state: &Mutex<PollState>, cadence: ForgePollCadence, now: Instant) -> Pl
 /// Mark the groups an invalidation names (all on a lagged channel) for a read on the next pass.
 fn mark_urgent(state: &Mutex<PollState>, request: Option<&PullRequestRef>) {
     let mut state = state.lock().expect("surface polls poisoned");
-    for (key, group) in &mut state.groups {
-        if request.is_none_or(|request| key.names(request)) {
+    for group in state.groups.values_mut() {
+        if request.is_none_or(|request| group.key.names(request)) {
             group.urgent = true;
         }
     }
@@ -362,9 +387,38 @@ fn contract_ref(request: &PullRequestRef) -> goat2_contracts::PullRequestRef {
     }
 }
 
+impl PrSurfaceLease {
+    /// [`Self::read_detail`] plus the identity and start time the read was served under
+    /// (scoped services; `None` otherwise). A read fenced by a credential rotation answers
+    /// [`SurfaceRead::Rotated`] so the poll can read again under the new identity.
+    async fn read_detail_stamped(&self) -> SurfaceRead {
+        if let (Some(service), Some(id)) = (&self.service, self.surface_id)
+            && service.is_scoped()
+        {
+            return match service.read_contract_detail_stamped(id).await {
+                Ok((detail, stamp)) => SurfaceRead::Read(detail, Some(stamp)),
+                Err(ForgeError::Invalidated) => SurfaceRead::Rotated,
+                Err(error) => SurfaceRead::Failed(error.into()),
+            };
+        }
+        match self.read_detail().await {
+            Ok(detail) => SurfaceRead::Read(detail, None),
+            Err(error) => SurfaceRead::Failed(error),
+        }
+    }
+}
+
+enum SurfaceRead {
+    Read(PullRequestDetail, Option<ReadStamp>),
+    /// The credential changed during the read; nothing was published or cached.
+    Rotated,
+    Failed(ForgeHostError),
+}
+
 impl ForgeHost {
     /// Subscribe to one pull request surface. A subscriber joining an open group gets the held
-    /// detail at once, without a read.
+    /// detail at once, without a read, when that detail was read under the subscriber's own
+    /// credential scope.
     pub async fn subscribe_pr_surface(
         self: &Arc<Self>,
         request: PullRequestRef,
@@ -373,23 +427,44 @@ impl ForgeHost {
         let key = GroupKey::new(scope, &request);
         let polls = &self.surface_polls;
         let mut spare = None;
-        let (held, generation, spawn) = {
+        let (held, seen, id, spawn) = {
             let mut guard = polls.state.lock().expect("surface polls poisoned");
             let state = &mut *guard;
-            match state.groups.get_mut(&key) {
-                Some(group) => {
+            match state
+                .index
+                .get(&key)
+                .copied()
+                .and_then(|id| Some((id, state.groups.get_mut(&id)?)))
+            {
+                Some((id, group)) => {
                     group.subscribers += 1;
                     spare = Some(lease);
-                    (group.held.subscribe(), group.generation, None)
+                    let held = group.held.subscribe();
+                    let current = held.borrow();
+                    // Never paint a detail read under another identity: wait for this group's
+                    // next read instead.
+                    let seen = if current
+                        .scope
+                        .as_ref()
+                        .is_some_and(|scope| *scope != key.scope)
+                    {
+                        group.urgent = true;
+                        current.seq
+                    } else {
+                        0
+                    };
+                    drop(current);
+                    (held, seen, id, None)
                 }
                 None => {
                     state.next_generation += 1;
-                    let generation = state.next_generation;
+                    let id = state.next_generation;
                     let (sender, held) = watch::channel(Held::default());
+                    state.index.insert(key.clone(), id);
                     state.groups.insert(
-                        key.clone(),
+                        id,
                         Group {
-                            generation,
+                            key,
                             request,
                             lease: Arc::new(lease),
                             subscribers: 1,
@@ -399,11 +474,12 @@ impl ForgeHost {
                             pace: Pace::Open,
                             next_due: Instant::now(),
                             urgent: true,
+                            retried: false,
                         },
                     );
                     let spawn = (!state.running).then(|| self.subscribe_invalidations());
                     state.running = true;
-                    (held, generation, spawn)
+                    (held, 0, id, spawn)
                 }
             }
         };
@@ -419,12 +495,11 @@ impl ForgeHost {
         polls.wake.notify_one();
         Ok(PrSurfaceSubscription {
             held,
-            seen: 0,
+            seen,
             _member: Member {
                 state: polls.state.clone(),
                 wake: polls.wake.clone(),
-                key,
-                generation,
+                id,
             },
         })
     }
@@ -439,6 +514,8 @@ impl ForgeHost {
     ) {
         let started = Instant::now();
         let service = self.service.clone();
+        // On the read cache's clock, taken before the fingerprints are asked: a detail whose
+        // read began at or after this is at least as new as the fingerprints of this pass.
         let cache_started = service.as_ref().map(|service| service.cache_now());
         let fingerprints = match &service {
             Some(service) if service.is_scoped() => {
@@ -487,12 +564,7 @@ impl ForgeHost {
             let state = state.lock().expect("surface polls poisoned");
             targets
                 .iter()
-                .map(|target| {
-                    state
-                        .groups
-                        .get(&target.key)
-                        .is_some_and(|group| group.generation == target.generation)
-                })
+                .map(|target| state.groups.contains_key(&target.id))
                 .collect()
         };
         let reads = futures_util::future::join_all(targets.iter().zip(&plans).zip(&live).map(
@@ -510,37 +582,71 @@ impl ForgeHost {
                             service.evict_cached_before(&target.request, cutoff);
                         }
                     }
-                    Some(target.lease.read_detail().await)
+                    Some(target.lease.read_detail_stamped().await)
                 }
             },
         ))
         .await;
         let finished = Instant::now();
-        let mut state = state.lock().expect("surface polls poisoned");
+        let mut guard = state.lock().expect("surface polls poisoned");
+        let state = &mut *guard;
         for ((target, plan), read) in targets.into_iter().zip(plans).zip(reads) {
-            let Some(group) = state
-                .groups
-                .get_mut(&target.key)
-                .filter(|group| group.generation == target.generation)
-            else {
+            let Some(group) = state.groups.get_mut(&target.id) else {
                 continue;
             };
-            if let (Some((fingerprint, _)), Some(result)) = (plan, read) {
-                if let Ok(detail) = &result {
-                    if fingerprint.is_some() {
-                        group.baseline = fingerprint;
+            if let (Some((fingerprint, _)), Some(read)) = (plan, read) {
+                let (result, scope) = match read {
+                    SurfaceRead::Read(detail, stamp) => {
+                        group.retried = false;
+                        let identity = stamp.as_ref().and_then(|stamp| stamp.identity.as_ref());
+                        let scope = identity.map(|identity| identity.watch_scope_key());
+                        let rekeyed = scope
+                            .as_ref()
+                            .is_some_and(|scope| *scope != group.key.scope);
+                        if let Some(scope) = scope.clone().filter(|_| rekeyed) {
+                            // The credential rotated since the group was keyed: the detail
+                            // belongs to the new identity, and this pass's fingerprint may not.
+                            rekey(&mut state.index, target.id, group, scope);
+                            group.baseline = None;
+                        } else if fingerprint.is_some() {
+                            // Pair a fingerprint only with a detail at least as new as it; an
+                            // older cached detail leaves no baseline, so the next fingerprint reads.
+                            let fresh = matches!(
+                                (&stamp, cache_started),
+                                (Some(stamp), Some(at)) if stamp.started >= at
+                            );
+                            group.baseline = if fresh { fingerprint } else { None };
+                        }
+                        group.last_read = Some(started);
+                        group.pace = Pace::of(&detail);
+                        (Ok(detail), scope)
                     }
-                    group.last_read = Some(started);
-                    group.pace = Pace::of(detail);
-                }
-                let unchanged = matches!(
-                    (&result, &group.held.borrow().latest),
-                    (Ok(new), Some(Ok(old))) if new == old
-                );
+                    SurfaceRead::Rotated if !group.retried => {
+                        // Read again under the new identity on the next pass; nothing to show.
+                        group.retried = true;
+                        group.urgent = true;
+                        group.next_due = finished;
+                        continue;
+                    }
+                    SurfaceRead::Rotated => {
+                        group.retried = false;
+                        (Err(ForgeError::Invalidated.into()), None)
+                    }
+                    SurfaceRead::Failed(error) => (Err(error), None),
+                };
+                let unchanged = {
+                    let held = group.held.borrow();
+                    held.scope == scope
+                        && matches!(
+                            (&result, &held.latest),
+                            (Ok(new), Some(Ok(old))) if new == old
+                        )
+                };
                 if !unchanged {
                     group.held.send_modify(|held| {
                         held.seq += 1;
                         held.latest = Some(result);
+                        held.scope = scope;
                     });
                 }
             }

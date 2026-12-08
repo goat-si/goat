@@ -447,6 +447,17 @@ pub enum ForgeError {
 }
 
 type ReadResult = Result<ForgeRead, ForgeError>;
+
+/// What a successful read was served under: the credential identity it was admitted and verified
+/// with (`None` on the credential-free fake backend) and when the network read behind it began,
+/// cached or shared reads included. Surface polls pair a watch fingerprint with a detail only
+/// when the detail is at least as new as the fingerprint, and never share a detail across
+/// identities.
+#[derive(Clone, Debug)]
+pub(crate) struct ReadStamp {
+    pub(crate) identity: Option<CredentialIdentity>,
+    pub(crate) started: Instant,
+}
 type SharedRead = Shared<BoxFuture<'static, ReadResult>>;
 trait Clock: Send + Sync {
     fn now(&self) -> Instant;
@@ -490,11 +501,14 @@ impl ReadKey {
 }
 struct CacheEntry {
     value: ForgeRead,
+    /// When the network read that produced this value began: the value is at least this new.
+    read_started: Instant,
     stored_at: Instant,
     expires_at: Instant,
 }
 struct Flight {
     identity: Arc<()>,
+    started: Instant,
     future: SharedRead,
     abort: AbortHandle,
     waiters: usize,
@@ -703,6 +717,16 @@ impl ForgeService {
             .await?
             .into_contract_detail()
     }
+    /// [`Self::read_contract_detail`] plus the identity and start time it was served under.
+    async fn read_contract_detail_stamped(
+        &self,
+        id: SurfaceId,
+    ) -> Result<(goat2_contracts::PullRequestDetail, ReadStamp), ForgeError> {
+        let (read, stamp) = self
+            .read_operation_stamped(id, ForgeOperation::PullRequestDetail, false)
+            .await?;
+        Ok((read.into_contract_detail()?, stamp))
+    }
     pub async fn read_providers(
         &self,
         id: SurfaceId,
@@ -887,6 +911,16 @@ impl ForgeService {
         operation: ForgeOperation,
         fresh: bool,
     ) -> ReadResult {
+        self.read_operation_stamped(id, operation, fresh)
+            .await
+            .map(|(read, _)| read)
+    }
+    async fn read_operation_stamped(
+        &self,
+        id: SurfaceId,
+        operation: ForgeOperation,
+        fresh: bool,
+    ) -> Result<(ForgeRead, ReadStamp), ForgeError> {
         let (request, scope, mut closed) = {
             let state = self.state.lock().expect("forge state poisoned");
             let surface = state.surfaces.get(&id).ok_or(ForgeError::SurfaceClosed)?;
@@ -951,9 +985,17 @@ impl ForgeService {
         } else {
             admit()
         }?;
-        let (generation, future, guard) = match admitted {
-            Admission::Cached(summary) => return Ok(summary),
-            Admission::Flight(generation, future, guard) => (generation, future, guard),
+        let stamp = |started| ReadStamp {
+            identity: snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.identity().clone()),
+            started,
+        };
+        let (generation, future, guard, started) = match admitted {
+            Admission::Cached(summary, started) => return Ok((summary, stamp(started))),
+            Admission::Flight(generation, future, guard, started) => {
+                (generation, future, guard, started)
+            }
         };
         let result = tokio::select! {
             biased;
@@ -993,7 +1035,7 @@ impl ForgeService {
             finish()
         };
         drop(guard);
-        completed
+        completed.map(|read| (read, stamp(started)))
     }
 
     fn admit(
@@ -1034,7 +1076,7 @@ impl ForgeService {
                     state.cache.remove(key);
                     return Err(ForgeError::Transport);
                 }
-                return Ok(Admission::Cached(entry.value.clone()));
+                return Ok(Admission::Cached(entry.value.clone(), entry.read_started));
             }
             state.cache.remove(key);
         }
@@ -1085,6 +1127,7 @@ impl ForgeService {
             .shared();
             Flight {
                 identity: Arc::new(()),
+                started: now,
                 future,
                 abort,
                 waiters: 0,
@@ -1102,7 +1145,12 @@ impl ForgeService {
                 admitted_identity,
                 fresh: true,
             };
-            return Ok(Admission::Flight(invalidated, flight.future, guard));
+            return Ok(Admission::Flight(
+                invalidated,
+                flight.future,
+                guard,
+                flight.started,
+            ));
         }
         let flight = state.flights.entry(key.clone()).or_insert_with(make_flight);
         flight.waiters += 1;
@@ -1116,7 +1164,12 @@ impl ForgeService {
             admitted_identity,
             fresh: false,
         };
-        Ok(Admission::Flight(invalidated, flight.future.clone(), guard))
+        Ok(Admission::Flight(
+            invalidated,
+            flight.future.clone(),
+            guard,
+            flight.started,
+        ))
     }
 
     fn make_read(
@@ -1392,8 +1445,8 @@ impl ForgeService {
                 .get(key)
                 .is_some_and(|flight| Arc::ptr_eq(&flight.identity, &guard.identity))
         {
-            state.flights.remove(key);
-            if let Ok(summary) = &result {
+            let read_started = state.flights.remove(key).map(|flight| flight.started);
+            if let (Ok(summary), Some(read_started)) = (&result, read_started) {
                 let ttl = match summary {
                     ForgeRead::Summary(value) if value.state == PullRequestState::Merged => {
                         MERGED_DETAIL_TTL
@@ -1434,6 +1487,7 @@ impl ForgeService {
                         key.clone(),
                         CacheEntry {
                             value: summary.clone(),
+                            read_started,
                             stored_at: now,
                             expires_at: now + ttl,
                         },
@@ -1450,8 +1504,10 @@ impl ForgeService {
 }
 
 enum Admission {
-    Cached(ForgeRead),
-    Flight(Arc<AtomicBool>, SharedRead, ReadGuard),
+    /// A cached value and when the read that produced it began.
+    Cached(ForgeRead, Instant),
+    /// A flight to wait on and when it began.
+    Flight(Arc<AtomicBool>, SharedRead, ReadGuard, Instant),
 }
 fn map_backend_error(error: ForgeBackendError) -> ForgeError {
     error

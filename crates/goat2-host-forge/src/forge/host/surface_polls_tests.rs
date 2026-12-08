@@ -40,6 +40,8 @@ struct Book {
     revision: HashMap<u32, u32>,
     checks: HashMap<u32, PullRequestChecksState>,
     state: HashMap<u32, PullRequestState>,
+    /// Runs once inside the next detail read (a credential rotating mid-read).
+    on_detail: Option<Box<dyn FnOnce() + Send>>,
 }
 
 #[derive(Clone, Default)]
@@ -70,6 +72,9 @@ impl Forge {
     }
     fn set_state(&self, number: u32, state: PullRequestState) {
         self.0.lock().unwrap().state.insert(number, state);
+    }
+    fn during_next_detail(&self, hook: impl FnOnce() + Send + 'static) {
+        self.0.lock().unwrap().on_detail = Some(Box::new(hook));
     }
     /// The PR as GitHub has it now: (revision, checks, state).
     fn now(&self, number: u32) -> (u32, Option<PullRequestChecksState>, PullRequestState) {
@@ -175,14 +180,18 @@ impl ScopedForgeBackend for Forge {
         fence.run(|| ()).unwrap();
         let number = request.number.get();
         let account = identity.account().unwrap_or_default().to_owned();
-        *self
-            .0
-            .lock()
-            .unwrap()
-            .details
-            .entry((account, number))
-            .or_default() += 1;
-        let read = ForgeRead::Detail(self.detail(number));
+        let hook = {
+            let mut book = self.0.lock().unwrap();
+            *book.details.entry((account.clone(), number)).or_default() += 1;
+            book.on_detail.take()
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+        // The body names the account the detail was read under.
+        let mut detail = self.detail(number);
+        detail.body = Some(account);
+        let read = ForgeRead::Detail(detail);
         Ok(async move { Ok(read) }.boxed())
     }
     fn dispatch_pr_write(
@@ -544,4 +553,125 @@ async fn a_forge_without_fingerprints_keeps_one_shared_cadence_read() {
     drop((desktop, phone));
     elapse(600).await;
     assert_eq!(*plain.0.lock().unwrap(), 6);
+}
+
+/// The account a detail was read under (the fake forge writes it into the body).
+fn account_of(detail: &goat2_contracts::PullRequestDetail) -> String {
+    detail.body.clone().unwrap_or_default()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rotation_a_b_a_never_paints_one_identity_with_the_other_ones_held_detail() {
+    let dir = scratch();
+    let forge = Forge::default();
+    let login = Login::new("a");
+    let host = github(dir.path(), &forge, login.clone());
+    let mut first = subscribe(&host, pr(dir.path(), 1)).await;
+    assert_eq!(account_of(&next_detail(&mut first).await), "a");
+
+    login.switch("b");
+    elapse(61).await;
+    assert_eq!(
+        forge.details_for("b", 1),
+        1,
+        "the group's lease now reads as b"
+    );
+    assert_eq!(account_of(&next_detail(&mut first).await), "b");
+
+    login.switch("a");
+    let mut second = subscribe(&host, pr(dir.path(), 1)).await;
+    assert_eq!(
+        account_of(&next_detail(&mut second).await),
+        "a",
+        "a subscriber joining as a is never painted with b's held detail"
+    );
+    assert_eq!(forge.details_for("a", 1), 2, "a reads for itself");
+
+    elapse(61).await;
+    login.switch("b");
+    let mut third = subscribe(&host, pr(dir.path(), 1)).await;
+    assert_eq!(
+        account_of(&next_detail(&mut third).await),
+        "b",
+        "back to b: a b subscriber is never painted with a's held detail"
+    );
+    assert_eq!(forge.details_for("b", 1), 2, "b reads for itself");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rotation_before_the_first_read_never_leaves_the_other_identity_in_the_group() {
+    let dir = scratch();
+    let forge = Forge::default();
+    let login = Login::new("a");
+    let host = github(dir.path(), &forge, login.clone());
+    // The surface's scope is read as a; the credential is b by the time the poll reads.
+    let mut first = subscribe(&host, pr(dir.path(), 1)).await;
+    login.switch("b");
+    assert_eq!(account_of(&next_detail(&mut first).await), "b");
+
+    login.switch("a");
+    let mut second = subscribe(&host, pr(dir.path(), 1)).await;
+    assert_eq!(
+        account_of(&next_detail(&mut second).await),
+        "a",
+        "a subscriber joining as a is never painted with b's detail"
+    );
+    assert_eq!(forge.details_for("a", 1), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rotation_during_a_read_is_retried_under_the_new_identity_and_never_shared() {
+    let dir = scratch();
+    let forge = Forge::default();
+    let login = Login::new("a");
+    let host = github(dir.path(), &forge, login.clone());
+    let rotate = login.clone();
+    forge.during_next_detail(move || rotate.switch("b"));
+    let mut first = subscribe(&host, pr(dir.path(), 1)).await;
+    let got = tokio::time::timeout(Duration::from_secs(5), first.next())
+        .await
+        .expect("a detail within 5 s")
+        .expect("surface still served");
+    let detail = got.unwrap_or_else(|error| {
+        panic!("a rotation mid-read is retried, never shown as an error: {error:?}")
+    });
+    assert_eq!(account_of(&detail), "b", "the retry reads as b");
+
+    login.switch("a");
+    let mut second = subscribe(&host, pr(dir.path(), 1)).await;
+    assert_eq!(
+        account_of(&next_detail(&mut second).await),
+        "a",
+        "a subscriber joining as a is never painted with b's detail"
+    );
+}
+
+/// A change that lands after a client's cached read but before the surface opens: the open may
+/// paint the cached read, but the newer fingerprint must not become its baseline, or the change
+/// would stay hidden until the reconcile (forever for a merged pull request).
+#[tokio::test(start_paused = true)]
+async fn a_change_after_a_cached_read_is_never_hidden_behind_a_newer_baseline() {
+    let dir = scratch();
+    let forge = Forge::default();
+    let host = github(dir.path(), &forge, Login::new("a"));
+    let lease = host.open_pr_surface(pr(dir.path(), 1)).await.unwrap();
+    assert_eq!(lease.read_detail().await.unwrap().summary.title, "PR 1 r0");
+    drop(lease);
+    elapse(5).await;
+    forge.change(1);
+
+    let mut sub = subscribe(&host, pr(dir.path(), 1)).await;
+    assert_eq!(next_detail(&mut sub).await.summary.title, "PR 1 r0");
+    assert_eq!(
+        forge.details(),
+        1,
+        "the open reuses the client's 5-s-old read"
+    );
+    elapse(61).await;
+    assert_eq!(
+        next_detail(&mut sub).await.summary.title,
+        "PR 1 r1",
+        "the next poll reads the change"
+    );
+    assert_eq!(forge.details(), 2);
 }
