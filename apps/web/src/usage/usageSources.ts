@@ -94,7 +94,8 @@ export function buildUsageSources(input: UsageSourcesInput): UsageSources {
   let selfUsage: FleetMachineUsage | undefined;
   for (const usage of fleetUsage ?? []) {
     const isSelf = localNodeKnown ? usage.machine.nodeId === local.machine.nodeId : usage.lastSeenAt === undefined;
-    if (isSelf) selfUsage ??= usage;
+    // Only one row is this host; any other row without lastSeenAt stays a remote machine of unknown age.
+    if (isSelf && selfUsage === undefined) selfUsage = usage;
     else usageByNode.set(usage.machine.nodeId, usage);
   }
   const localReadings = local.entries === null ? readingEntries(selfUsage) : null;
