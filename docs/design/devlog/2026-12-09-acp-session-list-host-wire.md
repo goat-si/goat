@@ -50,3 +50,26 @@ GOAT 1 reference: `server.listAcpRegistrySessions` (`packages/contracts/src/rpc.
 goat2-host-core, goat2-host-ws, goat2-engine-acp (mock agent), goat2-host (`--test acp_registry`);
 `pnpm -r --if-present typecheck`; vitest on the touched web/client-runtime files; `pnpm check:ratchets`;
 `node scripts/check-discipline.ts`.
+
+## Decisions
+
+- A-gate (Grok `xai/grok-4.7`, task `thr_5ddd30d4dbd70134ccdf0694438d7b63`): FAIL with one P1, taken: the UI
+  socket's forward match (`crates/goat2-host-ws/src/ws/remote_settings.rs`) must list the frame, or a frame with
+  `machine` runs on the home host. It is listed beside `SearchAcpRegistry`, and all six peer sites
+  (`ALLOWED_PROVIDER_FLOW_TYPES`, `is_provider_flow_frame`, `provider_flow_machine`, `clear_provider_flow_machine`,
+  `provider_flow_request_id_mut`, `is_mutating_provider_flow_frame` read-only) name it. P2s taken: the fake host
+  answers the frame (`fakeProviders.ts`, `commands-start.ts`); the agent's own page errors (`CursorTooLong`,
+  `RepeatedCursor`) are `driver_unavailable`, only `ContinuationExpired` is `invalid_request`; a disabled instance
+  is a passing `not_available` before any process starts; an empty `""` cursor is forwarded; the command is not in
+  the read-only replay list (a retry asks the agent again) and runs outside the command lock; the seam command is in
+  `apps/web/src/v1/seam/state/server.ts`. An unknown project is `invalid_request` "Project <id> was not found.",
+  as `projects/scripts.rs` answers it (the host API has no `not_found` reason).
+- Not in this PR: a Settings screen that calls `server.listAcpRegistrySessions`, and session import/delete
+  (`server.importAcpRegistrySession`, `server.deleteAcpRegistrySession`).
+
+## Verification Proofs
+
+- `cargo test -p goat2-host --test acp_registry list_acp_registry_sessions` -> 2 passed. Mutation (the
+  `execute_6_7.rs` arm made unreachable, reverted) -> both FAILED (`left: "invalid_request" right: "not_available"`).
+- `npx vitest run src/providers/hostProviderPort.test.ts` (apps/web) -> 27 passed. Mutation (the `toCommand` case
+  removed, reverted) -> the listing test FAILED.
