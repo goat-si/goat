@@ -67,6 +67,42 @@ fn hydrated_detached_machine_resumes_and_counts_towards_cap() {
 }
 
 #[test]
+fn mirror_only_emits_committed_source_frames_and_explicit_lifecycle() {
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<MirrorChange>>);
+    impl CardMirror for Sink {
+        fn enqueue(&self, op: MirrorChange) {
+            self.0.lock().unwrap().push(op);
+        }
+    }
+    let sink = Arc::new(Sink::default());
+    let hub = RemoteCards::with_mirror(NonZeroUsize::new(10).unwrap(), 10, Some(sink.clone()));
+    let mut feed = hub.attach(machine("a")).unwrap();
+    feed.apply(|p| {
+        p.begin_replay();
+        (p.changed(card("x", 5)), ())
+    });
+    assert!(sink.0.lock().unwrap().is_empty());
+    feed.apply(|p| (p.caught_up(Epoch::new("source"), 6), ()));
+    feed.apply(|p| (p.changed(card("x", 5)), ()));
+    feed.apply(|p| (p.changed(card("x", 9)), ()));
+    feed.apply(|p| (p.removed(ThreadId::new("x"), 10), ()));
+    assert!(hub.detach("a"));
+    hub.purge_mirror("a");
+    let ops = sink.0.lock().unwrap();
+    assert_eq!(ops.len(), 5);
+    assert!(
+        matches!(&ops[0], MirrorChange::Snapshot { seq: 6, cards, .. } if cards[0].card_seq == 5)
+    );
+    assert!(matches!(&ops[1], MirrorChange::Delta { seq: 9, cards, .. } if cards[0].card_seq == 9));
+    assert!(
+        matches!(&ops[2], MirrorChange::Delta { seq: 10, removals, .. } if removals[0].1 == 10)
+    );
+    assert!(matches!(&ops[3], MirrorChange::Detached { .. }));
+    assert!(matches!(&ops[4], MirrorChange::Purge { .. }));
+}
+
+#[test]
 fn one_batch_is_one_event_and_each_machine_keeps_its_own_order() {
     let hub = hub();
     let mut rx = hub.subscribe();

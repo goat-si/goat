@@ -33,7 +33,12 @@ use goat2_contracts::{
 use tokio::sync::{broadcast, watch};
 
 pub use crate::cards::MAX_HOT_CARDS;
-use crate::cards::{CardChange, MachineCards};
+use crate::cards::{CardChange, MachineCards, MirrorChange};
+
+/// Enqueues owned source-frame changes; implementations must not perform disk I/O here.
+pub trait CardMirror: Send + Sync {
+    fn enqueue(&self, change: MirrorChange);
+}
 
 /// Remote events a subscriber may fall behind by before it lags (and catches up in place from its cursor).
 pub const REMOTE_EVENTS_CAPACITY: usize = 4096;
@@ -185,6 +190,7 @@ pub struct RemoteCards {
     machine_cap: usize,
     /// Feed tokens and detach order (both only move forward; 0 is never handed out).
     tokens: std::sync::atomic::AtomicU64,
+    mirror: Option<Arc<dyn CardMirror>>,
 }
 
 impl RemoteCards {
@@ -203,6 +209,14 @@ impl RemoteCards {
     /// A hub with explicit per-machine card cap and remote machine cap (clamped to
     /// `1..=MAX_FLEET_MACHINES`) for scale-opt-in callers that paginate via `FleetDeltaHub`.
     pub fn with_machine_cap(card_cap: NonZeroUsize, machine_cap: usize) -> Arc<Self> {
+        Self::with_mirror(card_cap, machine_cap, None)
+    }
+
+    pub fn with_mirror(
+        card_cap: NonZeroUsize,
+        machine_cap: usize,
+        mirror: Option<Arc<dyn CardMirror>>,
+    ) -> Arc<Self> {
         let machine_cap = machine_cap.clamp(1, MAX_FLEET_MACHINES);
         Arc::new(RemoteCards {
             machines: Mutex::new(BTreeMap::new()),
@@ -212,6 +226,7 @@ impl RemoteCards {
             cap: card_cap,
             machine_cap,
             tokens: std::sync::atomic::AtomicU64::new(0),
+            mirror,
         })
     }
 
@@ -267,7 +282,10 @@ impl RemoteCards {
                 self.finish_left(e.machine, e.cards.generation().clone());
             }
         }
-        let projection = MachineCards::hydrated(machine.clone(), self.cap, epoch, seq, cards);
+        let mut projection = MachineCards::hydrated(machine.clone(), self.cap, epoch, seq, cards);
+        if self.mirror.is_some() {
+            projection.enable_mirror();
+        }
         machines.insert(
             machine.node_id.clone(),
             Entry {
@@ -299,6 +317,7 @@ impl RemoteCards {
             e.owner = owner;
             e.detached_at = 0;
             e.machine = machine.clone();
+            e.cards.set_machine((*machine).clone());
             return Ok(Feed {
                 hub: self.clone(),
                 machine,
@@ -319,7 +338,10 @@ impl RemoteCards {
                 self.finish_left(e.machine, e.cards.generation().clone());
             }
         }
-        let cards = MachineCards::new((*machine).clone(), self.cap);
+        let mut cards = MachineCards::new((*machine).clone(), self.cap);
+        if self.mirror.is_some() {
+            cards.enable_mirror();
+        }
         let replay_wake = Arc::new(tokio::sync::Notify::new());
         machines.insert(
             machine.node_id.clone(),
@@ -376,6 +398,17 @@ impl RemoteCards {
         e.owner = 0;
         e.detached_at = at;
         e.cards.disconnected();
+        if let Some(mirror) = &self.mirror {
+            let at_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .min(i64::MAX as u128) as i64;
+            mirror.enqueue(MirrorChange::Detached {
+                node_id: node_id.to_owned(),
+                at_ms,
+            });
+        }
         if std::mem::replace(&mut e.reachable, false) {
             self.publish(RemoteEvent::Reachable {
                 node_id: node_id.to_owned(),
@@ -404,6 +437,15 @@ impl RemoteCards {
         let mut machines = self.lock();
         for (_, e) in std::mem::take(&mut *machines) {
             self.finish_left(e.machine, e.cards.generation().clone());
+        }
+    }
+
+    /// Explicitly forget persisted state, independently of whether this hub still holds it.
+    pub fn purge_mirror(&self, node_id: &str) {
+        if let Some(mirror) = &self.mirror {
+            mirror.enqueue(MirrorChange::Purge {
+                node_id: node_id.to_owned(),
+            });
         }
     }
 
@@ -584,6 +626,11 @@ impl Feed {
         };
         let omitted_before = e.cards.omitted();
         let (changes, r) = f(&mut e.cards);
+        if let Some(mirror) = &self.hub.mirror {
+            for op in e.cards.take_mirror() {
+                mirror.enqueue(op);
+            }
+        }
         let was_synced = e.synced;
         e.synced |= e.cards.resume_from().is_some();
         // a change in how many cards are left out alone is news too: remotesTruncated (review of 25fac5f8ee1, P2 3)
