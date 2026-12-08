@@ -160,11 +160,10 @@ impl Host {
         }
     }
 
-    /// `Msg::Stop` with the same guard as [Host::cancel_task]: a start in flight inside
-    /// `begin_run` is stopped at once (a person's stop when `hold`, as the Stop button; unmarked
-    /// otherwise, as an agent's or a peer's `thread.stop`) and `Msg::Stop` follows unawaited.
-    /// A start stopped there keeps its inputs queued under a hold, as a stop of a start that has
-    /// not run yet does. Otherwise the actor answers as before.
+    /// `Msg::Stop` with the out-of-band guard ([Host::stop_start_in_flight]): a start in flight
+    /// inside `begin_run` is stopped at once (a person's stop when `hold`, as the Stop button;
+    /// unmarked otherwise, as an agent's or a peer's `thread.stop`) and `Msg::Stop` follows
+    /// unawaited. Otherwise the actor answers as before.
     pub(crate) async fn stop_thread(
         &self,
         id: &ThreadId,
@@ -175,9 +174,9 @@ impl Host {
         } else {
             StartStopCause::Stop
         };
-        if let Some(run_id) = self.stop_pending_start_for(id, cause).await {
-            let _ = self.send(id, Msg::Stop { hold, reply: None });
-            return Ok(Some(run_id));
+        if let Some(stopped) = self.stop_start_in_flight(id, cause, Msg::Stop { hold, reply: None })
+        {
+            return stopped.map(Some);
         }
         commands::ask(self, id, |reply| Msg::Stop {
             hold,
@@ -186,11 +185,10 @@ impl Host {
         .await
     }
 
-    /// `task.cancel` on a thread: a start in flight inside `begin_run` is cancelled at once, out
-    /// of band (the guard [Host::stop_thread] uses), with the cancel's reason and origin for its
-    /// run, and the queue held so the inputs do not start again; `Msg::CancelTask` follows
-    /// unawaited for the rest of its work once `begin_run` is done. Otherwise the actor answers
-    /// as before.
+    /// `task.cancel` on a thread with the out-of-band guard ([Host::stop_start_in_flight]): a
+    /// start in flight inside `begin_run` is cancelled at once with the cancel's reason and origin
+    /// for its run, and `Msg::CancelTask` follows unawaited for the rest of its work once
+    /// `begin_run` is done. Otherwise the actor answers as before.
     pub(crate) async fn cancel_task(
         &self,
         id: &ThreadId,
@@ -201,17 +199,14 @@ impl Host {
             reason: reason.clone(),
             stopped_by: stopped_by.clone(),
         };
-        if let Some(run_id) = self.stop_pending_start_for(id, cause).await {
-            let (reply, _unawaited) = oneshot::channel();
-            let _ = self.send(
-                id,
-                Msg::CancelTask {
-                    reason,
-                    stopped_by,
-                    reply,
-                },
-            );
-            return Ok(actor::CancelTaskOutcome {
+        let (reply, _unawaited) = oneshot::channel();
+        let follow_up = Msg::CancelTask {
+            reason: reason.clone(),
+            stopped_by: stopped_by.clone(),
+            reply,
+        };
+        if let Some(stopped) = self.stop_start_in_flight(id, cause, follow_up) {
+            return stopped.map(|run_id| actor::CancelTaskOutcome {
                 cancelled: true,
                 status: "cancelled",
                 stopped_run_id: Some(run_id),
@@ -225,10 +220,10 @@ impl Host {
         .await
     }
 
-    /// `Msg::StopForCapabilityChange` with the same guard as [Host::cancel_task]: a start in
-    /// flight inside `begin_run` is cancelled at once (its run records the capability change and
-    /// `reason`) and the stop follows unawaited, ending the run and the session once `begin_run`
-    /// is done. Otherwise the actor answers as before.
+    /// `Msg::StopForCapabilityChange` with the out-of-band guard ([Host::stop_start_in_flight]):
+    /// a start in flight inside `begin_run` is cancelled at once (its run records the capability
+    /// change and `reason`) and the stop follows unawaited, ending the run and the session once
+    /// `begin_run` is done. Otherwise the actor answers as before.
     pub(crate) async fn stop_for_capability_change(
         &self,
         id: &ThreadId,
@@ -238,10 +233,10 @@ impl Host {
             reason: Some(reason.clone()),
             stopped_by: Some(goat2_contracts::StoppedBy::CapabilitiesChanged),
         };
-        if self.stop_pending_start_for(id, cause).await.is_some() {
-            let (reply, _unawaited) = oneshot::channel();
-            let _ = self.send(id, Msg::StopForCapabilityChange(reason, reply));
-            return Ok(());
+        let (reply, _unawaited) = oneshot::channel();
+        let follow_up = Msg::StopForCapabilityChange(reason.clone(), reply);
+        if let Some(stopped) = self.stop_start_in_flight(id, cause, follow_up) {
+            return stopped.map(|_| ());
         }
         commands::ask(self, id, |reply| {
             Msg::StopForCapabilityChange(reason, reply)
@@ -249,11 +244,59 @@ impl Host {
         .await
     }
 
+    /// The out-of-band stop of a start in flight inside `begin_run` (preparing, or awaiting the
+    /// engine's `start_turn`), so a stop or cancel never waits behind it. None when no start of
+    /// this thread is in flight: the caller asks the actor as before. Otherwise:
+    /// - past the Pool brain deadline of the call this runs in (GOAT2_POOL=1): refused before
+    ///   anything is done, as the actor refuses a message it takes after that deadline;
+    /// - else the start is stopped now with `cause` for its run ([Host::stop_pending_start_for]),
+    ///   and `follow_up` is queued for the actor carrying the call's deadline
+    ///   ([commands::with_call_deadline]), so it does nothing once that deadline passed;
+    /// - a follow-up the actor can no longer take is an error, never a claimed stop.
+    fn stop_start_in_flight(
+        &self,
+        id: &ThreadId,
+        cause: StartStopCause,
+        follow_up: Msg,
+    ) -> Option<Result<RunId, actor::Refusal>> {
+        if !self.start_in_flight(id, None) {
+            return None;
+        }
+        if goat2_host_ports::brain_deadline::call_brain_deadline_passed() {
+            return Some(Err(actor::Refusal::new(
+                crate::api::Reason::BrainFenced,
+                commands::BRAIN_PERMIT_RAN_OUT,
+            )));
+        }
+        let run_id = self.stop_pending_start_for(id, cause)?;
+        if !self.send(id, commands::with_call_deadline(follow_up)) {
+            return Some(Err(actor::Refusal::new(
+                crate::api::Reason::ThreadNotFound,
+                format!("thread {id} not found"),
+            )));
+        }
+        Some(Ok(run_id))
+    }
+
+    /// Whether the thread's actor is inside `begin_run` with a start in flight (that of `run`,
+    /// when given).
+    fn start_in_flight(&self, id: &ThreadId, run: Option<&RunId>) -> bool {
+        let guard = self.inner.runtime.lock().expect("runtime");
+        guard.get(id).is_some_and(|rt| {
+            rt.fenced.is_none()
+                && rt
+                    .pending_start
+                    .as_ref()
+                    .is_some_and(|pending| run.is_none_or(|run| pending.run_id == *run))
+        })
+    }
+
     /// If the thread's actor is currently inside `begin_run` (preparing or awaiting
     /// `session.start_turn`), signal cancellation immediately so `start_turn` is skipped (when
-    /// still preparing) or interrupted (when already dispatching), and the stop or cancel message
-    /// that follows never deadlocks behind it. The first stop's `cause` is what the run records.
-    async fn stop_pending_start_for(&self, id: &ThreadId, cause: StartStopCause) -> Option<RunId> {
+    /// still preparing) or interrupted (when already dispatching). The first stop's `cause` is
+    /// what the run records. The engine's interrupt is never awaited here: a driver that does not
+    /// answer it must not hold the caller.
+    fn stop_pending_start_for(&self, id: &ThreadId, cause: StartStopCause) -> Option<RunId> {
         let mut target: Option<(RunId, Arc<dyn goat2_engine_api::EngineSession>, bool)> = None;
         self.runtime_update(id, |rt| {
             if rt.fenced.is_some() {
@@ -291,7 +334,18 @@ impl Host {
         let (run_id, session, should_interrupt) = target?;
         self.set_run_stop(id, &run_id, false);
         if should_interrupt {
-            let _ = session.interrupt("").await;
+            // Detached, so the stop answers at once. It interrupts only while this run's start is
+            // still the one in flight: once begin_run settled it, the actor's own stop handling
+            // owns the engine, and a later start never takes this interrupt.
+            let host = self.clone();
+            let thread = id.clone();
+            let run = run_id.clone();
+            let task = tokio::spawn(async move {
+                if host.start_in_flight(&thread, Some(&run)) {
+                    let _ = session.interrupt("").await;
+                }
+            });
+            self.track(&task);
         }
         Some(run_id)
     }

@@ -234,9 +234,10 @@ pub(crate) struct PendingStart {
 /// Why a start was stopped while `begin_run` waited on it, and what its run records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StartStopCause {
-    /// A person's Stop: the run ends stopped by a person.
+    /// A person's Stop: the run ends stopped by a person, and the queue is held.
     Person,
-    /// An unmarked stop (an agent's `thread.stop`, a peer's stop): stopped, by no one recorded.
+    /// An unmarked stop without hold (an agent's `thread.stop`, a peer's stop): stopped, by no
+    /// one recorded.
     Stop,
     /// `task.cancel`: the run records the cancel's reason and origin, as a cancel of a running
     /// run does (`Msg::CancelTask`).
@@ -253,6 +254,18 @@ impl StartStopCause {
             Self::Person => Some(goat2_contracts::StoppedBy::Person),
             Self::Stop => None,
             Self::Cancel { stopped_by, .. } => stopped_by.clone(),
+        }
+    }
+
+    /// Whether the queue is held once the engine accepted the stopped turn, as the same stop of a
+    /// running run holds it: a person's Stop does, an unmarked stop does not, a cancel only with
+    /// an origin (`Msg::CancelTask` holds for a typed cancel). A start the engine never accepted
+    /// is always held: its inputs go back to the queue and must not start again at once.
+    pub(crate) fn holds_once_accepted(&self) -> bool {
+        match self {
+            Self::Person => true,
+            Self::Stop => false,
+            Self::Cancel { stopped_by, .. } => stopped_by.is_some(),
         }
     }
 

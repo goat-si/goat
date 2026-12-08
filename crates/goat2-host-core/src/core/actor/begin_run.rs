@@ -664,8 +664,10 @@ impl Actor {
                     steers: RunSteers::default(),
                     digest_capture: Box::new(digest_capture),
                 });
-                if start_stopped {
-                    self.set_held(true);
+                if let Some(stop) = &start_stop {
+                    if stop.holds_once_accepted() {
+                        self.set_held(true);
+                    }
                     self.host.set_run_stop(&self.id, &accepted_run_id, false);
                     self.interrupt_or_fence(&accepted_turn_id).await;
                 }

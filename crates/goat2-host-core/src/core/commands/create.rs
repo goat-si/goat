@@ -64,10 +64,7 @@ pub(crate) async fn ask<T>(
     // brain deadline to the actor, which checks it when it takes the message and right before
     // its effect.
     let deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
-    let msg = match deadline {
-        Some(deadline) => Msg::Fenced(deadline, Box::new(make(tx))),
-        None => make(tx),
-    };
+    let msg = with_call_deadline(make(tx));
     if !host.send(id, msg) {
         return Err(Refusal::new(
             Reason::ThreadNotFound,
@@ -81,6 +78,16 @@ pub(crate) async fn ask<T>(
             _ => Refusal::new(Reason::Internal, "the thread's actor stopped"),
         })
     })
+}
+
+/// `msg` carrying the brain deadline of the gated MCP call this task runs (the Pool's main bot,
+/// GOAT2_POOL=1), as [ask] sends it: the actor drops it unhandled if it takes it after that
+/// deadline, and runs it inside the deadline otherwise. Unchanged outside such a call.
+pub(crate) fn with_call_deadline(msg: Msg) -> Msg {
+    match goat2_host_ports::brain_deadline::call_brain_deadline() {
+        Some(deadline) => Msg::Fenced(deadline, Box::new(msg)),
+        None => msg,
+    }
 }
 
 /// A thread write of the Pool's main bot taken after its MCP call's brain deadline (GOAT2_POOL=1).
