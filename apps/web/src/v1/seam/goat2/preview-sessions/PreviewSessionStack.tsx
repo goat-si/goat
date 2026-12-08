@@ -23,7 +23,7 @@ import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSe
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
-import type { PreviewFrameNoPicture, ScreenCellImageRef } from "@goat2/contracts-rs";
+import type { MachineRef, PreviewFrameNoPicture, ScreenCellImageRef } from "@goat2/contracts-rs";
 import { useWebT } from "../../../../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
@@ -88,6 +88,8 @@ export interface PreviewCard {
   readonly runId?: string;
   /** What the agent said it needs from a person while waiting on a handoff request. */
   readonly handoffReason?: string;
+  /** The machine of a thread on another machine: it captures the picture, and Stop and Take over act there. */
+  readonly machine?: MachineRef | undefined;
 }
 
 export function resumePhysicalDevice(
@@ -487,7 +489,8 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
           card.kind === "browser" &&
           card.status !== "stopped" &&
           isBrowserCardTakenOver(card, explicitTakeovers);
-        const desktopStopped = stopped && card.kind === "desktop";
+        // This host's emergency stop pauses only its own desktop, never a card of another machine.
+        const desktopStopped = stopped && card.kind === "desktop" && !card.machine;
         const devicePaused = isDevice && card.status === "paused";
         const status = desktopStopped || browserTakenOver || devicePaused ? "paused" : card.status;
         const statusLabel = t(desktopStopped || browserTakenOver ? "previewSessions.inControl" : `previewSessions.${status}`);
@@ -527,7 +530,8 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
               />
             ) : card.kind === "desktop" ? (
               <DesktopSessionInfoButton
-                device={machineName}
+                device={card.machine ? card.machine.name.trim() || card.machine.nodeId : machineName}
+                isRemote={Boolean(card.machine)}
                 thread={card.thread}
                 onOpenChange={(open) => setOpenInfoCardId((prev) => (open ? card.id : prev === card.id ? null : prev))}
               />
@@ -618,6 +622,14 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
                 setExpanded(null);
                 return;
               }
+              // A remote desktop card stops its own machine on Escape, also while this host's desktop is active: the
+              // global Esc (capture phase) has already stopped this host's desktop then, never the other machine's.
+              if (card.kind === "desktop" && card.machine && status !== "stopped" && status !== "paused") {
+                event.preventDefault();
+                event.stopPropagation();
+                onStop(card);
+                return;
+              }
               // Host-wide desktop emergency stop always takes priority over per-card browser/device Escape.
               if ((card.kind === "browser" || card.kind === "device") && status !== "stopped" && status !== "paused" && !hasActiveDesktop) {
                 event.preventDefault();
@@ -698,7 +710,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
             >
               <CardPicture
                 card={card}
-                stopped={stopped}
+                stopped={stopped && !card.machine}
                 hidden={dockedHidden}
                 large={large}
                 controls={controls}
@@ -789,11 +801,11 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       );
       return;
     }
-    stopDesktopComputerUse(client, "Taken over by you", reportTakeOverError);
+    stopDesktopComputerUse(client, "Taken over by you", reportTakeOverError, card.machine);
   };
   const stopCard = (card: PreviewCard) => {
     if (card.kind === "desktop") {
-      stopDesktopComputerUse(client, "Stopped by user", reportStopError);
+      stopDesktopComputerUse(client, "Stopped by user", reportStopError, card.machine);
       return;
     }
     if (card.kind === "browser") {

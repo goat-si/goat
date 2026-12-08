@@ -1,4 +1,5 @@
 import { deriveThread, type HostState } from "../../../../host/store.ts";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import {
   clearDesktopExplicitHumanTakeover,
@@ -25,7 +26,9 @@ export type SurfaceHandoffCommand =
       readonly threadId: string;
       readonly requestId: string;
       readonly outcome: "accept";
-    };
+    }
+  /** Computer use of another machine (a remote thread's card): its host stops it, never this one. */
+  | { readonly type: "stop_computer_use"; readonly reason?: string; readonly machine: MachineRef };
 
 export interface SurfaceControlClient {
   readonly getSnapshot?: () => { readonly state: Pick<HostState, "threads"> };
@@ -83,11 +86,27 @@ export function resolveBrowserRuntimeTabIds(
   return [...new Set(selected.map((session) => session.runtimeTabId))];
 }
 
+/** Stops desktop computer use on this host, or on `machine` for a card of a thread on another machine. */
 export function stopDesktopComputerUse(
   client: SurfaceControlClient | null | undefined,
   reason: string,
   onError: (error: unknown) => void,
+  machine?: MachineRef,
 ): void {
+  if (machine) {
+    if (!client || typeof client.command !== "function") return;
+    const trimmed = reason.trim();
+    const frame: SurfaceHandoffCommand = { type: "stop_computer_use", ...(trimmed ? { reason: trimmed } : {}), machine };
+    void Promise.resolve(client.command(frame)).then(
+      (res) => {
+        if (res && typeof res === "object" && "ok" in res && res.ok === false) {
+          onError(commandFailureMessage(res, "Failed to stop computer use."));
+        }
+      },
+      onError,
+    );
+    return;
+  }
   if (!client || typeof client.stopComputerUse !== "function") return;
   void Promise.resolve(client.stopComputerUse(reason)).then(
     (res) => {

@@ -16,6 +16,7 @@ import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
 import { PreviewSessionCards, resumePhysicalDevice, type PreviewCard } from "./PreviewSessionStack.tsx";
 import { DEVICE_CARD_EXPANDED_WIDTH, DEVICE_CARD_WIDTH_PX, deviceSessionsToPreviewCards } from "./DevicePreviewCard.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
+import { stopDesktopComputerUse } from "./surfaceStopControls.ts";
 import { useEscEmergencyStop } from "../cua/ComputerUseEscStopNotice.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -574,4 +575,47 @@ it("keeps a locally hosted browser tab on NativeBrowserPicture when status is st
     root.render(<PreviewSessionCards {...props} cards={[{ ...stoppedKeepLiveCard, keepLive: false }]} />),
   );
   expect(container.querySelector("[data-native-browser-picture]")).toBeNull();
+});
+
+it("a remote desktop card names its machine, ignores this machine's emergency stop and stops on Escape", async () => {
+  localMachine.name = "lidge";
+  const machine = { nodeId: "mac-studio", name: "Mac Studio" };
+  const remote: PreviewCard = { ...card, id: "remote-app", threadId: ':remote:["mac-studio","rt"]', machine };
+  const onStop = vi.fn();
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[remote]} onStop={onStop} stopped />));
+  const info = container.querySelector<HTMLElement>('[data-card-session-info="desktop"]');
+  expect(info?.getAttribute("aria-label")).toContain("Mac Studio");
+  expect(info?.querySelector("[data-browser-engine-remote-dot]")).not.toBeNull();
+  // This machine's stop does not pause another machine's desktop: no Resume, Take over and Stop stay.
+  expect(container.querySelector('[aria-label="Resume"]')).toBeNull();
+  expect(container.querySelector('[aria-label="Take over"]')).not.toBeNull();
+  expect(container.querySelector('[aria-label="Stop"]')).not.toBeNull();
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[remote]} onStop={onStop} desktopActive={false} />));
+  const article = container.querySelector<HTMLElement>('article[data-card-kind="desktop"]');
+  await act(async () => article?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(onStop).toHaveBeenCalledWith(remote);
+});
+
+it("stops a remote desktop on its own machine and a local one on this host", () => {
+  const machine = { nodeId: "mac-studio", name: "Mac Studio" };
+  const command = vi.fn().mockResolvedValue({ ok: true });
+  const stopComputerUse = vi.fn().mockResolvedValue({ ok: true });
+  const onError = vi.fn();
+  stopDesktopComputerUse({ command, stopComputerUse }, "Stopped by user", onError, machine);
+  expect(command).toHaveBeenCalledWith({ type: "stop_computer_use", reason: "Stopped by user", machine });
+  expect(stopComputerUse).not.toHaveBeenCalled();
+  stopDesktopComputerUse({ command, stopComputerUse }, "Stopped by user", onError);
+  expect(stopComputerUse).toHaveBeenCalledWith("Stopped by user");
+  expect(command).toHaveBeenCalledTimes(1);
+});
+
+it("Escape on a remote desktop card stops its machine while this host's desktop is active too", async () => {
+  const machine = { nodeId: "mac-studio", name: "Mac Studio" };
+  const remote: PreviewCard = { ...card, id: "remote-app", threadId: ':remote:["mac-studio","rt"]', machine };
+  const onStop = vi.fn();
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[card, remote]} onStop={onStop} desktopActive />));
+  const article = container.querySelectorAll<HTMLElement>('article[data-card-kind="desktop"]')[1];
+  await act(async () => article?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(onStop).toHaveBeenCalledTimes(1);
+  expect(onStop).toHaveBeenCalledWith(remote);
 });
