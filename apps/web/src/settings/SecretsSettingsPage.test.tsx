@@ -576,10 +576,8 @@ describe("SecretsSettingsPage honest vault status (agents cannot use stored secr
     const { store } = makeMemoryStore([makeSecret({ id: "s1", name: "ops-token" })]);
     const { container } = await renderSecretsPage(store);
     await flush();
-    await act(async () => {
-      document.documentElement.lang = "ko";
-      await new Promise((resolve) => setTimeout(resolve, 15));
-    });
+    document.documentElement.lang = "ko";
+    await flush();
     const status = container.querySelector<HTMLElement>('[data-secrets-agent-access="unavailable"]');
     expect(status?.textContent).toContain("아직 에이전트가 사용하지 않아요");
     expect(container.textContent).not.toContain("암호화해 저장");
@@ -598,7 +596,8 @@ describe("SecretsSettingsPage honest vault status (agents cannot use stored secr
     // integration, a replacement for tokens in config files, "safely"), as each locale phrased them before.
     const deniedClaims: Readonly<Record<string, readonly string[]>> = {
       en: ["encrypted on the host", "runtime access", "stop authenticating", "without placing raw tokens"],
-      de: ["auf dem Host verschlüsselt", "Laufzeitzugriff", "nicht mehr authentifiziert", "ohne Roh-Tokens"],
+      // "Schreibgeschützt" means read-only: write-only here is "nur beschreibbar".
+      de: ["auf dem Host verschlüsselt", "Laufzeitzugriff", "nicht mehr authentifiziert", "ohne Roh-Tokens", "Schreibgeschützt"],
       es: ["se cifran en el host", "acceso en tiempo de ejecución", "dejará de autenticarse", "sin poner tokens"],
       fr: ["chiffrées sur l’hôte", "accès d’exécution", "cessera immédiatement", "sans placer de jetons"],
       ja: ["ホスト上で暗号化され", "実行時アクセス", "認証できなくなります", "生のトークン"],
