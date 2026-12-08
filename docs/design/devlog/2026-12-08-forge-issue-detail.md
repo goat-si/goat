@@ -12,4 +12,6 @@ On this base: workspace typecheck, ratchets, v1-lift, contract roundtrip and for
 
 On the same base, `cargo check -p goat2-host-core -p goat2-host --tests` and `RUST_TEST_THREADS=4 cargo test -p goat2-host --test forge_wiring` passed (71 tests). `cargo test -p goat2-host-forge -p goat2-host-peer` reported 413 passed and three VCS broadcaster timeouts waiting for status/branch updates; the suite will be rerun after rebasing onto the newer integration tip.
 
-NOT RUN: final-base forge and peer test rerun.
+The GH-28 deployments slice landed as `8489e1500474c37d441712b4d61c2a0ed2829c87`; this branch was rebased onto it, unioning deployment and issue read capabilities, handlers, peer routing, and regenerated contracts. The low-load full forge rerun on `e08674f316` had 414 passed and two VCS watcher timeouts. Both previously failing watchers passed in isolated reruns on `8489e15004` (subdirectory: 9.27s; CLI stage/commit/checkout: 30.14s).
+
+NOT RUN: final-base typecheck, helper/browser suites, host wiring, host check, clippy and roundtrip pending after the GH-28 union.
