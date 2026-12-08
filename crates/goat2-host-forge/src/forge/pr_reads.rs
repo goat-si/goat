@@ -135,6 +135,18 @@ impl ForgeHost {
         let (host, repository) = parse_origin(&remote).ok_or_else(|| {
             ForgeHostError::InvalidRequest("repository origin unavailable".into())
         })?;
+        if input.created_since.is_some()
+            && (!input
+                .expected_host
+                .as_ref()
+                .is_some_and(|expected| expected.eq_ignore_ascii_case(&host))
+                || !input
+                    .expected_repository
+                    .as_ref()
+                    .is_some_and(|expected| expected.eq_ignore_ascii_case(&repository)))
+        {
+            return Err(ForgeHostError::Precondition("Repository changed.".into()));
+        }
         // The flight machinery keys reads by a positive number; issue search is repository-scoped,
         // so a fixed sentinel is used only for its internal cache/admission key.
         let reference = goat2_contracts::PullRequestRef {

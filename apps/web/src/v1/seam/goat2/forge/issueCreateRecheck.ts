@@ -11,7 +11,7 @@ export async function recheckIssueCreate(port: ForgePort, cwd: string, repositor
   if (!port.searchIssues || !attempt.title || !attempt.startedAt || !attempt.accountId) return { kind: "unknown" };
   try {
     const createdSince = new Date(Math.floor((attempt.startedAt - 120_000) / 1000) * 1000).toISOString().replace(".000Z", "Z");
-    const result = await port.searchIssues({ cwd, input: { state: "open", query: "", labels: [], assignedToMe: false, page: 1, createdSince, expectedAccountId: attempt.accountId } });
+    const result = await port.searchIssues({ cwd, input: { state: "open", query: "", labels: [], assignedToMe: false, page: 1, createdSince, expectedAccountId: attempt.accountId, expectedHost: repository.host, expectedRepository: repository.repository } });
     if (result.incomplete || result.items.length > 30 || result.hasMore !== (result.nextPage !== undefined) || (result.nextPage !== undefined && result.nextPage !== 1 && result.nextPage !== 2) || (result.nextPage === 1 && result.nextOffset === undefined) || (result.nextOffset !== undefined && (result.nextPage !== 1 || result.nextOffset < 1 || result.nextOffset !== result.items.length))) return { kind: "unknown" };
     for (const issue of result.items) {
       if (!Number.isSafeInteger(issue.number) || issue.number < 1 || issue.number > 4294967295 || typeof issue.title !== "string" || !issue.title.trim() || issue.host.toLowerCase() !== repository.host.toLowerCase() || issue.repository.toLowerCase() !== repository.repository.toLowerCase()) return { kind: "unknown" };

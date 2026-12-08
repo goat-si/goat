@@ -1499,6 +1499,8 @@ export const client_frame__issue_search_recheck = {
     "assignedToMe": false,
     "createdSince": "2026-12-08T12:00:00Z",
     "expectedAccountId": "viewer-1",
+    "expectedHost": "github.com",
+    "expectedRepository": "owner/repo",
     "labels": [],
     "page": 1,
     "query": "",

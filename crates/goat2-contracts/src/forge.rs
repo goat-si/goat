@@ -1474,8 +1474,8 @@ pub struct IssueCommentPage {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(extend("allOf" = [
-    {"if": {"required": ["createdSince"]}, "then": {"required": ["expectedAccountId"], "properties": {"state": {"const": "open"}, "query": {"const": ""}, "labels": {"maxItems": 0}, "assignedToMe": {"const": false}, "page": {"const": 1}}, "not": {"required": ["offset"]}}},
-    {"if": {"required": ["expectedAccountId"]}, "then": {"required": ["createdSince"]}}
+    {"if": {"required": ["createdSince"]}, "then": {"required": ["expectedAccountId", "expectedHost", "expectedRepository"], "properties": {"state": {"const": "open"}, "query": {"const": ""}, "labels": {"maxItems": 0}, "assignedToMe": {"const": false}, "page": {"const": 1}}, "not": {"required": ["offset"]}}},
+    {"if": {"anyOf": [{"required": ["expectedAccountId"]}, {"required": ["expectedHost"]}, {"required": ["expectedRepository"]}]}, "then": {"required": ["createdSince"]}}
 ]))]
 pub struct IssueSearchInput {
     pub state: IssueState,
@@ -1522,13 +1522,44 @@ pub struct IssueSearchInput {
         )
     )]
     pub expected_account_id: Option<String>,
+    /// Expected checkout origin for a reconciliation search.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 255),
+        regex(
+            pattern = r"^[^\s\x00-\x1f\x7f-\x9f](?:[^\x00-\x1f\x7f-\x9f]*[^\s\x00-\x1f\x7f-\x9f])?$"
+        )
+    )]
+    pub expected_host: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 512),
+        regex(
+            pattern = r"^[^\s\x00-\x1f\x7f-\x9f](?:[^\x00-\x1f\x7f-\x9f]*[^\s\x00-\x1f\x7f-\x9f])?$"
+        )
+    )]
+    pub expected_repository: Option<String>,
 }
 
 impl IssueSearchInput {
     /// This special mode never accepts raw search qualifiers or pagination.
     pub fn valid_created_since(&self) -> bool {
         if self.created_since.is_none() {
-            return self.expected_account_id.is_none();
+            return self.expected_account_id.is_none()
+                && self.expected_host.is_none()
+                && self.expected_repository.is_none();
         }
         self.created_since.as_ref().is_some_and(|value| {
             let bytes = value.as_bytes();
@@ -1552,6 +1583,18 @@ impl IssueSearchInput {
                         && id.len() <= 512
                         && id.trim() == id
                         && !id.chars().any(char::is_control)
+                })
+                && self.expected_host.as_ref().is_some_and(|host| {
+                    !host.is_empty()
+                        && host.len() <= 255
+                        && host.trim() == host
+                        && !host.chars().any(char::is_control)
+                })
+                && self.expected_repository.as_ref().is_some_and(|repo| {
+                    !repo.is_empty()
+                        && repo.len() <= 512
+                        && repo.trim() == repo
+                        && !repo.chars().any(char::is_control)
                 })
         })
     }

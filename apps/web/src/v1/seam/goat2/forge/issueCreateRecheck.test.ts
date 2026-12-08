@@ -10,7 +10,7 @@ const withSearch = (searchIssues: ReturnType<typeof vi.fn>) => ({ searchIssues }
 it("finds a matching created issue and uses a bounded, account-pinned time window", async () => {
   const search = vi.fn().mockResolvedValue({ items: [row], hasMore: true, nextPage: 2, incomplete: false });
   expect(await recheckIssueCreate(withSearch(search), "/repo", repository, attempt)).toEqual({ kind: "found", issue: row });
-  expect(search).toHaveBeenCalledWith({ cwd: "/repo", input: { state: "open", query: "", labels: [], assignedToMe: false, page: 1, createdSince: "2026-12-08T12:00:00Z", expectedAccountId: "viewer-1" } });
+  expect(search).toHaveBeenCalledWith({ cwd: "/repo", input: { state: "open", query: "", labels: [], assignedToMe: false, page: 1, createdSince: "2026-12-08T12:00:00Z", expectedAccountId: "viewer-1", expectedHost: "github.com", expectedRepository: "acme/web" } });
 });
 
 it("only establishes absence for a complete, unpaginated targeted search", async () => {

@@ -1232,7 +1232,7 @@ fn client_command_future_enums_are_rejected() {
 fn issue_recheck_schema_and_serde_reject_unpaired_or_mixed_filters() {
     let mut frame: Value =
         serde_json::from_str(include_str!("fixtures/client_frame/issue_search.json")).unwrap();
-    frame["input"] = serde_json::json!({"state":"open","query":"","labels":[],"assignedToMe":false,"page":1,"createdSince":"2026-12-08T12:00:00Z","expectedAccountId":"viewer-1"});
+    frame["input"] = serde_json::json!({"state":"open","query":"","labels":[],"assignedToMe":false,"page":1,"createdSince":"2026-12-08T12:00:00Z","expectedAccountId":"viewer-1","expectedHost":"github.com","expectedRepository":"owner/repo"});
     assert!(decode("client_frame", frame.clone()).is_ok());
     assert!(validator("client_frame").is_valid(&frame));
     for (field, value) in [
@@ -1252,7 +1252,12 @@ fn issue_recheck_schema_and_serde_reject_unpaired_or_mixed_filters() {
             "schema accepted {field}"
         );
     }
-    for field in ["createdSince", "expectedAccountId"] {
+    for field in [
+        "createdSince",
+        "expectedAccountId",
+        "expectedHost",
+        "expectedRepository",
+    ] {
         let mut invalid = frame.clone();
         invalid["input"].as_object_mut().unwrap().remove(field);
         assert!(

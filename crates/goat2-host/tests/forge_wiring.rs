@@ -2854,14 +2854,20 @@ async fn issue_search_is_scoped_to_workspace_repository() {
     let mut recheck = frame.clone();
     recheck["reqId"] = "recheck".into();
     recheck["clientRequestId"] = "recheck".into();
-    recheck["input"] = json!({"state":"open","query":"","labels":[],"assignedToMe":false,"page":1,"createdSince":"2026-12-08T12:00:00Z","expectedAccountId":"viewer-1"});
-    send_json(&mut ws, recheck).await;
+    recheck["input"] = json!({"state":"open","query":"","labels":[],"assignedToMe":false,"page":1,"createdSince":"2026-12-08T12:00:00Z","expectedAccountId":"viewer-1","expectedHost":"github.com","expectedRepository":"owner/repo"});
+    send_json(&mut ws, recheck.clone()).await;
     let response = recv_until(&mut ws, |v| v["reqId"] == "recheck").await;
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(
         response["value"]["issueSearch"]["items"][0]["state"],
         "closed"
     );
+    recheck["reqId"] = "wrong-origin".into();
+    recheck["clientRequestId"] = "wrong-origin".into();
+    recheck["input"]["expectedRepository"] = "other/repo".into();
+    send_json(&mut ws, recheck).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "wrong-origin").await;
+    assert_eq!(response["ok"], false, "{response}");
     let mut over_bound = frame.clone();
     over_bound["reqId"] = "over-bound".into();
     over_bound["clientRequestId"] = "over-bound".into();

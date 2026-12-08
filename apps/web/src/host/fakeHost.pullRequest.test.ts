@@ -112,3 +112,25 @@ it("serves bounded issue capabilities and applies one demo issue comment", async
   expect(world.forgePullRequests.issueComments?.[7688]?.items.at(-1)?.body).toBe("hello");
   host.close();
 });
+
+it("rechecks demo-created issues using the viewer and creation time", async () => {
+  const world = demoWorld(); world.forgePullRequests = demoForgePullRequests("2026-12-07T00:00:00Z");
+  const host = new FakeHost(world); const frames: HostFrame[] = []; host.onFrame((frame) => frames.push(frame)); await tick();
+  const cwd = world.forgePullRequests.cwd ?? "/demo/web-dashboard";
+  const issue = { host: "github.com", repository: "goat-si/goat", number: 1 };
+  host.send({ type: "issue_write", reqId: "create", clientRequestId: "create", cwd, issue, expectedAccountId: "demo-viewer", input: { kind: "create", title: "Recheck demo", body: "" } } as ClientFrame);
+  await tick();
+  const created = frames.find((frame) => frame.type === "command_result" && frame.reqId === "create");
+  expect(created).toMatchObject({ ok: true, value: { issueWrite: { kind: "created" } } });
+  const number = world.forgePullRequests.issues?.find((value) => value.title === "Recheck demo")?.number;
+  expect(number).toBeDefined();
+  host.send({ type: "issue_write", reqId: "close", clientRequestId: "close", cwd, issue: { ...issue, number }, expectedAccountId: "demo-viewer", input: { kind: "state", state: "closed", stateReason: "completed" } } as ClientFrame);
+  await tick();
+  const input = { state: "open", query: "", labels: [], assignedToMe: false, page: 1, createdSince: new Date(Math.floor((Date.now() - 120_000) / 1000) * 1000).toISOString().replace(".000Z", "Z"), expectedAccountId: "demo-viewer", expectedHost: "github.com", expectedRepository: "goat-si/goat" };
+  host.send({ type: "issue_search", reqId: "recheck", clientRequestId: "recheck", cwd, input } as ClientFrame);
+  host.send({ type: "issue_search", reqId: "wrong-viewer", clientRequestId: "wrong-viewer", cwd, input: { ...input, expectedAccountId: "other" } } as ClientFrame);
+  await tick();
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "recheck")).toMatchObject({ ok: true, value: { issueSearch: { incomplete: false, items: [{ number, title: "Recheck demo", state: "closed" }] } } });
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "wrong-viewer")).toMatchObject({ ok: false });
+  host.close();
+});

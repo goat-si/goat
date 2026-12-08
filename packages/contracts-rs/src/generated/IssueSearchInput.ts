@@ -16,4 +16,8 @@ createdSince?: string,
 /**
  * Viewer identity from the original create attempt, checked under the search credential.
  */
-expectedAccountId?: string, };
+expectedAccountId?: string,
+/**
+ * Expected checkout origin for a reconciliation search.
+ */
+expectedHost?: string, expectedRepository?: string, };
