@@ -14,20 +14,30 @@ import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 
-/** Request keys by the whole request (thread, machine, project, title, kind and the text's SHA-256), kept for the
- * session so a retried save of the same thing replays instead of writing again; anything else gets a new key. */
+/** Request keys by the whole request (thread, machine, project, title, kind and the text's digest), kept for the
+ * session so a retried save of the same thing replays instead of writing again; anything else gets a new key. Without
+ * crypto.subtle (an insecure origin) the digest is FNV-1a with the length: a collision makes the store answer
+ * conflict for the other request, never a second write. */
 const requestKeys = new Map<string, string>();
 
-async function requestKeyFor(identity: Record<string, string | null>, text: string): Promise<string> {
-  const fresh = () => "ui-save-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + "-" + String(Math.random()).slice(2));
+function fnv1a(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return "fnv1a:" + text.length + ":" + h.toString(16);
+}
+
+async function digestOf(text: string): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return fresh();
+  if (!subtle) return fnv1a(text);
   const digest = await subtle.digest("SHA-256", new TextEncoder().encode(text));
-  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-  const scope = JSON.stringify({ ...identity, sha256: hex });
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function requestKeyFor(identity: Record<string, string | null>, text: string): Promise<string> {
+  const scope = JSON.stringify({ ...identity, digest: await digestOf(text) });
   let key = requestKeys.get(scope);
   if (!key) {
-    key = fresh();
+    key = "ui-save-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + "-" + String(Math.random()).slice(2));
     requestKeys.set(scope, key);
   }
   return key;
