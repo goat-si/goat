@@ -104,6 +104,13 @@ impl ForgeHost {
         self.discovery_invalidated.receiver_count()
     }
 
+    /// Read local branch identity without contacting a forge.
+    pub async fn discovery_revision(&self, cwd: &Path) -> Option<(String, Option<String>)> {
+        let head = self.git.stdout("read discovery head", cwd, &["rev-parse", "--verify", "HEAD"]).await.ok()?;
+        let upstream = self.git.stdout("read discovery upstream", cwd, &["rev-parse", "--verify", "@{upstream}"]).await.ok();
+        Some((head.trim().to_owned(), upstream.map(|value| value.trim().to_owned())))
+    }
+
     /// Bounded TTL-cached, single-flight wrapper around `self.pr_driver.find_open_prs(cwd, branch)`.
     /// Concurrent callers for the same `(canonical_cwd, branch)` share one `gh pr list` invocation;
     /// successful empty and non-empty answers are cached for `DISCOVERY_CACHE_TTL` unless

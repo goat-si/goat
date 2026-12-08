@@ -33,6 +33,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(600);
 #[derive(Default)]
 struct NoPrRechecks {
     reads: HashMap<String, Instant>,
+    revisions: HashMap<String, Option<(String, Option<String>)>>,
 }
 
 impl NoPrRechecks {
@@ -61,8 +62,14 @@ impl NoPrRechecks {
         });
         let mut selected = HashSet::new();
         for (key, _, _) in due.into_iter().take(4) {
-            if self.reads.len() >= 10_000 && !self.reads.contains_key(key)
-                && let Some(oldest) = self.reads.iter().min_by_key(|(_, at)| *at).map(|(key, _)| key.clone()) {
+            if self.reads.len() >= 10_000
+                && !self.reads.contains_key(key)
+                && let Some(oldest) = self
+                    .reads
+                    .iter()
+                    .min_by_key(|(_, at)| *at)
+                    .map(|(key, _)| key.clone())
+            {
                 self.reads.remove(&oldest);
             }
             self.reads.insert(key.clone(), now);
@@ -73,6 +80,20 @@ impl NoPrRechecks {
 
     fn reset(&mut self, key: &str) {
         self.reads.remove(key);
+    }
+
+    fn observe_revision(&mut self, key: &str, revision: Option<(String, Option<String>)>) {
+        if self.revisions.len() >= 10_000
+            && !self.revisions.contains_key(key)
+            && let Some(oldest) = self.revisions.keys().next().cloned()
+        {
+            self.revisions.remove(&oldest);
+        }
+        if let Some(previous) = self.revisions.insert(key.to_owned(), revision.clone())
+            && previous != revision
+        {
+            self.reset(key);
+        }
     }
 }
 
@@ -417,14 +438,22 @@ fn card_idle(card: &ThreadCard) -> Duration {
         .unwrap_or_default()
 }
 
-fn periodic_plan(
+struct SweepMember {
+    id: ThreadId,
+    matching: bool,
+    linked: bool,
+    idle: Duration,
+    active: bool,
+}
+
+async fn periodic_plan(
     host: &Host,
     targets: Vec<ThreadId>,
     refresh: bool,
     force_discover: bool,
     now: Instant,
 ) -> Vec<(ThreadId, bool, bool)> {
-    let mut groups: HashMap<String, Vec<(ThreadId, bool, Duration, bool)>> = HashMap::new();
+    let mut groups: HashMap<String, Vec<SweepMember>> = HashMap::new();
     for id in targets {
         let Some(card) = host.inner.store.card(&id) else {
             continue;
@@ -433,36 +462,77 @@ fn periodic_plan(
             continue;
         }
         let key = discovery_key(&card).unwrap_or_else(|| format!("missing-cwd:{}", id.as_str()));
-        let linked = host
-            .forge()
-            .linked_thread_prs(&id)
+        let prs = host.forge().linked_thread_prs(&id);
+        let linked = prs
             .iter()
             .any(|entry| entry.summary.state == PullRequestState::Open);
+        let branch = card
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.branch.as_deref());
+        let matching = branch.is_some_and(|branch| {
+            prs.iter().any(|entry| {
+                entry.summary.state == PullRequestState::Open && entry.summary.head_branch == branch
+            })
+        });
         let idle = card_idle(&card);
         let active = card.active_run_id.is_some() || idle < Duration::from_secs(30 * 60);
-        groups
-            .entry(key)
-            .or_default()
-            .push((id, linked, idle, active));
+        groups.entry(key).or_default().push(SweepMember {
+            id,
+            matching,
+            linked,
+            idle,
+            active,
+        });
     }
+    // Read HEAD/upstream locally once per empty group. A commit or push made outside GOAT can
+    // otherwise leave a negative result hidden until its long backoff expires.
+    let probes: Vec<_> = groups
+        .iter()
+        .filter_map(|(key, members)| {
+            if members.iter().any(|member| member.matching) {
+                return None;
+            }
+            let card = host.inner.store.card(&members.first()?.id)?;
+            Some((
+                key.clone(),
+                PathBuf::from(crate::worktree::wiring::thread_cwd_candidate(&card)?),
+            ))
+        })
+        .collect();
+    let revisions: Vec<_> = stream::iter(
+        probes
+            .into_iter()
+            .map(|(key, cwd)| async move { (key, host.forge().discovery_revision(&cwd).await) }),
+    )
+    .buffer_unordered(SYNC_CONCURRENCY)
+    .collect()
+    .await;
     let mut policy = host.inner.pr_sync_policy.lock().expect("PR sync policy");
+    for (key, revision) in revisions {
+        policy.no_pr.observe_revision(&key, revision);
+    }
     if !force_discover {
         policy.no_pr.reads.retain(|key, _| groups.contains_key(key));
+        policy
+            .no_pr
+            .revisions
+            .retain(|key, _| groups.contains_key(key));
         let live: HashSet<_> = groups
             .values()
-            .flat_map(|members| members.iter().map(|(id, _, _, _)| id.clone()))
+            .flat_map(|members| members.iter().map(|member| member.id.clone()))
             .collect();
         policy.fingerprints.reads.retain(|id, _| live.contains(id));
     }
     let candidates: Vec<_> = groups
         .iter()
         .filter_map(|(key, members)| {
-            members.iter().all(|(_, linked, _, _)| !linked).then(|| {
+            members.iter().all(|member| !member.matching).then(|| {
                 (
                     key.clone(),
                     members
                         .iter()
-                        .map(|(_, _, idle, _)| *idle)
+                        .map(|member| member.idle)
                         .min()
                         .unwrap_or_default(),
                 )
@@ -476,21 +546,24 @@ fn periodic_plan(
     };
     let mut plans = Vec::new();
     for (key, members) in groups {
-        let any_linked = members.iter().any(|(_, linked, _, _)| *linked);
-        if any_linked {
+        let any_matching = members.iter().any(|member| member.matching);
+        if any_matching {
             policy.no_pr.reset(&key);
         }
-        for (id, linked, _, active) in members {
+        for member in members {
             let discover = force_discover
-                || if any_linked {
-                    !linked
+                || if any_matching {
+                    !member.matching
                 } else {
                     selected.contains(&key)
                 };
-            let due = linked && policy.fingerprints.take_if_due(&id, now, active);
-            let refresh_linked = linked && (refresh || due);
+            let due = member.linked
+                && policy
+                    .fingerprints
+                    .take_if_due(&member.id, now, member.active);
+            let refresh_linked = member.linked && (refresh || due);
             if discover || refresh_linked {
-                plans.push((id, discover, refresh_linked));
+                plans.push((member.id, discover, refresh_linked));
             }
         }
     }
@@ -509,7 +582,7 @@ async fn run_batch(
         .into_iter()
         .filter(|tid| backoff.as_ref().is_none_or(|b| !b.is_backed_off(tid, now)))
         .collect();
-    let plans = periodic_plan(host, filtered, refresh, force_discover, now);
+    let plans = periodic_plan(host, filtered, refresh, force_discover, now).await;
     if refresh {
         let mut cleared = HashSet::new();
         for (tid, discover, _) in &plans {
@@ -549,6 +622,12 @@ async fn run_batch(
             }
             Err(err) => {
                 tracing::debug!(thread = %tid, error = %err, "headless PR sync failed");
+                host.inner
+                    .pr_sync_policy
+                    .lock()
+                    .expect("PR sync policy")
+                    .fingerprints
+                    .reset(&tid);
                 if let Some(b) = backoff.as_deref_mut() {
                     b.record_failure(&tid, done);
                 }
@@ -761,6 +840,41 @@ mod tests {
         assert_eq!(
             NoPrRechecks::delay(Duration::from_secs(30 * 24 * 60 * 60)),
             Duration::from_secs(24 * 60 * 60)
+        );
+        let mut changed = NoPrRechecks::default();
+        let key = "same-branch".to_owned();
+        changed.observe_revision(&key, Some(("old".into(), Some("remote-old".into()))));
+        assert!(
+            changed
+                .select(now, &[(key.clone(), Duration::ZERO)])
+                .contains(&key)
+        );
+        changed.observe_revision(&key, Some(("old".into(), Some("remote-old".into()))));
+        assert!(
+            changed
+                .select(
+                    now + Duration::from_secs(1),
+                    &[(key.clone(), Duration::ZERO)]
+                )
+                .is_empty()
+        );
+        changed.observe_revision(&key, Some(("new".into(), Some("remote-old".into()))));
+        assert!(
+            changed
+                .select(
+                    now + Duration::from_secs(2),
+                    &[(key.clone(), Duration::ZERO)]
+                )
+                .contains(&key)
+        );
+        changed.observe_revision(&key, Some(("new".into(), Some("remote-new".into()))));
+        assert!(
+            changed
+                .select(
+                    now + Duration::from_secs(3),
+                    &[(key.clone(), Duration::ZERO)]
+                )
+                .contains(&key)
         );
     }
 
