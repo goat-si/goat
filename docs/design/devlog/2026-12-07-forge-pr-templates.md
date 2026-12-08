@@ -145,3 +145,6 @@ on `8d524eb7b6` and need refreshing against this integration.
 Workspace typecheck, ratchets and v1-lift passed on `4ff50f2b10`.
 The refreshed host-core/host test-target check passed; the subsequent clippy start was held
 by the load gate at 17.12. Earlier full clippy and Rust suites passed on `8d524eb7b6`.
+
+Rebased onto `3e5939bfeb`. Formatting, workspace typecheck, ratchets, v1-lift, 55
+fake-host/port tests and 14 picker browser tests passed; contract and Rust gates are refreshing.
