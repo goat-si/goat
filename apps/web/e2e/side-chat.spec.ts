@@ -394,7 +394,7 @@ test("Send to main thread follows the main composer: disabled with its reason ov
   await expect(side.getByRole("status", { name: /^Main thread: / })).toHaveAccessibleName("Main thread: Needs input");
   await sideInput.fill("ship all columns");
   await expect(toMain).toHaveAttribute("aria-disabled", "true");
-  await expect(toMain).toHaveAttribute("aria-description", "Answer the main thread's question first.");
+  await expect(toMain).toHaveAttribute("title", "Answer the main thread's question first.");
   await toMain.click({ force: true });
   await expect(sideInput).toHaveText("ship all columns");
   expect((await sendInputs(page)).filter((input) => input.threadId === "t-csv")).toEqual([]);

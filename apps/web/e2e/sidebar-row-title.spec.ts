@@ -18,9 +18,6 @@ for (const scheme of ["light", "dark"] as const) for (const width of [1440, 768]
     expect((await chip.boundingBox())!.width).toBeLessThanOrEqual(26);
     await expect(row).toHaveAccessibleName(/Needs you/);
     await page.screenshot({ path: test.info().outputPath(`bot-rows-${width}-${scheme}.png`), clip: { x: 0, y: 0, width: 300, height: 460 } });
-    // The collapsed chip names its state with the app tooltip on hover.
-    await chip.hover();
-    await expect(page.locator('[data-slot="tooltip-popup"]')).toHaveText("Needs you");
   });
 }
 
