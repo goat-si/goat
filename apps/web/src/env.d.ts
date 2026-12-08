@@ -26,6 +26,8 @@ export interface DesktopThreadDeepLink {
 export interface DesktopPermissionGuideTarget {
   readonly bundlePath?: string;
   readonly name?: string;
+  /** The running GOAT 2 app itself, for permissions GOAT 2 uses directly (SnapShot's screencapture). */
+  readonly self?: true;
 }
 
 export type DesktopUpdateChannel = "latest" | "nightly" | "dev";

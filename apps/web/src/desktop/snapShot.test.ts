@@ -224,9 +224,10 @@ describe("desktop/snapShot store & helpers", () => {
     expect(getSnapShotUiState().accessStatus).toBe("denied");
     expect(getSnapShotUiState().feedbackMessage).toContain("Screen Recording permission");
 
-    // Open permission settings prefers openPermissionGuide
+    // Open permission settings prefers openPermissionGuide, aimed at GOAT 2 itself (it runs screencapture),
+    // so the desktop never substitutes the Computer Use helper app.
     expect(await openSnapShotPermissionSettings("screen-recording", bridge)).toBe(true);
-    expect(openPermissionGuide).toHaveBeenCalledWith("screen-recording");
+    expect(openPermissionGuide).toHaveBeenCalledWith("screen-recording", { self: true });
     expect(openSystemSettings).not.toHaveBeenCalled();
 
     // Falls back to openSystemSettings when openPermissionGuide is absent
@@ -236,7 +237,7 @@ describe("desktop/snapShot store & helpers", () => {
         openSystemSettings,
       }),
     ).toBe(true);
-    expect(openSystemSettings).toHaveBeenCalledWith("accessibility");
+    expect(openSystemSettings).toHaveBeenCalledWith("accessibility", { self: true });
 
     // 2. Cancelled
     captureMacSnapShot.mockResolvedValueOnce({
