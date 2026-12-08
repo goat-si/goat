@@ -302,7 +302,9 @@ impl ProcessTree {
 }
 #[cfg(test)]
 mod tests {
-    use super::{create_locked, spawn_locked, tokio_output, tokio_status};
+    use super::{create_locked, spawn_locked};
+    #[cfg(unix)]
+    use super::{tokio_output, tokio_status};
 
     #[test]
     fn a_nested_call_panics_and_the_thread_can_lock_again() {

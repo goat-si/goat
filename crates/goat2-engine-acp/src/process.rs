@@ -454,6 +454,7 @@ struct GroupState {
 /// while it waits on the agent's stderr or stops it gracefully).
 #[derive(Clone)]
 pub struct GroupKiller {
+    #[cfg(unix)]
     pid: u32,
     #[cfg_attr(unix, allow(dead_code))]
     tree: ProcessTree,
@@ -504,7 +505,7 @@ pub struct ChildProcess {
     group: Arc<Mutex<GroupState>>,
     kill_wake: Arc<tokio::sync::Notify>,
     /// Test seam: called by a wait once it has seen the leader exit, before it reaps it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     exit_observed: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -676,7 +677,7 @@ impl ChildProcess {
             kill_grace: launch.kill_grace,
             group: Arc::default(),
             kill_wake: Arc::default(),
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             exit_observed: None,
         })
     }
@@ -693,6 +694,7 @@ impl ChildProcess {
     /// A handle that kills the group without this value (see [GroupKiller]).
     pub fn killer(&self) -> GroupKiller {
         GroupKiller {
+            #[cfg(unix)]
             pid: self.pid,
             tree: self.tree.clone(),
             state: Arc::clone(&self.group),
@@ -931,6 +933,7 @@ impl ChildProcess {
     }
 
     fn signal_group(&mut self, signal: Signal) {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut state = self.group.lock().expect("group state");
         if state.gone {
             return;
