@@ -1,6 +1,6 @@
 {
   "settings.search.account.description": "View your GOAT account status, sign in or out, and check linked machines.",
-  "settings.search.agentDeviceAccess.description": "Allow agents to inspect and control local iOS Simulators. Only a person can turn it on.",
+  "settings.search.agentDeviceAccess.description": "Allow agents to inspect and control local iOS Simulators. On by default; only a person can change it.",
   "settings.search.appUpdates.description": "Automatic update availability for this build.",
   "settings.search.appVersion.description": "Current build commit, branch, and build timestamp.",
   "settings.search.archiveConfirmation.description": "Require a second click on the inline archive action before archiving a thread.",

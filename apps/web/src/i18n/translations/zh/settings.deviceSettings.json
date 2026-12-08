@@ -1,6 +1,6 @@
 {
   "settings.deviceSettings.agentCardTitle": "代理访问和自动回收",
-  "settings.deviceSettings.agentDescription": "只有一个人可以打开此功能。客服人员进行端到端检查、点击、输入和验证，仅在获得批准或面容 ID/密码时才会暂停。配对设备永远不会授予代理控制权。",
+  "settings.deviceSettings.agentDescription": "默认开启。只有真人才能更改此项。客服人员进行端到端检查、点击、输入和验证，仅在获得批准或面容 ID/密码时才会暂停。配对设备永远不会授予代理控制权。",
   "settings.deviceSettings.agentTitle": "智能体访问设备",
   "settings.deviceSettings.agentToggleTitle": "允许代理控制设备",
   "settings.deviceSettings.androidDevices": "Android 模拟器和物理",
@@ -35,7 +35,7 @@
   "settings.deviceSettings.overridesDescription": "项目可以通过线程“设备”面板中的“智能体访问”开关，单独允许或阻止智能体。",
   "settings.deviceSettings.overridesEmpty": "没有项目有自己的设置。",
   "settings.deviceSettings.overridesTitle": "项目覆盖",
-  "settings.deviceSettings.personOnly": "只有真人才能开启此项。下方的项目覆盖可以单独允许或阻止某个项目。",
+  "settings.deviceSettings.personOnly": "默认开启。只有真人才能更改此项。下方的项目覆盖可以单独允许或阻止某个项目。",
   "settings.deviceSettings.physicalApple": "实体 iPhone 和 iPad",
   "settings.deviceSettings.physicalDevicesHeading": "已连接的实体设备 ({count})",
   "settings.deviceSettings.physicalReady": "USB / Wi-Fi 已就绪",

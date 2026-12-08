@@ -399,7 +399,15 @@ async fn host_phone_access_policy_enforces_device_support_project_access_and_phy
     let t_denied = ThreadId::new("thr-denied-proj");
     let t_allowed = ThreadId::new("thr-allowed-proj");
 
-    // 1. Default fresh DeviceService has enable_device_support = false -> device_support_disabled.
+    // 1. A fresh DeviceService is ready out of the box; a person's opt-out -> device_support_disabled.
+    assert_eq!(
+        policy.check_readiness(&t_allowed).await,
+        PhoneReadiness::Ready
+    );
+    devices
+        .configure(configure_input(Some(false), Some(false), None))
+        .await
+        .unwrap();
     match policy.check_readiness(&t_allowed).await {
         PhoneReadiness::NotReady { code, .. } => assert_eq!(code, "device_support_disabled"),
         other => panic!("expected device_support_disabled, got {other:?}"),
@@ -473,6 +481,67 @@ async fn host_phone_access_policy_enforces_device_support_project_access_and_phy
             assert_eq!(code, "computer_use_emergency_stopped");
         }
         other => panic!("expected computer_use_emergency_stopped, got {other:?}"),
+    }
+
+    devices.shutdown_all().await;
+}
+
+/// Phone Use is on by default (owner 2026-12-08): with no saved config, simulators and emulators are ready for agents
+/// at once, while physical iPhones and Android phones stay read-only until a person enables control per phone.
+#[tokio::test]
+async fn fresh_default_config_readies_virtual_devices_and_keeps_physical_phones_read_only() {
+    const SERIAL: &str = "R5CT1ABC";
+    let tmp = tempfile::tempdir().unwrap();
+    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
+    let factory: PhysicalIosFactory = {
+        let phys = Arc::clone(&phys_service);
+        Arc::new(move || Ok(Arc::clone(&phys)))
+    };
+    let fake_host = FakeDeviceHost::with_android(vec![
+        FakeHubDevice::ios("sim-01", "iPhone Sim").booted(),
+        FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
+        FakeHubDevice::android(SERIAL, "Pixel 9")
+            .booted()
+            .physical(),
+    ]);
+    let devices = DeviceService::with_host_and_physical_ios(
+        tmp.path().to_path_buf(),
+        "test-token".into(),
+        fake_host,
+        DeviceIdleConfig::default(),
+        factory,
+    );
+    let (_cua_tx, cua_rx) = watch::channel(ComputerUseControlState::default());
+    let policy = HostPhoneAccessPolicy::new(Arc::clone(&devices), cua_rx, Arc::new(|_| None));
+    let thread = ThreadId::new("thr-fresh");
+    let state = devices.state().await;
+    assert!(state.agent_access_enabled);
+    assert_eq!(
+        state.host_status,
+        crate::device::DeviceHostStatus::Idle,
+        "device support is on but nothing starts before the first request"
+    );
+
+    assert_eq!(policy.check_readiness(&thread).await, PhoneReadiness::Ready);
+    devices.list(false, None).await.unwrap();
+    for virtual_device in ["sim-01", "emulator-5554"] {
+        assert_eq!(
+            policy.check_mutation(&thread, virtual_device).await,
+            PhoneAccessDecision::Allowed,
+            "{virtual_device}"
+        );
+    }
+    for physical in [SERIAL, PHYS_UDID] {
+        match policy.check_mutation(&thread, physical).await {
+            PhoneAccessDecision::Denied { code, .. } => {
+                assert_eq!(code, "control_disabled", "{physical}")
+            }
+            other => panic!("{physical}: expected control_disabled, got {other:?}"),
+        }
+    }
+    match policy.check_mutation(&thread, "unknown-device-99").await {
+        PhoneAccessDecision::Denied { code, .. } => assert_eq!(code, "device_control_unapproved"),
+        other => panic!("expected device_control_unapproved, got {other:?}"),
     }
 
     devices.shutdown_all().await;

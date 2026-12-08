@@ -10,7 +10,9 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
-use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+use super::test_support::{
+    FakeDeviceHost, FakeHubDevice, disable_device_support, enable_device_support,
+};
 use super::{DeviceIdleConfig, DeviceService, PhysicalIosFactory, proxy, proxy_tests};
 use crate::physical_ios::*;
 
@@ -595,6 +597,13 @@ async fn expect_code(response: reqwest::Response, status: StatusCode, code: &str
 #[tokio::test]
 async fn physical_ios_wiring_authentication_and_zero_eager_initialization() {
     let f = Fixture::new(UI).await;
+    // Device support is on by default but lazy: a fresh service is Idle and has built no physical-iOS service.
+    assert_eq!(
+        f.service.state().await.host_status,
+        super::DeviceHostStatus::Idle
+    );
+    assert_eq!(f.factory_calls.load(Ordering::SeqCst), 0);
+    disable_device_support(&f.service).await;
     let devices = format!("{}/api/device/physical-ios/devices", f.base);
     let response = f.client.get(&devices).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -1204,6 +1213,7 @@ fn physical_ios_usbmuxd_device_list_parsing() {
 #[tokio::test]
 async fn physical_ios_agent_token_route_and_inflight_revocation() {
     let f = Fixture::new(UI).await;
+    disable_device_support(&f.service).await;
     let token_url = format!("{}/api/device/physical-ios/agent-token", f.base);
     expect_code(
         f.client.post(&token_url).send().await.unwrap(),

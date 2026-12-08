@@ -1,6 +1,6 @@
 {
   "settings.deviceSettings.agentCardTitle": "Доступ агента и автоматический возврат",
-  "settings.deviceSettings.agentDescription": "Включить это может только человек. Агенты проверяют, нажимают, печатают и проверяют все подряд, делая паузу только для получения одобрения или идентификации лица/пароля. Сопряжение устройства никогда не дает права управления агенту.",
+  "settings.deviceSettings.agentDescription": "Включено по умолчанию. Изменить это может только человек. Агенты проверяют, нажимают, печатают и проверяют все подряд, делая паузу только для получения одобрения или идентификации лица/пароля. Сопряжение устройства никогда не дает права управления агенту.",
   "settings.deviceSettings.agentTitle": "Доступ агента к устройствам",
   "settings.deviceSettings.agentToggleTitle": "Разрешить агентам управлять устройствами",
   "settings.deviceSettings.androidDevices": "Эмуляторы Android и физические устройства",
@@ -35,7 +35,7 @@
   "settings.deviceSettings.overridesDescription": "Проект может сам разрешить или запретить доступ агентам с помощью переключателя «Доступ агентов» на панели устройства в треде.",
   "settings.deviceSettings.overridesEmpty": "Ни у одного проекта нет собственной настройки.",
   "settings.deviceSettings.overridesTitle": "Переопределения для проектов",
-  "settings.deviceSettings.personOnly": "Включить это может только человек. Переопределение для проекта ниже может разрешить или запретить доступ для одного проекта отдельно.",
+  "settings.deviceSettings.personOnly": "Включено по умолчанию. Изменить это может только человек. Переопределение для проекта ниже может разрешить или запретить доступ для одного проекта отдельно.",
   "settings.deviceSettings.physicalApple": "Физический iPhone и iPad",
   "settings.deviceSettings.physicalDevicesHeading": "Подключённые физические устройства ({count})",
   "settings.deviceSettings.physicalReady": "USB / Wi-Fi готово",

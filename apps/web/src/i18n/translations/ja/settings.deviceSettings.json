@@ -1,6 +1,6 @@
 {
   "settings.deviceSettings.agentCardTitle": "エージェントのアクセスと自動回収",
-  "settings.deviceSettings.agentDescription": "これをオンにできるのは人だけです。エージェントはエンドツーエンドで検査、タップ、入力、検証を行い、承認または Face ID/パスコードの場合のみ一時停止します。デバイスをペアリングしても、エージェントの制御が許可されることはありません。",
+  "settings.deviceSettings.agentDescription": "既定でオンです。変更できるのは人だけです。エージェントはエンドツーエンドで検査、タップ、入力、検証を行い、承認または Face ID/パスコードの場合のみ一時停止します。デバイスをペアリングしても、エージェントの制御が許可されることはありません。",
   "settings.deviceSettings.agentTitle": "エージェントのデバイスアクセス",
   "settings.deviceSettings.agentToggleTitle": "エージェントにデバイスの制御を許可する",
   "settings.deviceSettings.androidDevices": "Android エミュレータと物理",
@@ -35,7 +35,7 @@
   "settings.deviceSettings.overridesDescription": "各プロジェクトは、スレッドのデバイスパネルにある「エージェントのアクセス」スイッチで、エージェントを個別に許可またはブロックできます。",
   "settings.deviceSettings.overridesEmpty": "個別の設定を持つプロジェクトはありません。",
   "settings.deviceSettings.overridesTitle": "プロジェクトごとの上書き",
-  "settings.deviceSettings.personOnly": "オンにできるのは人間だけです。下のプロジェクト単位の上書きで、特定のプロジェクトだけ許可またはブロックできます。",
+  "settings.deviceSettings.personOnly": "既定でオンです。変更できるのは人だけです。下のプロジェクト単位の上書きで、特定のプロジェクトだけ許可またはブロックできます。",
   "settings.deviceSettings.physicalApple": "物理的な iPhone と iPad",
   "settings.deviceSettings.physicalDevicesHeading": "接続済みの実機 ({count})",
   "settings.deviceSettings.physicalReady": "USB / Wi-Fi 接続可能",

@@ -1,6 +1,6 @@
 {
   "settings.search.account.description": "GOAT 계정 상태를 보고 로그인·로그아웃하며 연결된 기기를 확인해요.",
-  "settings.search.agentDeviceAccess.description": "에이전트가 로컬 iOS 시뮬레이터를 확인하고 조작하도록 허용해요. 사람만 켤 수 있어요.",
+  "settings.search.agentDeviceAccess.description": "에이전트가 로컬 iOS 시뮬레이터를 확인하고 조작하도록 허용해요. 기본으로 켜져 있고, 사람만 바꿀 수 있어요.",
   "settings.search.appUpdates.description": "이 빌드의 자동 업데이트 사용 가능 여부예요.",
   "settings.search.appVersion.description": "현재 빌드 커밋, 브랜치, 빌드 시각이에요.",
   "settings.search.archiveConfirmation.description": "스레드를 보관하기 전에 인라인 보관 버튼을 한 번 더 클릭하도록 해요.",

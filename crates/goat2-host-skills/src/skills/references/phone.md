@@ -6,7 +6,7 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
 
 - Inspect connected devices with `device.list` (via `goat_call`) or `await screen.discover()`, then bind inside `goat_screen_run`:
   - `const phone = await screen.phone()` (auto) or `await screen.phone("udid")` / `await screen.phone({ deviceId })` (`device_id` / `target` aliases accepted).
-- **Read-only default**: devices stay read-only until the person enables device support and operator control in Settings -> Devices / the Device panel.
+- **Defaults**: device support and agent device access are on by default, so simulators and emulators are ready at once (a person can turn either off in Settings -> Devices). Physical iPhones and Android phones stay read-only until the person enables control for that phone in Settings -> Devices / the Device panel.
 - **Claiming control**: before any mutating call, run `await phone.claimControl()` with **ZERO arguments** — never pass guest `preempt` or `owner` options (refused unsent; the host derives ownership and enforces operator-only control leases). Release with `await phone.releaseControl()` (0 args) or halt immediately with `await phone.emergencyStop()` (0 args).
 - **CRITICAL ARG-ORDER TRAP**:
   - `await phone.type(target, text)` is **TARGET FIRST, TEXT SECOND** — OPPOSITE of `tab.type(text, target)` and `app.type(text, target)`!

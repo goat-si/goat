@@ -1,6 +1,6 @@
 {
   "settings.search.account.description": "Veja o status da sua conta GOAT, entre ou saia e confira as máquinas vinculadas.",
-  "settings.search.agentDeviceAccess.description": "Permita que os agentes inspecionem e controlem Simuladores de iOS locais. Só uma pessoa pode ativar.",
+  "settings.search.agentDeviceAccess.description": "Permita que os agentes inspecionem e controlem Simuladores de iOS locais. Ativado por padrão; só uma pessoa pode alterar.",
   "settings.search.appUpdates.description": "Disponibilidade de atualizações automáticas para esta compilação.",
   "settings.search.appVersion.description": "Commit, branch e data/hora da compilação atual.",
   "settings.search.archiveConfirmation.description": "Exige um segundo clique na ação de arquivar em linha antes de arquivar uma conversa.",

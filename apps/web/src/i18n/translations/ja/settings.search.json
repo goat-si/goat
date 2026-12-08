@@ -1,6 +1,6 @@
 {
   "settings.search.account.description": "GOAT アカウントの状態確認、サインイン・サインアウト、連携マシンの確認を行います。",
-  "settings.search.agentDeviceAccess.description": "エージェントがローカルの iOS シミュレーターを確認または操作することを許可します。オンにできるのは人間だけです。",
+  "settings.search.agentDeviceAccess.description": "エージェントがローカルの iOS シミュレーターを確認または操作することを許可します。既定でオンで、変更できるのは人だけです。",
   "settings.search.appUpdates.description": "このビルドでの自動アップデートの利用可否です。",
   "settings.search.appVersion.description": "現在のビルドコミット、ブランチ、ビルド日時です。",
   "settings.search.archiveConfirmation.description": "スレッドをアーカイブする前に、インラインのアーカイブ操作で 2 回目のクリックを必須にします。",

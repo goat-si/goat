@@ -1,6 +1,6 @@
 {
   "settings.search.account.description": "Просмотр статуса аккаунта GOAT, вход и выход, а также проверка связанных машин.",
-  "settings.search.agentDeviceAccess.description": "Разрешить агентам просматривать локальные симуляторы iOS и управлять ими. Включить может только человек.",
+  "settings.search.agentDeviceAccess.description": "Разрешить агентам просматривать локальные симуляторы iOS и управлять ими. Включено по умолчанию; изменить может только человек.",
   "settings.search.appUpdates.description": "Доступность автоматических обновлений для этой сборки.",
   "settings.search.appVersion.description": "Текущий коммит сборки, ветка и время сборки.",
   "settings.search.archiveConfirmation.description": "Требовать второй клик по встроенному действию архивации, прежде чем архивировать тред.",

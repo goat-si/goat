@@ -19,16 +19,19 @@ fn wire_types_serialize_with_exact_v1_camel_case_names() {
 }
 
 #[tokio::test]
-async fn config_defaults_false_and_persists_atomically() {
+async fn config_defaults_on_lazily_and_persists_atomically() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
     let initial = svc.state().await;
-    assert_eq!(initial.host_status, DeviceHostStatus::Disabled);
+    // Fresh install (no config.json): Phone Use is on, agents may drive devices, nothing is started yet.
+    assert!(!config::config_file_path(tmp.path()).exists());
+    assert_eq!(initial.host_status, DeviceHostStatus::Idle);
     assert!(!initial.onboarding_completed);
-    assert!(!initial.agent_access_enabled);
+    assert!(initial.agent_access_enabled);
     assert!(!initial.block_sensitive_apps);
     assert!(!svc.block_sensitive_apps());
-    assert!(!svc.agent_access_allowed().await);
+    assert!(svc.agent_access_allowed().await);
+    assert!(initial.devices.is_empty() && initial.sessions.is_empty());
 
     let updated = svc
         .configure(DeviceConfigureInput {
@@ -48,6 +51,11 @@ async fn config_defaults_false_and_persists_atomically() {
 
     let reloaded = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
     let s = reloaded.state().await;
+    assert_eq!(
+        s.host_status,
+        DeviceHostStatus::Disabled,
+        "saved opt-out survives reload"
+    );
     assert!(s.onboarding_completed);
     assert!(s.agent_access_enabled);
     assert!(s.block_sensitive_apps);
@@ -414,6 +422,7 @@ async fn presence_watch_probes_only_when_watched_and_refreshes_on_change() {
     let probe_count = || probes.load(std::sync::atomic::Ordering::SeqCst);
 
     let _early = svc.subscribe();
+    test_support::disable_device_support(&svc).await;
     assert!(!svc.presence_tick(&mut last).await, "device support off");
     drop(_early);
     test_support::enable_device_support(&svc, false).await;

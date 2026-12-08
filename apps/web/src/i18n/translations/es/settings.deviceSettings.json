@@ -1,6 +1,6 @@
 {
   "settings.deviceSettings.agentCardTitle": "Acceso de agente y recuperación automática",
-  "settings.deviceSettings.agentDescription": "Sólo una persona puede activar esto. Los agentes inspeccionan, tocan, escriben y verifican de un extremo a otro, deteniéndose solo para aprobaciones o Face ID/contraseña. El emparejamiento de un dispositivo nunca otorga el control al agente.",
+  "settings.deviceSettings.agentDescription": "Activado por defecto. Solo una persona puede cambiarlo. Los agentes inspeccionan, tocan, escriben y verifican de un extremo a otro, deteniéndose solo para aprobaciones o Face ID/contraseña. El emparejamiento de un dispositivo nunca otorga el control al agente.",
   "settings.deviceSettings.agentTitle": "Acceso de los agentes a dispositivos",
   "settings.deviceSettings.agentToggleTitle": "Permitir que los agentes controlen los dispositivos",
   "settings.deviceSettings.androidDevices": "Emuladores de Android y físicos",
@@ -35,7 +35,7 @@
   "settings.deviceSettings.overridesDescription": "Un proyecto puede permitir o bloquear agentes por su cuenta con el interruptor de acceso de agentes del panel Dispositivo de un hilo.",
   "settings.deviceSettings.overridesEmpty": "Ningún proyecto tiene un ajuste propio.",
   "settings.deviceSettings.overridesTitle": "Excepciones de proyecto",
-  "settings.deviceSettings.personOnly": "Solo una persona puede activar esto. Más abajo, una excepción de proyecto puede permitir o bloquear un proyecto por separado.",
+  "settings.deviceSettings.personOnly": "Activado por defecto. Solo una persona puede cambiarlo. Más abajo, una excepción de proyecto puede permitir o bloquear un proyecto por separado.",
   "settings.deviceSettings.physicalApple": "iPhone y iPad físicos",
   "settings.deviceSettings.physicalDevicesHeading": "Dispositivos físicos conectados ({count})",
   "settings.deviceSettings.physicalReady": "USB / Wi-Fi listo",
