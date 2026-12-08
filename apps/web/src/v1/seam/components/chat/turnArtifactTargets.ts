@@ -10,7 +10,7 @@ import { goatCallTarget } from "@goat/contracts/agentSurface/callArguments";
 import { resolveGoatMcpShippedToolId } from "@goat/shared/goatMcpToolPresentation";
 
 import type { TimelineEntry } from "../../../session-logic";
-import type { MessagesTimelineRow } from "../../../components/chat/MessagesTimeline.logic";
+import type { MessagesTimelineRow } from "../../../components/chat/messages-timeline/types";
 
 export type ArtifactCallKind = "create" | "update" | "promote";
 
