@@ -4,6 +4,7 @@
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -75,6 +76,7 @@ impl ForgeBackend for MockBackend {
 struct MockPrDriver {
     prs: Mutex<Vec<PullRequestSummary>>,
     fail_discovery: Mutex<Option<String>>,
+    discovery_calls: AtomicUsize,
 }
 
 impl MockPrDriver {
@@ -82,6 +84,7 @@ impl MockPrDriver {
         Arc::new(Self {
             prs: Mutex::new(prs),
             fail_discovery: Mutex::new(None),
+            discovery_calls: AtomicUsize::new(0),
         })
     }
 
@@ -89,6 +92,7 @@ impl MockPrDriver {
         Arc::new(Self {
             prs: Mutex::new(Vec::new()),
             fail_discovery: Mutex::new(Some(message.to_owned())),
+            discovery_calls: AtomicUsize::new(0),
         })
     }
 }
@@ -121,6 +125,7 @@ impl ForgePrDriver for MockPrDriver {
         _cwd: &Path,
         head_branch: &str,
     ) -> Result<Vec<PullRequestSummary>, GitActionError> {
+        self.discovery_calls.fetch_add(1, Ordering::SeqCst);
         if let Some(err) = self.fail_discovery.lock().unwrap().clone() {
             return Err(GitActionError::ForgeFailed(err));
         }
@@ -141,6 +146,37 @@ impl ForgePrDriver for MockPrDriver {
     ) -> Result<PullRequestSummary, GitActionError> {
         Err(GitActionError::Unavailable("not used".into()))
     }
+}
+
+#[tokio::test]
+async fn sweep_twenty_threads_on_one_branch_uses_one_discovery_lookup() {
+    let (_repo, work) = init_branch_repo("feat/grouped-discovery");
+    let data = tempfile::tempdir().unwrap();
+    let backend = MockBackend::new(
+        open_detail(42, "feat/grouped-discovery", "success"),
+        empty_activity(),
+    );
+    let driver = MockPrDriver::new(Vec::new());
+    let (host, _ws, server) = start_ws_host(data.path(), backend, driver.clone(), None).await;
+    for n in 0..20 {
+        create_thread(&host, &format!("group-{n}"), &work).await;
+    }
+    host.forge().invalidate_discovery_cache_silent(&work, None);
+    driver.discovery_calls.store(0, Ordering::SeqCst);
+    host.sweep_pr_sync(false).await;
+    assert_eq!(driver.discovery_calls.load(Ordering::SeqCst), 1);
+    // The same invalidation is emitted by a successful push; an empty-result backoff must not
+    // hide a PR that appeared after that push.
+    host.forge().invalidate_discovery_cache(&work, None);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while driver.discovery_calls.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("push invalidation did not wake discovery");
+    server.abort();
+    host.shutdown().await;
 }
 
 fn run_git(cwd: &Path, args: &[&str]) {

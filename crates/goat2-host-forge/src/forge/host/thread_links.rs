@@ -414,7 +414,7 @@ impl ForgeHost {
             return Ok(false);
         };
         if refresh {
-            self.invalidate_discovery_cache(cwd, Some(branch_name));
+            self.invalidate_discovery_cache_silent(cwd, Some(branch_name));
         }
         let discovered = self.discover_open_prs_cached(cwd, branch_name).await?;
         if discovered.is_empty() {

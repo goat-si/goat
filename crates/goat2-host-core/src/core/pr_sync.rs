@@ -29,6 +29,84 @@ const SETTLED_BACKFILL_LIMIT: usize = 50;
 const BASE_BACKOFF: Duration = Duration::from_secs(60);
 const MAX_BACKOFF: Duration = Duration::from_secs(600);
 
+/// GOAT 1 `noPullRequestRechecks.ts:1-56`: cap idle no-PR lookups and stamp before I/O.
+#[derive(Default)]
+struct NoPrRechecks {
+    reads: HashMap<String, Instant>,
+}
+
+impl NoPrRechecks {
+    fn delay(idle: Duration) -> Duration {
+        (idle / 12).clamp(
+            Duration::from_secs(30 * 60),
+            Duration::from_secs(24 * 60 * 60),
+        )
+    }
+
+    fn select(&mut self, now: Instant, branches: &[(String, Duration)]) -> HashSet<String> {
+        let mut due: Vec<_> = branches
+            .iter()
+            .filter_map(|(key, idle)| {
+                let last = self.reads.get(key).copied();
+                if last.is_some_and(|at| now.saturating_duration_since(at) < Self::delay(*idle)) {
+                    return None;
+                }
+                Some((key, *idle, last))
+            })
+            .collect();
+        due.sort_by(|a, b| {
+            a.2.cmp(&b.2)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.0.cmp(b.0))
+        });
+        let mut selected = HashSet::new();
+        for (key, _, _) in due.into_iter().take(4) {
+            if self.reads.len() >= 10_000 && !self.reads.contains_key(key)
+                && let Some(oldest) = self.reads.iter().min_by_key(|(_, at)| *at).map(|(key, _)| key.clone()) {
+                self.reads.remove(&oldest);
+            }
+            self.reads.insert(key.clone(), now);
+            selected.insert(key.clone());
+        }
+        selected
+    }
+
+    fn reset(&mut self, key: &str) {
+        self.reads.remove(key);
+    }
+}
+
+/// GOAT 1 `PullRequestSyncReactor.ts:60-65,386-399`: open links slow when idle.
+#[derive(Default)]
+struct FingerprintCadence {
+    reads: HashMap<ThreadId, Instant>,
+}
+
+#[derive(Default)]
+pub(crate) struct SweepPolicy {
+    no_pr: NoPrRechecks,
+    fingerprints: FingerprintCadence,
+}
+
+impl FingerprintCadence {
+    fn take_if_due(&mut self, thread: &ThreadId, now: Instant, active: bool) -> bool {
+        let interval = Duration::from_secs(if active { 5 * 60 } else { 15 * 60 });
+        if self
+            .reads
+            .get(thread)
+            .is_some_and(|last| now.saturating_duration_since(*last) < interval)
+        {
+            return false;
+        }
+        self.reads.insert(thread.clone(), now);
+        true
+    }
+
+    fn reset(&mut self, thread: &ThreadId) {
+        self.reads.remove(thread);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SeenCard {
     status: ThreadStatus,
@@ -82,6 +160,12 @@ fn is_syncable_card(card: &ThreadCard) -> bool {
     card.machine.is_none() && card.kind != ThreadKind::Bot && card.archived_at.is_none()
 }
 
+/// Automatic discovery skips child work; an explicit per-thread read remains available.
+/// GOAT 1 `ThreadPullRequestService.ts:145-153` excludes subagent children from sweeps.
+fn is_periodic_card(card: &ThreadCard) -> bool {
+    is_syncable_card(card) && card.kind != ThreadKind::Worker && card.parent.is_none()
+}
+
 fn is_settled_card(card: &ThreadCard) -> bool {
     card.settled_at.is_some()
         || card.settled_override == Some(goat2_contracts::SettledOverride::Settled)
@@ -94,6 +178,23 @@ pub(crate) async fn sync_thread_now(
     host: &Host,
     thread_id: &ThreadId,
     refresh: bool,
+) -> Result<bool, String> {
+    if refresh && let Some(card) = host.inner.store.card(thread_id) {
+        let mut policy = host.inner.pr_sync_policy.lock().expect("PR sync policy");
+        if let Some(key) = discovery_key(&card) {
+            policy.no_pr.reset(&key);
+        }
+        policy.fingerprints.reset(thread_id);
+    }
+    sync_thread_parts(host, thread_id, refresh, true, true).await
+}
+
+async fn sync_thread_parts(
+    host: &Host,
+    thread_id: &ThreadId,
+    refresh: bool,
+    discover: bool,
+    refresh_linked: bool,
 ) -> Result<bool, String> {
     let Some(card) = host.inner.store.card(thread_id) else {
         return Ok(false);
@@ -109,7 +210,8 @@ pub(crate) async fn sync_thread_now(
     let mut saw_terminal_transition = false;
 
     let mut discovery_err: Option<String> = None;
-    if let Some(ref cwd_path) = cwd
+    if discover
+        && let Some(ref cwd_path) = cwd
         && host.forge().can_discover_prs()
     {
         match host
@@ -146,7 +248,7 @@ pub(crate) async fn sync_thread_now(
     // requiring a UI click. Merged and closed PRs are not read again, and open ones only when the
     // batched GitHub fingerprint changed (ForgeHost::refresh_linked_summaries).
     let mut refresh_err: Option<String> = None;
-    if host.forge().serves_forge() {
+    if refresh_linked && host.forge().serves_forge() {
         let linked: Vec<(PathBuf, PullRequestSummary)> = host
             .forge()
             .linked_thread_prs(&card.id)
@@ -237,7 +339,7 @@ fn collect_backfill_targets(host: &Host) -> Vec<ThreadId> {
     let mut unsettled = Vec::new();
     let mut settled = Vec::new();
     for card in host.inner.store.cards() {
-        if !is_syncable_card(&card) {
+        if !is_periodic_card(&card) {
             continue;
         }
         if is_settled_card(&card) {
@@ -258,7 +360,7 @@ fn collect_sweep_targets(host: &Host) -> Vec<ThreadId> {
     let mut seen = HashSet::new();
     let mut targets = Vec::new();
     for card in host.inner.store.cards() {
-        if !is_syncable_card(&card) {
+        if !is_periodic_card(&card) {
             continue;
         }
         if !is_settled_card(&card) && seen.insert(card.id.clone()) {
@@ -270,7 +372,7 @@ fn collect_sweep_targets(host: &Host) -> Vec<ThreadId> {
             continue;
         }
         if let Some(card) = host.inner.store.card(&tid)
-            && is_syncable_card(&card)
+            && is_periodic_card(&card)
             && host
                 .forge()
                 .linked_thread_prs(&tid)
@@ -287,7 +389,112 @@ fn collect_sweep_targets(host: &Host) -> Vec<ThreadId> {
 /// Run one bounded-concurrency sweep across unsettled threads and open linked PRs.
 pub(crate) async fn sweep_once(host: &Host, refresh: bool) -> usize {
     let targets = collect_sweep_targets(host);
-    run_batch(host, targets, refresh, None).await
+    run_batch(host, targets, refresh, None, refresh).await
+}
+
+/// GOAT 1 `ThreadPullRequestService.ts:213-246`: a project/worktree/branch is one discovery group.
+fn discovery_key(card: &ThreadCard) -> Option<String> {
+    let cwd = crate::worktree::wiring::thread_cwd_candidate(card)?;
+    let branch = card
+        .workspace
+        .as_ref()
+        .and_then(|workspace| workspace.branch.as_deref());
+    Some(format!(
+        "{:?}",
+        (card.project_id.as_ref().map(|id| id.as_str()), cwd, branch)
+    ))
+}
+
+fn card_idle(card: &ThreadCard) -> Duration {
+    chrono::DateTime::parse_from_rfc3339(&card.updated_at)
+        .ok()
+        .and_then(|updated| {
+            chrono::Utc::now()
+                .signed_duration_since(updated)
+                .to_std()
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
+fn periodic_plan(
+    host: &Host,
+    targets: Vec<ThreadId>,
+    refresh: bool,
+    force_discover: bool,
+    now: Instant,
+) -> Vec<(ThreadId, bool, bool)> {
+    let mut groups: HashMap<String, Vec<(ThreadId, bool, Duration, bool)>> = HashMap::new();
+    for id in targets {
+        let Some(card) = host.inner.store.card(&id) else {
+            continue;
+        };
+        if !is_periodic_card(&card) {
+            continue;
+        }
+        let key = discovery_key(&card).unwrap_or_else(|| format!("missing-cwd:{}", id.as_str()));
+        let linked = host
+            .forge()
+            .linked_thread_prs(&id)
+            .iter()
+            .any(|entry| entry.summary.state == PullRequestState::Open);
+        let idle = card_idle(&card);
+        let active = card.active_run_id.is_some() || idle < Duration::from_secs(30 * 60);
+        groups
+            .entry(key)
+            .or_default()
+            .push((id, linked, idle, active));
+    }
+    let mut policy = host.inner.pr_sync_policy.lock().expect("PR sync policy");
+    if !force_discover {
+        policy.no_pr.reads.retain(|key, _| groups.contains_key(key));
+        let live: HashSet<_> = groups
+            .values()
+            .flat_map(|members| members.iter().map(|(id, _, _, _)| id.clone()))
+            .collect();
+        policy.fingerprints.reads.retain(|id, _| live.contains(id));
+    }
+    let candidates: Vec<_> = groups
+        .iter()
+        .filter_map(|(key, members)| {
+            members.iter().all(|(_, linked, _, _)| !linked).then(|| {
+                (
+                    key.clone(),
+                    members
+                        .iter()
+                        .map(|(_, _, idle, _)| *idle)
+                        .min()
+                        .unwrap_or_default(),
+                )
+            })
+        })
+        .collect();
+    let selected = if refresh {
+        candidates.iter().map(|(key, _)| key.clone()).collect()
+    } else {
+        policy.no_pr.select(now, &candidates)
+    };
+    let mut plans = Vec::new();
+    for (key, members) in groups {
+        let any_linked = members.iter().any(|(_, linked, _, _)| *linked);
+        if any_linked {
+            policy.no_pr.reset(&key);
+        }
+        for (id, linked, _, active) in members {
+            let discover = force_discover
+                || if any_linked {
+                    !linked
+                } else {
+                    selected.contains(&key)
+                };
+            let due = linked && policy.fingerprints.take_if_due(&id, now, active);
+            let refresh_linked = linked && (refresh || due);
+            if discover || refresh_linked {
+                plans.push((id, discover, refresh_linked));
+            }
+        }
+    }
+    plans
 }
 
 async fn run_batch(
@@ -295,17 +502,32 @@ async fn run_batch(
     targets: Vec<ThreadId>,
     refresh: bool,
     mut backoff: Option<&mut BackoffState>,
+    force_discover: bool,
 ) -> usize {
     let now = Instant::now();
     let filtered: Vec<ThreadId> = targets
         .into_iter()
         .filter(|tid| backoff.as_ref().is_none_or(|b| !b.is_backed_off(tid, now)))
         .collect();
+    let plans = periodic_plan(host, filtered, refresh, force_discover, now);
+    if refresh {
+        let mut cleared = HashSet::new();
+        for (tid, discover, _) in &plans {
+            if *discover
+                && let Some(card) = host.inner.store.card(tid)
+                && let Some(cwd) = crate::worktree::wiring::thread_cwd_candidate(&card)
+                && cleared.insert(cwd.clone())
+            {
+                host.forge()
+                    .invalidate_discovery_cache_silent(std::path::Path::new(&cwd), None);
+            }
+        }
+    }
     let results: Vec<(ThreadId, Result<bool, String>)> =
-        stream::iter(filtered.into_iter().map(|tid| {
+        stream::iter(plans.into_iter().map(|(tid, discover, refresh_linked)| {
             let host = host.clone();
             async move {
-                let res = sync_thread_now(&host, &tid, refresh).await;
+                let res = sync_thread_parts(&host, &tid, false, discover, refresh_linked).await;
                 (tid, res)
             }
         }))
@@ -348,27 +570,28 @@ pub(crate) fn start(host: &Host) {
 }
 
 async fn run_loop(weak: Weak<Inner>) {
-    let (mut card_rx, mut inv_rx, mut seen, backfill_targets) = {
+    let (mut card_rx, mut inv_rx, mut discovery_rx, mut seen, backfill_targets) = {
         let Some(inner) = weak.upgrade() else {
             return;
         };
         let host = Host { inner };
         let rx = host.inner.cards_tx.subscribe();
         let inv_rx = host.forge().subscribe_invalidations();
+        let discovery_rx = host.forge().subscribe_discovery_invalidations();
         let mut seen = HashMap::new();
         for card in host.inner.store.cards() {
-            if is_syncable_card(&card) {
+            if is_periodic_card(&card) {
                 seen.insert(card.id.clone(), SeenCard::of(&card));
             }
         }
         let targets = collect_backfill_targets(&host);
-        (rx, inv_rx, seen, targets)
+        (rx, inv_rx, discovery_rx, seen, targets)
     };
 
     let mut backoff = BackoffState::default();
     if let Some(inner) = weak.upgrade() {
         let host = Host { inner };
-        let _ = run_batch(&host, backfill_targets, false, Some(&mut backoff)).await;
+        let _ = run_batch(&host, backfill_targets, false, Some(&mut backoff), false).await;
     } else {
         return;
     }
@@ -383,7 +606,28 @@ async fn run_loop(weak: Weak<Inner>) {
                 let Some(inner) = weak.upgrade() else { break };
                 let host = Host { inner };
                 let targets = collect_sweep_targets(&host);
-                let _ = run_batch(&host, targets, false, Some(&mut backoff)).await;
+                let _ = run_batch(&host, targets, false, Some(&mut backoff), false).await;
+            }
+            invalidated = discovery_rx.recv() => {
+                if let Ok(cwd) = invalidated && let Some(inner) = weak.upgrade() {
+                    let host = Host { inner };
+                    let canonical = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+                    let mut targets = Vec::new();
+                    {
+                        let mut policy = host.inner.pr_sync_policy.lock().expect("PR sync policy");
+                        for card in host.inner.store.cards() {
+                            if !is_periodic_card(&card) { continue; }
+                            let Some(candidate) = crate::worktree::wiring::thread_cwd_candidate(&card) else { continue };
+                            let path = std::fs::canonicalize(&candidate).unwrap_or_else(|_| PathBuf::from(candidate));
+                            if path != canonical { continue; }
+                            if let Some(key) = discovery_key(&card) { policy.no_pr.reset(&key); }
+                            policy.fingerprints.reset(&card.id);
+                            backoff.record_success(&card.id);
+                            targets.push(card.id);
+                        }
+                    }
+                    let _ = run_batch(&host, targets, false, Some(&mut backoff), true).await;
+                }
             }
             inv = inv_rx.recv() => {
                 if let Ok(pr_ref) = inv
@@ -403,7 +647,7 @@ async fn run_loop(weak: Weak<Inner>) {
             msg = card_rx.recv() => {
                 match msg {
                     Ok(CardUpdate::Changed(card)) => {
-                        if !is_syncable_card(&card) {
+                        if !is_periodic_card(&card) {
                             seen.remove(&card.id);
                             continue;
                         }
@@ -430,6 +674,11 @@ async fn run_loop(weak: Weak<Inner>) {
                             && let Some(inner) = weak.upgrade()
                         {
                             let host = Host { inner };
+                            if let Some(key) = discovery_key(&card) {
+                                let mut policy = host.inner.pr_sync_policy.lock().expect("PR sync policy");
+                                policy.no_pr.reset(&key);
+                                policy.fingerprints.reset(&card.id);
+                            }
                             match sync_thread_now(&host, &card.id, refresh).await {
                                 Ok(_) => backoff.record_success(&card.id),
                                 Err(_) => backoff.record_failure(&card.id, Instant::now()),
@@ -453,7 +702,7 @@ async fn run_loop(weak: Weak<Inner>) {
                         let host = Host { inner };
                         seen.clear();
                         for card in host.inner.store.cards() {
-                            if is_syncable_card(&card) {
+                            if is_periodic_card(&card) {
                                 seen.insert(card.id.clone(), SeenCard::of(&card));
                             }
                         }
@@ -462,5 +711,89 @@ async fn run_loop(weak: Weak<Inner>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_pr_rechecks_are_bounded_idle_scaled_and_resettable() {
+        let now = Instant::now();
+        let mut policy = NoPrRechecks::default();
+        let branches: Vec<_> = (0..20)
+            .map(|n| (format!("branch-{n}"), Duration::ZERO))
+            .collect();
+        let first = policy.select(now, &branches);
+        assert_eq!(first.len(), 4);
+        let second = policy.select(now, &branches);
+        assert_eq!(second.len(), 4);
+        assert!(first.is_disjoint(&second));
+        for _ in 0..3 {
+            assert_eq!(policy.select(now, &branches).len(), 4);
+        }
+        assert!(
+            policy
+                .select(now + Duration::from_secs(29 * 60), &branches)
+                .is_empty()
+        );
+        assert_eq!(
+            policy
+                .select(now + Duration::from_secs(30 * 60), &branches)
+                .len(),
+            4
+        );
+        let chosen = first.iter().next().unwrap();
+        policy.reset(chosen);
+        assert!(
+            policy
+                .select(
+                    now + Duration::from_secs(30 * 60 + 1),
+                    &[(chosen.clone(), Duration::ZERO)]
+                )
+                .contains(chosen)
+        );
+        assert_eq!(
+            NoPrRechecks::delay(Duration::from_secs(24 * 60 * 60)),
+            Duration::from_secs(2 * 60 * 60)
+        );
+        assert_eq!(
+            NoPrRechecks::delay(Duration::from_secs(30 * 24 * 60 * 60)),
+            Duration::from_secs(24 * 60 * 60)
+        );
+    }
+
+    #[test]
+    fn periodic_sweeps_skip_workers_and_subagent_children() {
+        let mut card: ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        card.kind = ThreadKind::User;
+        card.parent = None;
+        assert!(is_periodic_card(&card));
+        card.kind = ThreadKind::Worker;
+        assert!(!is_periodic_card(&card));
+        card.kind = ThreadKind::User;
+        card.parent = Some(goat2_contracts::ParentRef {
+            thread_id: ThreadId::new("parent"),
+            by_item_id: goat2_contracts::ItemId::new("item"),
+        });
+        assert!(!is_periodic_card(&card));
+    }
+
+    #[test]
+    fn linked_fingerprint_reads_use_active_and_idle_cadence() {
+        let now = Instant::now();
+        let mut cadence = FingerprintCadence::default();
+        let thread = ThreadId::new("thread");
+        assert!(cadence.take_if_due(&thread, now, true));
+        assert!(!cadence.take_if_due(&thread, now + Duration::from_secs(299), true));
+        assert!(cadence.take_if_due(&thread, now + Duration::from_secs(300), true));
+        assert!(!cadence.take_if_due(&thread, now + Duration::from_secs(300 + 899), false));
+        assert!(cadence.take_if_due(&thread, now + Duration::from_secs(300 + 900), false));
+        cadence.reset(&thread);
+        assert!(cadence.take_if_due(&thread, now + Duration::from_secs(1201), false));
     }
 }
