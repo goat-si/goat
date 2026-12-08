@@ -440,6 +440,7 @@ function OpenDevicePreview({
           query={access?.query}
           credentials={access?.credentials ?? authToken === null}
           background={themeVariables["--color-sheet-solid"]}
+          onUnauthorized={onUnauthorized}
           onInputConnected={onInputConnected}
         />
       );

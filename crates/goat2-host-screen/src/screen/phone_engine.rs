@@ -54,6 +54,12 @@ impl Goat2PhoneEngine {
         Self::new(Arc::new(Goat2PhoneAdapter::for_host(data_dir)))
     }
 
+    /// Constructs a production engine backed by a shared host-supervised `agent-iphone` daemon
+    /// provider so `screen.phone()` and `PhysicalIosService` share one daemon process.
+    pub fn for_daemon_provider(provider: Arc<dyn goat2_phone::SidecarDaemonProvider>) -> Self {
+        Self::new(Arc::new(Goat2PhoneAdapter::for_daemon_provider(provider)))
+    }
+
     /// Constructs a phone engine wrapping an explicit [`Goat2PhoneAdapter`], fail-closed until
     /// a [`PhoneAccessPolicy`] is attached.
     pub fn new(adapter: Arc<Goat2PhoneAdapter>) -> Self {
@@ -272,8 +278,51 @@ impl Goat2PhoneEngine {
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
         self.check_explicit_privacy_curtain(&binding.device_id)?;
-        let receipt = self.adapter.observe(Self::command_target(binding)).await;
+        let include_image = args
+            .get("screenshot")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || args
+                .get("includeMedia")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let curtain_before = self.adapter.privacy_curtain().snapshot(&binding.device_id);
+        let receipt = self
+            .adapter
+            .observe_with_image(Self::command_target(binding), include_image)
+            .await;
+        let curtain_after = self.adapter.privacy_curtain().snapshot(&binding.device_id);
+        let confirmed_snapshot = (receipt.verdict == CommandVerdict::Confirmed)
+            .then(|| receipt.snapshot_id.clone())
+            .flatten();
         let mut reply = map_receipt(receipt, false)?;
+
+        // Check full element list and privacy curtain before maxElements truncation can hide a
+        // secure element, and always strip raw screenshotBase64 from the JSON payload.
+        super::observe_image::attach_observe_image(
+            &mut reply,
+            include_image,
+            curtain_before,
+            curtain_after,
+            ctx.limits.image_bytes,
+        )?;
+
+        // A clean, fresh post-taint observation clears session taint (fail-closed: require explicit
+        // `false` for lock/secure/curtain flags so missing/null fields never clear taint).
+        let flag_false = |key: &str| reply.value.get(key).and_then(Value::as_bool) == Some(false);
+        if let Some(snapshot_id) = confirmed_snapshot
+            && !curtain_before.active
+            && !curtain_after.active
+            && curtain_before == curtain_after
+            && flag_false("locked")
+            && flag_false("secureScreenDetected")
+            && flag_false("privacyCurtainActive")
+        {
+            let _ = self
+                .adapter
+                .clear_taint(&binding.device_id, &snapshot_id)
+                .await;
+        }
 
         if let Some(max_elements) = args
             .get("maxElements")

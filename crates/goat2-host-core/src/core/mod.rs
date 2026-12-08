@@ -376,6 +376,9 @@ pub struct HostOptions {
     pub app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
     /// Optional Tier-1 phone automation engine for `screen.phone()` cells.
     pub phone_engine: Option<Arc<dyn crate::screen::phone_port::PhoneEngine>>,
+    /// Optional shared supervised `agent-iphone` daemon shared between `DeviceService` and
+    /// `phone_engine` so `device.*` and `screen.phone()` never spawn competing daemons.
+    pub shared_phone_daemon: Option<Arc<crate::device::physical_ios::NativeDaemon>>,
     /// Optional computer-use approval desk (C5-47: set when this host runs the real computer-use
     /// engine so `list_computer_use_apps`, `revoke_computer_use_app`, and `host_status.computerUseApps`
     /// are active).
@@ -592,6 +595,7 @@ impl HostOptions {
             secret_clock: None,
             app_engine: None,
             phone_engine: None,
+            shared_phone_daemon: None,
             cua_desk: None,
             preview_frames: None,
             browser_preview_frames: None,
@@ -1660,8 +1664,14 @@ impl Host {
                 },
             ));
         }
-        let devices =
-            crate::device::DeviceService::new(opts.data_dir.clone(), opts.ui_token.clone());
+        let devices = match opts.shared_phone_daemon.clone() {
+            Some(daemon) => crate::device::DeviceService::new_with_shared_phone_daemon(
+                opts.data_dir.clone(),
+                opts.ui_token.clone(),
+                daemon,
+            ),
+            None => crate::device::DeviceService::new(opts.data_dir.clone(), opts.ui_token.clone()),
+        };
         let mut terminal_token_secret = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::rng(), &mut terminal_token_secret);
         let cursor = crate::cursor::CursorHub::new();
@@ -2953,10 +2963,10 @@ impl Host {
         self.inner.memory.shutdown();
         self.inner.usage_ledger.shutdown();
         self.inner.forge.shutdown().await;
-        self.inner.devices.shutdown_all().await;
         if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
             let _ = phone_engine.emergency_stop_all().await;
         }
+        self.inner.devices.shutdown_all().await;
         self.inner.tab_port.shutdown().await;
         self.inner.remote_mcp.stop_tunnel();
         self.inner.remote_dispatch.shutdown();

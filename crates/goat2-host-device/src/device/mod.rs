@@ -235,10 +235,28 @@ pub type PhysicalIosFactory = Arc<
         + Sync,
 >;
 
+/// Builds the single host-wide supervised `agent-iphone serve` daemon shared across
+/// `DeviceService` (`PhysicalIosService`) and `Goat2PhoneEngine` (`screen.phone()`) when the
+/// pure-Rust physical iOS backend is enabled.
+#[cfg(feature = "native-rust-ios")]
+pub fn shared_native_phone_daemon(
+    data_dir: &Path,
+) -> Option<Arc<crate::physical_ios::NativeDaemon>> {
+    crate::physical_ios::native_rust_ios_enabled().then(|| {
+        let daemon = Arc::new(crate::physical_ios::NativeDaemon::for_data_dir(
+            data_dir.to_path_buf(),
+        ));
+        daemon.mark_shared();
+        daemon
+    })
+}
+
 /// Central Stage 1 local iOS Simulator device service.
 pub struct DeviceService {
     physical_ios_factory: PhysicalIosFactory,
     physical_ios_injected: bool,
+    #[cfg(feature = "native-rust-ios")]
+    shared_phone_daemon: Option<Arc<crate::physical_ios::NativeDaemon>>,
     allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool,
     block_sensitive_apps: std::sync::atomic::AtomicBool,
     data_dir: PathBuf,
@@ -300,6 +318,28 @@ impl DeviceService {
         service
     }
 
+    /// Build the service sharing a host-wide supervised `agent-iphone` daemon with
+    /// `Goat2PhoneEngine` so `device.*` and `screen.phone()` never spawn competing daemons.
+    #[cfg(feature = "native-rust-ios")]
+    pub fn new_with_shared_phone_daemon(
+        data_dir: PathBuf,
+        ui_token: String,
+        shared_phone_daemon: Arc<crate::physical_ios::NativeDaemon>,
+    ) -> Arc<Self> {
+        let host = Arc::new(LocalDeviceHost::new(data_dir.clone()));
+        let service = Self::with_host_and_shared_phone_daemon(
+            data_dir,
+            ui_token,
+            host,
+            DeviceIdleConfig::default(),
+            shared_phone_daemon,
+        );
+        service
+            .allow_usbmuxd_auto_poll
+            .store(true, std::sync::atomic::Ordering::Release);
+        service
+    }
+
     /// Build the service over any `DeviceHost` (`LocalDeviceHost` in production, `test_support::FakeDeviceHost`
     /// in tests).
     pub fn with_host(data_dir: PathBuf, ui_token: String, host: Arc<dyn DeviceHost>) -> Arc<Self> {
@@ -313,15 +353,54 @@ impl DeviceService {
         host: Arc<dyn DeviceHost>,
         idle_config: DeviceIdleConfig,
     ) -> Arc<Self> {
+        Self::with_host_idle_and_shared_daemon(data_dir, ui_token, host, idle_config, None)
+    }
+
+    /// Build the service over any `DeviceHost` sharing an explicit supervised `NativeDaemon`.
+    #[cfg(feature = "native-rust-ios")]
+    pub fn with_host_and_shared_phone_daemon(
+        data_dir: PathBuf,
+        ui_token: String,
+        host: Arc<dyn DeviceHost>,
+        idle_config: DeviceIdleConfig,
+        shared_phone_daemon: Arc<crate::physical_ios::NativeDaemon>,
+    ) -> Arc<Self> {
+        Self::with_host_idle_and_shared_daemon(
+            data_dir,
+            ui_token,
+            host,
+            idle_config,
+            Some(shared_phone_daemon),
+        )
+    }
+
+    fn with_host_idle_and_shared_daemon(
+        data_dir: PathBuf,
+        ui_token: String,
+        host: Arc<dyn DeviceHost>,
+        idle_config: DeviceIdleConfig,
+        #[cfg(feature = "native-rust-ios")] shared_phone_daemon: Option<
+            Arc<crate::physical_ios::NativeDaemon>,
+        >,
+        #[cfg(not(feature = "native-rust-ios"))] _shared_phone_daemon: Option<()>,
+    ) -> Arc<Self> {
         let dir = data_dir.join("device/physical-ios");
         #[cfg(feature = "native-rust-ios")]
         let native_data_dir = data_dir.clone();
+        #[cfg(feature = "native-rust-ios")]
+        let factory_daemon = shared_phone_daemon.clone();
         let factory: PhysicalIosFactory = Arc::new(move || {
             #[cfg(feature = "native-rust-ios")]
             if crate::physical_ios::native_rust_ios_enabled() {
-                let backend = crate::physical_ios::NativeRustIosBackend::with_data_dir(
-                    native_data_dir.clone(),
-                );
+                let backend = match &factory_daemon {
+                    Some(daemon) => crate::physical_ios::NativeRustIosBackend::with_shared_daemon(
+                        Arc::clone(daemon),
+                        native_data_dir.clone(),
+                    ),
+                    None => crate::physical_ios::NativeRustIosBackend::with_data_dir(
+                        native_data_dir.clone(),
+                    ),
+                };
                 return Ok(Arc::new(crate::physical_ios::PhysicalIosService::new(
                     Arc::new(backend),
                 )));
@@ -338,7 +417,16 @@ impl DeviceService {
                 Arc::new(backend),
             )))
         });
-        Self::build_with_physical_ios(data_dir, ui_token, host, idle_config, factory, false)
+        Self::build_with_physical_ios(
+            data_dir,
+            ui_token,
+            host,
+            idle_config,
+            factory,
+            false,
+            #[cfg(feature = "native-rust-ios")]
+            shared_phone_daemon,
+        )
     }
 
     pub fn with_host_and_physical_ios(
@@ -355,6 +443,8 @@ impl DeviceService {
             idle_config,
             physical_ios_factory,
             true,
+            #[cfg(feature = "native-rust-ios")]
+            None,
         )
     }
 
@@ -365,6 +455,9 @@ impl DeviceService {
         idle_config: DeviceIdleConfig,
         physical_ios_factory: PhysicalIosFactory,
         physical_ios_injected: bool,
+        #[cfg(feature = "native-rust-ios")] shared_phone_daemon: Option<
+            Arc<crate::physical_ios::NativeDaemon>,
+        >,
     ) -> Arc<Self> {
         let config = load_persisted_config(&data_dir);
         let initial_host = DeviceHostSummary {
@@ -429,6 +522,8 @@ impl DeviceService {
         let service = Arc::new(Self {
             physical_ios_factory,
             physical_ios_injected,
+            #[cfg(feature = "native-rust-ios")]
+            shared_phone_daemon,
             allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool::new(false),
             block_sensitive_apps: std::sync::atomic::AtomicBool::new(initial_block_sensitive_apps),
             host,
@@ -1845,6 +1940,12 @@ impl DeviceService {
                 if let Some(phys) = old_phys {
                     phys.shutdown().await;
                 }
+                #[cfg(feature = "native-rust-ios")]
+                if let Some(daemon) = &self.shared_phone_daemon {
+                    // Stop the shared child even if only screen.phone() had started it, without
+                    // sealing NativeDaemon so toggling Device Support back on recovers cleanly.
+                    daemon.stop().await;
+                }
                 self.agent_proxy.clear_all();
                 self.host.shutdown().await;
                 remove_all_agent_device_configs(&self.data_dir).await;
@@ -2053,13 +2154,14 @@ impl DeviceService {
         F: FnOnce() -> bool,
     {
         let _agent_lease = self.acquire_agent_lease().await;
+        let closing: Vec<DeviceSession>;
         {
             let _close = self.close_lock.lock().await;
             if !still_applies() {
                 return Ok(());
             }
             let state = self.state().await;
-            let closing: Vec<DeviceSession> = state
+            closing = state
                 .sessions
                 .into_iter()
                 .filter(|s| {
@@ -2069,11 +2171,19 @@ impl DeviceService {
                 })
                 .collect();
             if input.shutdown == Some(true) {
+                // Validate shutdown policy BEFORE dropping sessions or releasing agent-device so
+                // disallowed shutdowns (physical devices, unowned emulators) stay fail-closed.
                 for session in &closing {
-                    self.shutdown_device(Some(&session.host_id), &session.device_id)
+                    let _ = self
+                        .prepare_shutdown_device(
+                            Some(&session.host_id),
+                            &session.device_id,
+                            ShutdownPolicy::OwnedOnly,
+                        )
                         .await?;
                 }
-            } else if !closing.is_empty() {
+            }
+            if !closing.is_empty() {
                 self.publish(false, |cur, _| {
                     let mut next = cur.clone();
                     next.sessions.retain(|s| !closing.contains(s));
@@ -2081,8 +2191,11 @@ impl DeviceService {
                 });
             }
         }
+        // Always flush agent-device session releases BEFORE shutting down the simulator/emulator
+        // so Android test IME restores cleanly against a still-running device (AND-09).
         let host_authority = self.host.current_agent_endpoint().await;
-        self.agent_releaser
+        let flush_res = self
+            .agent_releaser
             .flush(
                 &input.thread_id,
                 || async { self.state().await.sessions },
@@ -2117,7 +2230,14 @@ impl DeviceService {
                     }
                 },
             )
-            .await
+            .await;
+        if input.shutdown == Some(true) {
+            for session in &closing {
+                self.shutdown_device(Some(&session.host_id), &session.device_id)
+                    .await?;
+            }
+        }
+        flush_res
     }
 
     pub async fn shutdown_device(
@@ -2138,13 +2258,12 @@ impl DeviceService {
             .await
     }
 
-    async fn shutdown_device_with_policy(
+    async fn prepare_shutdown_device(
         &self,
         host_id: Option<&str>,
         device_id: &str,
         policy: ShutdownPolicy,
-    ) -> Result<(), DeviceError> {
-        let _hub_lease = self.acquire_hub_lease().await;
+    ) -> Result<(LocalHostReady, DeviceSummary), DeviceError> {
         let host = Self::ensure_local_host_id(host_id)?;
         {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -2186,6 +2305,19 @@ impl DeviceService {
                 }
             }
         }
+        Ok((ready, device))
+    }
+
+    async fn shutdown_device_with_policy(
+        &self,
+        host_id: Option<&str>,
+        device_id: &str,
+        policy: ShutdownPolicy,
+    ) -> Result<(), DeviceError> {
+        let _hub_lease = self.acquire_hub_lease().await;
+        let (ready, device) = self
+            .prepare_shutdown_device(host_id, device_id, policy)
+            .await?;
         operations::shutdown_device(
             self.host.http(),
             &ready.origin,
@@ -2513,8 +2645,8 @@ impl DeviceService {
                  Physical iOS/iPadOS uses GOAT's CoreDevice Phone Use bridge (no XCTest runner or simulator daemon needed).\n\
                  Scoped agent credentials are stored in {cfg_str} (mode 0600, {endpoint_summary}).\n\
                  Core endpoints:\n\
-                 - POST {base_path}/observe          (includeOcr, includeAx, axIncludeFrames, includeImage)\n\
-                 - POST {base_path}/act              (tap, tapRef, axPress, swipe, typeText [PasteboardCmdV default], keyPress, button, launchApp)\n\
+                 - POST {base_path}/observe          (optional booleans: includeOcr, includeAx, axIncludeFrames, includeImage, includeGrid; empty {{}} allowed)\n\
+                 - POST {base_path}/act              (body: {{\"command\": {{\"type\": \"...\", ...}}}} — e.g. {{\"command\": {{\"type\": \"launchApp\", \"bundleId\": \"com.apple.Preferences\"}}}}, {{\"command\": {{\"type\": \"tap\", \"x\": 0.5, \"y\": 0.5}}}}, {{\"command\": {{\"type\": \"tapRef\", \"refId\": \"@e1\"}}}}, {{\"command\": {{\"type\": \"typeText\", \"text\": \"hello\"}}}} [PasteboardCmdV default], axPress, swipe, keyPress, button)\n\
                  - POST {base_path}/wait-stable      (wait for UI settle)\n\
                  - POST {base_path}/wait-auth        (pause for Face ID / Touch ID / passcode and auto-resume)\n\
                  - GET  {base_path}/screenshot       (or call goat_device_screenshot)\n\
@@ -2727,6 +2859,10 @@ impl DeviceService {
         }
         if let Some(phys) = late_phys {
             phys.shutdown().await;
+        }
+        #[cfg(feature = "native-rust-ios")]
+        if let Some(daemon) = &self.shared_phone_daemon {
+            daemon.shutdown().await;
         }
         // Put every Android phone's screen settings back before the host goes away.
         let _ = tokio::time::timeout(

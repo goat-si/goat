@@ -923,12 +923,14 @@ impl PhysicalIosBackend for NativeRustIosBackend {
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError> {
         let _ = self.adapter.stop_streams(None).await;
         self.input.clear();
-        if let Some(DaemonLink::Supervised(daemon)) = &self.link {
-            if self.shutting_down.load(Ordering::Acquire) {
-                daemon.shutdown().await;
-            } else {
-                daemon.stop().await;
-            }
+        if let Some(DaemonLink::Supervised(daemon)) = &self.link
+            && !daemon
+                .stop_from_backend(self.shutting_down.load(Ordering::Acquire))
+                .await
+        {
+            return Err(PhysicalIosError::SidecarUnavailable(
+                "shared daemon active for screen.phone".into(),
+            ));
         }
         Ok(())
     }

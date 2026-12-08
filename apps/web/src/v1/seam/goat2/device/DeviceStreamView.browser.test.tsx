@@ -1,7 +1,12 @@
 import { EnvironmentId } from "@goat/contracts";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DeviceFrameSink } from "@goat/client-runtime/device/frame";
+import { createCanvasFrameSink, type DeviceFrameSink } from "@goat/client-runtime/device/frame";
+import {
+  createHevcStreamClient,
+  GHEV_FLAG_DISCONTINUITY,
+  nalusToAnnexBAu,
+} from "./hevcStreamClient";
 import type {
   DeviceScreenSize,
   DeviceStreamClient,
@@ -393,5 +398,146 @@ describe("DeviceStreamView real Chromium sidebar render & orientation handoff", 
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     expect(harness.mjpegImages).toHaveLength(1);
     expect(harness.mjpegImages[0]).toBeInstanceOf(HTMLImageElement);
+  }, 30_000);
+
+  it("streams 320 HEVC frames through real Chromium canvas sink with discontinuity/error recovery and zero VideoFrame leaks", async () => {
+    const canvas = document.createElement("canvas");
+    canvas.style.width = "195px";
+    canvas.style.height = "422px";
+    document.body.append(canvas);
+    const sink = createCanvasFrameSink(canvas);
+
+    const vps = Uint8Array.of(64, 1, 7);
+    const sps = Uint8Array.of(66, 1, 1);
+    const pps = Uint8Array.of(68, 1, 9);
+    const key = Uint8Array.of(38, 1, 8);
+    const delta = Uint8Array.of(2, 1, 8);
+    const frameAu = (...nalus: Uint8Array[]) => nalusToAnnexBAu(nalus).buffer;
+
+    const srcCanvas = document.createElement("canvas");
+    srcCanvas.width = 64;
+    srcCanvas.height = 128;
+    const srcCtx = srcCanvas.getContext("2d")!;
+
+    let openFrames = 0;
+    let totalClosed = 0;
+    let presented = 0;
+    const sockets: FakeSocket[] = [];
+    let currentDecoder: FakeDecoder | null = null;
+
+    class FakeSocket {
+      binaryType = "";
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onerror: ((e: unknown) => void) | null = null;
+      onclose: ((e: unknown) => void) | null = null;
+      onopen: (() => void) | null = null;
+      close() {}
+      constructor() {
+        sockets.push(this);
+        queueMicrotask(() => this.onopen?.());
+      }
+      push(data: ArrayBuffer) {
+        this.onmessage?.({ data });
+      }
+    }
+
+    class FakeDecoder {
+      static async isConfigSupported(config: VideoDecoderConfig) {
+        return { supported: true, config };
+      }
+      state = "unconfigured";
+      decodeQueueSize = 0;
+      private idx = 0;
+      constructor(public init: VideoDecoderInit) {
+        currentDecoder = this;
+      }
+      configure() {
+        this.state = "configured";
+      }
+      decode() {
+        const n = ++this.idx;
+        srcCtx.fillStyle = n % 2 === 0 ? "#16a34a" : "#2563eb";
+        srcCtx.fillRect(0, 0, srcCanvas.width, srcCanvas.height);
+        const realFrame = new VideoFrame(srcCanvas, { timestamp: n * 16_667 });
+        openFrames++;
+        const origClose = realFrame.close.bind(realFrame);
+        realFrame.close = () => {
+          openFrames--;
+          totalClosed++;
+          origClose();
+        };
+        this.init.output(realFrame);
+      }
+      close() {
+        this.state = "closed";
+      }
+    }
+
+    class FakeChunk {
+      constructor(public init: EncodedVideoChunkInit) {}
+    }
+
+    const onReconnecting = vi.fn();
+    const onFallback = vi.fn();
+    const client = createHevcStreamClient({
+      url: "ws://127.0.0.1:49201/api/device/physical-ios/stress/stream.hevc?format=annexb",
+      sink: {
+        present(source, w, h) {
+          const ok = sink.present(source, w, h);
+          if (ok) presented++;
+          return ok;
+        },
+      },
+      onReconnecting,
+      onFallback,
+      keyframeWaitTimeoutMs: 80,
+      WebSocket: FakeSocket as unknown as typeof WebSocket,
+      VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
+      EncodedVideoChunk: FakeChunk as unknown as typeof EncodedVideoChunk,
+    });
+
+    client.start();
+    expect(sockets).toHaveLength(1);
+
+    sockets[0]!.push(frameAu(vps, sps, pps, key));
+    await vi.waitFor(() => expect(totalClosed).toBeGreaterThanOrEqual(1));
+    for (let i = 0; i < 159; i++) {
+      sockets[0]!.push(frameAu(delta));
+      if (i % 20 === 0) await new Promise((r) => requestAnimationFrame(r));
+    }
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    expect(openFrames).toBe(0);
+    expect(totalClosed).toBe(160);
+    expect(presented).toBeGreaterThan(0);
+
+    const discBuf = new Uint8Array(16 + nalusToAnnexBAu([delta]).length);
+    discBuf.set([0x47, 0x48, 0x45, 0x56, 1, GHEV_FLAG_DISCONTINUITY, 0, 0], 0);
+    discBuf.set(nalusToAnnexBAu([delta]), 16);
+    sockets[0]!.push(discBuf.buffer);
+    await vi.waitFor(() => expect(sockets.length).toBeGreaterThanOrEqual(2), { timeout: 3_000 });
+
+    sockets[1]!.push(frameAu(vps, sps, pps, key));
+    await vi.waitFor(() => expect(totalClosed).toBeGreaterThanOrEqual(161));
+    currentDecoder!.init.error(new DOMException("simulated hardware decoder hiccup"));
+    await vi.waitFor(() => expect(sockets.length).toBeGreaterThanOrEqual(3), { timeout: 3_000 });
+
+    const presentedBefore = presented;
+    sockets[2]!.push(frameAu(vps, sps, pps, key));
+    await vi.waitFor(() => expect(totalClosed).toBeGreaterThanOrEqual(162));
+    for (let i = 0; i < 159; i++) {
+      sockets[2]!.push(frameAu(delta));
+      if (i % 20 === 0) await new Promise((r) => requestAnimationFrame(r));
+    }
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+    expect(onFallback).not.toHaveBeenCalled();
+    expect(presented).toBeGreaterThan(presentedBefore);
+    expect(totalClosed).toBe(321);
+    expect(openFrames).toBe(0);
+    expect(hasNonBlackPixels(canvas)).toBe(true);
+
+    client.stop();
+    sink.dispose?.();
+    canvas.remove();
   }, 30_000);
 });

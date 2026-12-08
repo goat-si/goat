@@ -671,10 +671,12 @@ async fn agent_rpc(
     if !progress {
         return (StatusCode::OK, Json(response)).into_response();
     }
-    // meta.requestProgress = "command": NDJSON progress records, then the final response (server-startup.js rr).
+    // meta.requestProgress = "command": NDJSON progress records, then the wrapped final response
+    // (`{"type":"response","response":<jsonrpc>}`, matching agent-device request-progress-protocol.js).
     let lines = format!(
-        "{}\n{response}\n",
-        json!({ "type": "progress", "phase": "capturing" })
+        "{}\n{}\n",
+        json!({ "type": "progress", "event": { "phase": "capturing" } }),
+        json!({ "type": "response", "response": response }),
     );
     (
         StatusCode::OK,

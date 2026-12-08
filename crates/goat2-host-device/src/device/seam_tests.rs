@@ -958,6 +958,7 @@ async fn a_progress_streamed_screenshot_downloads_for_its_own_project() {
     let lines: Vec<&str> = body.lines().collect();
     assert_eq!(lines.len(), 2, "progress record and final response: {body}");
     assert!(lines[0].contains("progress"));
+    assert!(lines[1].contains("\"type\":\"response\""));
     let a_artifact = format!("/artifacts/art-{a}");
     let own = t.get(&t.tok_a, &a_artifact).await;
     assert_eq!(own.status(), StatusCode::OK);

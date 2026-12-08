@@ -1804,3 +1804,129 @@ async fn device_pause_and_resume_routes_enforce_auth_origin_and_toggle_simulator
     server.abort();
     svc.shutdown_all().await;
 }
+
+/// AND-09: `device.close(shutdown: true)` must flush `agent-device close` (restoring Android
+/// test IME cleanly) BEFORE calling hub `shutdown_device` to kill the emulator.
+#[tokio::test]
+async fn close_with_shutdown_flushes_agent_session_before_killing_emulator() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct OrderingHost {
+        inner: Arc<FakeDeviceHost>,
+        saw_close_before_shutdown: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl super::host::DeviceHost for OrderingHost {
+        fn http(&self) -> &reqwest::Client {
+            self.inner.http()
+        }
+        fn diagnostics(&self) -> super::DeviceHostDiagnostics {
+            self.inner.diagnostics()
+        }
+        fn platform_availability(
+            &self,
+            platform: super::DevicePlatform,
+        ) -> super::DevicePlatformAvailability {
+            self.inner.platform_availability(platform)
+        }
+        async fn summary(&self) -> super::DeviceHostSummary {
+            self.inner.summary().await
+        }
+        async fn hub_origin(&self) -> Option<String> {
+            self.inner.hub_origin().await
+        }
+        async fn ensure_ready(
+            &self,
+            on_phase: super::host::HostPhaseFn<'_>,
+        ) -> Result<super::local_host::LocalHostReady, super::DeviceError> {
+            self.inner.ensure_ready(on_phase).await
+        }
+        async fn ensure_agent_ready(
+            &self,
+            on_phase: super::host::HostPhaseFn<'_>,
+        ) -> Result<super::local_host::LocalHostAgentReady, super::DeviceError> {
+            self.inner.ensure_agent_ready(on_phase).await
+        }
+        async fn current_agent_endpoint(&self) -> Option<super::local_host::AgentDaemonEndpoint> {
+            self.inner.current_agent_endpoint().await
+        }
+        async fn stop_hub(&self) {
+            self.inner.stop_hub().await
+        }
+        async fn stop_agent(&self) {
+            self.inner.stop_agent().await
+        }
+        async fn shutdown(&self) {
+            self.inner.shutdown().await
+        }
+        async fn install_tool(
+            &self,
+            tool: super::toolchain::DeviceToolKind,
+        ) -> Result<(), super::DeviceError> {
+            self.inner.install_tool(tool).await
+        }
+        async fn close_agent_session(
+            &self,
+            target: &super::agent::AgentSessionTarget,
+            authority: Option<&super::local_host::AgentDaemonEndpoint>,
+            issued_config: Option<&std::path::Path>,
+        ) -> Result<super::agent::AgentCloseResult, super::DeviceError> {
+            if self.inner.hub().log().shutdowns.is_empty() {
+                self.saw_close_before_shutdown.store(true, Ordering::SeqCst);
+            }
+            self.inner
+                .close_agent_session(target, authority, issued_config)
+                .await
+        }
+    }
+
+    let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android(
+        "Pixel_8_API_35",
+        "Pixel_8_API_35",
+    )]);
+    let saw_close_before_shutdown = Arc::new(AtomicBool::new(false));
+    let host: Arc<dyn super::host::DeviceHost> = Arc::new(OrderingHost {
+        inner: fake.clone(),
+        saw_close_before_shutdown: Arc::clone(&saw_close_before_shutdown),
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), host);
+    enable_device_support(&svc, true).await;
+
+    svc.open(super::DeviceOpenInput {
+        thread_id: "t-and09".into(),
+        host_id: None,
+        device_id: "Pixel_8_API_35".into(),
+        platform: super::DevicePlatform::Android,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
+    let _target = svc
+        .agent_target(
+            "t-and09",
+            "local",
+            "emulator-5556",
+            super::DevicePlatform::Android,
+            Some("proj-and09"),
+        )
+        .await
+        .unwrap();
+
+    svc.close(super::DeviceCloseInput {
+        thread_id: "t-and09".into(),
+        host_id: None,
+        device_id: Some("emulator-5556".into()),
+        shutdown: Some(true),
+    })
+    .await
+    .unwrap();
+
+    assert!(
+        saw_close_before_shutdown.load(Ordering::SeqCst),
+        "agent-device close MUST flush while the Android emulator is still running (AND-09)"
+    );
+    assert_eq!(fake.hub().log().shutdowns, vec!["emulator-5556"]);
+    svc.shutdown_all().await;
+}
