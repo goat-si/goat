@@ -857,10 +857,10 @@ struct Shared {
     idle_turn_settlement: Option<IdleTurnSettlement>,
     transcript_settlement: Option<TranscriptSettlementPolicy>,
     cwd: String,
-    /// The workspace's canonical path, pinned when the session started: a read row's image is
-    /// read below it without resolving the path again, so a workspace later replaced by a link
-    /// reads nothing (items::workspace_read_image).
-    workspace_root: Option<PathBuf>,
+    /// The workspace's canonical path and folder identity, pinned when the session started: a
+    /// read row's image is read below it without resolving the path again, and only while the
+    /// folder there is still the pinned one (items::workspace_read_image).
+    workspace_root: Option<goat2_engine_api::tool_media::PinnedRoot>,
     /// The agent program the session launched (v1 Grok runs `grok inspect` with it).
     program: PathBuf,
     /// The session's GOAT MCP token and the instance's private home, kept out of MCP rows.

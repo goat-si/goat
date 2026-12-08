@@ -1363,7 +1363,11 @@ pub fn inline_result_images(state: &ToolState) -> Vec<Value> {
 /// pinned when the session started, link-free, one link, at most 10 MiB, sniffed), as GOAT 1
 /// showed a workspace image a read row named (`viewedImagePath`,
 /// packages/provider-acp/src/server/subagentTranscript.ts:183-198).
-pub fn workspace_read_image(state: &ToolState, written: &Path, canonical: &Path) -> Option<Value> {
+pub fn workspace_read_image(
+    state: &ToolState,
+    written: &Path,
+    root: &tool_media::PinnedRoot,
+) -> Option<Value> {
     if state.kind.as_deref() != Some("read") || state.status.as_deref() != Some("completed") {
         return None;
     }
@@ -1396,7 +1400,7 @@ pub fn workspace_read_image(state: &ToolState, written: &Path, canonical: &Path)
         }
         tried.push(path);
         if let Some((block, _)) =
-            tool_media::image_block_below(written, canonical, path, tool_media::MAX_IMAGE_BYTES)
+            tool_media::image_block_below(written, root, path, tool_media::MAX_IMAGE_BYTES)
         {
             return Some(block);
         }
@@ -1747,7 +1751,7 @@ pub struct TurnProjector {
     /// The thread's workspace (the session's `cwd`) as written and its canonical form pinned when
     /// the session started: the only folder a read row's image is read from
     /// ([workspace_read_image]).
-    workspace: Option<(PathBuf, PathBuf)>,
+    workspace: Option<(PathBuf, tool_media::PinnedRoot)>,
     /// [TOOL_OUTPUT_READ_MAX_BYTES]; tests set a smaller one to keep their memory small.
     output_read_max_bytes: usize,
 }
@@ -1808,12 +1812,10 @@ impl TurnProjector {
     pub fn with_workspace(
         mut self,
         written: impl Into<PathBuf>,
-        canonical: Option<PathBuf>,
+        root: Option<tool_media::PinnedRoot>,
     ) -> Self {
         let written = written.into();
-        self.workspace = canonical
-            .filter(|c| c.is_absolute() && written.is_absolute())
-            .map(|c| (written, c));
+        self.workspace = root.filter(|_| written.is_absolute()).map(|r| (written, r));
         self
     }
 
@@ -2252,8 +2254,8 @@ impl TurnProjector {
                 images = inline_result_images(&state);
             }
             if images.is_empty()
-                && let Some((written, canonical)) = &self.workspace
-                && let Some(image) = workspace_read_image(&state, written, canonical)
+                && let Some((written, root)) = &self.workspace
+                && let Some(image) = workspace_read_image(&state, written, root)
             {
                 images.push(image);
             }

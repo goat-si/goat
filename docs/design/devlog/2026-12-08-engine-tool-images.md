@@ -62,6 +62,13 @@ text: their rows already carry the preview and the path.
   replaced by a link reads nothing (the reader no longer resolves the root on each read). P2 fixed: OpenCode
   attachments are checked one at a time within 8 images and 32 MiB, so the text is never lost to them. P2 left open:
   the helper's deep redaction runs over image base64 too (gap 4).
+- Review R2 found one more P1: a workspace renamed aside and replaced by another real folder at the same path was still
+  read. The ACP session now pins the workspace's canonical path and its device and inode
+  (goat2-engine-api `tool_media::PinnedRoot`); every read walks that path without following links and reads nothing
+  unless the folder it reaches is the pinned one. Antigravity pins its profile the same way per row. Regressions for
+  both replacements (link and real folder) fail on the R2 head and pass now; this closed the two allowed rounds, so the
+  fix was checked locally (tests, clippy) without a third review. P2 fixed: OpenCode images get only the room the
+  text leaves under the output bound.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |

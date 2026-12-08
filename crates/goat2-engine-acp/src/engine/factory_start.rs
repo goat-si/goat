@@ -154,7 +154,9 @@ impl AcpEngineFactory {
                 })
                 .flatten(),
             cwd: spec.engine.cwd.clone(),
-            workspace_root: std::path::Path::new(&spec.engine.cwd).canonicalize().ok(),
+            workspace_root: goat2_engine_api::tool_media::PinnedRoot::pin(std::path::Path::new(
+                &spec.engine.cwd,
+            )),
             program: launch.program.clone(),
             tool_redaction: Arc::new(
                 crate::tool_redaction::ToolRedaction::new(

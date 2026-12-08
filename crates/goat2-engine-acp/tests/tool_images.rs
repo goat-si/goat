@@ -349,33 +349,44 @@ async fn screen_rows_keep_no_image() {
     assert_eq!(output, &Value::Null, "{output:#}");
 }
 
-/// The workspace is pinned when the session starts: replaced by a link to another folder later,
-/// a read row's image is not read through it (review R1).
+/// The workspace is pinned when the session starts: replaced by a link to another folder later
+/// (review R1) or by another real folder renamed into its place (review R2), a read row's image
+/// is not read from the replacement.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_workspace_replaced_by_a_link_reads_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().join("w");
-    std::fs::create_dir_all(&cwd).unwrap();
-    let victim = dir.path().join("victim");
-    std::fs::create_dir_all(&victim).unwrap();
-    std::fs::write(victim.join("victim.png"), PNG).unwrap();
-    let steps: Vec<Value> = tool(
-        "swapped",
-        "read",
-        json!({"path": "victim.png"}),
-        json!({"status": "completed", "rawOutput": "Viewed image file successfully."}),
-    )
-    .into();
-    let moved = dir.path().join("moved");
-    let rows = tool_rows_after(dir.path(), &cwd, &steps, || {
-        std::fs::rename(&cwd, &moved).unwrap();
-        std::os::unix::fs::symlink(&victim, &cwd).unwrap();
-    })
-    .await;
-    let (_, output) = rows
-        .iter()
-        .find(|(name, _)| name == "swapped")
-        .unwrap_or_else(|| panic!("swapped in {rows:#?}"));
-    assert_eq!(output, &json!("Viewed image file successfully."));
+    for link in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("w");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("victim.png"), PNG).unwrap();
+        let steps: Vec<Value> = tool(
+            "swapped",
+            "read",
+            json!({"path": "victim.png"}),
+            json!({"status": "completed", "rawOutput": "Viewed image file successfully."}),
+        )
+        .into();
+        let moved = dir.path().join("moved");
+        let rows = tool_rows_after(dir.path(), &cwd, &steps, || {
+            std::fs::rename(&cwd, &moved).unwrap();
+            if link {
+                std::os::unix::fs::symlink(&victim, &cwd).unwrap();
+            } else {
+                std::fs::rename(&victim, &cwd).unwrap();
+            }
+        })
+        .await;
+        let (_, output) = rows
+            .iter()
+            .find(|(name, _)| name == "swapped")
+            .unwrap_or_else(|| panic!("swapped in {rows:#?}"));
+        assert_eq!(
+            output,
+            &json!("Viewed image file successfully."),
+            "replaced by a link: {link}"
+        );
+    }
 }

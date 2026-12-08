@@ -1,6 +1,6 @@
 import type { ToolPart } from "@opencode-ai/sdk/v2";
 import type { EngineHost } from "../../engine.ts";
-import { item, toolOutputFields, toolValueFields } from "../../items.ts";
+import { item, TOOL_OUTPUT_READ_MAX_BYTES, toolOutputFields, toolValueFields } from "../../items.ts";
 import type { HelperItem } from "../../protocol.ts";
 import { boundedImageBlocks, withToolImages } from "../../toolImages.ts";
 
@@ -16,10 +16,14 @@ function toolOutput(part: ToolPart): string | undefined {
  * screenshot) as base64 data URLs beside the text output; a path or remote URL is never fetched
  * (v1 openCodeToolOutputWithImages, packages/provider-opencode/src/server/toolItems.ts:56-79).
  */
-function attachmentImages(part: ToolPart) {
+function attachmentImages(part: ToolPart, text: string | undefined) {
   if (part.state.status !== "completed") return [];
+  // The images get only the room the text leaves under the output bound (and 64 KiB for the block
+  // wrappers), so a large text is never omitted because of them.
+  const room = TOOL_OUTPUT_READ_MAX_BYTES - Buffer.byteLength(JSON.stringify(text ?? ""), "utf8") - 64 * 1024;
+  if (room <= 0) return [];
   return boundedImageBlocks((part.state.attachments ?? [])
-    .map((file) => (typeof file.url === "string" && file.url.startsWith("data:") ? file.url : undefined)));
+    .map((file) => (typeof file.url === "string" && file.url.startsWith("data:") ? file.url : undefined)), room);
 }
 
 // Adapted from toolItems.ts:96-135, 200-250 at 916b5ccc1b2.
@@ -60,7 +64,7 @@ export function projectTool(part: ToolPart, turnId: string, host: EngineHost, in
   // Inputs may contain credentials: keep tool identity and title, not arbitrary input. The output is
   // kept as v1 did (toolItems.ts:262-279); the helper's redaction and the store's blob rule cover it.
   // Attached images follow the text as image blocks (lane ENG-MEDIA).
-  const images = attachmentImages(part);
+  const images = attachmentImages(part, output);
   return item(base, "dynamic_tool", { toolName: name, input: null,
     ...(images.length ? toolValueFields(withToolImages(output, images)) : toolOutputFields(output)),
     ...(base.title ? { toolSummary: base.title } : {}) });

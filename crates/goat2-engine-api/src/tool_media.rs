@@ -18,7 +18,7 @@
 //!
 //! Windows has no `openat`, so nothing is read there (as the host's thread media).
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use goat2_contracts::TurnItemBody;
 use serde_json::{Value, json};
@@ -175,28 +175,71 @@ pub fn image_parts_below(written: &Path, canonical: &Path, path: &str) -> Option
     Some(parts)
 }
 
-/// The image `path` names below a root ([image_parts_below]), read under its pinned `canonical`
-/// form with [read_image_below] and given as the Codex block, at most `limit` bytes.
+/// A folder pinned once (lane ENG-MEDIA review): its canonical path and, on Unix, the device and
+/// inode it had then. A read below it walks that path without following a link and checks the
+/// folder it reached is still the same one, so a root later replaced by a link or by another
+/// folder renamed into its place reads nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedRoot {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl PinnedRoot {
+    /// `path` resolved and pinned now; None when it is not an absolute, existing folder.
+    pub fn pin(path: &Path) -> Option<Self> {
+        if !path.is_absolute() {
+            return None;
+        }
+        let canonical = path.canonicalize().ok()?;
+        let meta = std::fs::metadata(&canonical).ok()?;
+        if !meta.is_dir() {
+            return None;
+        }
+        #[cfg(unix)]
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt as _;
+            (meta.dev(), meta.ino())
+        };
+        #[cfg(not(unix))]
+        let (dev, ino) = (0, 0);
+        Some(Self {
+            path: canonical,
+            dev,
+            ino,
+        })
+    }
+
+    /// The canonical path pinned.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// The image `path` names below a root (`written`, or its pinned form [image_parts_below]),
+/// read under the pinned `root` with [read_image_below] and given as the Codex block, at most
+/// `limit` bytes.
 pub fn image_block_below(
     written: &Path,
-    canonical: &Path,
+    root: &PinnedRoot,
     path: &str,
     limit: u64,
 ) -> Option<(Value, u64)> {
-    let parts = image_parts_below(written, canonical, path)?;
+    let parts = image_parts_below(written, root.path(), path)?;
     let names: Vec<&str> = parts.iter().map(String::as_str).collect();
-    let (mime, bytes) = read_image_below(canonical, &names, limit)?;
+    let (mime, bytes) = read_image_below(root, &names, limit)?;
     Some((image_block(mime, &bytes), bytes.len() as u64))
 }
 
 /// The image at `root`/`parts`: every name plain ([is_plain_name]), the last with an image
-/// extension; read without following a link anywhere below `/` (`root` is the canonical path the
-/// caller pinned and is walked as given, so a root since replaced by a link reads nothing), a
+/// extension; read without following a link anywhere below `/` (the pinned path is walked as
+/// given and the folder reached must be the pinned one, so a root since replaced reads nothing), a
 /// regular file with one link of at most `limit` (and [MAX_IMAGE_BYTES]) bytes, whose bytes sniff
 /// as the type its extension names. None on Windows.
 #[cfg(not(unix))]
 pub fn read_image_below(
-    _root: &Path,
+    _root: &PinnedRoot,
     _parts: &[&str],
     _limit: u64,
 ) -> Option<(&'static str, Vec<u8>)> {
@@ -204,13 +247,13 @@ pub fn read_image_below(
 }
 
 /// The image at `root`/`parts`: every name plain ([is_plain_name]), the last with an image
-/// extension; read without following a link anywhere below `/` (`root` is the canonical path the
-/// caller pinned and is walked as given, so a root since replaced by a link reads nothing), a
+/// extension; read without following a link anywhere below `/` (the pinned path is walked as
+/// given and the folder reached must be the pinned one, so a root since replaced reads nothing), a
 /// regular file with one link of at most `limit` (and [MAX_IMAGE_BYTES]) bytes, whose bytes sniff
 /// as the type its extension names. None on Windows.
 #[cfg(unix)]
 pub fn read_image_below(
-    root: &Path,
+    root: &PinnedRoot,
     parts: &[&str],
     limit: u64,
 ) -> Option<(&'static str, Vec<u8>)> {
@@ -223,7 +266,11 @@ pub fn read_image_below(
         return None;
     }
     let mime = image_mime_for_name(name)?;
-    let mut dir = anchored::open_root(root).ok()?;
+    let mut dir = anchored::open_root(root.path()).ok()?;
+    let reached = anchored::stat_fd(&dir).ok()?;
+    if reached.st_dev as u64 != root.dev || reached.st_ino as u64 != root.ino {
+        return None;
+    }
     for segment in folders {
         dir = anchored::open_dir_at(&dir, segment).ok()?;
     }
@@ -397,6 +444,16 @@ pub mod anchored {
         Ok(stat)
     }
 
+    /// `fstat` of the open folder `dir`.
+    pub fn stat_fd(dir: &OwnedFd) -> io::Result<libc::stat> {
+        // SAFETY: zeroed `stat` is a valid out-parameter; `dir` is a valid open descriptor.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(dir.as_raw_fd(), &mut stat) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(stat)
+    }
+
     /// The file `segment` in `dir` for reading, never through a link; non-blocking so a FIFO
     /// swapped in cannot hang the reader (the caller checks the kind).
     pub fn open_file_at(dir: &OwnedFd, segment: &str) -> io::Result<File> {
@@ -492,7 +549,8 @@ mod tests {
         std::os::unix::fs::symlink(&outside, root.join("link.png")).unwrap();
         std::fs::hard_link(&outside, root.join("hard.png")).unwrap();
         std::os::unix::fs::symlink(&base, root.join("up")).unwrap();
-        let read = |parts: &[&str]| read_image_below(&root, parts, MAX_IMAGE_BYTES);
+        let pinned = PinnedRoot::pin(&root).unwrap();
+        let read = |parts: &[&str]| read_image_below(&pinned, parts, MAX_IMAGE_BYTES);
         assert_eq!(read(&["sub", "ok.png"]).unwrap().0, "image/png");
         for parts in [
             &["wrong.jpg"][..],
@@ -504,25 +562,34 @@ mod tests {
         ] {
             assert!(read(parts).is_none(), "{parts:?}");
         }
-        assert!(read_image_below(&root, &["sub", "ok.png"], 4).is_none());
+        assert!(read_image_below(&pinned, &["sub", "ok.png"], 4).is_none());
         // A root written through a link is matched in both forms and read under the pinned one.
         let alias = base.join("alias");
         std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let via_alias = PinnedRoot::pin(&alias).unwrap();
+        assert_eq!(via_alias, pinned);
         for written in [alias.join("sub/ok.png"), root.join("sub/ok.png")] {
             let path = written.to_str().unwrap();
             assert!(
-                image_block_below(&alias, &root, path, MAX_IMAGE_BYTES).is_some(),
+                image_block_below(&alias, &via_alias, path, MAX_IMAGE_BYTES).is_some(),
                 "{path}"
             );
         }
-        // A root that is not canonical (a link on the way) reads nothing.
-        assert!(read_image_below(&alias, &["sub", "ok.png"], MAX_IMAGE_BYTES).is_none());
-        // The pinned root replaced by a link to another folder reads nothing (review R1).
+        // The pinned root replaced by another real folder renamed into its place reads nothing
+        // (review R2), and so does one replaced by a link (review R1).
         let victim = base.join("victim");
         std::fs::create_dir_all(victim.join("sub")).unwrap();
         std::fs::write(victim.join("sub/ok.png"), PNG).unwrap();
         std::fs::rename(&root, base.join("moved")).unwrap();
+        std::fs::rename(&victim, &root).unwrap();
+        assert!(image_block_below(&root, &pinned, "sub/ok.png", MAX_IMAGE_BYTES).is_none());
+        std::fs::rename(&root, &victim).unwrap();
         std::os::unix::fs::symlink(&victim, &root).unwrap();
-        assert!(image_block_below(&root, &root, "sub/ok.png", MAX_IMAGE_BYTES).is_none());
+        assert!(image_block_below(&root, &pinned, "sub/ok.png", MAX_IMAGE_BYTES).is_none());
+        // Pinned again, the replacement is the root now and reads (the pin is what is checked).
+        std::fs::remove_file(&root).unwrap();
+        std::fs::rename(&victim, &root).unwrap();
+        let repinned = PinnedRoot::pin(&root).unwrap();
+        assert!(image_block_below(&root, &repinned, "sub/ok.png", MAX_IMAGE_BYTES).is_some());
     }
 }

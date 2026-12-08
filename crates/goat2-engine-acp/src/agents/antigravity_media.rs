@@ -34,7 +34,7 @@
 //! Windows has no `openat`, so nothing is read there (as the host's thread media, which refuses
 //! these files on Windows for the same reason).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use goat2_engine_api::tool_media;
 use serde_json::Value;
@@ -125,7 +125,7 @@ struct Location {
 
 struct BrainFolder {
     /// The canonical (link-free) profile every read walks from.
-    profile: PathBuf,
+    profile: tool_media::PinnedRoot,
     /// The session id as the folder is named (lowercase UUID).
     session: String,
     /// `<profile>/antigravity-acp/brain/<session>/` as a result may write it: normalized
@@ -142,9 +142,9 @@ impl BrainFolder {
             return None;
         }
         let session = session_id.to_ascii_lowercase();
-        let canonical = profile.canonicalize().ok()?;
+        let pinned = tool_media::PinnedRoot::pin(profile)?;
         let mut prefixes = Vec::new();
-        for form in [profile, canonical.as_path()] {
+        for form in [profile, pinned.path()] {
             let Some(text) = form.to_str() else {
                 continue;
             };
@@ -156,7 +156,7 @@ impl BrainFolder {
             }
         }
         Some(Self {
-            profile: canonical,
+            profile: pinned,
             session,
             prefixes,
         })
@@ -382,13 +382,14 @@ fn location(rest: &str, whole: bool) -> Option<Location> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::path::PathBuf;
 
     const SESSION: &str = "6bd56ad6-8454-440f-8cd8-e7a90e0bc654";
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000IHDR";
 
     fn folder(prefix: &str) -> BrainFolder {
         BrainFolder {
-            profile: PathBuf::from("/unused"),
+            profile: tool_media::PinnedRoot::pin(Path::new("/")).unwrap(),
             session: SESSION.into(),
             prefixes: vec![
                 format!("{}/antigravity-acp/brain/{SESSION}/", normalize(prefix))

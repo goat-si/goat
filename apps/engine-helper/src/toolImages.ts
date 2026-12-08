@@ -37,14 +37,16 @@ export function imageBlockFromBase64(value: unknown): ToolImageBlock | undefined
 }
 
 /** The image blocks of `values` (base64 or data URLs), checked one at a time and kept while the
- * row has room: at most {@link MAX_TOOL_IMAGES} images and 32 MiB, so later ones are never decoded. */
-export function boundedImageBlocks(values: Iterable<unknown>): ToolImageBlock[] {
+ * row has room: at most {@link MAX_TOOL_IMAGES} images, 32 MiB and `maxChars` of base64 (the room
+ * the row's text leaves), so later ones are never decoded and the text is never pushed out. */
+export function boundedImageBlocks(values: Iterable<unknown>, maxChars = MAX_ROW_BASE64): ToolImageBlock[] {
+  const room = Math.min(maxChars, MAX_ROW_BASE64);
   const images: ToolImageBlock[] = [];
   let chars = 0;
   for (const value of values) {
     if (images.length >= MAX_TOOL_IMAGES) break;
     const image = imageBlockFromBase64(value);
-    if (!image || chars + image.data.length > MAX_ROW_BASE64) continue;
+    if (!image || chars + image.data.length > room) continue;
     chars += image.data.length;
     images.push(image);
   }
