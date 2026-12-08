@@ -4775,3 +4775,9 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 | GOAT 2 path | Source | Treatment |
 |---|---|---|
 | `apps/web/src/v1/seam/components/issue/IssueLinkPreview.tsx`, `apps/web/src/v1/components/ChatMarkdown.tsx` | T3 Code `apps/web/src/components/issue/IssueLinkPreview.tsx:20-75`, `packages/client-runtime/src/issueLinks.ts` @ `1516df5c74da` (MIT, Copyright (c) 2026 T3 Tools Inc.); GOAT 2 PR preview seam at `9a86d6184f07f3ad878da3173f0f68ad12dd93e0` | Adapt the lazy hover-card pattern for GitHub issue URLs, with project/host gating, the credential-scoped issue port, and the existing external-link behavior. |
+
+## Composer GitHub issue suggestions (GH-35e)
+
+| GOAT 2 | Compared source | Treatment |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/composer/useComposerIssueSource.ts`, `composerIssueItems.ts` | Orca `src/renderer/src/components/new-workspace/source-search/use-smart-workspace-github-search.ts:48` @ `1ff2ea4ccf43` | Independently implemented: debounce, ignore stale results, and resolve exact numbers separately. Uses GOAT's repository-scoped issue search and composer picker. |
