@@ -654,9 +654,9 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     const sideChatSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/goat2/sideChat/V1SideChatSurface.tsx"), "utf8");
     expect(sideChatSrc).toContain('containerType: "inline-size"');
 
-    const threadModeSrc = fs.readFileSync(path.join(srcRoot, "threads/ThreadMode.tsx"), "utf8");
-    expect(threadModeSrc).toContain('data-thread-main=""');
-    expect(threadModeSrc).toContain('containerType: "inline-size"');
+    const threadColumnSrc = fs.readFileSync(path.join(srcRoot, "threads/thread-mode/ThreadColumn.tsx"), "utf8");
+    expect(threadColumnSrc).toContain('data-thread-main=""');
+    expect(threadColumnSrc).toContain('containerType: "inline-size"');
 
     const expandedImgSrc = fs.readFileSync(path.join(srcRoot, "v1/seam/components/chat/ExpandedImageDialog.tsx"), "utf8");
     expect(expandedImgSrc).toContain("createPortal(dialog, v1PortalRoot())");
