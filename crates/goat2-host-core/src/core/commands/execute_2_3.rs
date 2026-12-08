@@ -369,6 +369,15 @@ pub(super) async fn execute_2(
             Reason::NotAvailable,
             "native app icons are not available on this host",
         )),
+        // Settings > Devices setup changes (configure, tool update, a physical device's control):
+        // keyed writes, answered once per request key (its reads are reserved reads above).
+        Command::DeviceSettings { request, .. } => {
+            let value = Box::pin(super::device_settings::run(host, &request)).await?;
+            Ok(CommandValue {
+                device_settings: Some(Box::new(value)),
+                ..CommandValue::default()
+            })
+        }
         Command::RevokeComputerUseApp { thread_id, app, .. } => {
             Box::pin(revoke_computer_use_app(host, thread_id, app)).await
         }

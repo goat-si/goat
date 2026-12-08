@@ -813,6 +813,156 @@
         }
       ]
     },
+    "DeviceSettingsRequest": {
+      "description": "One Settings > Devices step on the machine named by the frame.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The device service state (`GET /api/device/state`).",
+          "properties": {
+            "kind": {
+              "const": "state",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Check simulators and emulators again, retry one device host, or update a pinned tool\n(`POST /api/device/list`).",
+          "properties": {
+            "inspectOnly": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "list",
+              "type": "string"
+            },
+            "retryHostId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "updateTool": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DeviceSettingsTool"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Device support, agent device access, onboarding, sensitive apps and per-project agent\naccess (`POST /api/device/configure`).",
+          "properties": {
+            "blockSensitiveApps": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "enableAgentDeviceAccess": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "enableDeviceSupport": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "configure",
+              "type": "string"
+            },
+            "onboardingCompleted": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "projectAgentAccess": {
+              "additionalProperties": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The physical iPhones and iPads connected to that machine\n(`GET /api/device/physical-ios/devices`).",
+          "properties": {
+            "kind": {
+              "const": "physicalIosList",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Let agents control one physical iPhone or iPad there, or stop them\n(`POST /api/device/physical-ios/{udid}/control-mode`).",
+          "properties": {
+            "allowControl": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "physicalIosControlMode",
+              "type": "string"
+            },
+            "udid": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "udid",
+            "allowControl"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DeviceSettingsTool": {
+      "description": "A pinned device tool Settings > Devices can update.",
+      "enum": [
+        "hub",
+        "agent"
+      ],
+      "type": "string"
+    },
     "DiffFileChangeType": {
       "description": "File change kind for `vcs_diff_file_contents` (v1 `ReviewDiffFileContentsInput[\"changeType\"]`,\n`packages/contracts/src/review.ts:82` @ 064e2b2814d).",
       "enum": [
@@ -11604,6 +11754,39 @@
         "clientRequestId",
         "penNodeId",
         "deviceId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Settings > Devices on another Pen-linked machine (only sent when\n`host_status.remoteDevices`): one step of that machine's device service, the same as its local\n`/api/device/*` route of that name. Answer: `command_result` with `deviceSettings` (that route's JSON). Reads\nrun again on a repeat; setup changes are keyed writes. Closed; never echoes input.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/DeviceSettingsRequest"
+        },
+        "type": {
+          "const": "device_settings",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
       ],
       "type": "object"
     },

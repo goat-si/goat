@@ -609,7 +609,10 @@ export function deviceAdbDisconnect(input: { address: string }, environmentId?: 
   return deviceMutation<Record<string, never>>("/api/device/adb/disconnect", { address }, environmentId);
 }
 export async function devicePhysicalList(): Promise<PhysicalIosDeviceInfo[]> {
-  const payload = await deviceHttpRequest<unknown>("/api/device/physical-ios/devices", { method: "GET" });
+  return parsePhysicalIosList(await deviceHttpRequest<unknown>("/api/device/physical-ios/devices", { method: "GET" }));
+}
+/** The physical device list as the device service answers it (local route, or another machine's device_settings). */
+export function parsePhysicalIosList(payload: unknown): PhysicalIosDeviceInfo[] {
   const records = Array.isArray(payload) ? payload : isRecord(payload) && Array.isArray(payload.devices) ? payload.devices : null;
   if (!records) throw new Error("Invalid physical device list response.");
   const str = (v: unknown) => typeof v === "string" ? v : null;

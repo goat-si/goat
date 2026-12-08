@@ -183,6 +183,8 @@ export type * from "./DevImportReport.ts";
 export type * from "./DevImportSectionStatus.ts";
 export type * from "./DevImportStatus.ts";
 export type * from "./DeviceSettings.ts";
+export type * from "./DeviceSettingsRequest.ts";
+export type * from "./DeviceSettingsTool.ts";
 export type * from "./DiffFileChangeType.ts";
 export type * from "./DiffFileContents.ts";
 export type * from "./DiffFileStat.ts";

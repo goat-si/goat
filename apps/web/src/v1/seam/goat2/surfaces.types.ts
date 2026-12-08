@@ -584,7 +584,12 @@ export declare const SkillsMcpSettingsScreen: ComponentType;
 /** Which machine Settings › Devices edits: the connected host, or a notice for a machine it cannot reach yet. */
 export type V1DeviceSettingsTarget =
   | { readonly kind: "local" }
-  | { readonly kind: "remote"; readonly label: string }
+  | {
+      readonly kind: "remote";
+      readonly label: string;
+      /** That machine, when the home host can run Settings > Devices there (host_status remoteDevices). */
+      readonly machine?: import("@goat2/contracts-rs").MachineRef | null;
+    }
   | { readonly kind: "loading" }
   | { readonly kind: "unavailable"; readonly message: string };
 /** Settings > Devices: GOAT 1's Integrations › Devices section (device support, agent device access, project overrides). */

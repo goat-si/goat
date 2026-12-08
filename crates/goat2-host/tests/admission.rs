@@ -1235,6 +1235,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_mcp_edit: false,
         remote_source_control: false,
         remote_computer_use: false,
+        remote_devices: false,
         keybindings: false,
         storage_measure: false,
         keep_awake_while_agents_work: false,

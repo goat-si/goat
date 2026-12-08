@@ -192,6 +192,9 @@ impl ClientFrame {
             | Self::ListComputerUseApps {
                 client_request_id, ..
             }
+            | Self::DeviceSettings {
+                client_request_id, ..
+            }
             | Self::ListDesktopApps {
                 client_request_id, ..
             }

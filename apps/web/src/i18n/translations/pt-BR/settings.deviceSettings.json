@@ -45,6 +45,7 @@
   "settings.deviceSettings.ready": "Pronto",
   "settings.deviceSettings.refresh": "Atualizar",
   "settings.deviceSettings.remoteNotice": "O suporte a dispositivos em {machine} é definido no GOAT dessa máquina. Alterá-lo por aqui ainda não é possível.",
+  "settings.deviceSettings.remoteOn": "Configuração de dispositivos em {machine}, lida e alterada lá. Conectar um dispositivo e atualizar ferramentas acontece no próprio {machine}.",
   "settings.deviceSettings.revoke": "Revogar",
   "settings.deviceSettings.saveFailed": "As configurações de dispositivos não foram salvas: {error}",
   "settings.deviceSettings.scanningPhysical": "Verificando dispositivos físicos conectados…",

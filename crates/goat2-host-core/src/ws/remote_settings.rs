@@ -651,7 +651,8 @@ pub(crate) async fn execute_peer_settings_frame(
             // helper and readiness, every string through the filter. Granting them stays at its screen.
             own @ (ClientFrame::ComputerUsePermissions { .. }
             | ClientFrame::ListComputerUseApps { .. }
-            | ClientFrame::RevokeComputerUseApp { .. }) => run_filtered(host, &filter, own).await,
+            | ClientFrame::RevokeComputerUseApp { .. }
+            | ClientFrame::DeviceSettings { .. }) => run_filtered(host, &filter, own).await,
             own @ ClientFrame::UpsertMcpServer { .. } => {
                 let mut value = Box::pin(WsHost::command(host, own)).await?;
                 value.mcp_server = value

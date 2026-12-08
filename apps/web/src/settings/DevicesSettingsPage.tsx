@@ -48,7 +48,7 @@ export function deviceSettingsTarget(scope: ResolvedSettingsMachineScope | null)
     case "unavailable":
       return { kind: "unavailable", message: scope.message };
     case "environment":
-      return scope.isLocal ? { kind: "local" } : { kind: "remote", label: scope.label };
+      return scope.isLocal ? { kind: "local" } : { kind: "remote", label: scope.label, machine: scope.remoteMachine };
     case "all":
       // Not offered on this page (SETTINGS_SINGLE_ENVIRONMENT_PATHS); the connected host is the one it can edit.
       return { kind: "local" };

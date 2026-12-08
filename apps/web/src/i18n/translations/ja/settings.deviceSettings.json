@@ -45,6 +45,7 @@
   "settings.deviceSettings.ready": "準備完了",
   "settings.deviceSettings.refresh": "更新",
   "settings.deviceSettings.remoteNotice": "{machine} のデバイスサポートは、そのマシンの GOAT で設定します。ここからの変更はまだできません。",
+  "settings.deviceSettings.remoteOn": "{machine} のデバイス設定です。読み取りと変更は {machine} で行われます。デバイスの接続とツールの更新は {machine} 本体で行います。",
   "settings.deviceSettings.revoke": "取り消す",
   "settings.deviceSettings.saveFailed": "デバイスの設定を保存できませんでした：{error}",
   "settings.deviceSettings.scanningPhysical": "接続中の実機を確認しています…",

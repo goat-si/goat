@@ -5,6 +5,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeviceServiceState } from "@goat/contracts";
+import type { ClientFrame, HostFrame } from "@goat2/contracts-rs";
+import type { Transport } from "../../../../host/transport.ts";
 import { HostClient } from "../../../../host/client.ts";
 import { demoWorld, withProjectScripts } from "../../../../host/demoWorld.ts";
 import { FakeHost } from "../../../../host/fakeHost.ts";
@@ -279,9 +281,70 @@ describe("deviceSettingsTarget", () => {
   it("is this machine without a scope context or for a local scope, a notice for a remote one", () => {
     expect(deviceSettingsTarget(null)).toEqual({ kind: "local" });
     expect(deviceSettingsTarget({ kind: "environment", label: "This Mac", machine: null, isLocal: true, online: true, remoteMachine: null })).toEqual({ kind: "local" });
-    expect(deviceSettingsTarget({ kind: "environment", label: "mac-studio", machine: null, isLocal: false, online: true, remoteMachine: { nodeId: "s", name: "mac-studio" } })).toEqual({ kind: "remote", label: "mac-studio" });
+    expect(deviceSettingsTarget({ kind: "environment", label: "mac-studio", machine: null, isLocal: false, online: true, remoteMachine: { nodeId: "s", name: "mac-studio" } })).toEqual({ kind: "remote", label: "mac-studio", machine: { nodeId: "s", name: "mac-studio" } });
     expect(deviceSettingsTarget({ kind: "loading", label: "x", pendingMachineId: "" })).toEqual({ kind: "loading" });
     expect(deviceSettingsTarget({ kind: "unavailable", label: "x", message: "gone", missingMachineId: "m" })).toEqual({ kind: "unavailable", message: "gone" });
   });
 });
 
+describe("Settings > Devices on another machine", () => {
+  it("with remoteDevices, reads and changes that machine's device setup there and never the local device API", async () => {
+    scopeOverride = {
+      pathname: SETTINGS_DEVICES_PATH, visible: true, remoteSettingsSupported: true, singleEnvironment: true, deviceOnly: false,
+      machines: [], selectedMachineId: "studio", selectMachine: () => {},
+      scope: { kind: "environment", label: "mac-studio", machine: null, isLocal: false, online: true, remoteMachine: { nodeId: "studio", name: "mac-studio" } },
+    };
+    let remote = deviceState({ blockSensitiveApps: false } as Partial<DeviceServiceState>);
+    const sent: ClientFrame[] = [];
+    const frameCbs = new Set<(frame: HostFrame) => void>();
+    const emit = (frame: HostFrame) => { for (const cb of [...frameCbs]) cb(frame); };
+    const transport: Transport = {
+      state: "open",
+      onFrame(cb) { frameCbs.add(cb); return () => frameCbs.delete(cb); },
+      onState() { return () => {}; },
+      close() {},
+      send(frame: ClientFrame) {
+        sent.push(frame);
+        if (frame.type === "subscribe_host_status") {
+          queueMicrotask(() => emit({
+            type: "host_status", subId: frame.subId,
+            pressure: { level: "ok", since: "2026-12-08T00:00:00.000Z", reasons: [] },
+            disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
+            admission: { running: 0, waiting: 0, maxRuns: null },
+            remoteSettings: true, remoteDevices: true,
+          } as unknown as HostFrame));
+          return;
+        }
+        if (frame.type === "device_settings") {
+          const req = (frame as unknown as { request: { kind: string; blockSensitiveApps?: boolean } }).request;
+          if (req.kind === "configure" && req.blockSensitiveApps !== undefined) remote = { ...remote, blockSensitiveApps: req.blockSensitiveApps } as DeviceServiceState;
+          const value = req.kind === "physicalIosList" ? { ok: true, devices: [] } : remote;
+          const reqId = (frame as { reqId: string }).reqId;
+          queueMicrotask(() => emit({ type: "command_result", reqId, ok: true, value: { deviceSettings: value } } as unknown as HostFrame));
+        }
+      },
+    };
+    client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => root.render(<HostProvider value={{ client: client!, now: () => new Date(), desktop: false, build: null }}><DevicesSettingsMain /></HostProvider>));
+    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    await vi.waitFor(() => expect(container.querySelector("[data-device-settings-remote-note]")?.textContent).toContain("Device setup on mac-studio"));
+    expect(container.querySelector("[data-device-settings-remote]")).toBeNull();
+    const forStudio = (kind: string) => sent.filter((f) => f.type === "device_settings"
+      && (f as unknown as { machine?: { nodeId: string } }).machine?.nodeId === "studio"
+      && (f as unknown as { request: { kind: string } }).request.kind === kind);
+    expect(forStudio("state").length).toBeGreaterThan(0);
+    const sensitive = await vi.waitFor(() => {
+      const el = container.querySelector<HTMLElement>('[role="switch"][aria-label="Block sensitive apps"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await act(async () => { sensitive.click(); });
+    await vi.waitFor(() => expect(forStudio("configure")).toHaveLength(1));
+    expect(forStudio("configure")[0]).toMatchObject({ request: { kind: "configure", blockSensitiveApps: true } });
+    // Nothing went to this machine's device API.
+    expect(configureBodies).toHaveLength(0);
+  });
+});

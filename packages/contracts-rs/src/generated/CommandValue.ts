@@ -128,7 +128,11 @@ import type { WorktreeInventory } from "./WorktreeInventory.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
 
-export type CommandValue = { storageMeasurement?: StorageMeasurement, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport,
+export type CommandValue = { storageMeasurement?: StorageMeasurement,
+/**
+ * `device_settings`: the device service's JSON for that step.
+ */
+deviceSettings?: unknown, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport,
 /**
  * `run_storage_cleanup` / `respond_worktree_cleanup_preview`: the run this request started
  * or joined (lane WC). Absent when the request started nothing.

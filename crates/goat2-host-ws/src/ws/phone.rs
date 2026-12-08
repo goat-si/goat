@@ -1028,7 +1028,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         }
         | ClientFrame::RevokeComputerUseApp {
             machine: Some(_), ..
-        } => PhoneFramePolicy::LocalUiOnly,
+        }
+        // Settings > Devices is desktop-only, here and for another machine.
+        | ClientFrame::DeviceSettings { .. } => PhoneFramePolicy::LocalUiOnly,
 
         // orchestration:read (includes remote-thread reads routed to bound peers)
         ClientFrame::SubscribeThread { .. }

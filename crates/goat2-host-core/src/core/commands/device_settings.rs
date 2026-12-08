@@ -1,0 +1,72 @@
+//! Settings > Devices steps (`device_settings`): the same device service calls as the local
+//! `/api/device/*` routes, for a person on another machine (its host forwards them here over Pen 2).
+
+use goat2_contracts::{CommandError, DeviceSettingsRequest, DeviceSettingsTool};
+use serde_json::Value;
+
+use crate::api::{Reason, command_error};
+use crate::core::Host;
+use crate::device::DeviceConfigureInput;
+use crate::device::toolchain::DeviceToolKind;
+
+pub(crate) async fn run(
+    host: &Host,
+    request: &DeviceSettingsRequest,
+) -> Result<Value, CommandError> {
+    let devices = host.devices().clone();
+    let unavailable = |message: String| command_error(Reason::NotAvailable, message);
+    let internal = |message: String| command_error(Reason::Internal, message);
+    let as_json = |state| serde_json::to_value(state).map_err(|e| e.to_string());
+    match request {
+        DeviceSettingsRequest::State => as_json(devices.state().await).map_err(internal),
+        DeviceSettingsRequest::List {
+            inspect_only,
+            retry_host_id,
+            update_tool,
+        } => {
+            let state = match update_tool {
+                Some(tool) => {
+                    devices
+                        .update_tool(match tool {
+                            DeviceSettingsTool::Hub => DeviceToolKind::Hub,
+                            DeviceSettingsTool::Agent => DeviceToolKind::Agent,
+                        })
+                        .await
+                }
+                None => devices.list(*inspect_only, retry_host_id.as_deref()).await,
+            }
+            .map_err(|e| unavailable(e.to_string()))?;
+            as_json(state).map_err(internal)
+        }
+        DeviceSettingsRequest::Configure {
+            enable_device_support,
+            enable_agent_device_access,
+            onboarding_completed,
+            block_sensitive_apps,
+            project_agent_access,
+        } => {
+            let state = devices
+                .configure(DeviceConfigureInput {
+                    enabled: *enable_device_support,
+                    agent_access_enabled: *enable_agent_device_access,
+                    onboarding_completed: *onboarding_completed,
+                    block_sensitive_apps: *block_sensitive_apps,
+                    project_agent_access: project_agent_access.clone(),
+                })
+                .await
+                .map_err(|e| unavailable(e.to_string()))?;
+            as_json(state).map_err(internal)
+        }
+        DeviceSettingsRequest::PhysicalIosList => devices
+            .settings_physical_ios_devices()
+            .await
+            .map_err(unavailable),
+        DeviceSettingsRequest::PhysicalIosControlMode {
+            udid,
+            allow_control,
+        } => devices
+            .settings_physical_ios_control_mode(udid, *allow_control)
+            .await
+            .map_err(unavailable),
+    }
+}

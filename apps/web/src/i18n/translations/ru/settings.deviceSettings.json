@@ -45,6 +45,7 @@
   "settings.deviceSettings.ready": "Готово",
   "settings.deviceSettings.refresh": "Обновить",
   "settings.deviceSettings.remoteNotice": "Поддержка устройств на {machine} задаётся в GOAT на этой машине. Изменить её отсюда пока нельзя.",
+  "settings.deviceSettings.remoteOn": "Настройка устройств на {machine}: чтение и изменения выполняются там. Подключение устройства и обновление инструментов — на самом {machine}.",
   "settings.deviceSettings.revoke": "Отозвать",
   "settings.deviceSettings.saveFailed": "Настройки устройств не сохранены: {error}",
   "settings.deviceSettings.scanningPhysical": "Проверка подключённых физических устройств…",

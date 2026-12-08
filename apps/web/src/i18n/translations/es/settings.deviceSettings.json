@@ -45,6 +45,7 @@
   "settings.deviceSettings.ready": "Listo",
   "settings.deviceSettings.refresh": "Actualizar",
   "settings.deviceSettings.remoteNotice": "La compatibilidad con dispositivos en {machine} se configura en GOAT en ese equipo. Cambiarla desde aquí aún no es posible.",
+  "settings.deviceSettings.remoteOn": "Configuración de dispositivos en {machine}, leída y cambiada allí. Conectar un dispositivo y actualizar herramientas se hace en el propio {machine}.",
   "settings.deviceSettings.revoke": "Revocar",
   "settings.deviceSettings.saveFailed": "No se guardaron los ajustes de dispositivos: {error}",
   "settings.deviceSettings.scanningPhysical": "Comprobando dispositivos físicos conectados…",

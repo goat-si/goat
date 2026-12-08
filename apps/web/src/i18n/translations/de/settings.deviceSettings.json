@@ -45,6 +45,7 @@
   "settings.deviceSettings.ready": "Bereit",
   "settings.deviceSettings.refresh": "Aktualisieren",
   "settings.deviceSettings.remoteNotice": "Die Geräteunterstützung auf {machine} wird in GOAT auf dieser Maschine festgelegt. Eine Änderung von hier aus ist noch nicht möglich.",
+  "settings.deviceSettings.remoteOn": "Geräteeinrichtung auf {machine}, dort gelesen und geändert. Ein Gerät verbinden und Werkzeuge aktualisieren geschieht auf {machine} selbst.",
   "settings.deviceSettings.revoke": "Widerrufen",
   "settings.deviceSettings.saveFailed": "Die Geräteeinstellungen wurden nicht gespeichert: {error}",
   "settings.deviceSettings.scanningPhysical": "Suche nach verbundenen physischen Geräten…",

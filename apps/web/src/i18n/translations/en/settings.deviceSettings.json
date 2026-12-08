@@ -45,6 +45,7 @@
   "settings.deviceSettings.ready": "Ready",
   "settings.deviceSettings.refresh": "Refresh",
   "settings.deviceSettings.remoteNotice": "Device support on {machine} is set in GOAT on that machine. Changing it from here isn't available yet.",
+  "settings.deviceSettings.remoteOn": "Device setup on {machine}, read and changed there. Connecting a device and tool updates happen on {machine} itself.",
   "settings.deviceSettings.revoke": "Revoke",
   "settings.deviceSettings.saveFailed": "Device settings were not saved: {error}",
   "settings.deviceSettings.scanningPhysical": "Checking for connected physical devices…",
