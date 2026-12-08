@@ -284,8 +284,14 @@ async fn an_unlinked_machines_running_threads_reach_the_hubs_fleet_feed_with_no_
     assert_eq!(pen_links.mux_stats().active_streams, 0);
     assert_eq!(pen_links.live_heads_pulls(), 1);
 
-    // 2. Statuses that announce the same hash pull nothing more (at least 6 probes).
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // 2. Statuses that announce the same hash pull nothing more: six more probes (each opens one stream) pull nothing.
+    let opened = opens.load(std::sync::atomic::Ordering::SeqCst);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while opens.load(std::sync::atomic::Ordering::SeqCst) < opened + 6 {
+        assert!(tokio::time::Instant::now() < deadline, "probes stopped");
+        // discipline-allow: test-fixed-sleep bounded poll for a counter under a 10 s deadline, no fake child
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert_eq!(pen_links.live_heads_pulls(), 1);
 
     // 3. A second running thread is a new hash: exactly one more pull, and the feed lists both.
@@ -339,6 +345,7 @@ async fn an_unlinked_machines_running_threads_reach_the_hubs_fleet_feed_with_no_
     // digest with the `live_heads` op on that same stream (one Pen stream opened in all).
     // The 80 ms unlinked probe dials its own `/mesh/host_status` streams: slow it and let one in flight finish.
     pen_links.set_unlinked_probe_interval(Duration::from_secs(3600));
+    // discipline-allow: test-fixed-sleep lets a probe already dialing finish so the stream count below is exact; no deadline is armed
     tokio::time::sleep(Duration::from_millis(300)).await;
     let announced = worker.live_heads_poke().unwrap().content_hash;
     running_thread(&worker, "thr-docs", "Write the docs");
@@ -348,6 +355,7 @@ async fn an_unlinked_machines_running_threads_reach_the_hubs_fleet_feed_with_no_
             tokio::time::Instant::now() < deadline,
             "worker heads never moved"
         );
+        // discipline-allow: test-fixed-sleep bounded poll for the worker's heads under a 10 s deadline, no fake child
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let opened_before = opens.load(std::sync::atomic::Ordering::SeqCst);
