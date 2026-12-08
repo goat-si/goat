@@ -105,7 +105,7 @@ shutdown fence and command admission. No pair joins two of the other eight domai
 of the files that call `.lock()` rather than by function, found 21 mutexes reached from files of more than one domain and 40
 from one; it confirmed the same nests (`shutdown_lock` across shutdown, `sessions` then `starting`/`retiring_engines`,
 `pressure_feed` then the disk mutexes, `command_lock` around `sessions`/`dedupe`/`in_flight`, `pr_watch_lock` then
-`pr_watch_cache` at `core/host_publish.rs:396`). No global lock order is written down anywhere.
+`pr_watch_cache` (`core/host_publish.rs:396`, `:403`)). No global lock order is written down anywhere.
 
 ## 2. Stage A: domain sub-structs inside `Inner`
 
@@ -273,7 +273,7 @@ server side of `packages/v1/source-control-*` (the only other mentions are a com
 
 | Stage | Change | Files | Proof |
 |---|---|---|---|
-| F1 | Move the 29 adapted files (all under `src/server/`) into `packages/v1/source-control-*/src/server`, recorded as `adapted:` lines with SHA-256 pins in a new `scripts/v1-lift.d/forge_helper.txt` (`scripts/v1-lift.py` loads every `v1-lift.d/*.txt`), so `v1-lift.py --check` owns them. Rebase them from pin `25cd07b7` onto `916b5ccc` first; diff each against GOAT 1 at both pins. The 19 bridge files are two-line re-exports of the `packages/v1/*/src/shared/` modules themselves (e.g. `v1/packages/source-control-core/src/shared/definition.ts`); they must not be copied anywhere and simply disappear with the copy in F2. | `packages/v1/source-control-*/src/server`, `scripts/v1-lift.d/forge_helper.txt` | `python3 scripts/v1-lift.py --check`; `pnpm --filter @goat/source-control-github test` (and siblings) |
+| F1 | Move the 29 adapted files (all under `src/server/`) into `packages/v1/source-control-*/src/server`, recorded as `adapted:` lines with SHA-256 pins in a new `scripts/v1-lift.d/forge_helper.txt` (`scripts/v1-lift.py` loads every `v1-lift.d/*.txt`), so `v1-lift.py --check` owns them. Rebase them from pin `25cd07b7` onto `916b5ccc` first; diff each against GOAT 1 at both pins. The 19 bridge files are two-line re-exports of the `packages/v1/*/src/shared/` modules themselves (e.g. `apps/forge-helper/v1/packages/source-control-core/src/shared/definition.ts`); they must not be copied anywhere and simply disappear with the copy in F2. | `packages/v1/source-control-*/src/server`, `scripts/v1-lift.d/forge_helper.txt` | `python3 scripts/v1-lift.py --check`; `pnpm --filter @goat/source-control-github test` (and siblings) |
 | F2 | Point the helper at the workspace packages: `@goat/source-control-*` and `@goat/shared` as `workspace:*` devDependencies (Vite bundles them; `ssr.external` keeps only effect, platform-node, diff and Node built-ins), aliases to `packages/v1`, regenerated `tsconfig.v1.json` paths (750 lines today). Delete `apps/forge-helper/v1/`. Retire `check-v1.ts` or shrink it to "no file under `v1/`". | `apps/forge-helper/**` only | `pnpm --filter @goat2/forge-helper typecheck test smoke`; `bash scripts/stage-forge-helper.sh <scratch>` still finds one effect copy (`scripts/stage-forge-helper.sh:43-46`) |
 | F3 | Ratchet `forge-helper-v1-files` from 315 to 0 (§7). | `scripts/ratchets.json` via `--lower` | `pnpm check:ratchets` |
 
