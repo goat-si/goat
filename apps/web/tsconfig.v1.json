@@ -13,6 +13,9 @@
   "files": [
     "src/v1/seam/goat2/globals.d.ts",
     "src/v1/seam/goat2/surfaces.ts",
+    "src/v1/seam/goat2/solarEntry.ts",
+    "src/v1/seam/goat2/railPrefsEntry.ts",
+    "src/v1/seam/goat2/uiHelpersEntry.ts",
     "src/v1/components/settings/DiskUsageSettings.tsx",
     "src/v1/components/DiskPressureNotificationCoordinator.tsx",
     "src/v1/lib/attachmentUploadQueue.ts",
