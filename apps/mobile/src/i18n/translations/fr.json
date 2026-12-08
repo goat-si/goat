@@ -2581,5 +2581,11 @@
   "ba16b4e837db3b9c": "Mettez à jour le serveur pour utiliser GOAT Bot ici.",
   "6968f67fc0f29b74": "Cette connexion n’a pas l’autorisation d’envoyer des messages à GOAT Bot.",
   "03ce7878392a5feb": "Votre agent global travaille encore. Vérifiez à nouveau lorsqu’il aura terminé.",
-  "625486fa85b7b7b3": "Impossible de joindre {openName}"
+  "625486fa85b7b7b3": "Impossible de joindre {openName}",
+  "175257f0e58a0e31": "Chats",
+  "1a64ef7d69573f98": "Appui long pour fermer ce chat",
+  "4268957c295debb8": "Fermer ce chat ?",
+  "8ba11b39806b1e24": "Vous pourrez le rouvrir plus tard.",
+  "ec4fce4158f31066": "Fermer le chat",
+  "bc892423efb17b7b": "Rouvrir un chat fermé"
 }

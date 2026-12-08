@@ -7,7 +7,6 @@ use goat2_contracts::GitStackedAction;
 
 use crate::forge::git_actions::{StackedActionInput, run_stacked_action};
 
-#[cfg(unix)]
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = goat2_host_testkit::git()
         .args(args)
@@ -18,7 +17,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-#[cfg(unix)]
 struct Repo {
     _dir: tempfile::TempDir,
     work: PathBuf,
@@ -30,7 +28,6 @@ struct Repo {
 /// A work tree on `feat/x` with an uncommitted change, whose origin fetch URL names `origin_url` and
 /// whose pushes land in a local bare repository; the host runs a fake `gh` that logs every call and
 /// reports a signed-in account.
-#[cfg(unix)]
 fn repo(origin_url: &str) -> Repo {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
@@ -86,7 +83,6 @@ fn repo(origin_url: &str) -> Repo {
     }
 }
 
-#[cfg(unix)]
 fn commit_push_pr(work: &Path) -> StackedActionInput {
     StackedActionInput {
         cwd: work.to_path_buf(),
@@ -105,7 +101,6 @@ fn commit_push_pr(work: &Path) -> StackedActionInput {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn pr_action_on_a_non_github_base_stops_before_commit_or_push() {
     for (origin, forge_name) in [
@@ -156,7 +151,6 @@ async fn pr_action_on_a_non_github_base_stops_before_commit_or_push() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn pr_action_on_a_github_or_unrecognized_base_still_reaches_gh() {
     for origin in [
