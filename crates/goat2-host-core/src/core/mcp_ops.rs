@@ -2148,3 +2148,6 @@ mod paging_tests;
 
 #[cfg(test)]
 mod mcp3b_contract_tests;
+
+#[cfg(test)]
+mod task_cancel_pending_start_tests;
