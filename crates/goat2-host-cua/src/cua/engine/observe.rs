@@ -23,6 +23,33 @@ fn privacy_refusal(verdict: CapturePrivacyVerdict) -> Option<(&'static str, AppE
 }
 
 impl CuaAppEngine {
+    /// What a privacy refusal of the bound window does, before or after a driver read: every read
+    /// the window keeps is forgotten (nothing may be paged, searched or acted on later), a window
+    /// refused for what it is (private or excluded, apart from secure input) leaves live view so
+    /// no stale title can admit its frames, and the overlay is hidden.
+    fn refuse_bound_window(
+        &self,
+        thread: &ThreadId,
+        bound: &mut BoundWindow,
+        observations: &mut crate::cua::desktop::observations::ScreenObservations,
+        mask_policy: &DisplayMaskPolicy,
+        window_title: Option<&str>,
+        reason: &'static str,
+    ) {
+        forget_reads(bound, observations);
+        let window_refused = evaluate_capture_privacy(
+            mask_policy,
+            bound.pid,
+            bound.bundle_id.as_deref(),
+            window_title,
+            false,
+        ) != CapturePrivacyVerdict::Allowed;
+        if window_refused && let Ok(pid32) = u32::try_from(bound.pid) {
+            self.remove_live_target(thread, pid32, bound.window_id);
+        }
+        self.suppress_overlay_for_privacy(reason);
+    }
+
     pub(super) async fn observe(
         &self,
         inner: &mut Inner,
@@ -109,18 +136,27 @@ impl CuaAppEngine {
             .with_allowed_pids(u32::try_from(overlay_pid).ok());
         // Admission before the driver is asked: an excluded app or secure input refuses both a
         // screenshot and a tree read, and a tree read of a window known to be private refuses too.
+        // The refusal also retires what earlier admitted reads of the window kept.
+        let admission_title = if capture {
+            None
+        } else {
+            known_title.as_deref()
+        };
         if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(
             &mask_policy,
             overlay_pid,
             bound_bundle_id.as_deref(),
-            if capture {
-                None
-            } else {
-                known_title.as_deref()
-            },
+            admission_title,
             self.is_secure_input_active(),
         )) {
-            self.suppress_overlay_for_privacy(reason);
+            self.refuse_bound_window(
+                &ctx.thread,
+                bound,
+                observations.entry(ctx.thread.clone()).or_default(),
+                &mask_policy,
+                admission_title,
+                reason,
+            );
             return Err(error);
         }
         let restore_cursor =
@@ -425,33 +461,20 @@ impl CuaAppEngine {
                         tree_title,
                         saw_secure,
                     )) {
-                        // Nothing the refused read produced stays to be paged, searched or
-                        // acted on later: its observation, pages, kept tree and tokens go.
-                        let read_window_id = inner.bound.get(&key).map(|b| b.window_id);
+                        // Nothing the refused read produced stays, and its title is never
+                        // recorded.
                         if let Some(b) = inner.bound.get_mut(&key) {
-                            forget_reads(
+                            self.refuse_bound_window(
+                                &ctx.thread,
                                 b,
                                 inner.observations.entry(ctx.thread.clone()).or_default(),
+                                &mask_policy,
+                                tree_title,
+                                reason,
                             );
+                        } else {
+                            self.suppress_overlay_for_privacy(reason);
                         }
-                        // A window refused for what it is (private or excluded, apart from
-                        // secure input) leaves live view too: its title is never recorded, and
-                        // no stale title can admit its frames.
-                        let window_refused = evaluate_capture_privacy(
-                            &mask_policy,
-                            overlay_pid,
-                            bound_bundle_id.as_deref(),
-                            tree_title,
-                            false,
-                        ) != CapturePrivacyVerdict::Allowed;
-                        if window_refused && let Ok(pid32) = u32::try_from(overlay_pid) {
-                            self.remove_live_target(
-                                &ctx.thread,
-                                pid32,
-                                read_window_id.unwrap_or(overlay_window_id),
-                            );
-                        }
-                        self.suppress_overlay_for_privacy(reason);
                         return Err(error);
                     }
                     // Admitted: a window a refusal took out of live view comes back.
