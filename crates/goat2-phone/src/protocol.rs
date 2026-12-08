@@ -377,9 +377,10 @@ fn default_stop_on_failure() -> bool {
 pub enum PhoneCommand {
     Observe,
     Tap {
-        #[serde(rename = "refId", alias = "ref_id")]
+        #[serde(rename = "refId", alias = "ref_id", alias = "ref")]
         ref_id: String,
         #[serde(default, rename = "snapshotId", alias = "snapshot_id")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         snapshot_id: Option<SnapshotId>,
     },
     Swipe {
@@ -399,10 +400,11 @@ pub enum PhoneCommand {
         duration_ms: u64,
     },
     Fill {
-        #[serde(rename = "refId", alias = "ref_id")]
+        #[serde(rename = "refId", alias = "ref_id", alias = "ref")]
         ref_id: String,
         text: String,
         #[serde(default, rename = "snapshotId", alias = "snapshot_id")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         snapshot_id: Option<SnapshotId>,
     },
     FillSecret {
@@ -410,6 +412,7 @@ pub enum PhoneCommand {
         #[serde(default)]
         mode: FillSecretMode,
         #[serde(default, rename = "snapshotId", alias = "snapshot_id")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         snapshot_id: Option<SnapshotId>,
     },
     PressKey {

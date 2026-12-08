@@ -225,6 +225,9 @@ struct DeviceServiceInner {
     /// Operator-paused non-physical-iOS devices (physical Android, iOS Simulator, Android Emulator),
     /// keyed by `(host_id, device_id)`. Kept across discovery refreshes until the person resumes.
     paused_devices: std::collections::HashSet<(String, String)>,
+    /// Active Android AVD name -> running ADB emulator serial aliases keyed by `(host_id, avd_name)`
+    /// for open Android emulator sessions (AND-01). Cleaned up on close/stop/disable.
+    android_avd_aliases: HashMap<(String, String), String>,
     shutting_down: bool,
 }
 
@@ -512,6 +515,7 @@ impl DeviceService {
             physical_ios_agent_tokens: HashMap::new(),
             physical_ios_wait_auth: HashMap::new(),
             paused_devices: std::collections::HashSet::new(),
+            android_avd_aliases: HashMap::new(),
             shutting_down: false,
         }));
         let auth_inner = inner.clone();
@@ -895,6 +899,17 @@ impl DeviceService {
         self.agent_releaser.track(&prev.sessions, &next.sessions);
         self.agent_proxy
             .revoke_dropped_sessions(&prev.sessions, &next.sessions);
+        if devices_updated && !guard.android_avd_aliases.is_empty() {
+            guard.android_avd_aliases.retain(|(h, _), serial| {
+                next.devices
+                    .iter()
+                    .any(|d| d.host_id == *h && d.id == *serial && d.booted)
+                    || next
+                        .sessions
+                        .iter()
+                        .any(|s| s.host_id == *h && s.device_id == *serial)
+            });
+        }
         guard.state = next.clone();
         let _ = self.events_tx.send(next.clone());
         next
@@ -944,7 +959,45 @@ impl DeviceService {
         });
     }
 
+    pub fn resolve_device_alias(&self, host_id: &str, device_id: &str) -> String {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        resolve_device_alias_locked(&guard, host_id, device_id)
+    }
+
+    fn record_android_avd_alias(&self, host_id: &str, alias: &str, serial: &str) {
+        if alias.is_empty() || alias == serial {
+            return;
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let name_count = guard
+            .state
+            .devices
+            .iter()
+            .filter(|d| {
+                d.host_id == host_id
+                    && d.platform == DevicePlatform::Android
+                    && !d.physical
+                    && d.booted
+                    && d.name == alias
+            })
+            .count();
+        let key = (host_id.to_owned(), alias.to_owned());
+        if name_count > 1 {
+            guard.android_avd_aliases.remove(&key);
+            return;
+        }
+        guard.android_avd_aliases.insert(key, serial.to_owned());
+    }
+
+    fn clear_android_avd_aliases_for_serial(&self, host_id: &str, serial: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .android_avd_aliases
+            .retain(|(h, _), mapped| !(h == host_id && mapped == serial));
+    }
+
     fn mark_device_stopped(&self, host: &str, device_id: &str) {
+        self.clear_android_avd_aliases_for_serial(host, device_id);
         self.publish(true, |cur, _| {
             let mut next = cur.clone();
             for dev in &mut next.devices {
@@ -1376,9 +1429,11 @@ impl DeviceService {
         device_id: &str,
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
-        let key = (host.clone(), device_id.to_owned());
         let physical_ios_target = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let resolved_id = resolve_device_alias_locked(&guard, &host, device_id);
+            let device_id = resolved_id.as_str();
+            let key = (host.clone(), device_id.to_owned());
             let matched_ios = if host == LOCAL_DEVICE_HOST_ID {
                 guard
                     .physical_ios_devices
@@ -1453,9 +1508,11 @@ impl DeviceService {
         device_id: &str,
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID).to_owned();
-        let key = (host.clone(), device_id.to_owned());
         let physical_ios_target = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let resolved_id = resolve_device_alias_locked(&guard, &host, device_id);
+            let device_id = resolved_id.as_str();
+            let key = (host.clone(), device_id.to_owned());
             let matched_ios = if host == LOCAL_DEVICE_HOST_ID {
                 guard
                     .physical_ios_devices
@@ -1919,6 +1976,7 @@ impl DeviceService {
                     guard.physical_ios_devices.clear();
                     guard.physical_ios_agent_tokens.clear();
                     guard.physical_ios_wait_auth.clear();
+                    guard.android_avd_aliases.clear();
                     (guard.physical_ios.take(), None)
                 } else {
                     let before = guard.physical_ios_agent_tokens.len();
@@ -2066,12 +2124,15 @@ impl DeviceService {
 
         let ready = self.readiness(Some(host)).await?;
         let state = self.refresh(&ready).await?;
+        let requested_id = input.device_id.clone();
+        let resolved_id = self.resolve_device_alias(host, &requested_id);
         let mut device = state
             .devices
             .iter()
-            .find(|d| d.host_id == host && d.id == input.device_id)
+            .find(|d| d.host_id == host && d.id == resolved_id)
             .cloned()
             .ok_or_else(|| DeviceError::not_found(host, &input.device_id))?;
+        let pre_boot_id = device.id.clone();
 
         if !device.booted && input.boot.unwrap_or(true) {
             let booting = BootingDevice {
@@ -2128,8 +2189,17 @@ impl DeviceService {
                     thread_id: input.thread_id.clone(),
                 });
             }
+            if device.platform == DevicePlatform::Android && !device.physical {
+                self.record_android_avd_alias(host, &pre_boot_id, &device.id);
+                self.record_android_avd_alias(host, &requested_id, &device.id);
+                self.record_android_avd_alias(host, &device.name, &device.id);
+            }
         } else if device.booted {
             operations::attach_device(self.host.http(), &ready.origin, &device).await?;
+            if device.platform == DevicePlatform::Android && !device.physical {
+                self.record_android_avd_alias(host, &requested_id, &device.id);
+                self.record_android_avd_alias(host, &device.name, &device.id);
+            }
         }
 
         let session = DeviceSession {
@@ -2168,7 +2238,10 @@ impl DeviceService {
                 .filter(|s| {
                     s.thread_id == input.thread_id
                         && input.host_id.as_deref().is_none_or(|h| s.host_id == h)
-                        && input.device_id.as_deref().is_none_or(|d| s.device_id == d)
+                        && input.device_id.as_deref().is_none_or(|d| {
+                            s.device_id == d
+                                || self.resolve_device_alias(&s.host_id, d) == s.device_id
+                        })
                 })
                 .collect();
             if input.shutdown == Some(true) {
@@ -2185,11 +2258,23 @@ impl DeviceService {
                 }
             }
             if !closing.is_empty() {
-                self.publish(false, |cur, _| {
+                let next_state = self.publish(false, |cur, _| {
                     let mut next = cur.clone();
                     next.sessions.retain(|s| !closing.contains(s));
                     next
                 });
+                for session in &closing {
+                    let still_open = next_state
+                        .sessions
+                        .iter()
+                        .any(|s| s.host_id == session.host_id && s.device_id == session.device_id);
+                    if !still_open {
+                        self.clear_android_avd_aliases_for_serial(
+                            &session.host_id,
+                            &session.device_id,
+                        );
+                    }
+                }
             }
         }
         // Always flush agent-device session releases BEFORE shutting down the simulator/emulator
@@ -2266,6 +2351,8 @@ impl DeviceService {
         policy: ShutdownPolicy,
     ) -> Result<(LocalHostReady, DeviceSummary), DeviceError> {
         let host = Self::ensure_local_host_id(host_id)?;
+        let canonical_id = self.resolve_device_alias(host, device_id);
+        let device_id = canonical_id.as_str();
         {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(device) = inner
@@ -2371,19 +2458,21 @@ impl DeviceService {
         operations::validate_udid(device_id)?;
         let ready = self.readiness(Some(host)).await?;
         let state = self.state().await;
+        let resolved = self.resolve_device_alias(host, device_id);
         if let Some(dev) = state
             .devices
             .iter()
-            .find(|d| d.host_id == host && d.id == device_id)
+            .find(|d| d.host_id == host && d.id == resolved)
             .cloned()
         {
             return Ok((ready, dev));
         }
         let refreshed = self.refresh(&ready).await?;
+        let resolved = self.resolve_device_alias(host, device_id);
         let dev = refreshed
             .devices
             .into_iter()
-            .find(|d| d.host_id == host && d.id == device_id)
+            .find(|d| d.host_id == host && d.id == resolved)
             .ok_or_else(|| DeviceError::not_found(host, device_id))?;
         Ok((ready, dev))
     }
@@ -2398,11 +2487,17 @@ impl DeviceService {
         operations::read_detail(&ready.helpers, &device.host_id, device.platform, &device.id).await
     }
 
-    pub async fn run_action(&self, input: DeviceActionInput) -> Result<DeviceDetail, DeviceError> {
+    pub async fn run_action(
+        &self,
+        mut input: DeviceActionInput,
+    ) -> Result<DeviceDetail, DeviceError> {
         let _hub_lease = self.acquire_hub_lease().await;
         let (ready, device) = self
             .resolve_device(input.host_id(), input.device_id())
             .await?;
+        if input.device_id() != device.id {
+            input.set_device_id(device.id.clone());
+        }
         operations::run_action(
             &ready.helpers,
             ready.node_path.as_deref(),
@@ -2608,6 +2703,8 @@ impl DeviceService {
         let _agent_lease = self.acquire_agent_lease().await;
         let host = Self::ensure_local_host_id(Some(host_id))?;
         operations::validate_udid(device_id)?;
+        let canonical_id = self.resolve_device_alias(host, device_id);
+        let device_id = canonical_id.as_str();
         if platform == DevicePlatform::Ios
             && let Some((_phys, device)) = self
                 .lookup_physical_ios_device("agent_target", host, device_id)
@@ -2837,6 +2934,7 @@ impl DeviceService {
             guard.shutting_down = true;
             guard.physical_ios_devices.clear();
             guard.physical_ios_agent_tokens.clear();
+            guard.android_avd_aliases.clear();
             guard.physical_ios.take()
         };
         self.stop_media();
@@ -2970,6 +3068,56 @@ fn session_protected_physical_ios(inner: &DeviceServiceInner) -> std::collection
         })
         .map(|s| s.device_id.to_ascii_uppercase())
         .collect()
+}
+
+/// Resolves an Android AVD name (e.g. `"goat-dev"`) to its active ADB emulator serial
+/// (e.g. `"emulator-5554"`) when an alias is recorded or a unique booted non-physical
+/// Android emulator carries that AVD name (AND-01). Refuses resolution when multiple booted
+/// emulators share the same name so an ambiguous AVD name can never silently route to one.
+fn resolve_device_alias_locked(
+    inner: &DeviceServiceInner,
+    host_id: &str,
+    device_id: &str,
+) -> String {
+    if inner
+        .state
+        .devices
+        .iter()
+        .any(|d| d.host_id == host_id && d.id == device_id)
+    {
+        return device_id.to_owned();
+    }
+    let mut name_matches = inner.state.devices.iter().filter(|d| {
+        d.host_id == host_id
+            && d.platform == DevicePlatform::Android
+            && !d.physical
+            && d.booted
+            && d.name == device_id
+    });
+    let first_match = name_matches.next();
+    if name_matches.next().is_some() {
+        return device_id.to_owned();
+    }
+    if let Some(serial) = inner
+        .android_avd_aliases
+        .get(&(host_id.to_owned(), device_id.to_owned()))
+        && (inner
+            .state
+            .devices
+            .iter()
+            .any(|d| d.host_id == host_id && d.id == *serial && d.booted)
+            || inner
+                .state
+                .sessions
+                .iter()
+                .any(|s| s.host_id == host_id && s.device_id == *serial))
+    {
+        return serial.clone();
+    }
+    if let Some(only) = first_match {
+        return only.id.clone();
+    }
+    device_id.to_owned()
 }
 
 /// Keep operator-paused devices (physical Android, iOS Simulator, Android Emulator) visible

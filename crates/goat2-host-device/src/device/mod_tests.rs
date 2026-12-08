@@ -814,3 +814,174 @@ async fn pause_and_resume_simulator_and_android_preserve_session_and_block_agent
         "device_not_found"
     );
 }
+
+#[tokio::test]
+async fn and01_android_avd_alias_resolves_open_screenshot_warm_reopen_and_close() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+
+    let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android("goat-dev", "goat-dev")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
+    enable_device_support(&svc, true).await;
+
+    // 1. Cold boot by AVD name 'goat-dev' opens running serial 'emulator-5554'.
+    let session = svc
+        .open(DeviceOpenInput {
+            thread_id: "t-and01".to_owned(),
+            host_id: None,
+            device_id: "goat-dev".to_owned(),
+            platform: DevicePlatform::Android,
+            boot: Some(true),
+        })
+        .await
+        .expect("cold open by AVD name succeeds");
+    assert_eq!(session.device_id, "emulator-5554");
+
+    // 2. Screenshot by AVD name 'goat-dev' AND by running serial 'emulator-5554' both work.
+    let shot_avd = svc
+        .screenshot(None, "goat-dev")
+        .await
+        .expect("screenshot by AVD alias 'goat-dev' must resolve to 'emulator-5554'");
+    assert!(!shot_avd.bytes.is_empty());
+    let shot_serial = svc
+        .screenshot(None, "emulator-5554")
+        .await
+        .expect("screenshot by running serial 'emulator-5554' must work");
+    assert!(!shot_serial.bytes.is_empty());
+
+    // 3. Close (detach, shutdown=false) by AVD name 'goat-dev' closes the 'emulator-5554' session.
+    svc.close(DeviceCloseInput {
+        thread_id: "t-and01".to_owned(),
+        host_id: None,
+        device_id: Some("goat-dev".to_owned()),
+        shutdown: Some(false),
+    })
+    .await
+    .expect("detach close by AVD alias must succeed");
+    assert!(
+        svc.sessions_for_thread("t-and01").await.is_empty(),
+        "close by AVD alias 'goat-dev' must actually close 'emulator-5554' (not silent no-op)"
+    );
+    assert!(
+        svc.inner.lock().unwrap().android_avd_aliases.is_empty(),
+        "close must clean up the AVD alias once no sessions remain for emulator-5554"
+    );
+
+    // 4. Warm reopen by AVD name 'goat-dev' while 'emulator-5554' is still booted succeeds.
+    let warm = svc
+        .open(DeviceOpenInput {
+            thread_id: "t-and01".to_owned(),
+            host_id: None,
+            device_id: "goat-dev".to_owned(),
+            platform: DevicePlatform::Android,
+            boot: Some(true),
+        })
+        .await
+        .expect("warm open by AVD alias 'goat-dev' must resolve to booted 'emulator-5554'");
+    assert_eq!(warm.device_id, "emulator-5554");
+
+    // 5. Close with shutdown=true by AVD name 'goat-dev' shuts down 'emulator-5554' and cleans up.
+    svc.close(DeviceCloseInput {
+        thread_id: "t-and01".to_owned(),
+        host_id: None,
+        device_id: Some("goat-dev".to_owned()),
+        shutdown: Some(true),
+    })
+    .await
+    .expect("shutdown close by AVD alias 'goat-dev' must succeed");
+    assert!(svc.sessions_for_thread("t-and01").await.is_empty());
+    assert!(
+        svc.inner.lock().unwrap().android_avd_aliases.is_empty(),
+        "shutdown close must clean up the AVD alias"
+    );
+    assert_eq!(
+        fake.hub().log().shutdowns,
+        vec!["emulator-5554".to_owned()],
+        "close(shutdown: true) by AVD alias must actually shut down emulator-5554"
+    );
+}
+
+#[tokio::test]
+async fn and01_alias_resolves_pause_resume_agent_target_and_refuses_ambiguous_names() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+
+    let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android("goat-dev", "goat-dev")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
+    enable_device_support(&svc, true).await;
+
+    svc.open(DeviceOpenInput {
+        thread_id: "t-a1".to_owned(),
+        host_id: None,
+        device_id: "goat-dev".to_owned(),
+        platform: DevicePlatform::Android,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
+
+    // pause_device & resume_device accept the AVD alias 'goat-dev'.
+    let paused = svc.pause_device(None, "goat-dev").await.unwrap();
+    assert_eq!(
+        paused
+            .devices
+            .iter()
+            .find(|d| d.id == "emulator-5554")
+            .unwrap()
+            .paused,
+        Some(true)
+    );
+    let resumed = svc.resume_device(None, "goat-dev").await.unwrap();
+    assert_eq!(
+        resumed
+            .devices
+            .iter()
+            .find(|d| d.id == "emulator-5554")
+            .unwrap()
+            .paused,
+        None
+    );
+
+    // agent_target resolves 'goat-dev' -> canonical serial 'emulator-5554'.
+    let target_info = svc
+        .agent_target(
+            "t-a1",
+            LOCAL_DEVICE_HOST_ID,
+            "goat-dev",
+            DevicePlatform::Android,
+            None,
+        )
+        .await
+        .expect("agent_target must resolve AVD alias 'goat-dev' to 'emulator-5554'");
+    assert!(
+        target_info.target_args.iter().any(|a| a == "emulator-5554"),
+        "agent_target target_args must use canonical serial: {:?}",
+        target_info.target_args
+    );
+
+    // Ambiguity guard: when two booted emulators share the name 'goat-dev', alias resolution
+    // refuses to silently route to one emulator.
+    svc.publish(true, |cur, _| {
+        let mut next = cur.clone();
+        next.devices.push(DeviceSummary {
+            host_id: LOCAL_DEVICE_HOST_ID.to_owned(),
+            id: "emulator-5556".to_owned(),
+            platform: DevicePlatform::Android,
+            name: "goat-dev".to_owned(),
+            version: "Android 15".to_owned(),
+            booted: true,
+            physical: false,
+            transport: None,
+            paused: None,
+            allow_control: None,
+            locked: None,
+            wait_auth: None,
+        });
+        next
+    });
+    assert_eq!(
+        svc.resolve_device_alias(LOCAL_DEVICE_HOST_ID, "goat-dev"),
+        "goat-dev",
+        "ambiguous AVD name across two booted emulators must not silently resolve to one"
+    );
+}

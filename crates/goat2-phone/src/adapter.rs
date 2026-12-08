@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -24,8 +24,8 @@ use crate::sidecar::{
     PhysicalIosSidecarHandle, SidecarConfig, SidecarDaemonProvider, SidecarTransport,
 };
 use crate::swipe::{
-    CachedObservationGuard, build_paced_swipe_events, parse_cached_observation, point_in_box,
-    swipe_error_code,
+    CachedObservationGuard, apply_cached_observation_to_describe, build_paced_swipe_events,
+    parse_cached_observation, point_in_box, swipe_error_code,
 };
 
 /// Configuration for [`Goat2PhoneAdapter`].
@@ -70,6 +70,11 @@ pub struct Goat2PhoneAdapter {
     /// Latest observation summary cached on `observe()` for pre-TouchBegin secure-screen
     /// and endpoint AX hit-test screening.
     last_observed: StdMutex<BTreeMap<String, CachedObservationGuard>>,
+    /// Sidecar device IDs observed/listed/claimed through this adapter so `emergency_stop_all`
+    /// followed by a per-device `resume` can demote the global curtain onto still-stopped devices.
+    known_sidecar_devices: StdMutex<BTreeSet<String>>,
+    /// Sidecar device IDs currently stopped via `emergency_stop_device` or `emergency_stop_all`.
+    sidecar_stopped_devices: StdMutex<BTreeSet<String>>,
 }
 
 impl fmt::Debug for Goat2PhoneAdapter {
@@ -113,6 +118,8 @@ impl Goat2PhoneAdapter {
             ios_handle,
             adapter_tainted: StdMutex::new(BTreeMap::new()),
             last_observed: StdMutex::new(BTreeMap::new()),
+            known_sidecar_devices: StdMutex::new(BTreeSet::new()),
+            sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
         }
     }
 
@@ -155,6 +162,8 @@ impl Goat2PhoneAdapter {
             ios_handle,
             adapter_tainted: StdMutex::new(BTreeMap::new()),
             last_observed: StdMutex::new(BTreeMap::new()),
+            known_sidecar_devices: StdMutex::new(BTreeSet::new()),
+            sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
         }
     }
 
@@ -195,6 +204,13 @@ impl Goat2PhoneAdapter {
         self.sidecar.shutdown().await;
     }
 
+    fn note_sidecar_device(&self, device_id: &str) {
+        self.known_sidecar_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(device_id.to_owned());
+    }
+
     /// Discovers connected devices via the `agent-iphone` sidecar (`refresh_devices`), merging
     /// any locally registered drivers.
     pub async fn discover_devices(&self) -> DeviceDiscoveryReport {
@@ -203,6 +219,7 @@ impl Goat2PhoneAdapter {
         match self.sidecar.refresh_devices().await {
             Ok(sidecar_devices) => {
                 for dev in sidecar_devices {
+                    self.note_sidecar_device(&dev.device_id);
                     if !devices.iter().any(|d| d.device_id == dev.device_id) {
                         devices.push(dev);
                     }
@@ -229,7 +246,11 @@ impl Goat2PhoneAdapter {
         if !local.is_empty() && !self.sidecar.is_attached_socket() {
             return Ok(local);
         }
-        self.sidecar.list_devices().await
+        let devices = self.sidecar.list_devices().await?;
+        for dev in &devices {
+            self.note_sidecar_device(&dev.device_id);
+        }
+        Ok(devices)
     }
 
     /// Lists currently registered local devices, or queries the sidecar when attached or no
@@ -239,7 +260,15 @@ impl Goat2PhoneAdapter {
         if !local.is_empty() && !self.sidecar.is_attached_socket() {
             return local;
         }
-        self.sidecar.list_devices().await.unwrap_or(local)
+        match self.sidecar.list_devices().await {
+            Ok(devices) => {
+                for dev in &devices {
+                    self.note_sidecar_device(&dev.device_id);
+                }
+                devices
+            }
+            Err(_) => local,
+        }
     }
 
     /// Returns the default registered device ID when a single target is implied.
@@ -265,7 +294,13 @@ impl Goat2PhoneAdapter {
                 self.sidecar.is_attached_socket() || self.engine.list_devices().await.is_empty()
             }
         };
-        if use_sidecar && let Ok(val) = self.sidecar.describe(device_id).await {
+        if use_sidecar && let Ok(mut val) = self.sidecar.describe(device_id).await {
+            let cached = self
+                .last_observed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            apply_cached_observation_to_describe(&mut val, device_id, &cached);
             return val;
         }
         self.engine.describe_summary(device_id).await
@@ -298,6 +333,7 @@ impl Goat2PhoneAdapter {
     ) -> Result<ControlLockLease, ControlLockDenied> {
         let owner = owner.into();
         if self.use_sidecar_for(device_id).await {
+            self.note_sidecar_device(device_id);
             return self.sidecar.claim_control(device_id, &owner).await;
         }
         self.engine.claim_control(device_id, owner).await
@@ -365,10 +401,44 @@ impl Goat2PhoneAdapter {
 
     /// Resumes a paused device (stays read-only until control is re-granted).
     pub async fn resume(&self, device_id: &str) -> Result<u64, PhoneError> {
-        if self.use_sidecar_for(device_id).await {
-            return self.sidecar.resume(device_id).await;
+        let use_sidecar = self.use_sidecar_for(device_id).await;
+        let res = if use_sidecar {
+            self.sidecar.resume(device_id).await
+        } else {
+            self.engine.resume(device_id).await
+        };
+        if res.is_ok() {
+            let remaining_sidecar: Vec<String> = {
+                let mut stopped = self
+                    .sidecar_stopped_devices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                stopped.remove(device_id);
+                stopped.iter().cloned().collect()
+            };
+            self.privacy_curtain.set_device_curtain(device_id, false);
+            if self.privacy_curtain.is_global_curtain() {
+                // Demote global curtain onto any still-stopped sidecar or local devices so the
+                // resumed device is immediately usable while unresumed devices stay curtained.
+                for other_id in &remaining_sidecar {
+                    self.privacy_curtain.set_device_curtain(other_id, true);
+                }
+                for dev in self.engine.list_devices().await {
+                    if dev.device_id != device_id
+                        && self
+                            .engine
+                            .lock_state(&dev.device_id)
+                            .await
+                            .is_some_and(|l| l.paused)
+                    {
+                        self.privacy_curtain
+                            .set_device_curtain(&dev.device_id, true);
+                    }
+                }
+                self.privacy_curtain.set_global_curtain(false);
+            }
         }
-        self.engine.resume(device_id).await
+        res
     }
 
     /// Returns the current [`ControlLockState`] for `device_id`.
@@ -440,9 +510,60 @@ impl Goat2PhoneAdapter {
         Ok(())
     }
 
+    /// Scoped emergency stop for a single `device_id` (SIM-13): raises only that device's
+    /// privacy curtain and pauses/releases HID on `device_id` without affecting other devices.
+    pub async fn emergency_stop_device(&self, device_id: &str) -> EmergencyStopReport {
+        self.privacy_curtain.set_device_curtain(device_id, true);
+        if !self.use_sidecar_for(device_id).await {
+            return self.engine.emergency_stop_device_report(device_id).await;
+        }
+        self.note_sidecar_device(device_id);
+        self.sidecar_stopped_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(device_id.to_owned());
+        if self.sidecar.is_attached_socket() || self.sidecar.has_running_child().await {
+            match self.sidecar.emergency_stop_device(device_id).await {
+                Ok(mut report) => {
+                    report.privacy_curtain_active |= self.privacy_curtain.is_active(device_id);
+                    return report;
+                }
+                Err(err) => {
+                    return EmergencyStopReport {
+                        stopped_devices: 0,
+                        elapsed_ms: 0,
+                        privacy_curtain_active: self.privacy_curtain.is_active(device_id),
+                        errors: vec![crate::guards::EmergencyStopDeviceError {
+                            device_id: device_id.to_owned(),
+                            error: err.to_string(),
+                        }],
+                    };
+                }
+            }
+        }
+        self.engine.emergency_stop_device_report(device_id).await
+    }
+
     /// Atomically emergency-stops every registered device: bumps epochs, activates the
     /// global Privacy Curtain, releases HID, and stops active streams concurrently.
     pub async fn emergency_stop_all(&self) -> EmergencyStopReport {
+        {
+            let known: Vec<String> = self
+                .known_sidecar_devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .cloned()
+                .collect();
+            let mut stopped = self
+                .sidecar_stopped_devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for id in known {
+                self.privacy_curtain.set_device_curtain(&id, true);
+                stopped.insert(id);
+            }
+        }
         self.privacy_curtain.set_global_curtain(true);
         let mut report = self.engine.emergency_stop_all_report().await;
         if (self.sidecar.is_attached_socket() || self.sidecar.has_running_child().await)
@@ -510,6 +631,7 @@ impl Goat2PhoneAdapter {
         let target = target.into();
         let device_id = target.device_id.clone();
         let mut receipt = if self.use_sidecar_for(&device_id).await {
+            self.note_sidecar_device(&device_id);
             match self
                 .sidecar
                 .observe_with_image(&target, include_image)
@@ -577,6 +699,7 @@ impl Goat2PhoneAdapter {
         let is_observe = matches!(command, PhoneCommand::Observe);
         let is_mutating = command.is_mutating();
         let method = command.method_name();
+        let mut command = command;
         let mut receipt = if self.use_sidecar_for(&device_id).await {
             if secret_override.is_some() {
                 return CommandReceipt {
@@ -598,18 +721,78 @@ impl Goat2PhoneAdapter {
                     detail: json!({ "method": method }),
                 };
             }
+            let cached_snapshot = self
+                .last_observed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&device_id)
+                .and_then(|o| o.snapshot_id.clone());
+            let mut unobserved_ref_target = false;
+            match &mut command {
+                PhoneCommand::Tap {
+                    ref_id,
+                    snapshot_id,
+                }
+                | PhoneCommand::Fill {
+                    ref_id,
+                    snapshot_id,
+                    ..
+                } => {
+                    let valid_ref = ref_id
+                        .strip_prefix("@e")
+                        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+                    if !valid_ref {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("invalid_argument".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({ "method": method, "reason": "expected @e<digits> ref" }),
+                        };
+                    }
+                    if snapshot_id.is_none() {
+                        if let Some(snap) = cached_snapshot.clone() {
+                            *snapshot_id = Some(snap);
+                        } else {
+                            unobserved_ref_target = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
             match self.sidecar.act(&target, &command).await {
-                Ok(r) => {
+                Ok(mut r) => {
+                    if unobserved_ref_target
+                        && r.verdict == CommandVerdict::Refused
+                        && r.error_code.as_deref() == Some("invalid_argument")
+                    {
+                        r.error_code = Some("no_active_snapshot".to_owned());
+                    }
                     if is_mutating && r.effect.is_tainting() {
                         self.mark_adapter_tainted(&device_id);
                     }
                     r
                 }
                 Err(err) => {
-                    if is_mutating && matches!(err, PhoneError::Transport(_)) {
-                        self.mark_adapter_tainted(&device_id);
+                    if unobserved_ref_target && matches!(err, PhoneError::InvalidArgument(_)) {
+                        CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("no_active_snapshot".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({
+                                "method": method,
+                                "reason": "observe must succeed before targeting an @eN ref",
+                            }),
+                        }
+                    } else {
+                        if is_mutating && matches!(err, PhoneError::Transport(_)) {
+                            self.mark_adapter_tainted(&device_id);
+                        }
+                        sidecar_error_receipt(method, &err, is_mutating)
                     }
-                    sidecar_error_receipt(method, &err, is_mutating)
                 }
             }
         } else {

@@ -609,6 +609,26 @@ impl DeviceActionInput {
         }
     }
 
+    pub(crate) fn set_device_id(&mut self, next_id: String) {
+        let slot = match self {
+            Self::SetAppearance { device_id, .. }
+            | Self::SetTextSize { device_id, .. }
+            | Self::SetToggle { device_id, .. }
+            | Self::SetLiquidGlass { device_id, .. }
+            | Self::SetColorFilter { device_id, .. }
+            | Self::SetOrientation { device_id, .. }
+            | Self::SetLocation { device_id, .. }
+            | Self::ClearLocation { device_id, .. }
+            | Self::SetPermission { device_id, .. }
+            | Self::OpenUrl { device_id, .. }
+            | Self::LaunchApp { device_id, .. }
+            | Self::TerminateApp { device_id, .. }
+            | Self::Shake { device_id, .. }
+            | Self::SendPush { device_id, .. } => device_id,
+        };
+        *slot = next_id;
+    }
+
     pub fn action_type(&self) -> &'static str {
         match self {
             Self::SetAppearance { .. } => "setAppearance",

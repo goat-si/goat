@@ -251,6 +251,7 @@ fn fake_hub_router(state: Arc<FakeHubState>) -> Router {
         .route("/vendor/serve-sim/grid/api/start", post(hub_attach))
         .route("/vendor/serve-sim/grid/api/shutdown", post(hub_shutdown))
         .route("/vendor/serve-sim/api/screenshot", post(hub_screenshot))
+        .route("/vendor/serve-emu/api/screenshot", post(hub_screenshot))
         .route("/vendor/serve-sim/helper/ws", get(hub_ws_echo))
         .route("/vendor/serve-emu/ws", get(hub_ws_echo))
         .route("/vendor/serve-emu/api/devices", get(hub_list))
@@ -334,19 +335,22 @@ fn body_str(body: &Value, key: &str) -> String {
 async fn hub_boot(State(state): State<Arc<FakeHubState>>, Json(body): Json<Value>) -> Json<Value> {
     let id = body_str(&body, "id");
     state.record(|log| log.boots.push(id.clone()));
-    if id == "Pixel_8_API_35" {
+    if let Some(serial) = match id.as_str() {
+        "goat-dev" => Some("emulator-5554"),
+        "Pixel_8_API_35" => Some("emulator-5556"),
+        _ => None,
+    } {
         let mut devices = state.devices.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(device) = devices.iter_mut().find(|d| d.id == id) {
-            device.id = "emulator-5556".into();
-            device.booted = true;
-            return Json(json!({ "ok": true, "serial": device.id }));
+        if let Some(dev) = devices.iter_mut().find(|d| d.id == id) {
+            (dev.id, dev.booted) = (serial.into(), true);
+            return Json(json!({ "ok": true, "serial": dev.id }));
         }
     }
-    if state.set_booted(&id, true) {
-        Json(json!({ "ok": true, "id": id }))
+    Json(if state.set_booted(&id, true) {
+        json!({ "ok": true, "id": id })
     } else {
-        Json(json!({ "ok": false, "error": format!("Unknown device {id}") }))
-    }
+        json!({ "ok": false, "error": format!("Unknown device {id}") })
+    })
 }
 
 async fn hub_android_shutdown(
@@ -355,7 +359,15 @@ async fn hub_android_shutdown(
 ) -> Json<Value> {
     let id = body_str(&body, "id");
     state.record(|log| log.shutdowns.push(id.clone()));
-    Json(json!({ "ok": state.set_booted(&id, false) }))
+    let mut devices = state.devices.lock().unwrap_or_else(|p| p.into_inner());
+    let ok = devices.iter_mut().find(|d| d.id == id).is_some_and(|dev| {
+        dev.booted = false;
+        if dev.id == "emulator-5554" && dev.name == "goat-dev" {
+            dev.id = "goat-dev".into();
+        }
+        true
+    });
+    Json(json!({ "ok": ok }))
 }
 
 async fn hub_attach(

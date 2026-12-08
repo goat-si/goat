@@ -726,3 +726,155 @@ async fn host_held_fill_refuses_sidecar_devices_before_resolving() {
     assert!(receipt.nothing_sent);
     assert_eq!(provider.calls(), 0);
 }
+
+#[tokio::test]
+async fn sim11_and10_engine_describe_syncs_observed_orientation_and_includes_android_emulator() {
+    use serde_json::json;
+
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    let device_id = adapter.default_device_id().await.unwrap();
+
+    // Initial describe reports Portrait and includes AndroidEmulator in driverCapabilities.
+    let before = adapter.describe_summary(Some(&device_id)).await;
+    assert_eq!(before["devices"][0]["orientation"], json!("portrait"));
+    let caps = before["driverCapabilities"].as_array().unwrap();
+    assert!(
+        caps.iter()
+            .any(|c| c["platform"] == json!("android_emulator")),
+        "default driverCapabilities must include android_emulator (AND-10): {before}"
+    );
+
+    // After rotating to LandscapeLeft and observing, describe_summary reports landscape_left.
+    driver.set_orientation(crate::Orientation::LandscapeLeft);
+    let obs = adapter.observe(device_id.as_str()).await;
+    assert_eq!(obs.verdict, CommandVerdict::Confirmed);
+    assert_eq!(obs.detail["orientation"], json!("landscape_left"));
+
+    let after = adapter.describe_summary(Some(&device_id)).await;
+    assert_eq!(
+        after["devices"][0]["orientation"],
+        json!("landscape_left"),
+        "describe_summary must reflect latest observed orientation (SIM-11): {after}"
+    );
+}
+
+#[tokio::test]
+async fn sim13_emergency_stop_device_isolates_device_a_from_device_b_while_all_stops_both() {
+    use serde_json::json;
+
+    let driver_a = std::sync::Arc::new(crate::MockPhoneDriver::new("sim-a"));
+    driver_a.set_locked(false);
+    let driver_b = std::sync::Arc::new(crate::MockPhoneDriver::new("usb-b"));
+    driver_b.set_locked(false);
+
+    let adapter = Goat2PhoneAdapter::with_mock(std::sync::Arc::clone(&driver_a));
+    adapter
+        .register_device_driver(driver_b.descriptor(), driver_b.clone())
+        .await;
+
+    let lease_a = adapter.claim_control("sim-a", "agent-a").await.unwrap();
+    let lease_b = adapter.claim_control("usb-b", "agent-b").await.unwrap();
+    assert_eq!(
+        adapter.observe("sim-a").await.verdict,
+        CommandVerdict::Confirmed
+    );
+    assert_eq!(
+        adapter.observe("usb-b").await.verdict,
+        CommandVerdict::Confirmed
+    );
+
+    // Scoped emergency stop on sim-a only.
+    let report = adapter.emergency_stop_device("sim-a").await;
+    assert_eq!(report.stopped_devices, 1);
+    assert!(report.privacy_curtain_active);
+    assert!(!adapter.privacy_curtain().is_global_curtain());
+    assert!(adapter.privacy_curtain().is_active("sim-a"));
+    assert!(!adapter.privacy_curtain().is_active("usb-b"));
+    assert!(driver_a.release_hid_count() >= 1);
+    assert!(driver_a.stop_streams_count() >= 1);
+    assert_eq!(driver_b.release_hid_count(), 0);
+    assert_eq!(driver_b.stop_streams_count(), 0);
+
+    // sim-a is blocked, usb-b continues acting normally.
+    let blocked_a = adapter
+        .act(
+            CommandTarget::with_epoch("sim-a", lease_a.control_epoch),
+            PhoneCommand::Tap {
+                ref_id: "@e2".to_owned(),
+                snapshot_id: None,
+            },
+        )
+        .await;
+    assert_eq!(blocked_a.verdict, CommandVerdict::Refused);
+    assert!(blocked_a.nothing_sent);
+
+    let ok_b = adapter
+        .act(
+            CommandTarget::with_epoch("usb-b", lease_b.control_epoch),
+            PhoneCommand::Tap {
+                ref_id: "@e2".to_owned(),
+                snapshot_id: None,
+            },
+        )
+        .await;
+    assert_eq!(ok_b.verdict, CommandVerdict::Confirmed, "{ok_b:?}");
+    assert_eq!(driver_b.tapped_refs(), vec!["@e2".to_owned()]);
+
+    // describe_summary reflects per-device emergencyStopped accurately.
+    assert_eq!(
+        adapter.describe_summary(Some("sim-a")).await["emergencyStopped"],
+        json!(true)
+    );
+    assert_eq!(
+        adapter.describe_summary(Some("usb-b")).await["emergencyStopped"],
+        json!(false)
+    );
+
+    // Resuming sim-a clears its per-device curtain & emergency stop so it can re-claim control.
+    adapter.resume("sim-a").await.unwrap();
+    assert!(!adapter.privacy_curtain().is_active("sim-a"));
+    let reclaimed_a = adapter.claim_control("sim-a", "agent-a").await.unwrap();
+    assert!(reclaimed_a.control_epoch > lease_a.control_epoch);
+
+    // Explicit global emergency_stop_all stops both devices and raises global curtain.
+    let all_report = adapter.emergency_stop_all().await;
+    assert_eq!(all_report.stopped_devices, 2);
+    assert!(all_report.privacy_curtain_active);
+    assert!(adapter.privacy_curtain().is_global_curtain());
+    assert!(driver_b.release_hid_count() >= 1);
+    assert!(driver_b.stop_streams_count() >= 1);
+
+    // R1-P1 #2: Partial resume of sim-a after emergency_stop_all() demotes the global stop &
+    // curtain onto still-stopped usb-b, so sim-a is immediately usable while usb-b stays blocked.
+    adapter.resume("sim-a").await.unwrap();
+    assert!(!adapter.privacy_curtain().is_global_curtain());
+    assert!(!adapter.privacy_curtain().is_active("sim-a"));
+    assert!(adapter.privacy_curtain().is_active("usb-b"));
+    assert_eq!(
+        adapter.describe_summary(Some("sim-a")).await["emergencyStopped"],
+        json!(false)
+    );
+    assert_eq!(
+        adapter.describe_summary(Some("usb-b")).await["emergencyStopped"],
+        json!(true)
+    );
+    let lease_a2 = adapter.claim_control("sim-a", "agent-a").await.unwrap();
+    assert_eq!(
+        adapter.observe("sim-a").await.verdict,
+        CommandVerdict::Confirmed
+    );
+    let tap_a2 = adapter
+        .act(
+            CommandTarget::with_epoch("sim-a", lease_a2.control_epoch),
+            PhoneCommand::Tap {
+                ref_id: "@e2".to_owned(),
+                snapshot_id: None,
+            },
+        )
+        .await;
+    assert_eq!(tap_a2.verdict, CommandVerdict::Confirmed, "{tap_a2:?}");
+    assert!(
+        adapter.claim_control("usb-b", "agent-b").await.is_err(),
+        "unresumed usb-b must remain paused after partial resume of sim-a"
+    );
+}
