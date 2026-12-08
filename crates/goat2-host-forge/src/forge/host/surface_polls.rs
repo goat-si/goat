@@ -141,6 +141,8 @@ struct Group {
     urgent: bool,
     /// The last read was fenced by a credential rotation and is being retried once.
     retried: bool,
+    /// A detail read is in flight: the group sits out passes until it ends.
+    reading: bool,
 }
 
 #[derive(Default)]
@@ -271,24 +273,27 @@ fn plan(state: &Mutex<PollState>, cadence: ForgePollCadence, now: Instant) -> Pl
         state.running = false;
         return Plan::Exit;
     }
+    // A group whose read is in flight waits for it; the read's end wakes the task.
     if !state
         .groups
         .values()
-        .any(|group| group.urgent || group.next_due <= now)
+        .any(|group| !group.reading && (group.urgent || group.next_due <= now))
     {
         let next = state
             .groups
             .values()
+            .filter(|group| !group.reading)
             .map(|group| group.next_due)
             .min()
-            .unwrap_or(now);
+            .unwrap_or(now + SURFACE_RECONCILE);
         return Plan::Wait(next);
     }
     let targets = state
         .groups
         .iter_mut()
         .filter(|(_, group)| {
-            group.urgent || group.next_due <= now + group.pace.interval(cadence) / 2
+            !group.reading
+                && (group.urgent || group.next_due <= now + group.pace.interval(cadence) / 2)
         })
         .map(|(id, group)| {
             let target = Target {
@@ -362,7 +367,7 @@ async fn run(
         let cadence = host.poll_cadence();
         match plan(&state, cadence, Instant::now()) {
             Plan::Exit => return,
-            Plan::Pass(targets) => host.surface_pass(&state, targets, cadence).await,
+            Plan::Pass(targets) => host.surface_pass(&state, &wake, targets, cadence).await,
             Plan::Wait(until) => {
                 drop(host);
                 tokio::select! {
@@ -475,6 +480,7 @@ impl ForgeHost {
                             next_due: Instant::now(),
                             urgent: true,
                             retried: false,
+                            reading: false,
                         },
                     );
                     let spawn = (!state.running).then(|| self.subscribe_invalidations());
@@ -504,11 +510,13 @@ impl ForgeHost {
         })
     }
 
-    /// One poll pass: one batched fingerprint request per credential identity, then detail
-    /// reads for the groups that need one, published to their subscribers.
+    /// One poll pass: one batched fingerprint request per credential identity, then a detail
+    /// read for each group that needs one. Each read runs on its own and publishes when it ends,
+    /// so a slow read never holds up other groups; its group sits out passes until then.
     async fn surface_pass(
         &self,
-        state: &Mutex<PollState>,
+        state: &Arc<Mutex<PollState>>,
+        wake: &Arc<Notify>,
         targets: Vec<Target>,
         cadence: ForgePollCadence,
     ) {
@@ -523,134 +531,183 @@ impl ForgeHost {
                     .iter()
                     .map(|target| (target.request.cwd.clone(), contract_ref(&target.request)))
                     .collect();
-                Some(self.pull_request_watch_fingerprints(&items).await)
+                let ids: Vec<u64> = targets.iter().map(|target| target.id).collect();
+                tokio::select! {
+                    fingerprints = self.pull_request_watch_fingerprints(&items) => Some(fingerprints),
+                    // Every surface of this pass closed: stop waiting on its request.
+                    () = all_closed(state, wake, &ids) => return,
+                }
             }
             _ => None,
         };
-        let plans: Vec<Option<(Option<PullRequestWatchFingerprint>, Freshness)>> = targets
-            .iter()
-            .enumerate()
-            .map(|(index, target)| {
-                let found = match &fingerprints {
-                    Some(Ok(reads)) => match reads.get(index) {
-                        Some(WatchFingerprintRead::Found(fingerprint)) => Some(fingerprint),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                match found {
-                    Some(fingerprint) => {
-                        let reconcile = target.pace != Pace::Settled
-                            && target.last_read.is_none_or(|at| {
-                                started.saturating_duration_since(at) >= SURFACE_RECONCILE
-                            });
-                        if target.urgent {
-                            Some((Some(fingerprint.clone()), Freshness::Held))
-                        } else if target.baseline.as_ref() != Some(fingerprint) || reconcile {
-                            Some((Some(fingerprint.clone()), Freshness::Pass))
-                        } else {
-                            None
-                        }
-                    }
-                    // A refused batch (rate limit) reads only for a surface just opened.
-                    None if matches!(fingerprints, Some(Err(_))) => {
-                        target.urgent.then_some((None, Freshness::Cached))
-                    }
-                    None => (target.urgent || target.due).then_some((None, Freshness::Cached)),
-                }
-            })
-            .collect();
-        let live: Vec<bool> = {
-            let state = state.lock().expect("surface polls poisoned");
-            targets
-                .iter()
-                .map(|target| state.groups.contains_key(&target.id))
-                .collect()
-        };
-        let reads = futures_util::future::join_all(targets.iter().zip(&plans).zip(&live).map(
-            |((target, plan), live)| {
-                let service = service.clone();
-                async move {
-                    let (_, freshness) = plan.as_ref().filter(|_| *live)?;
-                    if let (Some(service), Some(at)) = (&service, cache_started) {
-                        let cutoff = match freshness {
-                            Freshness::Pass => Some(at),
-                            Freshness::Held => at.checked_sub(HELD_READ_GRACE),
-                            Freshness::Cached => None,
-                        };
-                        if let Some(cutoff) = cutoff {
-                            service.evict_cached_before(&target.request, cutoff);
-                        }
-                    }
-                    Some(target.lease.read_detail_stamped().await)
-                }
-            },
-        ))
-        .await;
-        let finished = Instant::now();
+        let asked = Instant::now();
         let mut guard = state.lock().expect("surface polls poisoned");
-        let state = &mut *guard;
-        for ((target, plan), read) in targets.into_iter().zip(plans).zip(reads) {
-            let Some(group) = state.groups.get_mut(&target.id) else {
+        for (index, target) in targets.into_iter().enumerate() {
+            let Some(group) = guard.groups.get_mut(&target.id) else {
                 continue;
             };
-            if let (Some((fingerprint, _)), Some(read)) = (plan, read) {
-                let (result, scope) = match read {
-                    SurfaceRead::Read(detail, stamp) => {
-                        group.retried = false;
-                        let identity = stamp.as_ref().and_then(|stamp| stamp.identity.as_ref());
-                        let scope = identity.map(|identity| identity.watch_scope_key());
-                        let rekeyed = scope
-                            .as_ref()
-                            .is_some_and(|scope| *scope != group.key.scope);
-                        if let Some(scope) = scope.clone().filter(|_| rekeyed) {
-                            // The credential rotated since the group was keyed: the detail
-                            // belongs to the new identity, and this pass's fingerprint may not.
-                            rekey(&mut state.index, target.id, group, scope);
-                            group.baseline = None;
-                        } else if fingerprint.is_some() {
-                            // Pair a fingerprint only with a detail at least as new as it; an
-                            // older cached detail leaves no baseline, so the next fingerprint reads.
-                            let fresh = matches!(
-                                (&stamp, cache_started),
-                                (Some(stamp), Some(at)) if stamp.started >= at
-                            );
-                            group.baseline = if fresh { fingerprint } else { None };
-                        }
-                        group.last_read = Some(started);
-                        group.pace = Pace::of(&detail);
-                        (Ok(detail), scope)
+            let found = match &fingerprints {
+                Some(Ok(reads)) => match reads.get(index) {
+                    Some(WatchFingerprintRead::Found(fingerprint)) => Some(fingerprint),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let plan = match found {
+                Some(fingerprint) => {
+                    let reconcile = target.pace != Pace::Settled
+                        && target.last_read.is_none_or(|at| {
+                            started.saturating_duration_since(at) >= SURFACE_RECONCILE
+                        });
+                    if target.urgent {
+                        Some((Some(fingerprint.clone()), Freshness::Held))
+                    } else if target.baseline.as_ref() != Some(fingerprint) || reconcile {
+                        Some((Some(fingerprint.clone()), Freshness::Pass))
+                    } else {
+                        None
                     }
-                    SurfaceRead::Rotated if !group.retried => {
-                        // Read again under the new identity on the next pass; nothing to show.
-                        group.retried = true;
-                        group.urgent = true;
-                        group.next_due = finished;
-                        continue;
-                    }
-                    SurfaceRead::Rotated => {
-                        group.retried = false;
-                        (Err(ForgeError::Invalidated.into()), None)
-                    }
-                    SurfaceRead::Failed(error) => (Err(error), None),
-                };
-                let unchanged = {
-                    let held = group.held.borrow();
-                    held.scope == scope
-                        && matches!(
-                            (&result, &held.latest),
-                            (Ok(new), Some(Ok(old))) if new == old
-                        )
-                };
-                if !unchanged {
-                    group.held.send_modify(|held| {
-                        held.seq += 1;
-                        held.latest = Some(result);
-                        held.scope = scope;
-                    });
                 }
+                // A refused batch (rate limit) reads only for a surface just opened.
+                None if matches!(fingerprints, Some(Err(_))) => {
+                    target.urgent.then_some((None, Freshness::Cached))
+                }
+                None => (target.urgent || target.due).then_some((None, Freshness::Cached)),
+            };
+            let Some((fingerprint, freshness)) = plan else {
+                group.next_due = asked + group.pace.interval(cadence);
+                continue;
+            };
+            group.reading = true;
+            let read = Read {
+                id: target.id,
+                request: target.request,
+                lease: target.lease,
+                fingerprint,
+                freshness,
+                started,
+                cache_started,
+            };
+            tokio::spawn(read.run(service.clone(), state.clone(), wake.clone(), cadence));
+        }
+    }
+}
+
+/// Resolves once none of `ids` is an open group.
+async fn all_closed(state: &Mutex<PollState>, wake: &Notify, ids: &[u64]) {
+    loop {
+        let notified = wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let state = state.lock().expect("surface polls poisoned");
+            if !ids.iter().any(|id| state.groups.contains_key(id)) {
+                return;
+            }
+        }
+        notified.await;
+    }
+}
+
+/// One group's detail read, published to its subscribers when it ends.
+struct Read {
+    id: u64,
+    request: PullRequestRef,
+    lease: Arc<PrSurfaceLease>,
+    /// The fingerprint of the pass that asked for the read, when GitHub gave one.
+    fingerprint: Option<PullRequestWatchFingerprint>,
+    freshness: Freshness,
+    /// When the pass began (the reconcile clock).
+    started: Instant,
+    /// When the pass began, on the read cache's clock.
+    cache_started: Option<std::time::Instant>,
+}
+
+impl Read {
+    async fn run(
+        self,
+        service: Option<super::ForgeService>,
+        state: Arc<Mutex<PollState>>,
+        wake: Arc<Notify>,
+        cadence: ForgePollCadence,
+    ) {
+        if let (Some(service), Some(at)) = (&service, self.cache_started) {
+            let cutoff = match self.freshness {
+                Freshness::Pass => Some(at),
+                Freshness::Held => at.checked_sub(HELD_READ_GRACE),
+                Freshness::Cached => None,
+            };
+            if let Some(cutoff) = cutoff {
+                service.evict_cached_before(&self.request, cutoff);
+            }
+        }
+        let read = self.lease.read_detail_stamped().await;
+        drop(self.lease);
+        let finished = Instant::now();
+        {
+            let mut guard = state.lock().expect("surface polls poisoned");
+            let state = &mut *guard;
+            let Some(group) = state.groups.get_mut(&self.id) else {
+                return;
+            };
+            group.reading = false;
+            let (result, scope) = match read {
+                SurfaceRead::Read(detail, stamp) => {
+                    group.retried = false;
+                    let identity = stamp.as_ref().and_then(|stamp| stamp.identity.as_ref());
+                    let scope = identity.map(|identity| identity.watch_scope_key());
+                    let rekeyed = scope
+                        .as_ref()
+                        .is_some_and(|scope| *scope != group.key.scope);
+                    if let Some(scope) = scope.clone().filter(|_| rekeyed) {
+                        // The credential rotated since the group was keyed: the detail belongs
+                        // to the new identity, and the pass's fingerprint may not.
+                        rekey(&mut state.index, self.id, group, scope);
+                        group.baseline = None;
+                    } else if self.fingerprint.is_some() {
+                        // Pair a fingerprint only with a detail at least as new as it; an older
+                        // cached or shared detail leaves no baseline, so the next fingerprint reads.
+                        let fresh = matches!(
+                            (&stamp, self.cache_started),
+                            (Some(stamp), Some(at)) if stamp.started >= at
+                        );
+                        group.baseline = if fresh { self.fingerprint } else { None };
+                    }
+                    group.last_read = Some(self.started);
+                    group.pace = Pace::of(&detail);
+                    (Ok(detail), scope)
+                }
+                SurfaceRead::Rotated if !group.retried => {
+                    // Read again under the new identity on the next pass; nothing to show.
+                    group.retried = true;
+                    group.urgent = true;
+                    group.next_due = finished;
+                    drop(guard);
+                    wake.notify_one();
+                    return;
+                }
+                SurfaceRead::Rotated => {
+                    group.retried = false;
+                    (Err(ForgeError::Invalidated.into()), None)
+                }
+                SurfaceRead::Failed(error) => (Err(error), None),
+            };
+            let unchanged = {
+                let held = group.held.borrow();
+                held.scope == scope
+                    && matches!(
+                        (&result, &held.latest),
+                        (Ok(new), Some(Ok(old))) if new == old
+                    )
+            };
+            if !unchanged {
+                group.held.send_modify(|held| {
+                    held.seq += 1;
+                    held.latest = Some(result);
+                    held.scope = scope;
+                });
             }
             group.next_due = finished + group.pace.interval(cadence);
         }
+        wake.notify_one();
     }
 }

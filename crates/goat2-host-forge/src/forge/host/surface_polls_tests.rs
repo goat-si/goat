@@ -42,6 +42,10 @@ struct Book {
     state: HashMap<u32, PullRequestState>,
     /// Runs once inside the next detail read (a credential rotating mid-read).
     on_detail: Option<Box<dyn FnOnce() + Send>>,
+    /// Simulated time each detail read of a PR takes.
+    read_delay: HashMap<u32, Duration>,
+    /// Simulated time the next fingerprint request takes.
+    fingerprint_delay: Option<Duration>,
 }
 
 #[derive(Clone, Default)]
@@ -72,6 +76,12 @@ impl Forge {
     }
     fn set_state(&self, number: u32, state: PullRequestState) {
         self.0.lock().unwrap().state.insert(number, state);
+    }
+    fn slow_reads(&self, number: u32, delay: Duration) {
+        self.0.lock().unwrap().read_delay.insert(number, delay);
+    }
+    fn slow_next_fingerprints(&self, delay: Duration) {
+        self.0.lock().unwrap().fingerprint_delay = Some(delay);
     }
     fn during_next_detail(&self, hook: impl FnOnce() + Send + 'static) {
         self.0.lock().unwrap().on_detail = Some(Box::new(hook));
@@ -180,10 +190,10 @@ impl ScopedForgeBackend for Forge {
         fence.run(|| ()).unwrap();
         let number = request.number.get();
         let account = identity.account().unwrap_or_default().to_owned();
-        let hook = {
+        let (hook, delay) = {
             let mut book = self.0.lock().unwrap();
             *book.details.entry((account.clone(), number)).or_default() += 1;
-            book.on_detail.take()
+            (book.on_detail.take(), book.read_delay.get(&number).copied())
         };
         if let Some(hook) = hook {
             hook();
@@ -192,7 +202,14 @@ impl ScopedForgeBackend for Forge {
         let mut detail = self.detail(number);
         detail.body = Some(account);
         let read = ForgeRead::Detail(detail);
-        Ok(async move { Ok(read) }.boxed())
+        Ok(async move {
+            if let Some(delay) = delay {
+                // discipline-allow: test-fixed-sleep paused tokio clock: a slow read in simulated time
+                tokio::time::sleep(delay).await;
+            }
+            Ok(read)
+        }
+        .boxed())
     }
     fn dispatch_pr_write(
         &self,
@@ -222,8 +239,19 @@ impl ScopedForgeBackend for Forge {
             .collect();
         numbers.sort_unstable();
         let account = identity.account().unwrap_or_default().to_owned();
-        self.0.lock().unwrap().fingerprints.push((account, numbers));
-        Ok(async move { Ok(json!({"fingerprints": fingerprints})) }.boxed())
+        let delay = {
+            let mut book = self.0.lock().unwrap();
+            book.fingerprints.push((account, numbers));
+            book.fingerprint_delay.take()
+        };
+        Ok(async move {
+            if let Some(delay) = delay {
+                // discipline-allow: test-fixed-sleep paused tokio clock: a slow request in simulated time
+                tokio::time::sleep(delay).await;
+            }
+            Ok(json!({"fingerprints": fingerprints}))
+        }
+        .boxed())
     }
 }
 
@@ -674,4 +702,56 @@ async fn a_change_after_a_cached_read_is_never_hidden_behind_a_newer_baseline() 
         "the next poll reads the change"
     );
     assert_eq!(forge.details(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_read_never_holds_up_other_pull_requests() {
+    let dir = scratch();
+    let forge = Forge::default();
+    forge.slow_reads(1, Duration::from_secs(300));
+    let host = github(dir.path(), &forge, Login::new("a"));
+    let mut slow = subscribe(&host, pr(dir.path(), 1)).await;
+    let mut fast = subscribe(&host, pr(dir.path(), 2)).await;
+    assert_eq!(
+        next_detail(&mut fast).await.summary.title,
+        "PR 2 r0",
+        "PR 2 paints while PR 1's read is still running"
+    );
+    forge.change(2);
+    elapse(61).await;
+    assert_eq!(
+        next_detail(&mut fast).await.summary.title,
+        "PR 2 r1",
+        "PR 2 keeps its cadence while PR 1's read is still running"
+    );
+    assert_eq!(
+        forge.details_for("a", 1),
+        1,
+        "PR 1 is not read again while its read is in flight"
+    );
+    elapse(240).await;
+    assert_eq!(next_detail(&mut slow).await.summary.title, "PR 1 r0");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_unsubscribe_stops_waiting_on_a_fingerprint_request() {
+    let dir = scratch();
+    let forge = Forge::default();
+    let host = github(dir.path(), &forge, Login::new("a"));
+    forge.slow_next_fingerprints(Duration::from_secs(300));
+    let gone = subscribe(&host, pr(dir.path(), 1)).await;
+    elapse(1).await;
+    assert_eq!(forge.fingerprint_requests(), 1);
+    drop(gone);
+    let mut next = subscribe(&host, pr(dir.path(), 2)).await;
+    assert_eq!(
+        next_detail(&mut next).await.summary.title,
+        "PR 2 r0",
+        "a new surface is not held up by the abandoned request"
+    );
+    assert_eq!(
+        forge.details_for("a", 1),
+        0,
+        "the closed surface is never read"
+    );
 }
