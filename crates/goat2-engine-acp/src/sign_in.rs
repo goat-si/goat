@@ -81,6 +81,9 @@ pub enum SignInAction {
     VerifySession,
     /// ACP `logout` (v1 `logout`).
     Logout,
+    /// ACP `session/list` for `cwd` from `cursor` (v1 probeManagement.ts:183-260
+    /// `listAcpRegistrySessions`), only when the agent advertises `sessionCapabilities.list`.
+    ListSessions { cwd: String, cursor: Option<String> },
 }
 
 /// What a run that stops after `initialize` found.
@@ -92,6 +95,13 @@ pub enum SignInOutcome {
     /// The agent does not advertise ACP `logout` (v1 AcpSessionRuntime.ts:1970-1979): nothing
     /// was asked of it.
     LogoutUnsupported,
+    /// The agent's `session/list` answer and the raw `initialize` result it was given under.
+    SessionsListed {
+        initialize: Value,
+        page: Value,
+    },
+    /// The agent does not advertise `sessionCapabilities.list`: nothing was asked of it.
+    SessionListUnsupported,
 }
 
 /// One sign-in step on an agent process, handed to the engine with
@@ -222,6 +232,7 @@ impl SignInRun {
             SignInAction::Logout => {
                 "This ACP agent could not sign out. It may not advertise logout support."
             }
+            SignInAction::ListSessions { .. } => "Could not list the ACP agent's sessions.",
         }
     }
 
