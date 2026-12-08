@@ -175,8 +175,8 @@ test("the baseline fails a rise or a swapped-in item, reports a fall, and never 
   assert.deepEqual(status(["prelude:A", "prelude:B"])?.added, ["prelude:B"]);
   assert.equal(status(["prelude:A", "prelude:B"])?.status, "fail");
   assert.equal(status(["prelude:B"])?.status, "fail");
-  assert.throws(() => updateBaseline(results(["prelude:A", "prelude:B"]), baseline), /refusing to raise the baseline for phone-command-wiring \(1 -> 2\)/u);
+  assert.throws(() => updateBaseline(results(["prelude:A", "prelude:B"]), baseline), /refusing to raise the baseline for phone-command-wiring \(1 -> 2, new: prelude:B\)/u);
   assert.deepEqual(updateBaseline(results([]), baseline).seams["phone-command-wiring"], { count: 0, description: baseline.seams["phone-command-wiring"].description, items: [] });
-  assert.equal(updateBaseline(results(["prelude:B"]), baseline).seams["phone-command-wiring"].count, 1);
+  assert.throws(() => updateBaseline(results(["prelude:B"]), baseline), /refusing to raise the baseline for phone-command-wiring \(1 -> 1, new: prelude:B\)/u);
 });
 

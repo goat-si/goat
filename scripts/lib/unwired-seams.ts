@@ -459,11 +459,15 @@ export function baselineFrom(results: readonly SeamResult[], baselineCommit: str
   return { baselineCommit, seams };
 }
 
-/** The lowered baseline for --update-baseline; throws when any seam count is above its baseline (it never rises). */
+/**
+ * The lowered baseline for --update-baseline. It only removes items: it throws when a seam count is above its baseline
+ * or a seam has an item the baseline lacks (a swap at the same count), so a new gap enters only by a hand edit.
+ */
 export function updateBaseline(results: readonly SeamResult[], baseline: SeamBaseline): SeamBaseline {
-  const raised = evaluateSeams(results, baseline).filter((e) => e.current > e.max);
+  const raised = evaluateSeams(results, baseline).filter((e) => e.current > e.max || e.added.length > 0);
   if (raised.length > 0) {
-    throw new Error("refusing to raise the baseline for " + raised.map((e) => e.id + " (" + e.max + " -> " + e.current + ")").join(", ") + "; wire the new items instead");
+    const detail = (e: SeamEvaluation) => e.id + " (" + e.max + " -> " + e.current + (e.added.length > 0 ? ", new: " + e.added.join(", ") : "") + ")";
+    throw new Error("refusing to raise the baseline for " + raised.map(detail).join("; ") + "; wire the new items instead");
   }
   return baselineFrom(results, baseline.baselineCommit);
 }
