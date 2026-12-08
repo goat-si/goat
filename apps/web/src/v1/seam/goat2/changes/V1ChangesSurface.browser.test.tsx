@@ -2,6 +2,8 @@
 // first and carries no patch; each file's patch is its own vcs_patch read for that file (PRD part3/diff.md section 5);
 // the scope menu holds This turn, Thread and Uncommitted (section 3).
 import { createRoot } from "react-dom/client";
+import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { ThreadId } from "@goat/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { HostClient } from "../../../../host/client.ts";
@@ -12,6 +14,7 @@ import type { ClientFrame, DiffList, HostFrame, ThreadCard } from "../../../../h
 import { useDiffPanelStore } from "../../../diffPanelStore";
 import { useChangesScopeStore } from "../../state/review";
 import { V1Boundary } from "../../V1Boundary";
+import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useChangesFilterStore } from "./changesFilterStore";
 import { V1ChangesSurface } from "./V1ChangesSurface";
 
@@ -41,11 +44,23 @@ class VcsHost implements Transport {
   cards: ThreadCard[] = [];
   patchOverride: ((path: string) => string | undefined) | null = null;
   fileContentsOverride: ((frame: { oldPath: string; newPath: string; changeType: string }) => { oldContents: string; newContents: string } | undefined) | null = null;
+  /** host_status advertises the pull request refresh feed (threadPrTracking). */
+  prTracking = false;
+  /** The pr scope answers unavailable with this message (the host's sentence). */
+  prUnavailable: string | null = null;
   private frames = new Set<(frame: HostFrame) => void>();
+  /** Sends a pull_request_refreshes epoch on the client's feed subscription. */
+  emitRefresh(epoch: number) {
+    const sub = this.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_pull_request_refreshes" }> => f.type === "subscribe_pull_request_refreshes");
+    if (!sub) throw new Error("no subscribe_pull_request_refreshes sent");
+    this.emit({ type: "pull_request_refreshes", subId: sub.subId, epoch } as HostFrame);
+  }
   send(frame: ClientFrame) {
     this.sent.push(frame);
     queueMicrotask(() => {
-      if (frame.type === "subscribe_cards") {
+      if (frame.type === "subscribe_host_status") {
+        if (this.prTracking) this.emit({ type: "host_status", subId: frame.subId, threadPrTracking: true } as HostFrame);
+      } else if (frame.type === "subscribe_cards") {
         this.emit({
           type: "cards_snapshot",
           subId: frame.subId,
@@ -53,7 +68,12 @@ class VcsHost implements Transport {
           cards: this.cards,
         } as HostFrame);
       } else if (frame.type === "vcs_diff") {
-        const branch = frame.scope === "branch";
+        if (frame.scope === "pr" && this.prUnavailable !== null) {
+          this.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId,
+            diff: { scope: "pr", state: "unavailable", message: this.prUnavailable, files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [] } as DiffList });
+          return;
+        }
+        const branch = frame.scope === "branch" || frame.scope === "pr";
         const to = frame.scope === "staged" ? "4".repeat(40) : frame.scope === "unstaged" ? "5".repeat(40) : this.range.to;
         const diff: DiffList = {
           scope: frame.scope, state: "ready", runId: "run-1", turn: 1, from: this.range.from, to, files: FILES,
@@ -391,3 +411,75 @@ it("expands unchanged context lines in DiffPanel via vcs_diff_file_contents", as
   await expect.poll(() => host.sent.some((f) => f.type === "vcs_diff_file_contents")).toBe(true);
   await expect.poll(shown).toContain("context-line-20");
 });
+
+const LINKED_PR = {
+  host: "github.com", repository: "goat-si/goat", number: 4630, url: "https://github.com/goat-si/goat/pull/4630",
+  state: "open", title: "C-3b UI", headBranch: "feature", baseBranch: "main", isDraft: false,
+} as NonNullable<ThreadCard["pullRequests"]>[number];
+const scopeItem = (label: string) =>
+  [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim().startsWith(label));
+
+it("Pull request reads the pr scope of the linked pull request and reads it again when the host's refresh epoch moves", async () => {
+  const { host, row } = mount("t-changes-pr", "open", { pullRequests: [LINKED_PR] }, (h) => { h.prTracking = true; });
+  const trigger = await expect.poll(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')).not.toBeNull()
+    .then(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  await expect.poll(() => trigger.textContent).toBe("Branch vs base");
+  await userEvent.click(trigger);
+  const item = await expect.poll(() => scopeItem("Pull request")).toBeDefined().then(() => scopeItem("Pull request")!);
+  expect(item.getAttribute("aria-disabled")).not.toBe("true");
+  // The menu keeps v1's order and adds the pull request after Branch vs base.
+  expect([...document.querySelectorAll('[role="menuitemradio"]')].map((n) => n.textContent?.trim()).slice(0, 7))
+    .toEqual(["This turn", "Thread", "Uncommitted", "Staged", "Unstaged", "Branch vs base", "Pull request #4630"]);
+  await userEvent.click(item);
+  await expect.poll(() => diffs(host).some((f) => f.scope === "pr" && f.threadId === "t-changes-pr")).toBe(true);
+  expect(diffs(host).find((f) => f.scope === "pr")!.baseRef).toBeUndefined();
+  await expect.poll(() => trigger.textContent).toBe("Pull request #4630");
+  // The header names the range the host read (its head against its base); there is no base picker for a pull request.
+  await expect.poll(() => row.querySelector('[aria-label="Comparing feature against origin/main"]') !== null).toBe(true);
+  expect(row.querySelector('[aria-label^="Change comparison target."]')).toBeNull();
+  // Each file's patch is its own read over the listed commit range.
+  await expect.poll(() => new Set(patches(host).filter((f) => f.from === FROM && f.to === TO).map((f) => f.paths[0])))
+    .toEqual(new Set(FILES.map((f) => f.path)));
+  const shown = () => [...row.querySelectorAll("diffs-container")].map((c) => c.shadowRoot?.textContent ?? "").join(" ");
+  await expect.poll(shown).toContain("src/new.ts");
+  expect(localStorage.getItem("goat:diff-panel-state:v1")).toContain('"pr"');
+
+  // The host's pull request refresh feed moves: the pr list is read again, with no polling in between.
+  await expect.poll(() => host.sent.some((f) => f.type === "subscribe_pull_request_refreshes")).toBe(true);
+  const prReads = () => diffs(host).filter((f) => f.scope === "pr").length;
+  host.emitRefresh(10);
+  const settled = prReads();
+  host.emitRefresh(10);
+  host.range = { from: TO, to: "3".repeat(40) };
+  host.emitRefresh(11);
+  await expect.poll(prReads).toBeGreaterThan(settled);
+  await expect.poll(() => patches(host).some((f) => f.to === "3".repeat(40))).toBe(true);
+});
+
+it("Pull request is disabled with its reason when the thread has no linked pull request", async () => {
+  const { host, row } = mount("t-changes-pr-none");
+  const trigger = await expect.poll(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')).not.toBeNull()
+    .then(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  await userEvent.click(trigger);
+  const item = await expect.poll(() => scopeItem("Pull request")).toBeDefined().then(() => scopeItem("Pull request")!);
+  expect(item.getAttribute("aria-disabled")).toBe("true");
+  expect(item.textContent).toContain("No linked pull request");
+  await userEvent.click(item, { force: true });
+  expect(diffs(host).some((f) => f.scope === "pr")).toBe(false);
+});
+
+it("a pr scope the host cannot compare shows the host's reason and ways out", async () => {
+  useDiffPanelStore.setState({ byThreadKey: { [scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-changes-pr-gone")))]: { kind: "pr" } }, branchBaseRefByThreadKey: {} });
+  const message = "The pull request #4630 head branch 'feature' is not in this clone.";
+  const { host, row } = mount("t-changes-pr-gone", "open", { pullRequests: [LINKED_PR] }, (h) => { h.prUnavailable = message; });
+  await expect.poll(() => diffs(host).some((f) => f.scope === "pr")).toBe(true);
+  const status = await expect.poll(() => row.querySelector<HTMLElement>("[data-diff-panel-pr-unavailable]")).not.toBeNull()
+    .then(() => row.querySelector<HTMLElement>("[data-diff-panel-pr-unavailable]")!);
+  expect(status.textContent).toContain("Pull request comparison unavailable");
+  expect(status.textContent).toContain(message);
+  const uncommitted = [...status.querySelectorAll("button")].find((b) => b.textContent?.includes("View uncommitted changes"));
+  expect(uncommitted).toBeDefined();
+  await userEvent.click(uncommitted!);
+  await expect.poll(() => diffs(host).some((f) => f.scope === "uncommitted")).toBe(true);
+});
+

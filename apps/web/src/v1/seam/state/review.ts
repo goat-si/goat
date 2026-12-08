@@ -104,14 +104,16 @@ export function useGoat2DiffList(input: ReviewDiffPreviewInput | undefined): Dif
   );
 }
 
+const rangeScope = (scope: DiffScope) => scope === "branch" || scope === "pr";
+
 function source(list: DiffList): ReviewDiffPreviewSource {
   return {
     id: list.turn === undefined ? list.scope : list.scope + ":" + list.turn,
-    // The branch scope names its base and head as v1's branch-range source does (the header's comparison).
-    kind: list.scope === "branch" ? "branch-range" : list.scope === "staged" ? "staged" : list.scope === "unstaged" ? "unstaged" : "working-tree",
+    // The branch and pr scopes name their base and head as v1's branch-range source does (the header's comparison).
+    kind: rangeScope(list.scope) ? "branch-range" : list.scope === "staged" ? "staged" : list.scope === "unstaged" ? "unstaged" : "working-tree",
     title: list.scope,
-    baseRef: list.scope === "branch" ? (list.baseRef ?? null) : null,
-    headRef: list.scope === "branch" ? (list.headRef ?? null) : null,
+    baseRef: rangeScope(list.scope) ? (list.baseRef ?? null) : null,
+    headRef: rangeScope(list.scope) ? (list.headRef ?? null) : null,
     diff: "",
     diffHash: (list.from ?? "") + ".." + (list.to ?? ""),
     truncated: false,

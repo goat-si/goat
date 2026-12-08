@@ -24,7 +24,7 @@ export type OpenTurnDiff = (
 
 export type DiffPanelSelection =
   | { kind: "branch"; baseRef: string | null }
-  | { kind: "uncommitted" | "staged" | "unstaged" }
+  | { kind: "uncommitted" | "staged" | "unstaged" | "pr" }
   | { kind: "turn"; turnId: RunId; filePath: string | null; revealRequestId: number }
   | ({ kind: "tool-call"; filePath: string | null; revealRequestId: number } & DiffPanelSourceItem);
 

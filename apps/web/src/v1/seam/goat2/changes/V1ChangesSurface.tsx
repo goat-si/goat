@@ -38,6 +38,7 @@ import {
 } from "../../state/review";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWorkspaceMutationRevision } from "../files/hostFiles";
+import { usePullRequestRefreshRevision } from "../../state/pullRequests";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { useRemoteCheckpointControls } from "../timeline/remoteCheckpointControls.ts";
 import {
@@ -363,6 +364,11 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
         : diffSelection.kind;
   const selectedRunId = diffSelection.kind === "turn" && !threadScope ? diffSelection.turnId : null;
   const selectedBaseRef = diffSelection.kind === "branch" ? diffSelection.baseRef : null;
+  // C-3b: the Pull request scope reads the card's linked pull requests (none = disabled) and reads its list again
+  // when the host's pull request refresh epoch moves (a pushed head, a new link), through the panel's mutation token.
+  const linkedPullRequestNumbers = (card?.pullRequests ?? []).map((pr) => pr.number);
+  const pullRequestRefreshRevision = usePullRequestRefreshRevision(client, hostScope === "pr");
+  const diffMutationRevision = hostScope === "pr" ? `${revision ?? ""}:pr-refresh:${pullRequestRefreshRevision}` : revision;
   const previewInput =
     hostScope && cwd
       ? goat2DiffPreviewInput({
@@ -566,11 +572,12 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
               key={threadKey}
               mode="embedded"
               composerDraftTarget={threadRef}
-              workspaceMutationId={revision}
+              workspaceMutationId={diffMutationRevision}
               visible={visible}
               threadRef={threadRef}
               cwd={cwd}
               activeRunId={activeRunId}
+              linkedPullRequestNumbers={linkedPullRequestNumbers}
               revealFileRequest={activeRevealRequest}
               defaultSelection={defaultSelection}
               fileFilter={

@@ -143,6 +143,8 @@ interface DiffPanelProps {
     | null;
   /** GOAT 2: clears the active external file filter from DiffPanel's empty-filter state. */
   onResetFileFilter?: (() => void) | null;
+  /** GOAT 2 (C-3b): numbers of the pull requests linked to the thread (its card); none disables the Pull request scope. */
+  linkedPullRequestNumbers?: ReadonlyArray<number>;
 }
 
 /** GOAT 2: with nothing chosen the tab shows This turn and follows the newest turn (PRD diff.md decision 1). */
@@ -161,6 +163,7 @@ export default function DiffPanel({
   defaultSelection = LATEST_TURN_SELECTION,
   fileFilter = null,
   onResetFileFilter = null,
+  linkedPullRequestNumbers = [],
 }: DiffPanelProps) {
   const resolvedTheme = useRenderedAppearance();
   const settings = useClientSettings((settings) => ({
@@ -282,6 +285,11 @@ export default function DiffPanel({
   const selectedCheckpointTurnCount = selectedTurn?.checkpointTurnCount;
   const latestTurn = orderedTurnDiffSummaries[0];
   const followsLatest = selectedRunId === LATEST_TURN;
+  // GOAT 2 (C-3b): with one linked pull request the scope names it; with several the host picks one (pr_scope.rs).
+  const pullRequestScopeLabel =
+    linkedPullRequestNumbers.length === 1
+      ? `${GIT_REVIEW_SCOPES.pr.title} #${linkedPullRequestNumbers[0]}`
+      : GIT_REVIEW_SCOPES.pr.title;
   const selectedScopeLabel =
     diffSelection.kind === "tool-call"
       ? "Edit"
@@ -289,7 +297,9 @@ export default function DiffPanel({
         ? "Thread"
         : hostScope === "branch"
           ? "Branch vs base"
-          : selectedRunId === null
+          : hostScope === "pr"
+            ? pullRequestScopeLabel
+            : selectedRunId === null
           ? GIT_REVIEW_SCOPES[selectedGitScope].title
           : followsLatest || awaitingCheckpoint || selectedTurn?.runId === latestTurn?.runId
             ? "This turn"
@@ -699,7 +709,8 @@ export default function DiffPanel({
       value === "uncommitted" ||
       value === "staged" ||
       value === "unstaged" ||
-      value === "branch"
+      value === "branch" ||
+      value === "pr"
     ) {
       setThreadScope(false);
       selectGitScope(value);
@@ -731,7 +742,7 @@ export default function DiffPanel({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
             <DropdownMenuRadioGroup value={selectedScopeValue} onValueChange={selectScopeValue}>
-              {/* GOAT 2 scopes; PR waits for the forge (P3-G). */}
+              {/* GOAT 2 scopes. */}
               <DropdownMenuRadioItem value="latest" closeOnClick>
                 <span>This turn</span>
               </DropdownMenuRadioItem>
@@ -749,6 +760,21 @@ export default function DiffPanel({
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="branch" closeOnClick>
                 <span>Branch vs base</span>
+              </DropdownMenuRadioItem>
+              {/* GOAT 2 (C-3b): the linked pull request's commits (host DiffScope::Pr). */}
+              <DropdownMenuRadioItem
+                value="pr"
+                closeOnClick
+                disabled={linkedPullRequestNumbers.length === 0}
+              >
+                {linkedPullRequestNumbers.length === 0 ? (
+                  <span className="flex flex-col">
+                    <span>{GIT_REVIEW_SCOPES.pr.title}</span>
+                    <span className="text-xs text-muted-foreground">No linked pull request</span>
+                  </span>
+                ) : (
+                  <span>{pullRequestScopeLabel}</span>
+                )}
               </DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
             <DropdownMenuSub>
@@ -908,6 +934,17 @@ export default function DiffPanel({
             </Combobox>
           </div>
         )}
+        {/* GOAT 2 (C-3b): the pull request's range as the host read it (several linked PRs: the one it picked). */}
+        {hostScope === "pr" && isGitRepo && selectedGitSource?.headRef && selectedGitSource.baseRef ? (
+          <div
+            className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden text-xs text-muted-foreground"
+            aria-label={`Comparing ${selectedGitSource.headRef} against ${selectedGitSource.baseRef}`}
+          >
+            <span className="min-w-0 max-w-48 truncate">{selectedGitSource.headRef}</span>
+            <ArrowRightIcon className="size-3.5 shrink-0 opacity-70" />
+            <span className="min-w-0 max-w-48 truncate">{selectedGitSource.baseRef}</span>
+          </div>
+        ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
         {codeViewFiles.length > 0 || (isGitSelection && selectedGitSource?.files?.length) ? (
@@ -1098,18 +1135,25 @@ export default function DiffPanel({
             No completed turns yet.
           </div>
         )
-      ) : hostScope === "branch" &&
+      ) : (hostScope === "branch" || hostScope === "pr") &&
         hostList?.state === "unavailable" &&
         !renderablePatch &&
         !lazySource ? (
         <div
           role="status"
-          data-diff-panel-branch-unavailable=""
+          {...(hostScope === "pr"
+            ? { "data-diff-panel-pr-unavailable": "" }
+            : { "data-diff-panel-branch-unavailable": "" })}
           className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
         >
-          <p className="text-xs font-medium text-foreground">Branch comparison unavailable</p>
+          <p className="text-xs font-medium text-foreground">
+            {hostScope === "pr" ? "Pull request comparison unavailable" : "Branch comparison unavailable"}
+          </p>
           <p className="max-w-xs text-xs text-muted-foreground/80">
-            {hostList.message ?? "No base branch is available to compare in this repository yet."}
+            {hostList.message ??
+              (hostScope === "pr"
+                ? "This thread's pull request cannot be compared in this repository yet."
+                : "No base branch is available to compare in this repository yet.")}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
             <InlineButton onClick={() => selectScopeValue("uncommitted")}>

@@ -2,6 +2,8 @@ import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
 // Seam (lane F, wp8 / thread sidebar; wired to GOAT 2 Forge): replaces v1 apps/web/src/state/pullRequests.ts @916b5cc.
 // Bridges linkedPullRequestDetailAtom, useSharedPullRequestSummary, and pullRequestEnvironment.detail to live HostClient / ForgePort
 // (`pull_request_get` and `subscribe_pull_request`) with clean degradation when forge is unavailable or disconnected.
+// C-3b: open reads also follow the host's pull request refresh epochs (`subscribe_pull_request_refreshes`, HostClient
+// watchPullRequestRefreshes): each moved revision reads them again, as v1 client-runtime prMethods.ts hostRefreshes did.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import {
@@ -46,6 +48,59 @@ import { timelineHostAtom } from "../goat2/timeline/hostItems";
 
 const PULL_REQUEST_IDLE_TTL_MS = 5_000;
 const DEFAULT_FORGE_HOST = "github.com";
+
+type SubscribeFn = (onStoreChange: () => void) => () => void;
+
+/**
+ * Calls `onMove` each time the host's pull request refresh revision moves after the first value this watch saw (C-3b,
+ * apps/web/src/host/pullRequestRefreshes.ts). The client holds one feed subscription however many watches there are,
+ * and only while the host advertises it (host_status.threadPrTracking); a host without it never calls `onMove`.
+ */
+function watchPullRequestRefreshRevision(
+  client: HostClient | null | undefined,
+  onMove: () => void,
+): () => void {
+  if (!client || typeof client.watchPullRequestRefreshes !== "function") return () => {};
+  let seen: number | null = null;
+  return client.watchPullRequestRefreshes((feed) => {
+    if (seen === null || feed.revision < seen) {
+      // The first value, or a feed that started again after its last watch ended: where the host is, not a refresh.
+      seen = feed.revision;
+      return;
+    }
+    if (feed.revision === seen) return;
+    seen = feed.revision;
+    onMove();
+  });
+}
+
+const refreshRevisionStores = new WeakMap<HostClient, { readonly subscribe: SubscribeFn; readonly read: () => number }>();
+const noRefreshRevision = { subscribe: (() => () => {}) as SubscribeFn, read: () => 0 };
+
+/**
+ * A token that moves each time the host's pull request data may have changed (refresh epoch moved), for views that
+ * read pull request derived data some other way (the Changes tab's `pr` scope list). 0 while `enabled` is false.
+ */
+export function usePullRequestRefreshRevision(client: HostClient | null, enabled = true): number {
+  let store = noRefreshRevision;
+  if (enabled && client !== null) {
+    const existing = refreshRevisionStores.get(client);
+    if (existing !== undefined) store = existing;
+    else {
+      let moves = 0;
+      store = {
+        subscribe: (onStoreChange) =>
+          watchPullRequestRefreshRevision(client, () => {
+            moves += 1;
+            onStoreChange();
+          }),
+        read: () => moves,
+      };
+      refreshRevisionStores.set(client, store);
+    }
+  }
+  return useSyncExternalStore(store.subscribe, store.read, () => 0);
+}
 
 // P3-W (lifted RightPanelTab.tsx, a pull request tab's state icon): v1 state/pullRequests.ts:57-73 verbatim.
 function compareSummaries(current: PullRequestSummary, incoming: PullRequestSummary): number {
@@ -371,8 +426,6 @@ interface PortWatchEntry {
   readonly stop: () => void;
 }
 
-type SubscribeFn = (onStoreChange: () => void) => () => void;
-
 const portWatches = new WeakMap<ForgePort, Map<string, PortWatchEntry>>();
 const portSubscribeCache = new WeakMap<ForgePort, Map<string, SubscribeFn>>();
 const cacheOnlySubscribeCache = new Map<string, SubscribeFn>();
@@ -383,6 +436,7 @@ function retainPortWatch(
   cwd: string,
   reference: WirePullRequestRef,
   projectId: ProjectId,
+  client: HostClient | null,
 ): () => void {
   const key = pullRequestKey(reference);
   const watchKey = `${cwd}\u0000${key}`;
@@ -394,15 +448,26 @@ function retainPortWatch(
   let entry = byKey.get(watchKey);
   if (entry === undefined) {
     let active = true;
-    void port
-      .getPullRequest({ cwd, pullRequest: reference, includeDetail: false })
-      .then((loaded) => {
-        if (!active) return;
-        recordObservation(loaded.summary, loaded.detail, projectId, cwd);
-      })
-      .catch(() => {
-        // Degrade cleanly when forge is unavailable, PR is inaccessible, or host disconnects.
-      });
+    let readSeq = 0;
+    // A refresh read asks the host for fresh data (refresh: true skips the port's and the host's caches; v1 prMethods.ts
+    // marks a read owed after a moved epoch and sends refresh on it).
+    const read = (refresh: boolean) => {
+      const seq = ++readSeq;
+      void port
+        .getPullRequest({ cwd, pullRequest: reference, includeDetail: false, ...(refresh ? { refresh: true } : {}) })
+        .then((loaded) => {
+          if (!active || seq !== readSeq) return;
+          recordObservation(loaded.summary, loaded.detail, projectId, cwd);
+        })
+        .catch(() => {
+          // Degrade cleanly when forge is unavailable, PR is inaccessible, or host disconnects.
+        });
+    };
+    read(false);
+    // C-3b: the host says its pull request data may have changed: read it again.
+    const stopRefresh = watchPullRequestRefreshRevision(client, () => {
+      if (active && port.isEnabled()) read(true);
+    });
     const unsubPr = port.subscribePullRequest(
       { cwd, pullRequest: reference },
       (nextDetail) => {
@@ -417,6 +482,7 @@ function retainPortWatch(
       refCount: 0,
       stop: () => {
         active = false;
+        stopRefresh();
         unsubPr();
       },
     };
@@ -441,6 +507,7 @@ function stablePullRequestSubscriber(
   enabled: boolean,
   cwd: string | null,
   normalized: NormalizedPullRequestInput | null,
+  client: HostClient | null,
 ): SubscribeFn {
   if (normalized === null) return noopSubscribe;
   const ref: WirePullRequestRef = {
@@ -466,7 +533,7 @@ function stablePullRequestSubscriber(
   if (existing !== undefined) return existing;
   const sub: SubscribeFn = (listener) => {
     const stopObs = subscribeObservation(key, listener);
-    const stopWatch = retainPortWatch(port, cwd, ref, normalized.projectId);
+    const stopWatch = retainPortWatch(port, cwd, ref, normalized.projectId, client);
     return () => {
       stopWatch();
       stopObs();
@@ -494,7 +561,7 @@ export function useSharedPullRequestSummary(
           number: normalized.number,
         });
   return useSyncExternalStore(
-    stablePullRequestSubscriber(port, enabled && live, cwd, normalized),
+    stablePullRequestSubscriber(port, enabled && live, cwd, normalized, client),
     () => (key === null ? null : readObservedSummary(key)),
     () => null,
   );
@@ -516,10 +583,13 @@ const detailAtomFamily = Atom.family((serialized: string) => {
     let generation = 0;
     let stopPrSub: (() => void) | null = null;
     let stopCapWatch: (() => void) | null = null;
+    let stopRefreshWatch: (() => void) | null = null;
 
     const stopLivePr = () => {
       stopPrSub?.();
       stopPrSub = null;
+      stopRefreshWatch?.();
+      stopRefreshWatch = null;
     };
 
     const stopObs = subscribeObservation(key, () => {
@@ -545,12 +615,10 @@ const detailAtomFamily = Atom.family((serialized: string) => {
       typeof client.watchForgeCapability === "function" &&
       typeof client.pullRequestGet === "function"
     ) {
-      const load = () => {
-        const cwd = resolveForgeCwd(normalized, client);
-        if (cwd === null) return;
+      const read = (cwd: string, refresh: boolean) => {
         const currentGen = ++generation;
         void client
-          .pullRequestGet({ cwd, pullRequest: ref, includeDetail: true })
+          .pullRequestGet({ cwd, pullRequest: ref, includeDetail: true, ...(refresh ? { refresh: true } : {}) })
           .then((result) => {
             if (!live || currentGen !== generation) return;
             if (!result.ok) {
@@ -575,6 +643,11 @@ const detailAtomFamily = Atom.family((serialized: string) => {
               ),
             );
           });
+      };
+      const load = () => {
+        const cwd = resolveForgeCwd(normalized, client);
+        if (cwd === null) return;
+        read(cwd, false);
         stopLivePr();
         if (typeof client.subscribePullRequest === "function") {
           stopPrSub = client.subscribePullRequest(
@@ -594,6 +667,13 @@ const detailAtomFamily = Atom.family((serialized: string) => {
             },
           );
         }
+        // C-3b: each moved refresh epoch reads the detail again with refresh (the live subscription above stays as it
+        // is). The watch lives only while the forge capability is on: stopLivePr ends it with the subscription.
+        stopRefreshWatch = watchPullRequestRefreshRevision(client, () => {
+          if (!live) return;
+          const nextCwd = resolveForgeCwd(normalized, client);
+          if (nextCwd !== null) read(nextCwd, true);
+        });
       };
 
       stopCapWatch = client.watchForgeCapability((flag) => {
