@@ -5,7 +5,9 @@ import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // showContextMenuFallback (GOAT 2 has no native menu bridge). Items whose host command does not exist yet stay in
 // v1's place, disabled, with GOAT 2's "comes with a later update" note (never hidden). Items v1 shows only behind a
 // capability GOAT 2 does not have (bot follow, promote, find, branch, fork, SSH, guest share, turn into project,
-// project filter) stay off, as v1 leaves them off for a server without them.
+// project filter) stay off, as v1 leaves them off for a server without them. A thread on another machine filters by the
+// project here it shows under (remoteCardGroupOf), copies a link naming its machine, and keeps Project settings
+// disabled: Settings > Projects edits this machine's projects only (settingsScope.tsx SETTINGS_DEVICE_ONLY_PATHS).
 import { EnvironmentId, ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat/contracts";
 import type { TimestampFormat } from "@goat/contracts/settings";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
@@ -28,6 +30,7 @@ import { requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx"
 import type { SidebarProjectSnapshot } from "../../../sidebarProjectGrouping.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { forkOperation } from "../forkOperation.ts";
+import { remoteCardGroupOf } from "./sidebarProjects.ts";
 import { setNewThreadWorkspace, targetNewThread, targetNewThreadMachine } from "../newThreadDraft.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";
 import { openThreadFindForId } from "../timeline/openThreadFind.ts";
@@ -39,10 +42,12 @@ import { webT } from "../../../../i18n/index.ts";
 /** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
 export const LATER_UPDATE = "Comes with a later update";
 
+// "project-settings": no host forwards it, so on a remote card it is always disabled and its pick does nothing (this
+// machine's Settings would open with another machine's project id).
 const REMOTE_ACTIONS = new Set<string>([
   "pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "auto-settle",
   "rename", "regenerate-title", "fork", "fork:current",
-  "fork:worktree",
+  "fork:worktree", "project-settings",
 ]);
 const isRemoteAction = (id: string) => REMOTE_ACTIONS.has(id) || id.startsWith("snooze:") || id.startsWith("auto-settle:");
 /** What a host with remoteThreadCommands forwards to a remote thread (REMOTE_THREAD_OPS); the rest stays disabled. */
@@ -213,9 +218,26 @@ export function threadMenuItems(
   return { items: card.machine ? disableRemoteActions(laterDisabled(items), card.machine, options) : laterDisabled(items), snoozePresets };
 }
 
-/** goat-thread link markdown for "Copy > Thread" (GOAT's thread link form). */
-export function threadLinkMarkdown(card: ThreadCard): string {
-  return "[" + card.title + "](goat-thread://v1/" + card.id + ")";
+/**
+ * Markdown for "Copy > Thread". A thread on this machine: GOAT's thread link form. A thread on another machine: the
+ * machine-scoped link the composer writes for a remote thread chip (`thread:<node>:<id>`, both parts URI-encoded;
+ * client-runtime commandMethod.ts renderMappedReadableReference), which MarkdownThreadLink opens on that machine
+ * wherever it is pasted, so a bare id never resolves on the wrong machine.
+ */
+export function threadLinkMarkdown(card: Pick<ThreadCard, "id" | "title"> & { readonly machine?: { readonly nodeId: string } | null | undefined }): string {
+  if (!card.machine) return "[" + card.title + "](goat-thread://v1/" + card.id + ")";
+  const label = card.title.replace(/[[\]\\\r\n]/g, " ").replace(/\s+/g, " ").trim() || card.id;
+  return `[Thread: ${label}](thread:${encodeURIComponent(card.machine.nodeId)}:${encodeURIComponent(card.id)})`;
+}
+
+/** The project group a card's "Filter by project" scopes to: its own project here, or for a thread on another machine
+ * the group it shows under (remoteCardGroupOf, as the list scope and the Projects view place it); null when none. */
+export function threadMenuProjectGroup(card: ThreadCard, projectGroups: ReadonlyArray<SidebarProjectSnapshot>): SidebarProjectSnapshot | null {
+  if (card.machine) return remoteCardGroupOf(card, projectGroups);
+  if (card.projectId === null) return null;
+  return projectGroups.find((project) =>
+    project.memberProjectRefs.some((ref) => ref.environmentId === GOAT2_ENVIRONMENT_ID && ref.projectId === card.projectId),
+  ) ?? null;
 }
 
 /** What a menu pick does: the host commands and the row's own actions. */
@@ -461,14 +483,7 @@ export function openSidebarThreadMenu(input: {
   readonly onOpenProjectSettings: (projectId: string | null) => void;
 }): void {
   const { card, position, projectGroups, scopeKeys, setScopeKeys, hostClient, forkingRef } = input;
-  const threadProjectGroup =
-    card.projectId === null
-      ? null
-      : (projectGroups.find((project) =>
-          project.memberProjectRefs.some(
-            (ref) => ref.environmentId === GOAT2_ENVIRONMENT_ID && ref.projectId === card.projectId,
-          ),
-        ) ?? null);
+  const threadProjectGroup = threadMenuProjectGroup(card, projectGroups);
   const projectFilter =
     threadProjectGroup && !threadProjectGroup.archived
       ? { label: threadProjectGroup.displayName, isActive: scopeKeys.includes(threadProjectGroup.projectKey) }

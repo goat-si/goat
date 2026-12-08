@@ -25,7 +25,7 @@ import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipI
 import { usePersistentComposerStop } from "./usePersistentComposerStop.ts";
 import { ComposerPrimaryActionButton } from "../composer/ComposerPrimaryActionButton.tsx";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
-import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
+import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown, ThreadLocation, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
@@ -45,7 +45,7 @@ import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } f
 import { BotCodingFold } from "./BotCodingFold.tsx";
 import { useBotCodingFoldKeys } from "./useBotCodingFoldKeys.ts";
 import type { UiState } from "../ui-state/uiState.ts";
-import { replaceNextPlace } from "../ui-state/history.ts";
+import { replaceNextPlace, replaceNextThreadRedirect } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { subscribeModelPickerToggle } from "../ui-state/v1ShortcutsDispatch.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
@@ -157,14 +157,29 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
 const REMOTE_CARD_WAIT_MS = 10_000;
 
 /**
+ * Where a RemoteThreadPending view opens instead, from its own locate_thread answer (follow-up of #4464): the store key
+ * of the thread on the one other machine the host names, or on this machine when the host holds it itself. Null when
+ * the answer names the view's own machine, several machines (ambiguous) or none: the view stays.
+ */
+export function remotePendingRedirectKey(location: ThreadLocation, threadId: string, pendingNodeId: string): string | null {
+  if (location.outcome === "local") return threadId;
+  if (location.outcome === "remote" && location.machine && location.machine.nodeId !== pendingNodeId) return threadKey(threadId, location.machine);
+  return null;
+}
+
+/**
  * A thread on another machine whose card this app does not hold yet (a child or a link of a thread on that machine):
  * the machine is linked while this shows so the card can arrive, and an unreachable machine says so, never the
- * new-thread hero (owner bug 2026-12-04; wording as TurnThreadCards' remote card).
+ * new-thread hero (owner bug 2026-12-04; wording as TurnThreadCards' remote card). When the host's answer says the
+ * thread runs on another machine, or here, it opens it there (onRedirect) instead of waiting on this one.
  */
-export function RemoteThreadPending({ machine, threadId, settled }: { machine: MachineRef; threadId: string; settled: boolean }) {
+export function RemoteThreadPending({ machine, threadId, settled, onRedirect }: { machine: MachineRef; threadId: string; settled: boolean; onRedirect: (key: string) => void }) {
   useMachineInterest(machine, "focus", { open: true });
   const client = useClient();
   const open = useMachineOpenState(machine.nodeId);
+  // The latest handler, read when the answer arrives: a new closure each render never asks the host again.
+  const redirectRef = useRef(onRedirect);
+  redirectRef.current = onRedirect;
   const name = machine.name.trim() || machine.nodeId;
   // Once the machine is linked and this app's cards are settled the card may still be missing: it can be older than
   // the hot cards this host keeps per machine (goat2-mesh MAX_HOT_CARDS). Asking the host where it is (locate_thread)
@@ -184,6 +199,8 @@ export function RemoteThreadPending({ machine, threadId, settled }: { machine: M
       if (!live) return;
       if (!result.ok) { setAnswer("failed"); return; }
       const location = result.value;
+      const redirect = remotePendingRedirectKey(location, threadId, machine.nodeId);
+      if (redirect !== null) { redirectRef.current(redirect); return; }
       const unreachable = (location.unreachable ?? []).some((m) => m.nodeId === machine.nodeId);
       setAnswer(location.outcome === "remote" && location.machine?.nodeId === machine.nodeId ? "there"
         : location.outcome === "not_found" && !unreachable ? "missing" : "failed");
@@ -835,7 +852,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
               {webT(snap.connection === "closed" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, modeLocale)}
             </div>
           : selected === null && pendingRemote !== null
-          ? <RemoteThreadPending key={ui.threadId} machine={pendingRemote.machine} threadId={pendingRemote.threadId} settled={snap.cardsCaughtUp} />
+          ? <RemoteThreadPending key={ui.threadId} machine={pendingRemote.machine} threadId={pendingRemote.threadId} settled={snap.cardsCaughtUp}
+              onRedirect={(key) => { replaceNextThreadRedirect(); setUi({ threadId: key, nativeAgent: null }); }} />
           : selected === null || selectedKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={threadCards} stamp={stamp}
