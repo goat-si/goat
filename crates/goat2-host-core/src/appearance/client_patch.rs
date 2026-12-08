@@ -109,12 +109,12 @@ fn check_theme(theme: &mut EnvironmentThemeRecord) -> Result<(), String> {
     if theme.appearance != "light" && theme.appearance != "dark" {
         return Err("appearance must be light or dark".into());
     }
-    check_colors("colors", &theme.colors)?;
-    if let Some(variants) = &theme.variants {
-        if let Some(light) = &variants.light {
+    check_colors("colors", &mut theme.colors)?;
+    if let Some(variants) = &mut theme.variants {
+        if let Some(light) = &mut variants.light {
             check_colors("variants.light", light)?;
         }
-        if let Some(dark) = &variants.dark {
+        if let Some(dark) = &mut variants.dark {
             check_colors("variants.dark", dark)?;
         }
     }
@@ -133,12 +133,16 @@ fn check_theme(theme: &mut EnvironmentThemeRecord) -> Result<(), String> {
     Ok(())
 }
 
-fn check_colors(field: &str, colors: &AppearanceThemeColors) -> Result<(), String> {
+/// Bounds and checks one color map. Roles whose names no client can apply (anything but ASCII letters,
+/// digits, hyphens and underscores, such as an editor's `editor.background`) are dropped first: the
+/// theme importer keeps every key of an imported file, and refusing them would refuse the whole save.
+fn check_colors(field: &str, colors: &mut AppearanceThemeColors) -> Result<(), String> {
     if colors.len() > MAX_THEME_COLOR_ROLES {
         return Err(format!(
             "{field}: at most {MAX_THEME_COLOR_ROLES} color roles"
         ));
     }
+    colors.retain(|role, _| usable_color_role(role));
     if colors
         .iter()
         .any(|(role, value)| role.len() > MAX_THEME_ID_BYTES || value.len() > MAX_THEME_COLOR_BYTES)
@@ -147,6 +151,11 @@ fn check_colors(field: &str, colors: &AppearanceThemeColors) -> Result<(), Strin
     }
     sanitizer::validate_theme_color_syntax(colors)
         .map_err(|rejection| format!("{field}: {}", rejection.code))
+}
+
+/// A color role name a theme can apply: the names the sanitizer accepts, within the id length bound.
+fn usable_color_role(role: &str) -> bool {
+    valid_theme_id(role)
 }
 
 fn valid_theme_id(id: &str) -> bool {
@@ -210,6 +219,34 @@ mod tests {
             ..Default::default()
         };
         assert!(checked_client_patch(patch).is_ok());
+    }
+
+    #[test]
+    fn color_roles_no_theme_can_apply_are_dropped_and_the_theme_is_kept() {
+        let mut imported = theme("custom-editor");
+        imported
+            .colors
+            .insert("editor.background".into(), "#1e1e1e".into());
+        imported.colors.insert("tab border".into(), "#333333".into());
+        imported.variants = Some(goat2_contracts::EnvironmentThemeVariants {
+            light: Some(
+                [("canvas", "#fafafa"), ("text", "#111111"), ("list.hover", "#eeeeee")]
+                    .into_iter()
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect(),
+            ),
+            dark: None,
+        });
+        let saved = checked_client_patch(ClientAppearancePatch {
+            custom_themes: Some(vec![imported]),
+            ..Default::default()
+        })
+        .expect("a theme with extra editor roles is saved");
+        let saved = &saved.custom_themes.unwrap()[0];
+        let roles: Vec<&str> = saved.colors.keys().map(String::as_str).collect();
+        assert_eq!(roles, ["canvas", "text"]);
+        let light = saved.variants.as_ref().unwrap().light.as_ref().unwrap();
+        assert_eq!(light.keys().map(String::as_str).collect::<Vec<_>>(), ["canvas", "text"]);
     }
 
     #[test]
