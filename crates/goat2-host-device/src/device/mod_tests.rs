@@ -1064,3 +1064,146 @@ async fn h2_11_emergency_stop_physical_sessions_broadcasts_sse_for_physical_andr
     assert!(evt.revision > rev_before);
     assert_eq!(evt.devices[0].paused, Some(true));
 }
+
+/// AND-16: `device.close({ shutdown: true })` from the only thread holding an Android emulator
+/// shuts it down even when the emulator was started outside GOAT (a person's `emulator -avd`).
+#[tokio::test]
+async fn and16_close_shutdown_stops_externally_started_emulator_held_by_one_thread() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+
+    let fake = FakeDeviceHost::with_android(vec![
+        FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
+    enable_device_support(&svc, true).await;
+
+    let session = svc
+        .open(DeviceOpenInput {
+            thread_id: "t-and16".to_owned(),
+            host_id: None,
+            device_id: "goat-dev".to_owned(),
+            platform: DevicePlatform::Android,
+            boot: Some(true),
+        })
+        .await
+        .expect("open of a running external emulator by AVD name");
+    assert_eq!(session.device_id, "emulator-5554");
+    assert!(
+        fake.hub().log().boots.is_empty(),
+        "already running: no boot"
+    );
+
+    svc.close(DeviceCloseInput {
+        thread_id: "t-and16".to_owned(),
+        host_id: None,
+        device_id: Some("goat-dev".to_owned()),
+        shutdown: Some(true),
+    })
+    .await
+    .expect("close(shutdown: true) by the only holder must shut the emulator down");
+    assert_eq!(fake.hub().log().shutdowns, vec!["emulator-5554".to_owned()]);
+    assert!(svc.sessions_for_thread("t-and16").await.is_empty());
+}
+
+/// AND-16: a thread may not shut down an emulator it did not boot while another thread still has
+/// it open; nothing is closed or shut down and the refusal is `unsupported`.
+#[tokio::test]
+async fn and16_close_shutdown_refuses_external_emulator_shared_with_another_thread() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+
+    let fake = FakeDeviceHost::with_android(vec![
+        FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
+    enable_device_support(&svc, true).await;
+    for thread in ["t-a", "t-b"] {
+        svc.open(DeviceOpenInput {
+            thread_id: thread.to_owned(),
+            host_id: None,
+            device_id: "emulator-5554".to_owned(),
+            platform: DevicePlatform::Android,
+            boot: Some(true),
+        })
+        .await
+        .unwrap();
+    }
+    let err = svc
+        .close(DeviceCloseInput {
+            thread_id: "t-a".to_owned(),
+            host_id: None,
+            device_id: Some("emulator-5554".to_owned()),
+            shutdown: Some(true),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.code, err.reason.as_str()),
+        ("device_action_unavailable", "unsupported")
+    );
+    assert!(fake.hub().log().shutdowns.is_empty());
+    assert_eq!(svc.sessions_for_thread("t-a").await.len(), 1);
+    assert_eq!(svc.sessions_for_thread("t-b").await.len(), 1);
+}
+
+/// AND-19: after the emulator is killed outside GOAT the AVD is listed again under its name;
+/// closing by that AVD name must still close the session held on its old `emulator-*` serial
+/// instead of leaving it in `open[]`.
+#[tokio::test]
+async fn and19_close_by_avd_name_after_external_kill_prunes_stale_serial_session() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+
+    for shutdown in [false, true] {
+        let fake =
+            FakeDeviceHost::with_android(vec![FakeHubDevice::android("goat-dev", "goat-dev")]);
+        let tmp = tempfile::tempdir().unwrap();
+        let svc =
+            DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
+        enable_device_support(&svc, true).await;
+        let session = svc
+            .open(DeviceOpenInput {
+                thread_id: "t-and19".to_owned(),
+                host_id: None,
+                device_id: "goat-dev".to_owned(),
+                platform: DevicePlatform::Android,
+                boot: Some(true),
+            })
+            .await
+            .unwrap();
+        assert_eq!(session.device_id, "emulator-5554");
+
+        assert!(fake.hub().simulate_external_emulator_exit("emulator-5554"));
+        let listed = svc.list(false, None).await.unwrap();
+        assert!(
+            listed
+                .devices
+                .iter()
+                .any(|d| d.id == "goat-dev" && !d.booted),
+            "the killed AVD is listed again by name"
+        );
+        assert_eq!(
+            listed.sessions.len(),
+            1,
+            "the stale serial session is still open"
+        );
+
+        svc.close(DeviceCloseInput {
+            thread_id: "t-and19".to_owned(),
+            host_id: None,
+            device_id: Some("goat-dev".to_owned()),
+            shutdown: Some(shutdown),
+        })
+        .await
+        .unwrap_or_else(|e| panic!("close by AVD name (shutdown={shutdown}) failed: {e:?}"));
+        assert!(
+            svc.sessions_for_thread("t-and19").await.is_empty(),
+            "close by AVD name (shutdown={shutdown}) must prune the stale emulator-5554 session"
+        );
+        assert!(svc.inner.lock().unwrap().android_avd_aliases.is_empty());
+        assert!(
+            fake.hub().log().shutdowns.is_empty(),
+            "an emulator that already exited is not shut down again"
+        );
+    }
+}

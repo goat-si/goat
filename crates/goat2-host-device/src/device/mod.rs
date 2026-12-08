@@ -2190,6 +2190,7 @@ impl DeviceService {
         F: FnOnce() -> bool,
     {
         let closing: Vec<DeviceSession>;
+        let mut to_shutdown: Vec<(DeviceSession, ShutdownPolicy)> = Vec::new();
         {
             let _close = self.close_lock.lock().await;
             if !still_applies() {
@@ -2198,27 +2199,34 @@ impl DeviceService {
             let state = self.state().await;
             closing = state
                 .sessions
-                .into_iter()
+                .iter()
                 .filter(|s| {
                     s.thread_id == input.thread_id
                         && input.host_id.as_deref().is_none_or(|h| s.host_id == h)
                         && input.device_id.as_deref().is_none_or(|d| {
                             s.device_id == d
                                 || self.resolve_device_alias(&s.host_id, d) == s.device_id
+                                // AND-19: an emulator killed outside GOAT is listed again under its
+                                // AVD name, so the name no longer resolves to the serial the session
+                                // still holds; the alias recorded at open does.
+                                || self.recorded_android_avd_serial(&s.host_id, d).as_deref()
+                                    == Some(s.device_id.as_str())
                         })
                 })
+                .cloned()
                 .collect();
             if input.shutdown == Some(true) {
                 // Validate shutdown policy BEFORE dropping sessions so disallowed shutdowns
                 // (physical devices, unowned emulators) stay fail-closed.
                 for session in &closing {
+                    if Self::android_emulator_already_exited(&state.devices, session) {
+                        continue;
+                    }
+                    let policy = Self::close_shutdown_policy(&state.sessions, session);
                     let _ = self
-                        .prepare_shutdown_device(
-                            Some(&session.host_id),
-                            &session.device_id,
-                            ShutdownPolicy::OwnedOnly,
-                        )
+                        .prepare_shutdown_device(Some(&session.host_id), &session.device_id, policy)
                         .await?;
+                    to_shutdown.push((session.clone(), policy));
                 }
             }
             if !closing.is_empty() {
@@ -2273,13 +2281,52 @@ impl DeviceService {
                 },
             )
             .await;
-        if input.shutdown == Some(true) {
-            for session in &closing {
-                self.shutdown_device(Some(&session.host_id), &session.device_id)
-                    .await?;
-            }
+        for (session, policy) in &to_shutdown {
+            self.shutdown_device_with_policy(Some(&session.host_id), &session.device_id, *policy)
+                .await?;
         }
         flush_res
+    }
+
+    /// Shutdown policy for `device.close({ shutdown: true })`. The closing thread may stop an
+    /// emulator it did not boot (a person's `emulator -avd`) when no other thread still has that
+    /// device open; a device shared with another thread keeps the GOAT-booted-only rule.
+    /// Physical devices are refused by `prepare_shutdown_device` under every policy.
+    fn close_shutdown_policy(
+        sessions: &[DeviceSession],
+        closing: &DeviceSession,
+    ) -> ShutdownPolicy {
+        let shared = sessions.iter().any(|s| {
+            s.thread_id != closing.thread_id
+                && s.host_id == closing.host_id
+                && s.device_id == closing.device_id
+        });
+        if shared {
+            ShutdownPolicy::OwnedOnly
+        } else {
+            ShutdownPolicy::ExplicitUserStop
+        }
+    }
+
+    /// An Android emulator session whose `emulator-*` serial is no longer listed as running has
+    /// already exited (killed outside GOAT); closing it needs no shutdown.
+    fn android_emulator_already_exited(devices: &[DeviceSummary], session: &DeviceSession) -> bool {
+        session.platform == DevicePlatform::Android
+            && operations::is_android_emulator_serial(&session.device_id)
+            && !devices
+                .iter()
+                .any(|d| d.host_id == session.host_id && d.id == session.device_id && d.booted)
+    }
+
+    /// The `emulator-*` serial recorded when a session was opened by AVD name, whether or not that
+    /// emulator is still running.
+    fn recorded_android_avd_serial(&self, host_id: &str, avd_name: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .android_avd_aliases
+            .get(&(host_id.to_owned(), avd_name.to_owned()))
+            .cloned()
     }
 
     pub async fn shutdown_device(

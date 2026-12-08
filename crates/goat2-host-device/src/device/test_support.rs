@@ -210,6 +210,22 @@ impl FakeHubState {
         true
     }
 
+    /// Simulates an Android emulator killed outside GOAT (`adb emu kill`, window closed): the running
+    /// serial disappears and the AVD is listed again under its name, shut down. Nothing is logged as
+    /// a GOAT shutdown.
+    pub fn simulate_external_emulator_exit(&self, serial: &str) -> bool {
+        let mut devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(dev) = devices
+            .iter_mut()
+            .find(|d| d.id == serial && d.platform == DevicePlatform::Android)
+        else {
+            return false;
+        };
+        dev.booted = false;
+        dev.id = dev.name.clone();
+        true
+    }
+
     fn restart_streams(&self) {
         *self.stop.lock().unwrap_or_else(|p| p.into_inner()) = watch::channel(false).0;
     }
