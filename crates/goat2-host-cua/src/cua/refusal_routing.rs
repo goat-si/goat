@@ -287,6 +287,13 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: None,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
+        "ambiguous_window_target" => PassThroughGuidance {
+            reason: "Multiple windows or only off-screen/non-visible windows matched this app; nothing was sent.",
+            next_step: "Call screen.discover() and bind the exact window with screen.app({ bundleId, windowId }), or bring an off-screen/minimized window forward before invoking menus.",
+            next_call: Some("await screen.discover()"),
+            playbook: Some("multi-window-appkit"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
         "window_id_not_found" | "window_target_not_found" | "window_target_resolution_failed" => {
             PassThroughGuidance {
                 reason: "The bound window is no longer present; nothing was sent.",
@@ -974,5 +981,18 @@ mod tests {
             RecoveryAction::Stop,
             "session_revoked must remain Stop"
         );
+    }
+
+    #[test]
+    fn ambiguous_window_target_routes_to_discover_with_multi_window_playbook() {
+        assert_eq!(
+            classify_refusal_tier(Some("ambiguous_window_target"), "refused"),
+            RefusalTier::PassThrough
+        );
+        let guidance = pass_through_guidance("ambiguous_window_target");
+        assert_eq!(guidance.next_call, Some("await screen.discover()"));
+        assert_eq!(guidance.playbook, Some("multi-window-appkit"));
+        assert_eq!(guidance.recovery_action, RecoveryAction::UseDifferentTool);
+        assert!(guidance.next_step.contains("windowId"));
     }
 }
