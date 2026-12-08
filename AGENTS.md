@@ -176,6 +176,12 @@ On 2026-11-29 one Mac held 26 simulators (88 GB, 15 of them task-named clones li
 "Lane M iPhone SE", 3-8 GB each, never deleted), three simulators left booted for days, 3 Android AVDs with 7.5 GB of
 quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
 
+- **Phone Use first (owner 2026-12-08).** Drive iPhones/iPads, iOS Simulators and Android emulators or devices through
+  GOAT Phone Use: `device.list` / `device.open`, then `screen.phone()` in `goat_screen_run` for every UI step
+  (observe, screenshot, tap, swipe, text and Korean input, opening apps). Never script UI with raw
+  `adb shell input/screencap/uiautomator` or `xcrun simctl io/ui`. `adb` and `xcrun simctl` stay for build, install,
+  `adb reverse`, `logcat` and boot/erase/shutdown, or a fallback after `screen.phone()` refused or failed: report that
+  fallback with the refusal code and file or fix the Phone Use bug instead of silently working around it.
 - **Reuse, never clone per task.** iOS: use `GOAT Dev iPhone` / `GOAT Dev iPad` (create once if missing with
   `xcrun simctl create`); to get a clean device run `xcrun simctl erase <id>`, never create a new named one. Android: use
   the one AVD `goat-dev`; never create an AVD per task.

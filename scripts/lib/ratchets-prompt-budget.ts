@@ -21,9 +21,10 @@ export const PROMPT_INSTRUCTIONS_FILE = "crates/goat2-host-core/src/core/instruc
 export const PROMPT_REGISTRY_FILE = "crates/goat2-host-mcp-catalog/src/registry.json";
 export const PROMPT_SKILLS_FILE = "crates/goat2-host-skills/src/skills/builtin.rs";
 export const PROMPT_MCP_FILE = "crates/goat2-host-mcp/src/mcp/listing.rs";
-/** Resident skill cores compose_session_instructions adds (code mode, browser, computer use, screen code). */
+/** Resident skill cores compose_session_instructions adds (code mode, browser, computer use, screen code, phone use). */
 export const PROMPT_SKILL_ITEMS = [
   "SCREEN_CODE_SKILL_CORE",
+  "PHONE_USE_SKILL_CORE",
   "CODE_MODE_SKILL_CORE",
   "browser_skill_core",
   "computer_use_skill_core",
