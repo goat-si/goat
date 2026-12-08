@@ -75,9 +75,16 @@ describe("FleetUsageFeedController", () => {
     expect(ids).toHaveLength(2);
     expect(t.sent).toContainEqual({ type: "unsubscribe", subId: first });
     expect(rows(t.seen.at(-1)!)).toEqual(["a:offline:2026-12-09T00:01:00Z:10"]);
+    expect(t.seen.at(-1)!.live).toBe(false);
     // A late frame of the old subscription is ignored.
     expect(t.frame({ type: "fleet_usage_delta", subId: first, seq: 6, removed: ["a"] })).toBe(false);
     t.frame({ type: "fleet_usage", subId: ids[1]!, seq: 9, machines: [usage("a", "online", 50)] });
+    expect(rows(t.seen.at(-1)!)).toEqual(["a:online:-:50"]);
+    expect(t.seen.at(-1)!.live).toBe(true);
+    // The host stops serving the feed: no longer live, the subscription ends, the readings stay.
+    t.hostStatus(false);
+    expect(t.seen.at(-1)).toMatchObject({ supported: false, live: false });
+    expect(t.sent.at(-1)).toEqual({ type: "unsubscribe", subId: ids[1] });
     expect(rows(t.seen.at(-1)!)).toEqual(["a:online:-:50"]);
   });
 

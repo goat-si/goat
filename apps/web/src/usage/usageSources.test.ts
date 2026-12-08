@@ -55,6 +55,7 @@ describe("buildUsageSources with the fleet usage feed", () => {
     ]);
     const { sources } = buildUsageSources({
       local,
+      localNodeKnown: true,
       fleetMachines: [fleetMachine("mac-b", "offline", "2026-12-09T00:05:00.000Z")],
       remoteFeeds: {},
       fleetUsage,
@@ -74,7 +75,7 @@ describe("buildUsageSources with the fleet usage feed", () => {
     expect(card.machines.find((m) => m.nodeId === "mac-b")).toMatchObject({ online: false });
   });
 
-  it("lists a machine the fleet usage feed knows before the fleet snapshot names it, and never the host itself twice", () => {
+  it("before the fleet names this machine, lists feed-only machines and takes the row without lastSeenAt as this host", () => {
     const fleetUsage = fold([
       {
         type: "fleet_usage",
@@ -84,7 +85,7 @@ describe("buildUsageSources with the fleet usage feed", () => {
         machines: [reading("host-self", "online", 5), reading("mac-c", "offline", 70, "2026-12-08T23:00:00.000Z")],
       },
     ]);
-    const { sources, nodeIds } = buildUsageSources({ local, fleetMachines: [], remoteFeeds: {}, fleetUsage });
+    const { sources, nodeIds } = buildUsageSources({ local, localNodeKnown: false, fleetMachines: [], remoteFeeds: {}, fleetUsage });
     expect(sources.map((s) => s.machine.nodeId)).toEqual(["local", "mac-c"]);
     expect([...nodeIds]).toEqual(["local", "mac-c"]);
     expect(sources[1]).toMatchObject({ state: "offline", lastSeenAt: "2026-12-08T23:00:00.000Z", feedStatus: "offline" });
@@ -98,6 +99,7 @@ describe("buildUsageSources with the fleet usage feed", () => {
     const off = { ...fleetMachine("mac-off", "offline"), status: { ...fleetMachine("mac-off", "offline").status, enabled: false } } as FleetMachine;
     const { sources } = buildUsageSources({
       local,
+      localNodeKnown: true,
       fleetMachines: [fleetMachine("mac-b", "online", "2026-12-09T00:09:00.000Z"), off],
       remoteFeeds: { "mac-b": live },
       fleetUsage,
@@ -108,8 +110,39 @@ describe("buildUsageSources with the fleet usage feed", () => {
 
   it("falls back to the fleet usage reading while an online machine's own provider feed is still loading", () => {
     const fleetUsage = fold([{ type: "fleet_usage", subId: "u", seq: 1, machines: [reading("mac-b", "online", 40, "2026-12-09T00:09:00.000Z")] }]);
-    const { sources } = buildUsageSources({ local, fleetMachines: [fleetMachine("mac-b", "online")], remoteFeeds: {}, fleetUsage });
+    const { sources } = buildUsageSources({ local, localNodeKnown: true, fleetMachines: [fleetMachine("mac-b", "online")], remoteFeeds: {}, fleetUsage });
     expect(sources[1]?.feedStatus).toBe("loading");
     expect(sources[1]?.entries?.map((e) => e.usage?.windows[0]?.usedPercent)).toEqual([40]);
+  });
+  it("once the fleet names this machine, matches the host's row by node id and keeps a remote row without lastSeenAt", () => {
+    const remoteNoAge: FleetMachineUsage = { ...reading("mac-d", "online", 33), lastSeenAt: undefined } as unknown as FleetMachineUsage;
+    delete (remoteNoAge as { lastSeenAt?: string }).lastSeenAt;
+    const fleetUsage = fold([{ type: "fleet_usage", subId: "u", seq: 1, machines: [reading("local", "online", 5), remoteNoAge] }]);
+    const { sources } = buildUsageSources({ local: { ...local, entries: null, feedStatus: "loading" }, localNodeKnown: true, fleetMachines: [], remoteFeeds: {}, fleetUsage });
+    expect(sources.map((s) => s.machine.nodeId)).toEqual(["local", "mac-d"]);
+    expect(sources[0]?.entries?.map((e) => e.usage?.windows[0]?.usedPercent)).toEqual([5]);
+    expect(sources[0]?.entriesFrom).toBe("fleetUsage");
+    expect(sources[1]).toMatchObject({ lastSeenAt: null, entriesFrom: "fleetUsage" });
+  });
+
+  it("never infers that two cached readings without an account key are one account", () => {
+    const unkeyed = (nodeId: string): FleetMachineUsage => {
+      const r = reading(nodeId, "offline", 40, "2026-12-09T00:05:00.000Z");
+      const p = r.providers[0]!;
+      // Same rolling reset second on both machines: providers-list entries would be merged as "inferred".
+      return { ...r, providers: [{ ...p, usage: { providerInstanceId: "codex", checkedAt: p.usage.checkedAt, windows: [{ id: "5h", kind: "session", label: "5h window", usedPercent: 40, resetsAt: "2026-12-09T05:00:07.000Z" }] } }] };
+    };
+    const fleetUsage = fold([{ type: "fleet_usage", subId: "u", seq: 1, machines: [unkeyed("mac-b"), unkeyed("mac-c")] }]);
+    const { sources } = buildUsageSources({
+      local,
+      localNodeKnown: true,
+      fleetMachines: [fleetMachine("mac-b", "offline"), fleetMachine("mac-c", "offline")],
+      remoteFeeds: {},
+      fleetUsage,
+    });
+    const view = buildFleetAccountQuotaView({ sources, now: NOW });
+    const codex = view.accounts.filter((a) => a.driver === "codex");
+    expect(codex).toHaveLength(2);
+    expect(codex.every((a) => a.attribution === "unattributed")).toBe(true);
   });
 });

@@ -25,6 +25,11 @@ export interface LocalUsageSourceInput {
 
 export interface UsageSourcesInput {
   readonly local: LocalUsageSourceInput;
+  /**
+   * The fleet snapshot named this machine, so local.machine.nodeId is its real node id. Until then the fleet usage row
+   * without lastSeenAt stands for this machine (the FleetMachineUsage contract leaves lastSeenAt out only for it).
+   */
+  readonly localNodeKnown: boolean;
   readonly fleetMachines: ReadonlyArray<FleetMachine>;
   readonly remoteFeeds: Readonly<Record<string, ProviderFeedState>>;
   /** The host's subscribe_fleet_usage machines (fleetUsageMachines), or null when the host does not serve it. */
@@ -80,19 +85,21 @@ function readingEntries(usage: FleetMachineUsage | undefined): ReadonlyArray<Ser
 
 /**
  * The local host first, then every enabled machine in the fleet snapshot, then machines only the fleet usage feed
- * knows so far. The host's own machine is the fleet usage row without lastSeenAt (FleetMachineUsage contract); it is
- * the local source, never a second row.
+ * knows so far. The host's own fleet usage row is the local source, never a second row: matched by node id once the
+ * fleet names this machine, else the row without lastSeenAt.
  */
 export function buildUsageSources(input: UsageSourcesInput): UsageSources {
-  const { local, fleetMachines, remoteFeeds, fleetUsage } = input;
+  const { local, localNodeKnown, fleetMachines, remoteFeeds, fleetUsage } = input;
   const usageByNode = new Map<string, FleetMachineUsage>();
   let selfUsage: FleetMachineUsage | undefined;
   for (const usage of fleetUsage ?? []) {
-    if (usage.lastSeenAt === undefined) selfUsage ??= usage;
+    const isSelf = localNodeKnown ? usage.machine.nodeId === local.machine.nodeId : usage.lastSeenAt === undefined;
+    if (isSelf) selfUsage ??= usage;
     else usageByNode.set(usage.machine.nodeId, usage);
   }
+  const localReadings = local.entries === null ? readingEntries(selfUsage) : null;
   const sources: FleetMachineProviderSource[] = [
-    { ...local, isLocal: true, entries: local.entries ?? readingEntries(usageByNode.get(local.machine.nodeId) ?? selfUsage) },
+    { ...local, isLocal: true, entries: local.entries ?? localReadings, ...(localReadings !== null ? { entriesFrom: "fleetUsage" as const } : {}) },
   ];
   const nodeIds = new Set<string>([local.machine.nodeId]);
   const disabled = new Set<string>();
@@ -105,6 +112,7 @@ export function buildUsageSources(input: UsageSourcesInput): UsageSources {
     const remoteFeed = remoteFeeds[nodeId];
     const liveEntries = online && remoteFeed?.status === "live" ? (remoteFeed.providers ?? null) : null;
     const usage = usageByNode.get(nodeId);
+    const readings = liveEntries === null ? readingEntries(usage) : null;
     sources.push({
       machine: m.status.machine,
       isLocal: false,
@@ -112,7 +120,8 @@ export function buildUsageSources(input: UsageSourcesInput): UsageSources {
       lastSeenAt: m.status.lastSeenAt ?? usage?.lastSeenAt ?? null,
       feedStatus: remoteFeedStatus(remoteFeed, online),
       refusal: remoteFeed?.refusal ?? null,
-      entries: liveEntries ?? readingEntries(usage) ?? (online ? (remoteFeed?.providers ?? null) : null),
+      entries: liveEntries ?? readings ?? (online ? (remoteFeed?.providers ?? null) : null),
+      ...(readings !== null ? { entriesFrom: "fleetUsage" as const } : {}),
     });
   }
   for (const usage of usageByNode.values()) {
@@ -121,6 +130,7 @@ export function buildUsageSources(input: UsageSourcesInput): UsageSources {
     nodeIds.add(nodeId);
     const online = usage.state === "online";
     const remoteFeed = remoteFeeds[nodeId];
+    const live = online && remoteFeed?.status === "live";
     sources.push({
       machine: usage.machine,
       isLocal: false,
@@ -128,7 +138,8 @@ export function buildUsageSources(input: UsageSourcesInput): UsageSources {
       lastSeenAt: usage.lastSeenAt ?? null,
       feedStatus: remoteFeedStatus(remoteFeed, online),
       refusal: remoteFeed?.refusal ?? null,
-      entries: online && remoteFeed?.status === "live" ? (remoteFeed.providers ?? null) : readingEntries(usage),
+      entries: live ? (remoteFeed.providers ?? null) : readingEntries(usage),
+      ...(live ? {} : { entriesFrom: "fleetUsage" as const }),
     });
   }
   return { sources, nodeIds };

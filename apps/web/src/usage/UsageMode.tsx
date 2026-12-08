@@ -145,6 +145,7 @@ export function UsageMode(props: {
       refusal: providersRefused,
       entries,
     },
+    localNodeKnown: localFleetMachine != null,
     fleetMachines,
     remoteFeeds,
     fleetUsage: fleetUsage.supported === true || fleetUsage.machines.length > 0 ? fleetUsage.machines : null,

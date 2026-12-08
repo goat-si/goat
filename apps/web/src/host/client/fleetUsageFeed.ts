@@ -90,9 +90,10 @@ export class FleetUsageFeedController {
       if (next === this.fold) return true;
       this.fold = next;
       if (next.needsResync) {
-        // A seq gap: the readings stay as they were until the new subscription's snapshot.
+        // A seq gap: the readings stay as they were, no longer live, until the new subscription's snapshot.
         this.unsubscribe();
         this.subscribe();
+        if (this.feed.live) this.publish({ ...this.feed, live: false });
         return true;
       }
       this.publish({ ...this.feed, live: true, machines: fleetUsageMachines(next), refusal: null });
@@ -106,7 +107,9 @@ export class FleetUsageFeedController {
   }
 
   private onSupported(supported: boolean) {
-    if (supported !== this.feed.supported) this.publish({ ...this.feed, supported });
+    if (supported !== this.feed.supported || (!supported && this.feed.live)) {
+      this.publish({ ...this.feed, supported, live: supported && this.feed.live });
+    }
     if (supported && this.subId === null && this.open && this.watchers.size > 0 && this.feed.refusal === null) this.subscribe();
     else if (!supported) this.unsubscribe();
   }

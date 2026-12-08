@@ -374,22 +374,39 @@ export function V1UsageScreen({
                 onOpenProviderSettings={onOpenProviderSettings}
               />
             ) : selectedMachine && !selectedMachine.online && usageScope ? (
-              <div
-                role="status"
-                data-usage-machine-offline={selectedMachine.nodeId}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/30 px-4 py-5 text-sm text-muted-foreground"
-              >
-                <span>{t("usage.fleet.machineOfflineDetail", { machine: selectedMachine.name })}</span>
-                <div className="flex items-center gap-2">
-                  <Button size="xs" variant="outline" onClick={() => usageScope.onSelectMachine(null)}>
-                    {t("usage.fleet.returnAllMachines")}
-                  </Button>
-                  {onOpenProviderSettings ? (
-                    <Button size="xs" variant="outline" onClick={() => onOpenProviderSettings()}>
-                      {t("usage.sidebar.configureProviders")}
+              <div className="flex flex-col gap-4">
+                <div
+                  role="status"
+                  data-usage-machine-offline={selectedMachine.nodeId}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/30 px-4 py-5 text-sm text-muted-foreground"
+                >
+                  <span>{t("usage.fleet.machineOfflineDetail", { machine: selectedMachine.name })}</span>
+                  <div className="flex items-center gap-2">
+                    <Button size="xs" variant="outline" onClick={() => usageScope.onSelectMachine(null)}>
+                      {t("usage.fleet.returnAllMachines")}
                     </Button>
-                  ) : null}
+                    {onOpenProviderSettings ? (
+                      <Button size="xs" variant="outline" onClick={() => onOpenProviderSettings()}>
+                        {t("usage.sidebar.configureProviders")}
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
+                {/* P3-2: the host's fleet usage feed keeps an offline machine's last readings; each shows its age. */}
+                {quotaView.sections.length > 0 ? (
+                  <RemainingView
+                    entries={entries}
+                    providersRefused={providersRefused}
+                    quotaView={quotaView}
+                    hasActiveFilter={hasActiveFilter}
+                    now={now}
+                    timestampFormat={timestampFormat}
+                    refreshing={refreshing}
+                    onRefresh={() => void handleRefresh()}
+                    onClearProviderFilters={handleClearProviderFilters}
+                    onOpenProviderSettings={onOpenProviderSettings}
+                  />
+                ) : null}
               </div>
             ) : (
               <RemainingView
