@@ -18,6 +18,7 @@ pub mod private_fs;
 pub mod process;
 pub mod spawn_guard;
 pub mod time;
+pub mod tool_media;
 pub mod tool_redaction;
 pub mod verbatim;
 #[cfg(windows)]

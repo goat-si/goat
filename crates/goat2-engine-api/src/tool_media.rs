@@ -1,0 +1,512 @@
+//! Images a tool row carries from files an engine names (lane ENG-MEDIA, owner 2026-12-08).
+//!
+//! Some agents leave only a file's location in a tool result: a read of a workspace image, an
+//! image saved in the agent's own folder (Antigravity's brain folder, goat2-engine-acp
+//! `agents/antigravity_media.rs`). A driver reads such a file with [read_image_below] and appends
+//! the image block a Codex `view_image` row carries (`{"type": "image", "mimeType", "data"}`,
+//! goat2-engine-codex `detail::load_raster_image_block`) with [append_tool_images]; the host keeps it
+//! as a thread blob (goat2-host-core `core/tool_images.rs`) and web and mobile draw it in the row.
+//!
+//! The read follows the host's thread media rules (goat2-host-assets `assets/thread_media.rs`):
+//! - only names below a root the driver chose (the thread's workspace or the session's own engine
+//!   folder), each a plain name ([is_plain_name]: no `.`, `..`, separator, drive, stream, `%`,
+//!   control character or `.git`), the last one ending in an image extension;
+//! - every folder opened from `/` one name at a time with `O_NOFOLLOW` along the canonical root,
+//!   the file checked with `fstatat(AT_SYMLINK_NOFOLLOW)`, opened `O_NOFOLLOW | O_NONBLOCK` and
+//!   checked again (same device and inode, a regular file with one link, at most the limit);
+//! - the bytes must sniff as the PNG, JPEG, GIF or WebP the extension names.
+//!
+//! Windows has no `openat`, so nothing is read there (as the host's thread media).
+
+use std::path::{Component, Path};
+
+use goat2_contracts::TurnItemBody;
+use serde_json::{Value, json};
+
+/// Largest image read (the Codex `view_image` and host tool image bound).
+pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+/// Most images one tool row carries (the host's `MAX_TOOL_OUTPUT_IMAGES_PER_ITEM`).
+pub const MAX_IMAGES: usize = 8;
+/// Most image bytes one tool row carries (the host's `MAX_TOOL_OUTPUT_IMAGES_TOTAL_BYTES`).
+pub const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+/// Longest base64 text kept for one inline image (the host's bound, a little whitespace allowed).
+pub const MAX_BASE64_CHARS: usize = (MAX_IMAGE_BYTES as usize).div_ceil(3) * 4;
+/// Longest name below a root, and the most names.
+const MAX_NAME_BYTES: usize = 255;
+const MAX_PARTS: usize = 32;
+
+/// The four raster types tool images may be, by their first bytes.
+pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// The raster type a file name's extension names, if it is one of the four.
+pub fn image_mime_for_name(name: &str) -> Option<&'static str> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    if stem.is_empty() {
+        return None;
+    }
+    match extension.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// One of the four raster types, written any case (`image/jpg` as `image/jpeg`).
+pub fn raster_mime(mime: &str) -> Option<&'static str> {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/gif" => Some("image/gif"),
+        "image/webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// The Codex `view_image` block for `bytes` of type `mime`.
+pub fn image_block(mime: &str, bytes: &[u8]) -> Value {
+    json!({
+        "type": "image",
+        "mimeType": mime,
+        "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+    })
+}
+
+/// An inline image a tool result already carries, as the Codex block: an MCP block
+/// (`{"type": "image", "mimeType", "data"}`) or an Anthropic one (`{"type": "image", "source":
+/// {"type": "base64", "media_type", "data"}}`) of a raster type, its base64 within
+/// [MAX_BASE64_CHARS]. The host decodes, sniffs and bounds it again.
+pub fn inline_image_block(block: &Value) -> Option<Value> {
+    if block.get("type").and_then(Value::as_str) != Some("image") {
+        return None;
+    }
+    let (mime, data) = match block.get("source") {
+        Some(source) => {
+            if source.get("type").and_then(Value::as_str) != Some("base64") {
+                return None;
+            }
+            (
+                source.get("media_type").and_then(Value::as_str)?,
+                source.get("data").and_then(Value::as_str)?,
+            )
+        }
+        None => (
+            block.get("mimeType").and_then(Value::as_str)?,
+            block.get("data").and_then(Value::as_str)?,
+        ),
+    };
+    let mime = raster_mime(mime)?;
+    if data.is_empty() || data.len() > MAX_BASE64_CHARS {
+        return None;
+    }
+    Some(json!({"type": "image", "mimeType": mime, "data": data}))
+}
+
+/// Whether `value` (a tool output: a block list, an MCP result with a `content` list, or one
+/// block) already holds an inline image block.
+pub fn has_inline_images(value: &Value) -> bool {
+    match value {
+        Value::Array(blocks) => blocks.iter().any(|b| inline_image_block(b).is_some()),
+        Value::Object(map) => match map.get("content") {
+            Some(Value::Array(blocks)) => blocks.iter().any(|b| inline_image_block(b).is_some()),
+            _ => inline_image_block(value).is_some(),
+        },
+        _ => false,
+    }
+}
+
+/// A name a read may walk: not empty, `.` or `..`, at most [MAX_NAME_BYTES], without a separator,
+/// drive or stream mark (`:`), `%`, NUL or control character, and not `.git`.
+pub fn is_plain_name(name: &str) -> bool {
+    !(name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.len() > MAX_NAME_BYTES
+        || name.contains(['/', '\\', ':', '\0', '%'])
+        || name.chars().any(char::is_control)
+        || name.eq_ignore_ascii_case(".git"))
+}
+
+/// The names below `root` that `path` (absolute, or relative to `root`) names, when every one is
+/// a plain name ([is_plain_name]) and the last names an image. An absolute path must start with
+/// `root` as written or as its canonical form; nothing is resolved on disk here.
+pub fn image_parts_below(root: &Path, path: &str) -> Option<Vec<String>> {
+    let path = path.trim();
+    if path.is_empty() || path.len() > MAX_PARTS * (MAX_NAME_BYTES + 1) || path.contains('\0') {
+        return None;
+    }
+    let requested = Path::new(path);
+    let relative = if requested.is_absolute() {
+        if !root.is_absolute() {
+            return None;
+        }
+        let canonical = root.canonicalize().ok();
+        requested.strip_prefix(root).ok().or_else(|| {
+            canonical
+                .as_deref()
+                .and_then(|c| requested.strip_prefix(c).ok())
+        })?
+    } else {
+        requested
+    };
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        let name = name.to_str()?;
+        if !is_plain_name(name) {
+            return None;
+        }
+        parts.push(name.to_owned());
+    }
+    if parts.is_empty() || parts.len() > MAX_PARTS {
+        return None;
+    }
+    image_mime_for_name(parts.last()?)?;
+    Some(parts)
+}
+
+/// The image `path` names below `root` ([image_parts_below]), read with [read_image_below] and
+/// given as the Codex block, at most `limit` bytes.
+pub fn image_block_below(root: &Path, path: &str, limit: u64) -> Option<(Value, u64)> {
+    let parts = image_parts_below(root, path)?;
+    let names: Vec<&str> = parts.iter().map(String::as_str).collect();
+    let (mime, bytes) = read_image_below(root, &names, limit)?;
+    Some((image_block(mime, &bytes), bytes.len() as u64))
+}
+
+/// The image at `root`/`parts`: every name plain ([is_plain_name]), the last with an image
+/// extension; read without following a link anywhere below `/` (the root's canonical form is
+/// walked), a regular file with one link of at most `limit` (and [MAX_IMAGE_BYTES]) bytes, whose
+/// bytes sniff as the type its extension names. None on Windows.
+#[cfg(not(unix))]
+pub fn read_image_below(
+    _root: &Path,
+    _parts: &[&str],
+    _limit: u64,
+) -> Option<(&'static str, Vec<u8>)> {
+    None
+}
+
+/// The image at `root`/`parts`: every name plain ([is_plain_name]), the last with an image
+/// extension; read without following a link anywhere below `/` (the root's canonical form is
+/// walked), a regular file with one link of at most `limit` (and [MAX_IMAGE_BYTES]) bytes, whose
+/// bytes sniff as the type its extension names. None on Windows.
+#[cfg(unix)]
+pub fn read_image_below(
+    root: &Path,
+    parts: &[&str],
+    limit: u64,
+) -> Option<(&'static str, Vec<u8>)> {
+    use std::io::Read as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    let limit = limit.min(MAX_IMAGE_BYTES);
+    let (name, folders) = parts.split_last()?;
+    if parts.len() > MAX_PARTS || !parts.iter().all(|p| is_plain_name(p)) {
+        return None;
+    }
+    let mime = image_mime_for_name(name)?;
+    let canonical = root.canonicalize().ok()?;
+    let mut dir = anchored::open_root(&canonical).ok()?;
+    for segment in folders {
+        dir = anchored::open_dir_at(&dir, segment).ok()?;
+    }
+    let before = anchored::stat_at(&dir, name).ok()?;
+    if (before.st_mode & libc::S_IFMT) != libc::S_IFREG
+        || before.st_nlink != 1
+        || before.st_size <= 0
+        || before.st_size as u64 > limit
+    {
+        return None;
+    }
+    let file = anchored::open_file_at(&dir, name).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.len() == 0
+        || meta.len() > limit
+        || meta.dev() != before.st_dev as u64
+        || meta.ino() != before.st_ino as u64
+    {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > limit {
+        return None;
+    }
+    (sniff_image(&bytes)? == mime).then_some((mime, bytes))
+}
+
+/// A finished DynamicTool row's output with `images` (Codex image blocks) after what it already
+/// shows, in the shapes the host's tool image intake and the clients read: a text output becomes a
+/// text block followed by the images, a block list or an MCP `content` list gets them appended,
+/// any other value stays as `structuredContent` beside them. At most [MAX_IMAGES] images in all;
+/// an omitted output stays omitted, and other rows are left as they are.
+pub fn append_tool_images(body: &mut TurnItemBody, images: Vec<Value>) {
+    let TurnItemBody::DynamicTool {
+        output,
+        output_omitted,
+        ..
+    } = body
+    else {
+        return;
+    };
+    if images.is_empty() || *output_omitted == Some(true) {
+        return;
+    }
+    let is_image = |block: &Value| block.get("type").and_then(Value::as_str) == Some("image");
+    let append = |blocks: &mut Vec<Value>, images: Vec<Value>| {
+        let room = MAX_IMAGES.saturating_sub(blocks.iter().filter(|b| is_image(b)).count());
+        blocks.extend(images.into_iter().take(room));
+    };
+    match output.take() {
+        None => *output = Some(Value::Array(images.into_iter().take(MAX_IMAGES).collect())),
+        Some(Value::String(text)) => {
+            let mut blocks = vec![json!({"type": "text", "text": text})];
+            append(&mut blocks, images);
+            *output = Some(Value::Array(blocks));
+        }
+        Some(Value::Array(mut blocks)) => {
+            append(&mut blocks, images);
+            *output = Some(Value::Array(blocks));
+        }
+        Some(Value::Object(mut map)) if map.get("content").is_some_and(Value::is_array) => {
+            if let Some(Value::Array(blocks)) = map.get_mut("content") {
+                append(blocks, images);
+            }
+            *output = Some(Value::Object(map));
+        }
+        Some(Value::Object(map)) => {
+            *output = Some(json!({
+                "content": images.into_iter().take(MAX_IMAGES).collect::<Vec<_>>(),
+                "structuredContent": Value::Object(map),
+            }));
+        }
+        Some(other) => {
+            let mut blocks = vec![json!({"type": "text", "text": other.to_string()})];
+            append(&mut blocks, images);
+            *output = Some(Value::Array(blocks));
+        }
+    }
+}
+
+/// Link-free opens below a canonical root (the walk goat2-host-assets `files/anchored.rs` does
+/// for workspace files; this crate sits below it).
+#[cfg(unix)]
+pub mod anchored {
+    use std::ffi::{CString, OsStr};
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Component, Path};
+
+    fn name(segment: &str) -> io::Result<CString> {
+        if segment.is_empty() || segment == "." || segment == ".." || segment.contains('/') {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        CString::new(segment).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    }
+
+    fn os_name(segment: &OsStr) -> io::Result<CString> {
+        if segment.is_empty() || segment.as_bytes().contains(&b'/') {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        CString::new(segment.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    }
+
+    fn owned(fd: libc::c_int) -> io::Result<OwnedFd> {
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fd` was just returned by a successful open and nothing else owns it.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    fn open_dir(dir: &OwnedFd, segment: &CString) -> io::Result<OwnedFd> {
+        // SAFETY: valid descriptor and NUL-terminated name.
+        owned(unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                segment.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        })
+    }
+
+    /// `root` (canonical, absolute) walked from `/` one name at a time without following a link.
+    pub fn open_root(root: &Path) -> io::Result<OwnedFd> {
+        if !root.is_absolute() {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        // SAFETY: a valid NUL-terminated string.
+        let mut dir = owned(unsafe {
+            libc::open(
+                c"/".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        })?;
+        for component in root.components() {
+            match component {
+                Component::RootDir => {}
+                Component::Normal(segment) => dir = open_dir(&dir, &os_name(segment)?)?,
+                _ => return Err(io::Error::from(io::ErrorKind::InvalidInput)),
+            }
+        }
+        Ok(dir)
+    }
+
+    /// The folder `segment` in `dir`, refused when it is a link.
+    pub fn open_dir_at(dir: &OwnedFd, segment: &str) -> io::Result<OwnedFd> {
+        open_dir(dir, &name(segment)?)
+    }
+
+    /// `lstat` of `segment` in `dir`.
+    pub fn stat_at(dir: &OwnedFd, segment: &str) -> io::Result<libc::stat> {
+        let segment = name(segment)?;
+        // SAFETY: zeroed `stat` is a valid out-parameter; valid descriptor and NUL-terminated name.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        let code = unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                segment.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if code < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(stat)
+    }
+
+    /// The file `segment` in `dir` for reading, never through a link; non-blocking so a FIFO
+    /// swapped in cannot hang the reader (the caller checks the kind).
+    pub fn open_file_at(dir: &OwnedFd, segment: &str) -> io::Result<File> {
+        let segment = name(segment)?;
+        // SAFETY: valid descriptor and NUL-terminated name.
+        let fd = owned(unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                segment.as_ptr(),
+                libc::O_RDONLY
+                    | libc::O_NOFOLLOW
+                    | libc::O_NONBLOCK
+                    | libc::O_NOCTTY
+                    | libc::O_CLOEXEC,
+            )
+        })?;
+        Ok(File::from(fd))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000IHDR";
+
+    #[test]
+    fn plain_names_and_parts_below_a_root() {
+        for bad in [
+            "", ".", "..", ".git", ".GIT", "a:b", "a%2f", "a\\b", "a\u{7}",
+        ] {
+            assert!(!is_plain_name(bad), "{bad:?}");
+        }
+        assert!(is_plain_name("shot 1.png"));
+        let root = Path::new("/w/s");
+        assert_eq!(
+            image_parts_below(root, "/w/s/a/b.png"),
+            Some(vec!["a".to_owned(), "b.png".to_owned()])
+        );
+        assert_eq!(
+            image_parts_below(root, "img/b.JPG"),
+            Some(vec!["img".to_owned(), "b.JPG".to_owned()])
+        );
+        for bad in [
+            "/w/other/b.png",
+            "/w/s/../s/b.png",
+            "../b.png",
+            "/w/s/b.txt",
+            "/w/s/.git/b.png",
+            "/w/s/.png",
+            "/w/s",
+        ] {
+            assert_eq!(image_parts_below(root, bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn inline_blocks_in_both_shapes_become_the_codex_block() {
+        let mcp = json!({"type": "image", "mimeType": "image/PNG", "data": "AAAA"});
+        let anthropic = json!({"type": "image", "source": {"type": "base64", "media_type": "image/jpg", "data": "BBBB"}});
+        assert_eq!(
+            inline_image_block(&mcp),
+            Some(json!({"type": "image", "mimeType": "image/png", "data": "AAAA"}))
+        );
+        assert_eq!(
+            inline_image_block(&anthropic),
+            Some(json!({"type": "image", "mimeType": "image/jpeg", "data": "BBBB"}))
+        );
+        assert_eq!(
+            inline_image_block(&json!({"type": "image", "mimeType": "image/svg+xml", "data": "A"})),
+            None
+        );
+        assert!(has_inline_images(&json!({"content": [mcp]})));
+        assert!(!has_inline_images(&json!("text")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_only_plain_unlinked_images_below_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/ok.png"), PNG).unwrap();
+        std::fs::write(root.join("wrong.jpg"), PNG).unwrap();
+        let outside = dir.path().join("outside.png");
+        std::fs::write(&outside, PNG).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link.png")).unwrap();
+        std::fs::hard_link(&outside, root.join("hard.png")).unwrap();
+        std::os::unix::fs::symlink(dir.path(), root.join("up")).unwrap();
+        let read = |parts: &[&str]| read_image_below(&root, parts, MAX_IMAGE_BYTES);
+        assert_eq!(read(&["sub", "ok.png"]).unwrap().0, "image/png");
+        for parts in [
+            &["wrong.jpg"][..],
+            &["link.png"],
+            &["hard.png"],
+            &["up", "outside.png"],
+            &["sub", "..", "sub", "ok.png"],
+            &["missing.png"],
+        ] {
+            assert!(read(parts).is_none(), "{parts:?}");
+        }
+        assert!(read_image_below(&root, &["sub", "ok.png"], 4).is_none());
+        // A root reached through a link is walked as its canonical form.
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let path = format!("{}/sub/ok.png", alias.to_str().unwrap());
+        assert!(image_block_below(&alias, &path, MAX_IMAGE_BYTES).is_some());
+        let canonical = format!(
+            "{}/sub/ok.png",
+            root.canonicalize().unwrap().to_str().unwrap()
+        );
+        assert!(image_block_below(&alias, &canonical, MAX_IMAGE_BYTES).is_some());
+    }
+}
