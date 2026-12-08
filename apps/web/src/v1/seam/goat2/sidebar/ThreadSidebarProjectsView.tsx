@@ -107,6 +107,17 @@ function wakeMsOf(thread: Pick<EnvironmentThreadShell, "snoozedUntil">): number 
   return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
 }
 
+/** A project is collapsed under its key or, for a folder bucket, under a key one of its folders had before. */
+function bucketCollapsed(collapsed: ReadonlySet<string>, bucket: Pick<ProjectFolderBucket, "key" | "aliasKeys">): boolean {
+  return collapsed.has(bucket.key) || (bucket.aliasKeys ?? []).some((alias) => collapsed.has(alias));
+}
+
+/** Opens a project: drops its key and every earlier key it was collapsed under. */
+function expandBucket(collapsed: Set<string>, bucket: Pick<ProjectFolderBucket, "key" | "aliasKeys">): void {
+  collapsed.delete(bucket.key);
+  for (const alias of bucket.aliasKeys ?? []) collapsed.delete(alias);
+}
+
 function isUrgentProjectThread(
   key: string,
   card: Goat2SidebarCard | undefined,
@@ -133,8 +144,8 @@ interface ProjectFolderBucket {
   readonly machineName?: string | undefined;
   /** A folder bucket's parent folders, shown when another folder bucket of the same machine has the same name. */
   readonly pathHint?: string | undefined;
-  /** A folder bucket's folder (its tooltip). */
-  readonly folderRoot?: string | undefined;
+  /** Earlier keys of a folder bucket (one per folder, from before buckets merged by repository). */
+  readonly aliasKeys?: readonly string[] | undefined;
   readonly groupedProjectCount: number;
   readonly primaryProjectRef: ScopedProjectRef | null;
   readonly primaryProjectId: string | null;
@@ -164,48 +175,61 @@ interface FolderMember {
  * folders, as few as tell them apart.
  */
 function folderBucketsOf(members: readonly FolderMember[]): ProjectFolderBucket[] {
-  const parent = members.map((_, index) => index);
-  const find = (index: number): number => {
-    let at = index;
-    while (parent[at]! !== at) {
-      parent[at] = parent[parent[at]!]!;
-      at = parent[at]!;
+  interface Node { up: Node | null; readonly member: FolderMember }
+  const top = (node: Node): Node => {
+    let root = node;
+    while (root.up !== null) root = root.up;
+    for (let at: Node | null = node; at !== null && at !== root; ) {
+      const next: Node | null = at.up;
+      at.up = root;
+      at = next;
     }
-    return at;
+    return root;
   };
-  const firstBy = new Map<string, number>();
-  members.forEach((member, index) => {
-    const links = [`root\0${member.scope}\0${member.root}`];
-    if (member.repositoryKey !== null) links.push(`repo\0${member.scope}\0${member.repositoryKey}`);
+  const nodes: Node[] = members.map((member) => ({ up: null, member }));
+  const firstBy = new Map<string, Node>();
+  for (const node of nodes) {
+    const { scope, root, repositoryKey } = node.member;
+    const links = [`root\0${scope}\0${root}`];
+    if (repositoryKey !== null) links.push(`repo\0${scope}\0${repositoryKey}`);
     for (const link of links) {
       const first = firstBy.get(link);
-      if (first === undefined) firstBy.set(link, index);
-      else parent[find(index)] = find(first);
+      if (first === undefined) {
+        firstBy.set(link, node);
+        continue;
+      }
+      const a = top(node);
+      const b = top(first);
+      if (a !== b) a.up = b;
     }
-  });
-  const groups = new Map<number, FolderMember[]>();
-  members.forEach((member, index) => {
-    const root = find(index);
-    const group = groups.get(root);
-    if (group) group.push(member);
-    else groups.set(root, [member]);
-  });
-  const buckets = [...groups.values()].map((group) => {
-    const named = group.toSorted((a, b) => Number(b.exact) - Number(a.exact) || a.root.length - b.root.length || a.root.localeCompare(b.root))[0]!;
-    const repositoryKey = group.flatMap((member) => (member.repositoryKey === null ? [] : [member.repositoryKey])).toSorted()[0];
-    const scope = named.scope === "" ? "" : `@${named.scope}:`;
-    return {
-      key: repositoryKey === undefined ? `folder:${scope}${named.root}` : `folder:${scope}repo:${repositoryKey}`,
+  }
+  const groups = new Map<Node, FolderMember[]>();
+  for (const node of nodes) {
+    const root = top(node);
+    groups.set(root, [...(groups.get(root) ?? []), node.member]);
+  }
+  const scopePrefix = (scope: string) => (scope === "" ? "" : `@${scope}:`);
+  const buckets = [...groups.values()].flatMap((group) => {
+    const [named] = group.toSorted((a, b) => Number(b.exact) - Number(a.exact) || a.root.length - b.root.length || a.root.localeCompare(b.root));
+    if (named === undefined) return [];
+    const [repositoryKey] = group.flatMap((member) => (member.repositoryKey === null ? [] : [member.repositoryKey])).toSorted();
+    const scope = scopePrefix(named.scope);
+    const key = repositoryKey === undefined ? `folder:${scope}${named.root}` : `folder:${scope}repo:${repositoryKey}`;
+    // The keys these folders had before buckets merged by repository: a project collapsed under one stays collapsed.
+    const aliasKeys = [...new Set(group.map((member) => `folder:${scopePrefix(member.scope)}${member.root}`))].filter((alias) => alias !== key);
+    return [{
+      key,
+      aliasKeys,
       scope: named.scope,
+      root: named.root,
       displayName: named.title,
       machineName: named.machineName,
-      folderRoot: named.root,
       groupedProjectCount: 1,
       primaryProjectRef: null,
       primaryProjectId: null,
       workspaceRoot: null,
       threads: group.map((member) => member.thread),
-    };
+    }];
   });
   const sameName = new Map<string, typeof buckets>();
   for (const bucket of buckets) {
@@ -215,13 +239,13 @@ function folderBucketsOf(members: readonly FolderMember[]): ProjectFolderBucket[
   const hints = new Map<string, string>();
   for (const clash of sameName.values()) {
     if (clash.length < 2) continue;
-    const parents = clash.map((bucket) => bucket.folderRoot.split(/[\\/]/).filter(Boolean).slice(0, -1));
-    const longest = Math.max(...parents.map((segments) => segments.length));
+    const parentsOf = clash.map((bucket) => ({ key: bucket.key, parents: bucket.root.split(/[\\/]/).filter(Boolean).slice(0, -1) }));
+    const longest = Math.max(...parentsOf.map(({ parents }) => parents.length));
     let depth = 1;
-    while (depth < longest && new Set(parents.map((segments) => segments.slice(-depth).join("/"))).size < clash.length) depth += 1;
-    clash.forEach((bucket, index) => hints.set(bucket.key, parents[index]!.slice(-depth).join("/") || "/"));
+    while (depth < longest && new Set(parentsOf.map(({ parents }) => parents.slice(-depth).join("/"))).size < clash.length) depth += 1;
+    for (const { key, parents } of parentsOf) hints.set(key, parents.slice(-depth).join("/") || "/");
   }
-  return buckets.map(({ scope: _scope, ...bucket }) => ({ ...bucket, pathHint: hints.get(bucket.key) }));
+  return buckets.map(({ scope: _scope, root: _root, ...bucket }) => ({ ...bucket, pathHint: hints.get(bucket.key) }));
 }
 
 export interface ThreadSidebarProjectsViewProps {
@@ -291,10 +315,11 @@ export function ThreadSidebarProjectsView({
     else setLocalSnoozedOpen(next);
   };
 
-  const toggleProject = (projectKey: string) => {
+  const toggleProject = (bucket: ProjectFolderBucket) => {
+    const projectKey = bucket.key;
     // Owner rule 2026-12-05 (GOAT 1 keeps it, LegacySidebar.tsx:1382,1391 @916b5ccc1b2): collapsing a project puts it
     // back on its preview, so opening it again lists the short list. New threads arriving while it is open leave it alone.
-    if (!collapsedKeys.has(projectKey)) {
+    if (!bucketCollapsed(collapsedKeys, bucket)) {
       setExpandedAllKeys((current) => {
         if (!current.has(projectKey)) return current;
         const next = new Set(current);
@@ -304,7 +329,7 @@ export function ThreadSidebarProjectsView({
     }
     setCollapsedKeys((current) => {
       const next = new Set(current);
-      if (next.has(projectKey)) next.delete(projectKey);
+      if (bucketCollapsed(current, bucket)) expandBucket(next, bucket);
       else next.add(projectKey);
       return next;
     });
@@ -544,7 +569,7 @@ export function ThreadSidebarProjectsView({
   for (const thread of effectivePinnedRows) recordUnread(thread);
   for (const thread of visibleSnoozed) recordUnread(thread);
   const bucketViews = orderedBuckets.map((bucket) => {
-    const expanded = !collapsedKeys.has(bucket.key);
+    const expanded = !bucketCollapsed(collapsedKeys, bucket);
     const showAll = expandedAllKeys.has(bucket.key);
     const identity = deriveProjectIdentity(bucket.displayName);
     const urgentThreads = bucket.threads.filter((thread) => {
@@ -593,7 +618,7 @@ export function ThreadSidebarProjectsView({
   // their own state. One open project is enough to offer Collapse all. Collapsing puts each project back on its
   // preview, as a single collapse does; running and needs-you threads still show under a collapsed project.
   const visibleBucketKeys = orderedBuckets.map((bucket) => bucket.key);
-  const allVisibleCollapsed = visibleBucketKeys.every((key) => collapsedKeys.has(key));
+  const allVisibleCollapsed = orderedBuckets.every((bucket) => bucketCollapsed(collapsedKeys, bucket));
   const toggleAllLabel = allVisibleCollapsed
     ? webT("sidebar.projects.expandAll")
     : webT("sidebar.projects.collapseAll");
@@ -601,7 +626,7 @@ export function ThreadSidebarProjectsView({
     if (allVisibleCollapsed) {
       setCollapsedKeys((current) => {
         const next = new Set(current);
-        for (const key of visibleBucketKeys) next.delete(key);
+        for (const bucket of orderedBuckets) expandBucket(next, bucket);
         return next;
       });
       return;
@@ -679,7 +704,7 @@ export function ThreadSidebarProjectsView({
                 type="button"
                 aria-expanded={expanded}
                 data-project-group-toggle={bucket.key}
-                onClick={() => toggleProject(bucket.key)}
+                onClick={() => toggleProject(bucket)}
                 className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-sm font-medium text-sidebar-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
               >
                 <ChevronRightIcon
@@ -691,7 +716,7 @@ export function ThreadSidebarProjectsView({
                 <ProjectMonogram text={identity.monogram} color={identity.color} className="size-4 shrink-0" />
                 <span className="min-w-0 flex-1 truncate">{bucket.displayName}</span>
                 {bucket.pathHint ? (
-                  <span data-project-path={bucket.key} title={bucket.folderRoot} className="min-w-0 shrink-[100] truncate text-3xs text-secondary-label">
+                  <span data-project-path={bucket.key} className="min-w-0 shrink-[100] truncate text-3xs text-secondary-label">
                     {bucket.pathHint}
                   </span>
                 ) : null}

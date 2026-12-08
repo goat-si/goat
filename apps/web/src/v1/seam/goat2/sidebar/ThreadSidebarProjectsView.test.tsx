@@ -548,7 +548,6 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
         { key: "folder:@node-cc01:repo:github.com/someone/goat", name: "goat", path: "forks", machine: "cc-01", rows: ["fork"] },
         { key: "folder:@node-lidge:repo:github.com/lidge-jun/goat", name: "goat", path: null, machine: "lidge", rows: ["lidge"] },
       ]);
-      expect(host.querySelector<HTMLElement>('[data-project-path="folder:@node-cc01:repo:github.com/someone/goat"]')?.title).toBe("/home/ubuntu/forks/goat");
     });
 
     it("collapses the merged row, keeps it collapsed across a remount, and Expand all opens it", () => {
@@ -569,6 +568,24 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
       act(() => again.querySelector<HTMLButtonElement>('[data-projects-toggle-all="collapse"]')!.click());
       act(() => again.querySelector<HTMLButtonElement>('[data-projects-toggle-all="expand"]')!.click());
       expect(rowsOf(again, merged).sort()).toEqual(["main", "older"]);
+      expect(window.localStorage.getItem("goat2:sidebar:collapsed-projects")).toBeNull();
+    });
+
+    it("keeps a folder collapsed under its earlier key once its bucket merges by repository, until it is opened", () => {
+      const legacy = "folder:@node-cc01:/home/ubuntu/Developer/goat";
+      window.localStorage.setItem("goat2:sidebar:collapsed-projects", JSON.stringify([legacy]));
+      const merged = "folder:@node-cc01:repo:github.com/lidge-jun/goat";
+      const host = render(
+        [
+          folderCard("main", "/home/ubuntu/Developer/goat", { mainRoot: "/home/ubuntu/Developer/goat", repositoryKey: "github.com/lidge-jun/goat" }),
+          folderCard("older", "/home/ubuntu/.goat2/worktrees/goat/goat_lane-1a2b", { repositoryKey: "github.com/lidge-jun/goat" }),
+        ],
+        [],
+      );
+      const toggle = () => host.querySelector<HTMLButtonElement>(`[data-project-group-toggle="${merged}"]`)!;
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+      act(() => toggle().click());
+      expect(toggle().getAttribute("aria-expanded")).toBe("true");
       expect(window.localStorage.getItem("goat2:sidebar:collapsed-projects")).toBeNull();
     });
   });
