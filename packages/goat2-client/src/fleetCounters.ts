@@ -1,4 +1,4 @@
-import type { FleetMachine, FleetMachineWork } from "@goat2/contracts-rs";
+import type { FleetMachine, FleetMachineWork, ThreadCounters } from "@goat2/contracts-rs";
 
 /**
  * Plane ① machine counters of the 3-Plane Fleet/Card Sync design (FLEET-P1-CLIENT-MONOTONIC-COUNTERS).
@@ -142,43 +142,107 @@ function countField(value: unknown): number | undefined {
 
 export type MachineCounterFields = Omit<MachineThreadCounts, "running" | "attention">;
 
-/** The Plane ① counter field names, in a fixed order (fleet summaries, `FleetMachineWork`). */
-export const MACHINE_COUNTER_FIELDS = [
-  "completed",
-  "completedUnread",
-  "failed",
-  "total",
-  "storeEpoch",
-  "counterSeq",
-] as const satisfies ReadonlyArray<keyof MachineCounterFields>;
-
 /**
- * Reads the Plane ① fields (completed, completedUnread, failed, total, storeEpoch, counterSeq) a host sends on a
- * fleet summary or `FleetMachineWork`, so clients pick them up once the host does without a migration. A malformed
- * field is left out, never guessed.
+ * Reads the host's authoritative `ThreadCounters` (#4495) from `source.counters`, the field `FleetMachineWork` and
+ * `FleetMachineSummary` carry them in. The counters are one tally taken at one `(storeEpoch, counterSeq)`, so a
+ * malformed or incomplete one is dropped whole, never partly used; the caller then falls back to the top-level counts
+ * an older host sends.
  */
-export function machineCounterFields(source: object): MachineCounterFields {
-  const extra = source as Readonly<Record<string, unknown>>;
-  const completed = countField(extra.completed);
-  const completedUnread = countField(extra.completedUnread);
-  const failed = countField(extra.failed);
-  const total = countField(extra.total);
-  const counterSeq = countField(extra.counterSeq);
-  const storeEpoch =
-    typeof extra.storeEpoch === "string" && extra.storeEpoch.length > 0 ? extra.storeEpoch : undefined;
-  return {
-    ...(completed !== undefined ? { completed } : {}),
-    ...(completedUnread !== undefined ? { completedUnread } : {}),
-    ...(failed !== undefined ? { failed } : {}),
-    ...(total !== undefined ? { total } : {}),
-    ...(storeEpoch !== undefined ? { storeEpoch } : {}),
-    ...(counterSeq !== undefined ? { counterSeq } : {}),
-  };
+export function threadCountersOf(source: object): ThreadCounters | undefined {
+  const raw = (source as { readonly counters?: unknown }).counters;
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const c = raw as Readonly<Record<string, unknown>>;
+  if (typeof c.storeEpoch !== "string" || c.storeEpoch.length === 0) return undefined;
+  const counterSeq = countField(c.counterSeq);
+  const running = countField(c.running);
+  const attention = countField(c.attention);
+  const completed = countField(c.completed);
+  const completedUnread = countField(c.completedUnread);
+  const failed = countField(c.failed);
+  const total = countField(c.total);
+  if (
+    counterSeq === undefined ||
+    running === undefined ||
+    attention === undefined ||
+    completed === undefined ||
+    completedUnread === undefined ||
+    failed === undefined ||
+    total === undefined
+  ) {
+    return undefined;
+  }
+  return { storeEpoch: c.storeEpoch, counterSeq, running, attention, completed, completedUnread, failed, total };
 }
 
-/** Reads a host's `FleetMachineWork` as counts, with the Plane ① fields it carries (`machineCounterFields`). */
+/**
+ * The Plane ① fields (completed, completedUnread, failed, total, storeEpoch, counterSeq) of the `ThreadCounters` a host
+ * sends in `counters` on a fleet summary or `FleetMachineWork`; none for a host that sends no valid counters.
+ */
+export function machineCounterFields(source: object): MachineCounterFields {
+  const counters = threadCountersOf(source);
+  if (counters === undefined) return {};
+  const { running: _running, attention: _attention, ...fields } = counters;
+  return fields;
+}
+
+/**
+ * Reads a host's `FleetMachineWork` as counts: its `ThreadCounters` when it sends them (running and attention
+ * included), else the top-level running/attention of a host before #4495.
+ */
 export function machineCountsOfWork(work: FleetMachineWork): MachineThreadCounts {
-  return { running: work.running, attention: work.attention, ...machineCounterFields(work) };
+  const counters = threadCountersOf(work);
+  if (counters === undefined) return { running: work.running, attention: work.attention };
+  return counters;
+}
+
+/** The counts as the `ThreadCounters` they were read from, when they carry a whole tally. */
+export function threadCountersOfCounts(counts: MachineThreadCounts): ThreadCounters | undefined {
+  const { storeEpoch, counterSeq, running, attention, completed, completedUnread, failed, total } = counts;
+  if (
+    storeEpoch === undefined ||
+    counterSeq === undefined ||
+    completed === undefined ||
+    completedUnread === undefined ||
+    failed === undefined ||
+    total === undefined
+  ) {
+    return undefined;
+  }
+  return { storeEpoch, counterSeq, running, attention, completed, completedUnread, failed, total };
+}
+
+/** Whether two machines' `ThreadCounters` are the same tally at the same `(storeEpoch, counterSeq)`; both absent is the same. */
+export function sameThreadCounters(a: ThreadCounters | undefined, b: ThreadCounters | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return (
+    a.storeEpoch === b.storeEpoch &&
+    a.counterSeq === b.counterSeq &&
+    a.running === b.running &&
+    a.attention === b.attention &&
+    a.completed === b.completed &&
+    a.completedUnread === b.completedUnread &&
+    a.failed === b.failed &&
+    a.total === b.total
+  );
+}
+
+/**
+ * The remote machines whose counts a client takes from their host: listed online and not a cached record, with valid
+ * `ThreadCounters` on their `work`, keyed by node id. Their loaded cards (whatever links are attached) never change
+ * these counts. The local machine (`localNodeId`) is left out: a client counts its own loaded cards.
+ */
+export function hostCountedRemoteMachines(
+  machines: ReadonlyArray<FleetMachine>,
+  localNodeId: string,
+): ReadonlyMap<string, MachineThreadCounts> {
+  const counted = new Map<string, MachineThreadCounts>();
+  for (const { status, work, cached } of machines) {
+    const nodeId = status.machine.nodeId;
+    if (nodeId === localNodeId || status.state !== "online" || cached === true || work === undefined) continue;
+    if (threadCountersOf(work) === undefined) continue;
+    counted.set(nodeId, machineCountsOfWork(work));
+  }
+  return counted;
 }
 
 /** Store epochs a key remembers as retired; a rebuilt host store gets a new epoch, so a few cover delayed frames. */
@@ -257,7 +321,16 @@ export function orderFleetMachines(
     const held = store.apply(status.machine.nodeId, next);
     if (held === next) return machine;
     changed = true;
-    return { ...machine, work: { ...held.counts, agents: work.agents } };
+    const counters = threadCountersOfCounts(held.counts);
+    return {
+      ...machine,
+      work: {
+        running: held.counts.running,
+        attention: held.counts.attention,
+        agents: work.agents,
+        ...(counters !== undefined ? { counters } : {}),
+      },
+    };
   });
   return changed ? ordered : machines;
 }

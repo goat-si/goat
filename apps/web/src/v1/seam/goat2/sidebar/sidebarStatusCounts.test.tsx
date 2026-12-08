@@ -14,7 +14,7 @@ import type { FleetFeed } from "../../../../host/client.ts";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import { ThreadSidebarStatusView } from "./ThreadSidebarGroupedViews.tsx";
-import { hostCountedMachinesOf, statusSectionCounts } from "./sidebarStatusCounts.ts";
+import { hostCountedMachinesOf, statusSectionCounts, useHostCountedMachines } from "./sidebarStatusCounts.ts";
 
 const PEER = COUNTER_SCENARIO_PEER.nodeId;
 
@@ -164,5 +164,41 @@ describe("ThreadSidebarStatusView headers", () => {
   it("keeps counting loaded rows without host counters", () => {
     expect(render(true, new Map())).toEqual({ needsYou: "2", running: "4", idle: "2" });
     expect(render(false, new Map())).toEqual({ needsYou: "1", running: "1", idle: "1" });
+  });
+});
+
+describe("useHostCountedMachines", () => {
+  it("tells every subscriber, keeps one map while only readings change and counts nothing for no client", () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const watchers = new Set<(feed: FleetFeed) => void>();
+    const client = {
+      watchFleet: (cb: (feed: FleetFeed) => void) => {
+        watchers.add(cb);
+        return () => void watchers.delete(cb);
+      },
+    };
+    const emit = (machines: ReadonlyArray<FleetMachine>) => act(() => watchers.forEach((cb) => cb({ snapshot: snapshotOf(machines), unavailable: null })));
+    const seen: Array<Array<ReadonlyMap<string, MachineThreadCounts>>> = [[], [], []];
+    function Probe(props: { readonly slot: number; readonly client: typeof client | null }) {
+      seen[props.slot]!.push(useHostCountedMachines(props.client));
+      return null;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => root.render(<><Probe slot={0} client={client} /><Probe slot={1} client={client} /><Probe slot={2} client={null} /></>));
+    const state = createFleetSummaryState();
+    emit(applyFleetSummaryFrame(state, COUNTER_SCENARIO[0]!.frame)!.machines);
+    const first = seen[0]!.at(-1)!;
+    expect(first.get(PEER)).toEqual(COUNTER_SCENARIO[0]!.expected);
+    expect(seen[1]!.at(-1)).toBe(first);
+    const renders = seen[0]!.length;
+    emit(applyFleetSummaryFrame(state, COUNTER_SCENARIO[0]!.frame)!.machines.map((m) => ({ ...m, status: { ...m.status, version: "readings-only" } })));
+    expect(seen[0]!.length).toBe(renders);
+    emit(applyFleetSummaryFrame(state, COUNTER_SCENARIO[1]!.frame)!.machines);
+    expect(seen[0]!.at(-1)!.get(PEER)).toMatchObject({ running: COUNTER_SCENARIO[1]!.expected.running, attention: COUNTER_SCENARIO[1]!.expected.attention });
+    expect(seen[1]!.at(-1)).toBe(seen[0]!.at(-1));
+    expect(seen[2]!.every((counted) => counted.size === 0)).toBe(true);
+    act(() => root.unmount());
+    expect(watchers.size).toBe(0);
   });
 });
