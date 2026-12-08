@@ -11,8 +11,10 @@
 //! a status, with status pending or running (`toolStatus`, subagentToolProjection.ts:74-89; the
 //! GOAT 2 contract shows both as running), at the ordinal `resolveItemOrdinal`
 //! (adapter.ts:1115-1122) fixes at first sight. GOAT 2 sends that row once, live only, as
-//! [EngineEvent::ItemStarted] with the item id and ordinal the finished tool keeps, so its
-//! [EngineEvent::ItemCompleted] supersedes it in place. v1 resends the running row when its
+//! [EngineEvent::ItemStarted](goat2_engine_api::EngineEvent::ItemStarted) with the item id and
+//! ordinal the finished tool keeps, so its
+//! [EngineEvent::ItemCompleted](goat2_engine_api::EngineEvent::ItemCompleted) supersedes it in
+//! place. v1 resends the running row when its
 //! status, title or visible output changes (toolPersistence.ts:7-25); GOAT 2 does not (output
 //! streams separately, and the host keeps the one started item until the completion replaces it).
 
