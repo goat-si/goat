@@ -32,3 +32,12 @@ skipped for pinned pushes. A successful pinned push permits PR creation even whe
 fetch refspec intentionally excludes that branch. Real Git and fork fixture tests cover
 custom and excluded mappings and the concurrent tracking update. Five pinned-URL tests
 and 16 fork tests passed on macOS. NOT RUN: Git 2.43 / Linux verification.
+
+Final follow-up checks: `cargo test -p goat2-host-forge --lib` passed 453 tests; the five
+real-Git pinned-URL tests and 16 focused fork tests passed. Strict host-forge Clippy,
+`cargo check -p goat2-host-core -p goat2-host --tests`, formatting and ratchets passed.
+All four host-swap wiring tests and the fork-create wiring test passed. The full
+`forge_wiring` suite had 80 passes and one failure: the known baseline
+`vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval` timed out waiting
+for a websocket frame on this Mac. NOT RUN: Git 2.43 / Linux; coordinator verification
+on lidge remains necessary.
