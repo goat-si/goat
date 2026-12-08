@@ -26,8 +26,11 @@ Baseline `origin/goat2` 9465c30fca.
 
 - Probe test: build the expectation with `std::path::MAIN_SEPARATOR`; production unchanged.
 - Owner ACL: the fallback of `Pinned::open` moves into `Pinned::open_dacl_only` (same behavior).
-  The test now (1) sets the folder's owner to this user first (an elevated token's default owner
-  is Administrators), (2) proves the DACL-only pin and `make_exact` on it on every token, and (3)
+  The test now (1) hands the folder's owner to this user only when it is someone else (an
+  elevated token's default owner is Administrators; setting even the same owner needs
+  WRITE_OWNER), then reads the DACL back and requires exactly the two Modify grants with no
+  WRITE_OWNER or GENERIC_ALL, (2) proves the DACL-only pin and `make_exact` on it on every token,
+  and (3)
   checks `Pinned::open` against the token: without an enabled take-ownership or restore privilege
   the full open must fail with ERROR_ACCESS_DENIED and the pin must not be owner-settable; with one,
   the full open must succeed and the pin is owner-settable. No branch skips an assertion.

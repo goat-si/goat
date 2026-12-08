@@ -35,6 +35,8 @@ fn verdict_of(text: &str, kind: Kind) -> Verdict {
 /// SE_TAKE_OWNERSHIP_PRIVILEGE and SE_RESTORE_PRIVILEGE (wdm.h), the well-known privilege LUIDs.
 const TAKE_OWNERSHIP_PRIVILEGE: u32 = 9;
 const RESTORE_PRIVILEGE: u32 = 18;
+/// GENERIC_ALL (winnt.h): maps to every right on a file, WRITE_OWNER included.
+const GENERIC_ALL: u32 = 0x1000_0000;
 
 /// True when this process's token holds the well-known privilege `luid` enabled.
 fn privilege_enabled(luid: u32) -> bool {
@@ -80,6 +82,47 @@ fn privilege_enabled(luid: u32) -> bool {
             && entry.Luid.HighPart == 0
             && entry.Attributes & SE_PRIVILEGE_ENABLED != 0
     })
+}
+
+/// The DACL entries on `pinned`, read on its handle: (ACE type, SID as text, access mask).
+fn dacl_entries(pinned: &Pinned) -> Vec<(u8, String, u32)> {
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: the handle is open with READ_CONTROL; dacl points into sd, which LocalSd frees.
+    let err = unsafe {
+        GetSecurityInfo(
+            pinned.handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    assert_eq!(err, ERROR_SUCCESS, "GetSecurityInfo(DACL)");
+    let _sd = LocalSd(sd);
+    assert!(!dacl.is_null(), "no DACL");
+    // SAFETY: dacl is a valid ACL inside sd (alive here).
+    let count = unsafe { (*dacl).AceCount };
+    (0..u32::from(count))
+        .map(|index| {
+            let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+            // SAFETY: index < AceCount; GetAce points ace into the ACL.
+            assert_ne!(unsafe { GetAce(dacl, index, &mut ace) }, 0, "GetAce");
+            // SAFETY: every ACE starts with an ACE_HEADER.
+            let kind = unsafe { (*ace.cast::<ACE_HEADER>()).AceType };
+            if kind != ACCESS_ALLOWED {
+                return (kind, String::new(), 0);
+            }
+            let allowed = ace.cast::<ACCESS_ALLOWED_ACE>();
+            // SAFETY: an ACCESS_ALLOWED ACE is an ACCESS_ALLOWED_ACE whose SID starts at SidStart.
+            let (sid, mask): (PSID, u32) =
+                unsafe { ((&raw mut (*allowed).SidStart).cast(), (*allowed).Mask) };
+            (kind, sid_text(sid).unwrap(), mask)
+        })
+        .collect()
 }
 
 /// R1 P2: the pure rule, one departure at a time (owner, protection, ACE count, type, SID,
@@ -379,8 +422,16 @@ fn an_owned_folder_without_write_owner_is_made_exact() {
     let dir = root.path().join("modify-only");
     std::fs::create_dir(&dir).unwrap();
     let sid = user_sid();
-    // This user owns the folder (an elevated token's default owner is Administrators).
-    icacls(&dir, &["/setowner", &format!("*{sid}")]);
+    // This user owns the folder: an elevated token's default owner is Administrators, so hand it
+    // over there (the inherited Full control allows it); where this user already owns it, leave
+    // it, since setting even the same owner needs WRITE_OWNER.
+    if !Pinned::open_readonly(&dir, Kind::Dir)
+        .unwrap()
+        .owned_by_this_user()
+        .unwrap()
+    {
+        icacls(&dir, &["/setowner", &format!("*{sid}")]);
+    }
     icacls(
         &dir,
         &[
@@ -391,6 +442,23 @@ fn an_owned_folder_without_write_owner_is_made_exact() {
             "*S-1-1-0:(OI)(CI)M",
         ],
     );
+    // Fixture: exactly the two Modify grants, so no entry grants WRITE_OWNER and only a privilege
+    // can (GENERIC_ALL would map to it).
+    let entries = dacl_entries(&Pinned::open_readonly(&dir, Kind::Dir).unwrap());
+    let mut sids: Vec<&str> = entries.iter().map(|(_, sid, _)| sid.as_str()).collect();
+    sids.sort_unstable();
+    let mut expected = vec![sid.as_str(), "S-1-1-0"];
+    expected.sort_unstable();
+    assert_eq!(sids, expected, "{}", shown(&dir));
+    for (kind, who, mask) in &entries {
+        assert_eq!(*kind, ACCESS_ALLOWED, "{who}: {}", shown(&dir));
+        assert_eq!(
+            mask & (WRITE_OWNER | GENERIC_ALL),
+            0,
+            "{who}: {}",
+            shown(&dir)
+        );
+    }
     let privileged =
         privilege_enabled(TAKE_OWNERSHIP_PRIVILEGE) || privilege_enabled(RESTORE_PRIVILEGE);
     let opened = Pinned::open(&dir, Kind::Dir).unwrap();
