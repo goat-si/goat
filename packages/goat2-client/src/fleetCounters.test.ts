@@ -237,4 +237,13 @@ describe("createMachineCounterStore", () => {
     const fresh = entry({ running: 2, attention: 0, storeEpoch: "e1", counterSeq: 1 });
     expect(store.apply("a", fresh)).toBe(fresh);
   });
+
+  it("keeps following an epoch after a legacy update in between", () => {
+    const store = createMachineCounterStore();
+    const running = (counts: MachineThreadCounts) => store.apply("a", entry(counts)).counts.running;
+    expect(running({ running: 1, attention: 0, storeEpoch: "e1", counterSeq: 10 })).toBe(1);
+    expect(running({ running: 0, attention: 0 })).toBe(0);
+    expect(running({ running: 2, attention: 0, storeEpoch: "e1", counterSeq: 11 })).toBe(2);
+    expect(running({ running: 3, attention: 0, storeEpoch: "e1", counterSeq: 12 })).toBe(3);
+  });
 });

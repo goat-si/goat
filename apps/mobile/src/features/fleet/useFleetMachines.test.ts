@@ -417,6 +417,35 @@ describe("Plane ① authoritative host counts", () => {
     );
     expect(keys([machine("a")])).toEqual(["p1-prune", String(remoteMachineKey(environmentId, "a"))].sort());
   });
+
+  it("orders a burst of feed frames that arrive between two renders", () => {
+    const environmentId = EnvironmentId.make("p1-burst");
+    const state = createFleetSummaryState();
+    const fleet = new FleetInterestSession("p1-burst", "paired", { openMachine: () => {}, setMachineInterest: () => {} });
+    const worker = (running: number, counterSeq: number) =>
+      ({ machine: { nodeId: "w1", name: "Worker" }, state: "online" as const, running, waiting: 0, storeEpoch: "e1", counterSeq }) as never;
+    const row = () => {
+      const snapshot = getMobileFleetSnapshots().find((s) => s.environmentId === "p1-burst");
+      return buildFleetMachineSummaries(
+        fleetSnapshotEnvironments([{ environmentId, label: "Paired", connectionState: "connected" }], snapshot ? [snapshot] : []),
+      ).find((s) => s.label === "Worker");
+    };
+    try {
+      fleet.update(
+        applyFleetSummaryFrame(state, {
+          type: "fleet_summary",
+          machines: [{ machine: { nodeId: "paired", name: "Paired" }, state: "online" }, worker(2, 5)],
+        })!.machines,
+      );
+      expect(row()).toMatchObject({ runningCount: 2 });
+      // No render between these frames: the stale seq 7 must not win over the seq 10 it never saw rendered.
+      fleet.update(applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [worker(0, 10)] })!.machines);
+      fleet.update(applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [worker(1, 7)] })!.machines);
+      expect(row()).toMatchObject({ runningCount: 0 });
+    } finally {
+      fleet.close();
+    }
+  });
 });
 
 function makeWireThreadShell(input: {
