@@ -395,7 +395,7 @@ pub(super) async fn execute_2(
                 .as_deref()
                 .unwrap_or(crate::cua::leases::EMERGENCY_STOP_ESC_REASON);
             let _ = host.emergency_stop_computer_use(reason_str).await;
-            let state = host.inner.computer_use_state.borrow().clone();
+            let state = host.inner.screen.computer_use_state().borrow().clone();
             Ok(CommandValue {
                 computer_use_state: Some(state),
                 ..CommandValue::default()
@@ -403,7 +403,7 @@ pub(super) async fn execute_2(
         }
         Command::ResumeComputerUse { .. } => {
             let _ = host.resume_computer_use_emergency_stop().await;
-            let state = host.inner.computer_use_state.borrow().clone();
+            let state = host.inner.screen.computer_use_state().borrow().clone();
             Ok(CommandValue {
                 computer_use_state: Some(state),
                 ..CommandValue::default()

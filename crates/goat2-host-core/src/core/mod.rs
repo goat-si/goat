@@ -39,6 +39,7 @@ mod host_options;
 mod host_pressure;
 mod host_publish;
 mod host_runs;
+mod host_screen;
 mod host_secrets;
 mod host_services;
 mod host_threads;
@@ -795,25 +796,13 @@ pub struct Inner {
     tokens: Mutex<HashMap<String, McpGrant>>,
     /// Opt-in Remote MCP Connect (`mcp.trygoat.ai`) controller and outbound WS bridge.
     remote_mcp: Arc<remote_mcp_tunnel::RemoteMcpController>,
-    pub(crate) screen: Arc<crate::screen::supervisor::Supervisor>,
-    /// Host-authoritative cell replay journals for Universal Code Mode (`goat_run`).
-    pub(crate) cell_journals: Arc<crate::screen::journal::CellJournalStore>,
-    /// Persistent per-origin browser site notes (`site_notes.sqlite`) for `tab.note`.
-    site_notes: Arc<crate::screen::site_notes::SiteNotesStore>,
-    /// Ephemeral redacted code-cell script blobs (never persisted to `goat.jsonl`).
-    ephemeral_scripts: Arc<crate::screen::journal::EphemeralScriptStore>,
+    /// Screen cells, browser tabs, devices, the agent cursor and the computer-use emergency stop
+    /// (core/host_screen.rs); its locks are private to that module.
+    pub(crate) screen: host_screen::ScreenState,
     /// 2-layer capability probe & frozen `tools/list` decisions per `(thread_id, process_generation)`.
     code_mode_probes: Arc<crate::mcp::code_mode::CodeModeProbeStore>,
-    /// Machine-level fail-closed OS sandbox probe state (`goat2-screen-cell`).
-    sandbox_probe: Arc<crate::screen::win_sandbox::SandboxProbeState>,
     /// Per-turn shared `goat.task` counters enforcing `CODE_TASKS_PER_TURN_MAX` (8).
     turn_code_task_counts: Mutex<HashMap<ThreadId, Arc<std::sync::atomic::AtomicU32>>>,
-    /// The desktop tab relay (P3-S slice 2a): its credential goes only to host.json.
-    pub(crate) screen_relay: Arc<crate::screen::relay::TabRelay>,
-    /// Unified tab port: desktop relay when attached, headless `@goat2/browser-helper` fallback otherwise.
-    pub(crate) tab_port: Arc<crate::screen::browser_helper::FallbackTabPort>,
-    /// Live GOAT browser preview frames hub (`subscribe_preview_frames` with `surface: "browser"`).
-    browser_preview_frames: Arc<crate::screen::live_frames::BrowserLiveFramesHub>,
     waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
     /// of that run stops them even after the wait call timed out (v1 task mode).
@@ -868,15 +857,9 @@ pub struct Inner {
     pub(crate) change_fences: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// Terminals in herdr-core (lane P3-T); connects on first use.
     pub(crate) terminals: Arc<crate::terminal::TerminalService>,
-    /// Simulator/emulator device service and serve-sim proxy hub.
-    pub(crate) devices: Arc<crate::device::DeviceService>,
     /// Process-local HMAC-SHA256 secret signing MCP `terminal.*` handles and cursors (v1
     /// `AgentTerminalTokens.ts`); never persisted or logged.
     pub(crate) terminal_token_secret: [u8; 32],
-    /// The agent cursor (lane P3-K): phases owned by the host, coalesced to the `agent_cursor`
-    /// frame of each thread's subscribers.
-    cursor: Arc<crate::cursor::CursorHub>,
-    cursor_phases: crate::cursor::ScreenCursorPhases,
     /// Turn checkpoints and the Changes tab's diffs (lane P3-D).
     pub(crate) checkpoints: Arc<crate::checkpoint::CheckpointService>,
     /// Forge, PR, and local Git actions coordinator (lane P3-G).
@@ -919,13 +902,6 @@ pub struct Inner {
     pub(crate) settings: Arc<crate::settings::SettingsStore>,
     /// Connections on this network (docs/design/pen-lan-off.md): the Pen service applies it, host_status shows it.
     lan: Arc<goat2_host_kit::lan_switch::LanSwitch>,
-    /// Live host-wide computer-use emergency stop control state broadcast to UI connections.
-    pub(crate) computer_use_state:
-        tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
-    /// Serializes async emergency-stop and resume transitions across app/phone/device/browser layers.
-    pub(crate) computer_use_control_lock: tokio::sync::Mutex<()>,
-    /// Monotonic transition clock guarding `computer_use_state` publishes.
-    pub(crate) computer_use_stop_clock: Arc<Mutex<EmergencyStopClock>>,
     /// <dataDir>/settings/{client,keybindings}.json (appearance theme, machine color, keybindings).
     pub(crate) appearance: Arc<crate::appearance::AppearanceStore>,
     /// Host-managed global skills directory (`<dataDir>/skills`, W4-3).
@@ -973,16 +949,6 @@ pub struct Inner {
     keys_refusal: Mutex<Option<String>>,
     /// Serializes person-only Dev-to-Nightly/Release import and offer-dismiss writes.
     pub(crate) dev_import_lock: Mutex<()>,
-}
-
-/// Monotonic transition clock guarding `computer_use_state` publishes so a concurrent or stale
-/// resume/stop snapshot can never erase a newer emergency stop (including physical Esc).
-#[derive(Default)]
-pub(crate) struct EmergencyStopClock {
-    pub(crate) stop_epoch: u64,
-    pub(crate) active_stops: usize,
-    pub(crate) resume_in_progress: bool,
-    pub(crate) latest_stop_state: Option<goat2_contracts::ComputerUseControlState>,
 }
 
 /// Called with (snapshot seq, live engine process groups). The seq is assigned under the same

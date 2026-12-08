@@ -38,10 +38,10 @@ impl Actor {
                 rt.stopping = true;
             }
         });
-        self.host.inner.screen.cancel(self.id.as_str());
+        self.host.inner.screen.supervisor().cancel(self.id.as_str());
         let fence = self.host.fence_lock(&self.id);
         let fenced = fence.lock_owned().await;
-        self.host.inner.screen.cancel(self.id.as_str());
+        self.host.inner.screen.supervisor().cancel(self.id.as_str());
         self.host.finish_cursor_run(run_id.as_str());
         self.host.runtime_update(&self.id, |rt| {
             if rt.active_run.as_ref() == Some(run_id) {
@@ -118,10 +118,10 @@ impl Actor {
         // MCP writes for this run commit under the same fence: one in progress finishes first,
         // later ones see the run ended and write nothing.
         self.host.runtime_update(&self.id, |rt| rt.stopping = true);
-        self.host.inner.screen.cancel(self.id.as_str());
+        self.host.inner.screen.supervisor().cancel(self.id.as_str());
         let fence = self.host.fence_lock(&self.id);
         let fenced = fence.lock_owned().await;
-        self.host.inner.screen.cancel(self.id.as_str());
+        self.host.inner.screen.supervisor().cancel(self.id.as_str());
         let Phase::Running(run) = std::mem::replace(&mut self.phase, Phase::Idle) else {
             return;
         };

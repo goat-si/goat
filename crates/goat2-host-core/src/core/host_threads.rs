@@ -327,7 +327,8 @@ impl Host {
         {
             assert!(
                 self.inner
-                    .cell_journals
+                    .screen
+                    .cell_journals()
                     .fenced_threads()
                     .unwrap()
                     .iter()

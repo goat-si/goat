@@ -21,6 +21,7 @@ pub(crate) fn install_vault_policy(host: &Host) {
     let inner = std::sync::Arc::downgrade(&host.inner);
     host.inner
         .screen
+        .supervisor()
         .set_vault_policy(std::sync::Arc::new(move |id| {
             inner
                 .upgrade()

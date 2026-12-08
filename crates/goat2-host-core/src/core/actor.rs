@@ -208,8 +208,9 @@ pub(crate) fn compute_live_capability_mask(
     let screen_capable = screen_base && !disabled_set.contains("screen-code");
     // Same source as session start (permit.rs): a desktop adapter attached to the relay or the
     // headless browser helper ready.
-    let browser_capable =
-        screen_base && host.inner.tab_port.tabs_ready() && !disabled_set.contains("browser");
+    let browser_capable = screen_base
+        && host.inner.screen.tab_port().tabs_ready()
+        && !disabled_set.contains("browser");
     let computer_use_enabled = screen_base
         && host.inner.opts.app_engine.is_some()
         && settings.computer_use_enabled
@@ -228,7 +229,7 @@ pub(crate) fn compute_live_capability_mask(
     let code_mode_listed = has_goat_tools
         && crate::mcp::listed("code.run")
         && provider_code_mode != goat2_contracts::ProviderCodeMode::Off
-        && host.inner.sandbox_probe.gate_reason().is_none()
+        && host.inner.screen.sandbox_probe().gate_reason().is_none()
         && crate::mcp::code_mode::static_native_code_mode(resolved_driver) == Some(false)
         && !disabled_set.contains("code-mode");
     crate::skills::builtin::SessionCapabilityMask {
@@ -254,7 +255,8 @@ pub(crate) async fn phone_device_access(host: &Host, thread: &ThreadId) -> bool 
         .card(thread)
         .and_then(|card| card.project_id.as_ref().map(|pid| pid.as_str().to_owned()));
     host.inner
-        .devices
+        .screen
+        .devices()
         .agent_access_allowed_for(project_id.as_deref())
         .await
 }

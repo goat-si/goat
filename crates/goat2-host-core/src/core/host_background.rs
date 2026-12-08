@@ -193,7 +193,7 @@ impl Host {
 
     /// The agent cursor's frame flusher: sleeps until a held snapshot is due (no timer at rest).
     pub(super) fn spawn_cursor_flusher(&self) {
-        let task = tokio::spawn(self.inner.cursor.clone().run());
+        let task = tokio::spawn(self.inner.screen.cursor().clone().run());
         self.track(&task);
     }
 
@@ -225,16 +225,20 @@ impl Host {
     /// The host-owned agent cursor phases (`screen_run` P3-S and computer use P3-U report host calls,
     /// points and ends here; the bot's `screen.cursor.*` cell API reads and toggles it).
     pub fn cursor_phases(&self) -> crate::cursor::ScreenCursorPhases {
-        self.inner.cursor_phases.clone()
+        self.inner.screen.cursor_phases().clone()
     }
 
     /// Toggles agent-requested native cursor visibility (`screen.cursor.setEnabled`) on both the
     /// cursor phase tracker and the configured desktop app engine.
     pub async fn set_agent_cursor_enabled(&self, run_id: &str, enabled: bool) -> bool {
-        self.inner.cursor_phases.set_enabled(run_id, enabled);
-        let overlay_enabled = self.inner.cursor_phases.native_overlay_enabled();
         self.inner
             .screen
+            .cursor_phases()
+            .set_enabled(run_id, enabled);
+        let overlay_enabled = self.inner.screen.cursor_phases().native_overlay_enabled();
+        self.inner
+            .screen
+            .supervisor()
             .set_agent_cursor_enabled(overlay_enabled)
             .await
     }
@@ -243,17 +247,18 @@ impl Host {
     /// native cursor visibility if no other active run has disabled it (without blocking run-end
     /// publication or the thread fence lock).
     pub fn finish_cursor_run(&self, run_id: &str) {
-        self.inner.cursor_phases.finish_run(run_id);
-        self.inner.screen.finish_cursor_run(run_id);
+        self.inner.screen.cursor_phases().finish_run(run_id);
+        self.inner.screen.supervisor().finish_cursor_run(run_id);
         let host = self.clone();
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
                 // Re-read the live multi-run overlay state inside the task so a delayed run-end
                 // cleanup cannot clobber a newer `setEnabled(false)` from another active run.
-                let overlay_enabled = host.inner.cursor_phases.native_overlay_enabled();
+                let overlay_enabled = host.inner.screen.cursor_phases().native_overlay_enabled();
                 let _ = host
                     .inner
                     .screen
+                    .supervisor()
                     .set_agent_cursor_enabled(overlay_enabled)
                     .await;
             });
@@ -322,9 +327,12 @@ impl Host {
         let Some(runner) = runner else {
             return;
         };
-        let state = self.inner.sandbox_probe.clone();
+        let state = self.inner.screen.sandbox_probe().clone();
         state.mark_pending();
-        let probe = runner(state, self.inner.screen.helper_path().to_path_buf());
+        let probe = runner(
+            state,
+            self.inner.screen.supervisor().helper_path().to_path_buf(),
+        );
         let weak = Arc::downgrade(&self.inner);
         let task = tokio::spawn(async move {
             let result = probe.await;

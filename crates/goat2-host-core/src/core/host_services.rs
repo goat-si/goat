@@ -11,7 +11,7 @@ impl Host {
 
     /// Host-managed simulator/emulator device service and streaming hub.
     pub fn devices(&self) -> &Arc<crate::device::DeviceService> {
-        &self.inner.devices
+        self.inner.screen.devices()
     }
 
     /// True when this host answers zero-prompt `list_desktop_apps` (`host_status.desktopApps`).
@@ -71,7 +71,10 @@ impl Host {
         let trimmed = url.trim().trim_end_matches('/');
         let base_url = trimmed.strip_suffix("/mcp").unwrap_or(trimmed);
         if base_url.starts_with("http://") || base_url.starts_with("https://") {
-            self.inner.devices.set_local_host_base_url(base_url);
+            self.inner
+                .screen
+                .devices()
+                .set_local_host_base_url(base_url);
         }
         let _ = self.inner.mcp_url.set(url);
     }
@@ -230,7 +233,7 @@ impl Host {
     }
 
     pub fn site_notes(&self) -> &Arc<crate::screen::site_notes::SiteNotesStore> {
-        &self.inner.site_notes
+        self.inner.screen.site_notes()
     }
 
     /// Threads with a run active or inputs queued: the work that stops when this host stops.

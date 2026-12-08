@@ -368,7 +368,7 @@ async fn post_run(
         );
     }
 
-    let ticket = match state.host.inner.screen.admit(&lease_key) {
+    let ticket = match state.host.inner.screen.supervisor().admit(&lease_key) {
         Ok(ticket) => ticket,
         Err(err) => {
             return error_response(
@@ -413,6 +413,7 @@ async fn post_run(
         .host
         .inner
         .screen
+        .supervisor()
         .run_with_secret_policy(
             ticket,
             crate::screen::child::CellRequest {
@@ -701,7 +702,10 @@ mod tests {
         // Arm the global ScreenSupervisor with live SecretRequests (matching Host::start)
         // so tests prove per-run `SecretVaultPolicy::Disabled` overrides global vault state.
         if let Some(secrets) = host.secret_requests() {
-            host.inner.screen.set_secret_requests(secrets.clone());
+            host.inner
+                .screen
+                .supervisor()
+                .set_secret_requests(secrets.clone());
         }
         let guard = HttpGuard::new(HttpGuardConfig::for_server(None));
         let app = router(host.clone(), guard);

@@ -302,7 +302,7 @@ pub(crate) fn spawn_release_thread_devices(host: &Host, thread_ids: Vec<ThreadId
     if thread_ids.is_empty() {
         return;
     }
-    let devices = host.inner.devices.clone();
+    let devices = host.inner.screen.devices().clone();
     let cleanup = tokio::spawn(async move {
         for tid in thread_ids {
             devices.release_thread(tid.as_str()).await;

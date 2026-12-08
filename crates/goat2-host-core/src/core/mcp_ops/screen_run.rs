@@ -34,6 +34,7 @@ impl Host {
         let inner = std::sync::Arc::downgrade(&self.inner);
         self.inner
             .screen
+            .supervisor()
             .set_surface_policy(std::sync::Arc::new(move |_thread| {
                 inner.upgrade().map_or(
                     crate::screen::supervisor::DisabledScreenSurfaces {
@@ -135,7 +136,12 @@ impl Host {
             .screen_turn_id
             .clone()
             .unwrap_or_else(|| caller.run_id.to_string());
-        let ticket = match self.inner.screen.admit(caller.thread_id.as_str()) {
+        let ticket = match self
+            .inner
+            .screen
+            .supervisor()
+            .admit(caller.thread_id.as_str())
+        {
             Ok(ticket) => ticket,
             Err(error) => {
                 return err(
@@ -188,7 +194,10 @@ impl Host {
         crate::bot::capabilities::install_vault_policy(self);
         self.install_screen_surface_policy();
         if let Some(secrets) = self.secret_requests() {
-            self.inner.screen.set_secret_requests(secrets.clone());
+            self.inner
+                .screen
+                .supervisor()
+                .set_secret_requests(secrets.clone());
         }
         let upload_card = self
             .inner
@@ -208,6 +217,7 @@ impl Host {
         let outcome = self
             .inner
             .screen
+            .supervisor()
             .run(
                 ticket,
                 crate::screen::child::CellRequest {
@@ -456,7 +466,7 @@ impl Host {
         } else if off.tab {
             skill_disabled_availability("tab", "browser")
         } else {
-            self.inner.tab_port.availability_json()
+            self.inner.screen.tab_port().availability_json()
         };
         let mut availability = vec![tab_availability];
         if self.inner.opts.app_engine.is_some() && off.app {

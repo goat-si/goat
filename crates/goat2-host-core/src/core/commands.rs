@@ -2408,7 +2408,7 @@ impl WsHost for Host {
     fn watch_computer_use_state(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>> {
-        Some(self.inner.computer_use_state.subscribe())
+        Some(self.inner.screen.computer_use_state().subscribe())
     }
 
     fn read_client_preferences(
@@ -2514,7 +2514,7 @@ impl WsHost for Host {
     fn browser_preview_frames(
         &self,
     ) -> Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>> {
-        Some(self.inner.browser_preview_frames.clone())
+        Some(self.inner.screen.browser_preview_frames().clone())
     }
 
     fn watch_inbox(
@@ -2557,8 +2557,8 @@ impl WsHost for Host {
                     .max_runs
                     .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
             },
-            screen_relay_ready: self.inner.screen_relay.serves()
-                && self.inner.screen_relay.is_attached(),
+            screen_relay_ready: self.inner.screen.screen_relay().serves()
+                && self.inner.screen.screen_relay().is_attached(),
             provider_routes: self.inner.providers.routes(),
             git_text_generation: crate::git_text::ready(self),
             folders_not_responding: crate::core::folders_not_responding(),
@@ -2684,7 +2684,7 @@ impl WsHost for Host {
     }
 
     fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
-        Some(self.inner.screen_relay.clone())
+        Some(self.inner.screen.screen_relay().clone())
     }
 
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
@@ -2869,7 +2869,7 @@ impl WsHost for Host {
         Vec<goat2_contracts::AgentCursorSnapshot>,
         tokio::sync::mpsc::UnboundedReceiver<goat2_contracts::AgentCursorSnapshot>,
     ) {
-        self.inner.cursor.subscribe(thread_id)
+        self.inner.screen.cursor().subscribe(thread_id)
     }
 }
 

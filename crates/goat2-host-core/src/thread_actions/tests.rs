@@ -1215,7 +1215,7 @@ mod promote_and_delete_receipt_tests {
     }
 
     fn seed_cell_state(host: &crate::core::Host, id: &ThreadId) {
-        let journal = &host.inner.cell_journals;
+        let journal = host.inner.screen.cell_journals();
         assert!(matches!(
             journal
                 .kv_execute_step(
@@ -1234,7 +1234,8 @@ mod promote_and_delete_receipt_tests {
     fn cell_value(host: &crate::core::Host, id: &ThreadId) -> serde_json::Value {
         match host
             .inner
-            .cell_journals
+            .screen
+            .cell_journals()
             .kv_execute_step(
                 id.as_str(),
                 "fresh",
@@ -1273,12 +1274,18 @@ mod promote_and_delete_receipt_tests {
         assert!(
             !host
                 .inner
-                .cell_journals
+                .screen
+                .cell_journals()
                 .fenced_threads()
                 .unwrap()
                 .contains(&id.as_str().to_owned())
         );
-        assert!(host.inner.cell_journals.has_lineage(id.as_str(), "lin"));
+        assert!(
+            host.inner
+                .screen
+                .cell_journals()
+                .has_lineage(id.as_str(), "lin")
+        );
         assert_eq!(
             cell_value(&host, &id),
             serde_json::json!({"found":true,"value":{"kept":true}})
@@ -1301,7 +1308,8 @@ mod promote_and_delete_receipt_tests {
         assert!(host.inner.store.card(&id).is_none());
         assert!(
             host.inner
-                .cell_journals
+                .screen
+                .cell_journals()
                 .fenced_threads()
                 .unwrap()
                 .contains(&id.as_str().to_owned())
@@ -1361,7 +1369,8 @@ mod promote_and_delete_receipt_tests {
         assert!(host.inner.store.card(&id).is_none());
         assert!(
             host.inner
-                .cell_journals
+                .screen
+                .cell_journals()
                 .fenced_threads()
                 .unwrap()
                 .contains(&id.as_str().to_owned())
@@ -1378,7 +1387,8 @@ mod promote_and_delete_receipt_tests {
         assert!(host.inner.store.card(&id).is_none());
         assert!(
             host.inner
-                .cell_journals
+                .screen
+                .cell_journals()
                 .fenced_threads()
                 .unwrap()
                 .contains(&id.as_str().to_owned())
@@ -1392,12 +1402,19 @@ mod promote_and_delete_receipt_tests {
         assert!(
             !host
                 .inner
-                .cell_journals
+                .screen
+                .cell_journals()
                 .fenced_threads()
                 .unwrap()
                 .contains(&id.as_str().to_owned())
         );
-        assert!(!host.inner.cell_journals.has_lineage(id.as_str(), "lin"));
+        assert!(
+            !host
+                .inner
+                .screen
+                .cell_journals()
+                .has_lineage(id.as_str(), "lin")
+        );
         assert_eq!(cell_value(&host, &id), serde_json::json!({"found":false}));
         host.shutdown().await;
     }

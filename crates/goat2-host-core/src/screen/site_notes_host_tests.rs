@@ -54,7 +54,7 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
         )
         .unwrap();
     assert!(
-        host.inner.screen.site_notes().is_some(),
+        host.inner.screen.supervisor().site_notes().is_some(),
         "Host::open must wire site_notes onto Supervisor"
     );
 
@@ -92,10 +92,10 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
         rt.process_generation = 1;
     });
 
-    let thread_key = host.inner.tab_port.thread_key(&card.id).unwrap();
+    let thread_key = host.inner.screen.tab_port().thread_key(&card.id).unwrap();
     // The relay is on by default only on macOS; Linux and Windows test hosts turn it on.
-    host.inner.screen_relay.serve_for_tests();
-    let _desktop = FakeDesktop::attach(&host.inner.screen_relay, move |req| match req {
+    host.inner.screen.screen_relay().serve_for_tests();
+    let _desktop = FakeDesktop::attach(host.inner.screen.screen_relay(), move |req| match req {
         // Real desktop ScreenRelay.ts:191 returns only `{ tabRef }` on `open` (no `url`).
         ScreenTabRequest::Open { .. } => Some(ScreenTabOutcome::Ok {
             tab_ref: Some(tab(thread_key.as_str(), "tab-host-1", 1)),
@@ -248,9 +248,9 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
         rt.session_alive = true;
         rt.process_generation = 1;
     });
-    let thread_key3 = host3.inner.tab_port.thread_key(&card3.id).unwrap();
-    host3.inner.screen_relay.serve_for_tests();
-    let _desktop3 = FakeDesktop::attach(&host3.inner.screen_relay, move |req| match req {
+    let thread_key3 = host3.inner.screen.tab_port().thread_key(&card3.id).unwrap();
+    host3.inner.screen.screen_relay().serve_for_tests();
+    let _desktop3 = FakeDesktop::attach(host3.inner.screen.screen_relay(), move |req| match req {
         ScreenTabRequest::Open { .. } => Some(ScreenTabOutcome::Ok {
             tab_ref: Some(tab(thread_key3.as_str(), "tab-bad-1", 1)),
             value: None,
