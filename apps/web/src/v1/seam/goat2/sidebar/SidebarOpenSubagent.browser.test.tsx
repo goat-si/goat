@@ -42,7 +42,10 @@ it('shows only the open child below its owner and sends a run-fenced stop', asyn
     await vi.waitFor(() => expect(host.querySelector('[aria-label="Open subagent"]')).toBeNull());
     render(idle.id);
     await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[aria-label="Stop task Idle child"]')?.disabled).toBe(true));
-    expect(host.querySelector('[title="No active run to stop"]')).not.toBeNull();
+    // The disabled stop explains itself through the app tooltip's focusable, labelled trigger (no native title).
+    const noRun = host.querySelector<HTMLElement>('[aria-label="No active run to stop"]');
+    expect(noRun?.tabIndex).toBe(0);
+    expect(noRun?.querySelector('[aria-label="Stop task Idle child"]')).not.toBeNull();
     // v1 wording from the shared delegated-child state: a finished child shows when it last changed, never the raw
     // card status word ("idle").
     const idleRow = host.querySelector('[aria-label="Open subagent"]')!;
