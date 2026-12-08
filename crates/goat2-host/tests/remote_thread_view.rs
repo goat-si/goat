@@ -1301,6 +1301,8 @@ fn setup_approved(data: &std::path::Path, root: &std::path::Path) -> bool {
         .is_some_and(|store| store.expected_project_digest(root, "Setup").is_some())
 }
 
+/// Bounded wait for a condition (a real `git worktree add` and setup run, as the local Approve &
+/// Run tests allow 60 s for); never a fixed sleep before a read.
 async fn wait_until(what: &str, f: impl Fn() -> bool) {
     let start = std::time::Instant::now();
     while !f() {
@@ -1308,6 +1310,7 @@ async fn wait_until(what: &str, f: impl Fn() -> bool) {
             start.elapsed() < Duration::from_secs(60),
             "timed out waiting for: {what}"
         );
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait for the condition
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
