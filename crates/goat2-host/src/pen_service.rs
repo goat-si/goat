@@ -183,31 +183,92 @@ fn down_marker_present(node: &PenNode) -> bool {
     node.dir.join("down").exists()
 }
 
+/// Whether the host runs a managed `goat2-pen` for node now. A node of this channel runs unless it left its mesh or
+/// was marked down. A fresh install (no channel record and no identity in the folder, which may not exist yet) runs
+/// too: `goat2-pen` creates the folder private to this user and writes this channel's record itself, and the person
+/// needs it running to sign in (`/api/account/*` talk to its control socket). Another channel's folder, an
+/// unreadable record, and an older node with an identity but no record (Pen asks a person to mark it) never start.
+fn should_supervise(node: &PenNode) -> bool {
+    if node.left_mesh() || down_marker_present(node) {
+        return false;
+    }
+    match node.check_channel() {
+        Ok(()) => true,
+        Err(goat2_mesh::pen::NodeError::NoRecord(_)) => matches!(
+            std::fs::symlink_metadata(node.dir.join("identity.json")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        ),
+        Err(_) => false,
+    }
+}
+
 /// Starts a host-managed `goat2-pen` supervisor for `data_dir` when the Pen node directory is
-/// initialized for this host's channel, has not left its mesh or been marked down, and the
-/// binary is installed.
+/// initialized for this host's channel (or not made yet, see [should_supervise]), has not left its
+/// mesh or been marked down, and the binary is installed.
 pub fn spawn_supervisor(data_dir: &Path) -> Option<crate::pen_supervisor::PenSupervisor> {
-    let node = pen_node(data_dir);
-    if node.check_channel().is_err() || node.left_mesh() || down_marker_present(&node) {
+    if !should_supervise(&pen_node(data_dir)) {
         return None;
     }
     let config = supervisor_config(data_dir)?;
     Some(crate::pen_supervisor::PenSupervisor::start(config))
 }
 
+/// Finds the supervisor configuration for a data folder (None: no matching `goat2-pen` here).
+type SupervisorConfigFor =
+    Box<dyn Fn(&Path) -> Option<crate::pen_supervisor::SupervisorConfig> + Send + Sync>;
+
+/// How [spawn_managed] finds and starts its `goat2-pen`: production uses [supervisor_config] and
+/// [crate::pen_supervisor::PenSupervisor::start]; tests inject a fake child.
+struct ManagedPen {
+    config: SupervisorConfigFor,
+    spawner: Option<Arc<dyn crate::pen_supervisor::ProcessSpawner>>,
+}
+
+impl ManagedPen {
+    fn production() -> Self {
+        Self {
+            config: Box::new(supervisor_config),
+            spawner: None,
+        }
+    }
+
+    fn start(
+        &self,
+        config: crate::pen_supervisor::SupervisorConfig,
+    ) -> crate::pen_supervisor::PenSupervisor {
+        match &self.spawner {
+            Some(spawner) => {
+                crate::pen_supervisor::PenSupervisor::start_with_spawner(config, spawner.clone())
+            }
+            None => crate::pen_supervisor::PenSupervisor::start(config),
+        }
+    }
+}
+
 /// Spawns both the Pen service loop and a managed [`crate::pen_supervisor::PenSupervisor`]
 /// lifecycle loop for `data_dir`.
 ///
-/// The supervisor starts only when `<data_dir>/pen` is initialized for this host's channel and
-/// has neither left its mesh nor been marked down, checks periodically so a node initialized
-/// later is picked up and a node that leaves or is marked down stops cleanly, and tears down
-/// both the supervisor and the service task when the returned [`tokio::task::JoinHandle`] is
-/// aborted on host shutdown.
+/// The supervisor starts when `<data_dir>/pen` is initialized for this host's channel, or on a
+/// fresh install where no node exists yet (after connections on this network were stored off, so
+/// the first Pen never listens on the LAN), and never when the node left its mesh, was marked down
+/// or belongs to another channel ([should_supervise]). It checks periodically so a node that leaves
+/// or is marked down stops cleanly, and tears down both the supervisor and the service task when
+/// the returned [`tokio::task::JoinHandle`] is aborted on host shutdown.
 pub fn spawn_managed(
     host: Arc<dyn WsHost>,
     data_dir: PathBuf,
     options: WsOptions,
     mesh: MeshParts,
+) -> tokio::task::JoinHandle<()> {
+    spawn_managed_with(host, data_dir, options, mesh, ManagedPen::production())
+}
+
+fn spawn_managed_with(
+    host: Arc<dyn WsHost>,
+    data_dir: PathBuf,
+    options: WsOptions,
+    mesh: MeshParts,
+    pen: ManagedPen,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let lan = mesh.lan.clone();
@@ -221,9 +282,7 @@ pub fn spawn_managed(
         }
         let mut supervisor: Option<crate::pen_supervisor::PenSupervisor> = None;
         loop {
-            let should_supervise =
-                node.check_channel().is_ok() && !node.left_mesh() && !down_marker_present(&node);
-            if !should_supervise {
+            if !should_supervise(&node) {
                 if let Some(sup) = supervisor.take() {
                     tracing::info!(
                         dir = %node.dir.display(),
@@ -233,7 +292,7 @@ pub fn spawn_managed(
                     sup.stop().await;
                 }
             } else if supervisor.is_none()
-                && let Some(mut config) = supervisor_config(&data_dir)
+                && let Some(mut config) = (pen.config)(&data_dir)
             {
                 config.spawn_env = lan_spawn_env(lan.clone(), node.channel);
                 config.node_report = diagnostics.clone().map(|d| {
@@ -244,7 +303,7 @@ pub fn spawn_managed(
                     channel = ?node.channel,
                     "starting managed goat2-pen supervisor"
                 );
-                supervisor = Some(crate::pen_supervisor::PenSupervisor::start(config));
+                supervisor = Some(pen.start(config));
             }
             tokio::time::sleep(RETRY).await;
         }
@@ -1910,9 +1969,10 @@ mod tests {
 
     #[test]
     fn spawn_supervisor_returns_none_for_uninitialized_and_left_mesh_dirs() {
-        // 1. Scratch data directory without `<data_dir>/pen/channel` never spawns a supervisor.
+        // 1. A scratch data directory without `<data_dir>/pen` is a fresh install: it is supervised (the managed
+        //    goat2-pen makes the node), see a_fresh_install_starts_its_managed_pen_with_lan_off.
         let scratch = tempfile::tempdir().unwrap();
-        assert!(spawn_supervisor(scratch.path()).is_none());
+        assert!(should_supervise(&pen_node(scratch.path())));
 
         // 2. Initialized node that has left its mesh (`pen/left` present) never spawns a supervisor.
         let left = tempfile::tempdir().unwrap();
@@ -1935,36 +1995,182 @@ mod tests {
         assert!(spawn_supervisor(down.path()).is_none());
     }
 
-    #[tokio::test]
-    async fn spawn_managed_runs_and_aborts_cleanly_in_scratch_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().to_path_buf();
-        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
-        let host = crate::core::Host::open(
-            crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-            crate::stall::StallRecorder::open(&data).unwrap(),
-        )
-        .unwrap();
-        let mesh = MeshParts {
+    // P0 fresh install: a machine with no Pen node yet supervises a goat2-pen so the person can sign in; another
+    // channel's folder, a left or downed node (also one whose files are gone) and an older node with an identity
+    // but no channel record never start one.
+    #[test]
+    fn only_this_channels_node_or_a_fresh_install_is_supervised() {
+        let at = |setup: &dyn Fn(&Path)| {
+            let data = tempfile::tempdir().unwrap();
+            let pen = data.path().join("pen");
+            setup(&pen);
+            let node = pen_node(data.path());
+            (should_supervise(&node), node.check_channel())
+        };
+        let mkdir = |p: &Path| std::fs::create_dir_all(p).unwrap();
+        let write = |p: &Path, f: &str, s: &str| {
+            std::fs::create_dir_all(p).unwrap();
+            std::fs::write(p.join(f), s).unwrap();
+        };
+
+        let (run, channel) = at(&|_| {});
+        assert!(run, "no pen folder: fresh install");
+        assert!(matches!(
+            channel,
+            Err(goat2_mesh::pen::NodeError::NoRecord(_))
+        ));
+        assert!(at(&|p| mkdir(p)).0, "an empty pen folder: fresh install");
+        assert!(
+            at(&|p| write(p, "channel", "release\n")).0,
+            "this channel's node"
+        );
+
+        let (run, channel) = at(&|p| write(p, "channel", "dev\n"));
+        assert!(!run, "another channel's folder is never started");
+        assert!(matches!(
+            channel,
+            Err(goat2_mesh::pen::NodeError::OtherChannel { .. })
+        ));
+        assert!(
+            !at(&|p| write(p, "identity.json", "{}")).0,
+            "an older node without a channel record waits for a person"
+        );
+        assert!(!at(&|p| write(p, "left", "")).0, "left, no record");
+        assert!(!at(&|p| write(p, "down", "")).0, "down, no record");
+        assert!(
+            !at(&|p| {
+                write(p, "channel", "release\n");
+                write(p, "left", "");
+            })
+            .0
+        );
+        assert!(
+            !at(&|p| {
+                write(p, "channel", "release\n");
+                write(p, "down", "");
+            })
+            .0
+        );
+    }
+
+    fn scratch_mesh(data: &Path, lan: Option<crate::pen_lan::LanParts>) -> MeshParts {
+        MeshParts {
             links: crate::remote_links::RemoteLinks::new(),
-            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
+            bindings: Arc::new(crate::pen_links::Bindings::load(data)),
             alerts: Arc::new(Default::default()),
             current: Arc::new(std::sync::Mutex::new(None)),
             phones: Arc::new(crate::phones::Phones::in_memory()),
             on_change: None,
-            lan: None,
+            lan,
             control_plane: None,
             drain_registry: None,
             local_device_id: None,
             raft_reconnect_policy: RaftReconnectPolicy::default(),
             speech: None,
             diagnostics: None,
-        };
+        }
+    }
 
+    fn scratch_host(data: &Path) -> Arc<dyn WsHost> {
+        let (store, _) = crate::store::LaneAStore::open_unsynced(data).unwrap();
+        Arc::new(
+            crate::core::Host::open(
+                crate::core::HostOptions::new(data.to_path_buf(), 1, "t".into(), "/tmp".into()),
+                Arc::new(store),
+                Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+                crate::stall::StallRecorder::open(data).unwrap(),
+            )
+            .unwrap(),
+        )
+    }
+
+    // P0 fresh install (the sign-in catch-22): on a new machine (no <data>/pen at all) the host starts its managed
+    // goat2-pen at once, with this node's folder and connections on this network stored and passed off, so the
+    // control socket the account routes need comes up. The fake child stands in for goat2-pen: it records what it was
+    // started with and claims the folder like Pen's state.OpenDir.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_fresh_install_starts_its_managed_pen_with_lan_off() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let proof = root.path().join("started");
+        let script = format!(
+            "mkdir -p \"$GOAT2_PEN_HOME\" && echo release > \"$GOAT2_PEN_HOME/channel\" && \
+             printf '%s\\n%s\\n%s\\n' \"$$\" \"$GOAT2_PEN_HOME\" \"$GOAT2_PEN_DIRECT\" > '{p}.tmp' && \
+             mv '{p}.tmp' '{p}'; trap 'exit 0' TERM INT; while true; do sleep 1; done",
+            p = proof.display()
+        );
+        let lan = crate::pen_lan::LanParts {
+            switch: Arc::new(goat2_host_kit::lan_switch::LanSwitch::new(false)),
+            settings: Arc::new(goat2_host_kit::settings::SettingsStore::open(&data)),
+        };
+        assert_eq!(lan.settings.get().lan_connections, None);
+        let pen = ManagedPen {
+            config: Box::new(move |dir: &Path| {
+                let mut cfg = crate::pen_supervisor::SupervisorConfig::for_data_dir(
+                    dir,
+                    PathBuf::from("/bin/sh"),
+                );
+                cfg.extra_args = vec!["-c".into(), script.clone()];
+                cfg.graceful_stop_timeout = Duration::from_secs(2);
+                Some(cfg)
+            }),
+            spawner: Some(Arc::new(crate::pen_supervisor::RealProcessSpawner::raw())),
+        };
+        let handle = spawn_managed_with(
+            scratch_host(&data),
+            data.clone(),
+            WsOptions::default(),
+            scratch_mesh(&data, Some(lan.clone())),
+            pen,
+        );
+
+        // Bounded wait for the child to prove it started.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !proof.is_file() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a fresh install did not start its managed goat2-pen"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let started = std::fs::read_to_string(&proof).unwrap();
+        let lines: Vec<&str> = started.lines().collect();
+        assert_eq!(lines[1], data.join("pen").display().to_string());
+        assert_eq!(
+            lines[2], "off",
+            "the first Pen of a fresh install never listens on the LAN"
+        );
+        assert_eq!(lan.settings.get().lan_connections, Some(false));
+        assert_eq!(pen_node(&data).check_channel(), Ok(()));
+
+        // Host shutdown stops and reaps the child.
+        let pid: u32 = lines[0].parse().unwrap();
+        handle.abort();
+        let _ = handle.await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while crate::server::process_gone(pid) != Some(true) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the managed goat2-pen outlived the host"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn spawn_managed_runs_and_aborts_cleanly_in_scratch_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let mesh = scratch_mesh(&data, None);
+        // No goat2-pen binary here (a test never starts the machine's real one).
+        let pen = ManagedPen {
+            config: Box::new(|_: &Path| None),
+            spawner: None,
+        };
         let handle: tokio::task::JoinHandle<()> =
-            spawn_managed(Arc::new(host), data, WsOptions::default(), mesh);
+            spawn_managed_with(scratch_host(&data), data, WsOptions::default(), mesh, pen);
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(!handle.is_finished());
         handle.abort();
