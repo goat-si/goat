@@ -66,7 +66,7 @@
   "settings.search.pageProjects.description": "Projekte umbenennen, Standardmodelle für Projekte konfigurieren, Projekte archivieren oder entfernen.",
   "settings.search.pageProviders.description": "Coding-Agent-Anbieter, Konten, API-Schlüssel und verfügbare Modelle konfigurieren.",
   "settings.search.pageRoutines.description": "Globale Standards für geplante Routinen konfigurieren und die Verfügbarkeit des Host-Schedulers prüfen.",
-  "settings.search.pageSecrets.description": "Nur beschreibbare API-Schlüssel, Tokens und Zugangsdaten mit Geltungsbereich auf dem Host speichern.",
+  "settings.search.pageSecrets.description": "Nur beschreibbare API-Schlüssel, Tokens und Zugangsdaten mit Geltungsbereich auf dem Host speichern. Agenten können sie noch nicht verwenden.",
   "settings.search.pageSourceControl.description": "Erkannte Git-Dienste prüfen und Standards für den Remote-Origin von Worktrees auf Host-Ebene konfigurieren.",
   "settings.search.pageStorage.description": "Datenträgerbelegung, Aufbewahrungsregeln für die automatische Worktree-Bereinigung, Snapshots und manuelle Bereinigung.",
   "settings.search.pageVoice.description": "Status der lokalen Spracherkennung, installierte Sprachmodelle, Diktiersprache und Push-to-Talk-Einstellungen.",

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -527,5 +529,94 @@ describe("SecretsSettingsPage", () => {
       expect(okListed.secrets.map((s) => s.name)).toEqual(["deploy-key"]);
     }
     expect(supportedCommand).toHaveBeenCalledWith({ type: "list_secrets" });
+  });
+});
+
+describe("SecretsSettingsPage honest vault status (agents cannot use stored secrets yet)", () => {
+  it("shows a storage-only agent access status and no encryption or runtime-access claim", async () => {
+    const { store } = makeMemoryStore([
+      makeSecret({ id: "s1", name: "deploy-token", scope: "global", domain: "ci.example.com" }),
+    ]);
+    const { container } = await renderSecretsPage(store);
+    await flush();
+
+    const status = container.querySelector<HTMLElement>('[data-secrets-agent-access="unavailable"]');
+    expect(status).not.toBeNull();
+    expect(status?.textContent).toContain("Not used by agents yet");
+    expect(status?.textContent).toContain("cannot read or use secrets saved here yet");
+
+    const text = container.textContent ?? "";
+    expect(text).toContain("They are not encrypted, and GOAT never shows or copies a value again after you save it.");
+    expect(text).not.toContain("encrypted on the host");
+    expect(text).not.toContain("runtime access");
+
+    await act(async () => {
+      findButton(container, "Revoke")?.click();
+    });
+    expect(container.textContent).toContain('Revoke "deploy-token"? Its value is deleted from this host and cannot be recovered.');
+    expect(container.textContent).not.toContain("stop authenticating");
+  });
+
+  it("keeps the agent access status visible in the empty and disconnected states", async () => {
+    const { store } = makeMemoryStore([]);
+    const { container } = await renderSecretsPage(store);
+    await flush();
+    expect(container.textContent).toContain("No secrets stored yet");
+    expect(container.textContent).toContain("Agents cannot use them yet.");
+    expect(container.textContent).not.toContain("without placing raw tokens in prompts or config files");
+    expect(container.querySelector('[data-secrets-agent-access="unavailable"]')).not.toBeNull();
+
+    const { container: noHost } = await renderSecretsPage();
+    await flush();
+    expect(noHost.querySelector('[role="alert"]')?.textContent).toContain("Host not connected");
+    expect(noHost.querySelector('[data-secrets-agent-access="unavailable"]')).not.toBeNull();
+  });
+
+  it("renders the agent access status in Korean without the old encryption claim", async () => {
+    const { store } = makeMemoryStore([makeSecret({ id: "s1", name: "ops-token" })]);
+    const { container } = await renderSecretsPage(store);
+    await flush();
+    document.documentElement.lang = "ko";
+    await flush();
+    const status = container.querySelector<HTMLElement>('[data-secrets-agent-access="unavailable"]');
+    expect(status?.textContent).toContain("아직 에이전트가 사용하지 않아요");
+    expect(container.textContent).not.toContain("암호화해 저장");
+    expect(container.textContent).not.toContain("에이전트에는 허용된 범위 내에서만 전달돼요");
+  });
+
+  it("keeps every locale's Secrets and search catalogs key-synchronized with English", () => {
+    const dir = path.resolve(__dirname, "../i18n/translations");
+    const locales = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+    expect(locales).toEqual(["de", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]);
+    const read = (locale: string, file: string): Record<string, string> =>
+      JSON.parse(fs.readFileSync(path.join(dir, locale, file), "utf8")) as Record<string, string>;
+    const enSecrets = read("en", "settings.secrets.json");
+    expect(enSecrets["settings.secrets.agentAccessTitle"]).toBe("Not used by agents yet");
+    // The claims the vault cannot back today (encrypted at rest, agents get runtime access, revoking stops a live
+    // integration, a replacement for tokens in config files, "safely"), as each locale phrased them before.
+    const deniedClaims: Readonly<Record<string, readonly string[]>> = {
+      en: ["encrypted on the host", "runtime access", "stop authenticating", "without placing raw tokens"],
+      // "Schreibgeschützt" means read-only: write-only here is "nur beschreibbar".
+      de: ["auf dem Host verschlüsselt", "Laufzeitzugriff", "nicht mehr authentifiziert", "ohne Roh-Tokens", "Schreibgeschützt"],
+      es: ["se cifran en el host", "acceso en tiempo de ejecución", "dejará de autenticarse", "sin poner tokens"],
+      fr: ["chiffrées sur l’hôte", "accès d’exécution", "cessera immédiatement", "sans placer de jetons"],
+      ja: ["ホスト上で暗号化され", "実行時アクセス", "認証できなくなります", "生のトークン"],
+      ko: ["암호화해 저장", "허용된 범위 내에서만 전달", "인증이 중단", "안전하게 보관", "토큰을 직접 적지 않고도"],
+      "pt-BR": ["criptografados no host", "acesso de execução", "deixará de se autenticar", "sem colocar tokens"],
+      ru: ["шифруются на хосте", "доступ во время работы", "перестанут проходить аутентификацию", "не вставляя токены"],
+      zh: ["在主机上加密", "运行时访问", "无法认证", "无需把原始令牌"],
+    };
+    for (const locale of locales) {
+      const secrets = read(locale, "settings.secrets.json");
+      expect(Object.keys(secrets).sort(), locale).toEqual(Object.keys(enSecrets).sort());
+      for (const key of ["settings.secrets.agentAccessTitle", "settings.secrets.agentAccessBody"]) {
+        expect(secrets[key]?.trim(), `${locale} ${key}`).toBeTruthy();
+      }
+      const searchBlurb = read(locale, "settings.search.json")["settings.search.pageSecrets.description"] ?? "";
+      expect(searchBlurb.trim(), locale).toBeTruthy();
+      const shown = [...Object.values(secrets), searchBlurb].join("\n");
+      for (const claim of deniedClaims[locale] ?? []) expect(shown, `${locale}: ${claim}`).not.toContain(claim);
+      expect(deniedClaims[locale], locale).toBeDefined();
+    }
   });
 });

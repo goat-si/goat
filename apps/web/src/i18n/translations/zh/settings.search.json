@@ -66,7 +66,7 @@
   "settings.search.pageProjects.description": "重命名项目、配置项目默认模型、归档或移除项目。",
   "settings.search.pageProviders.description": "配置编码智能体的提供方、账户、API 密钥和可用模型。",
   "settings.search.pageRoutines.description": "配置例行任务的全局默认值，并查看主机调度器的可用性。",
-  "settings.search.pageSecrets.description": "在主机上存储只写的 API 密钥、令牌和限定范围的凭据。",
+  "settings.search.pageSecrets.description": "在主机上保存只写的 API 密钥、令牌和限定范围的凭据。智能体目前还无法使用它们。",
   "settings.search.pageSourceControl.description": "查看检测到的 Git 服务，并配置主机级工作树远程 origin 默认值。",
   "settings.search.pageStorage.description": "磁盘用量、工作树自动清理保留规则、快照和手动清理。",
   "settings.search.pageVoice.description": "本地语音引擎状态、已安装的语音模型、听写语言和按键说话偏好。",

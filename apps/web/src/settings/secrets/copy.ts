@@ -8,6 +8,8 @@ export interface SecretsCopy {
   readonly closeFormButton: string;
   readonly safetyTitle: string;
   readonly safetyBody: string;
+  readonly agentAccessTitle: string;
+  readonly agentAccessBody: string;
   readonly searchLabel: string;
   readonly searchPlaceholder: string;
   readonly scopeFilterLabel: string;
@@ -79,6 +81,8 @@ export function getSecretsCopy(locale: WebLocale): SecretsCopy {
     closeFormButton: t("settings.secrets.closeFormButton", undefined, locale),
     safetyTitle: t("settings.secrets.safetyTitle", undefined, locale),
     safetyBody: t("settings.secrets.safetyBody", undefined, locale),
+    agentAccessTitle: t("settings.secrets.agentAccessTitle", undefined, locale),
+    agentAccessBody: t("settings.secrets.agentAccessBody", undefined, locale),
     searchLabel: t("settings.secrets.searchLabel", undefined, locale),
     searchPlaceholder: t("settings.secrets.searchPlaceholder", undefined, locale),
     scopeFilterLabel: t("settings.secrets.scopeFilterLabel", undefined, locale),

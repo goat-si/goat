@@ -66,7 +66,7 @@
   "settings.search.pageProjects.description": "프로젝트 이름을 바꾸고, 기본 프로젝트 모델을 설정하고, 프로젝트를 보관하거나 삭제해요.",
   "settings.search.pageProviders.description": "코딩 에이전트 프로바이더, 계정, API 키, 사용할 수 있는 모델을 설정해요.",
   "settings.search.pageRoutines.description": "예약 루틴의 전역 기본값을 설정하고 호스트 스케줄러 사용 가능 여부를 확인해요.",
-  "settings.search.pageSecrets.description": "쓰기 전용 API 키, 토큰, 범위가 정해진 자격 증명을 호스트에 저장해요.",
+  "settings.search.pageSecrets.description": "쓰기 전용 API 키, 토큰, 범위가 정해진 자격 증명을 호스트에 저장해요. 에이전트는 아직 사용할 수 없어요.",
   "settings.search.pageSourceControl.description": "감지된 Git 서비스를 확인하고 호스트 단위의 워크트리 원격 origin 기본값을 설정해요.",
   "settings.search.pageStorage.description": "디스크 사용량, 워크트리 자동 정리 보관 규칙, 스냅샷, 수동 정리를 관리해요.",
   "settings.search.pageVoice.description": "로컬 음성 엔진 상태, 설치된 음성 모델, 받아쓰기 언어, 눌러서 말하기 설정이에요.",
