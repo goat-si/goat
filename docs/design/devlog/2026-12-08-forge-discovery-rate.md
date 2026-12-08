@@ -13,3 +13,7 @@ The next implementation step invalidates the forge's negative cache when the loc
 Current-tree integration: `cargo test -p goat2-host --test pr_card_state sweep_twenty_threads_on_one_branch_uses_one_discovery_lookup` passed. It creates 20 threads on one branch, observes one forge lookup, commits outside GOAT and observes a new lookup, then sends the host invalidation and waits for the wake. The first version of the test failed because its cache reset raced the running reactor; the corrected test measures before startup and waits for the invalidation subscription before signalling. The scheduler ignores unusable cwd groups and does not confuse a different-branch linked PR with the current branch.
 
 NOT RUN: final current-tree policy/watch suites, forge_wiring, host-forge suite, host/core/forge clippy and host/core checks.
+
+The expanded 20-thread integration test passed with exactly one initial lookup, a second after an external commit, a third after an external push, and an immediate lookup after the host mutation signal. `pr_sync` unit tests passed (3), `pr_watch` unit tests passed (40), host `forge_wiring` passed (72), the full host-forge suite passed (436), host/core `cargo check --tests` passed, and host/core/forge clippy passed on the pre-rebase tree. The feature branch is being rebased onto the integration tip that split the forge host module; the expanded integration test and affected gates need to be rerun after conflict resolution.
+
+NOT RUN: post-rebase verification.

@@ -6,6 +6,8 @@
 //! triggers immediate auto-settlement when a linked PR merges or closes.
 //!
 //! Guarded by `host.forge().can_discover_prs()` so isolated test hosts never spawn ambient `gh`.
+//! Portions adapted from T3 Code @ `333cad380384dd42cf30c33c5cb95c57c404ca8b`.
+//! Copyright (c) 2026 T3 Tools Inc.; MIT License.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -536,19 +538,19 @@ async fn periodic_plan(
     }
     let candidates: Vec<_> = groups
         .iter()
-        .filter_map(|(key, members)| {
-            (members.iter().any(|member| member.can_discover)
-                && members.iter().all(|member| !member.matching))
-            .then(|| {
-                (
-                    key.clone(),
-                    members
-                        .iter()
-                        .map(|member| member.idle)
-                        .min()
-                        .unwrap_or_default(),
-                )
-            })
+        .filter(|(_, members)| {
+            members.iter().any(|member| member.can_discover)
+                && members.iter().all(|member| !member.matching)
+        })
+        .map(|(key, members)| {
+            (
+                key.clone(),
+                members
+                    .iter()
+                    .map(|member| member.idle)
+                    .min()
+                    .unwrap_or_default(),
+            )
         })
         .collect();
     let selected = if refresh {

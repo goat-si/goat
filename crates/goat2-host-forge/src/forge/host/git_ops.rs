@@ -124,7 +124,9 @@ impl ForgeHost {
                     } else {
                         self.invalidate_pr(&pr_ref);
                     }
-                } else if result.push.status == GitPushStepStatus::Pushed {
+                } else if result.push.status == GitPushStepStatus::Pushed
+                    || result.commit.status == goat2_contracts::GitCommitStepStatus::Created
+                {
                     self.invalidate_discovery_cache(&cwd, None);
                     self.invalidate_linked_for_cwd(&cwd, thread_id.as_ref());
                 }
@@ -133,7 +135,9 @@ impl ForgeHost {
             }
             Err(failure) => {
                 // Even if PR creation failed after push succeeded, invalidate linked PR surfaces!
-                if failure.push.status == GitPushStepStatus::Pushed {
+                if failure.push.status == GitPushStepStatus::Pushed
+                    || failure.commit.status == goat2_contracts::GitCommitStepStatus::Created
+                {
                     self.invalidate_discovery_cache(&cwd, None);
                     self.invalidate_linked_for_cwd(&cwd, thread_id.as_ref());
                 }

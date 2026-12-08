@@ -206,6 +206,13 @@ async fn sweep_twenty_threads_on_one_branch_uses_one_discovery_lookup() {
         2,
         "a new local HEAD must reset the empty-result backoff and cache"
     );
+    run_git(&work, &["push"]);
+    host.sweep_pr_sync(false).await;
+    assert_eq!(
+        driver.discovery_calls.load(Ordering::SeqCst),
+        3,
+        "an external push must reset the empty-result backoff and cache"
+    );
     host.start(&[]).await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while host.forge().discovery_invalidation_receivers() == 0 {
@@ -218,7 +225,7 @@ async fn sweep_twenty_threads_on_one_branch_uses_one_discovery_lookup() {
     // hide a PR that appeared after that push.
     host.forge().invalidate_discovery_cache(&work, None);
     tokio::time::timeout(Duration::from_secs(10), async {
-        while driver.discovery_calls.load(Ordering::SeqCst) < 3 {
+        while driver.discovery_calls.load(Ordering::SeqCst) < 4 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
