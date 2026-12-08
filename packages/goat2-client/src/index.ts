@@ -58,6 +58,26 @@ export {
   type FleetSummaryTransition,
 } from "./fleet.ts";
 export {
+  LIVE_HEADS_STALE_AFTER_MS,
+  applyLiveHeadsFrame,
+  createLiveHeadsState,
+  liveHeadsCounts,
+  liveHeadsFreshness,
+  liveHeadsNeedPull,
+  selectLiveHeadRows,
+  type LiveHead,
+  type LiveHeadDelta,
+  type LiveHeadDigest,
+  type LiveHeadPoke,
+  type LiveHeadRow,
+  type LiveHeadRowsOptions,
+  type LiveHeadStatus,
+  type LiveHeadsFrame,
+  type LiveHeadsOutcome,
+  type LiveHeadsState,
+  type MachineLiveHeads,
+} from "./liveHeads.ts";
+export {
   MachineInterestCoordinator,
   machineInterestSinkFromTransport,
   type ElevatedMachineInterest,
