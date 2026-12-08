@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Effect from "effect/Effect";
-import type { PullRequestProviderApi } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
+import type { PullRequestProviderApi } from "../../../../packages/v1/source-control-core/src/server/PullRequestProvider.ts";
 import { prReaders } from "../../src/drivers/pr-reads.ts";
 import type { CredentialSnapshot } from "../../src/protocol.ts";
 

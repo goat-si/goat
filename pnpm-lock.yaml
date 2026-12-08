@@ -525,6 +525,42 @@ importers:
         specifier: 'catalog:'
         version: 2.9.1
     devDependencies:
+      '@goat/contracts':
+        specifier: workspace:*
+        version: link:../../packages/v1/contracts
+      '@goat/shared':
+        specifier: workspace:*
+        version: link:../../packages/v1/shared
+      '@goat/source-control-azure-devops':
+        specifier: workspace:*
+        version: link:../../packages/v1/source-control-azure-devops
+      '@goat/source-control-bitbucket':
+        specifier: workspace:*
+        version: link:../../packages/v1/source-control-bitbucket
+      '@goat/source-control-core':
+        specifier: workspace:*
+        version: link:../../packages/v1/source-control-core
+      '@goat/source-control-cursor-origin':
+        specifier: workspace:*
+        version: link:../../packages/v1/source-control-cursor-origin
+      '@goat/source-control-definitions':
+        specifier: workspace:*
+        version: link:../../packages/v1/source-control-definitions
+      '@goat/source-control-forgejo':
+        specifier: workspace:*
+        version: link:../../packages/v1/source-control-forgejo
+      '@goat/source-control-gitcafe':
+        specifier: workspace:*
+        version: link:../../packages/v1/source-control-gitcafe
+      '@goat/source-control-github':
+        specifier: workspace:*
+        version: link:../../packages/v1/source-control-github
+      '@goat/source-control-gitlab':
+        specifier: workspace:*
+        version: link:../../packages/v1/source-control-gitlab
+      '@goat/source-control-testing':
+        specifier: workspace:*
+        version: link:../../packages/v1/source-control-testing
       '@goat2/contracts-rs':
         specifier: workspace:*
         version: link:../../packages/contracts-rs

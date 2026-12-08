@@ -9,12 +9,12 @@ import * as Effect from "effect/Effect";
 import { GraphQLClient, GraphQLGroup } from "effect/graphql";
 import type { PullRequestSearchResult, PullRequestSummary } from "@goat2/contracts-rs";
 
-import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
-import * as GitHubGraphQlClient from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
-import { collectGitHubPages } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestPageCollector.ts";
+import * as SourceControlRateLimit from "../../../../packages/v1/source-control-core/src/server/SourceControlRateLimit.ts";
+import * as GitHubGraphQlClient from "../../../../packages/v1/source-control-github/src/server/gitHubGraphQlClient.ts";
+import { collectGitHubPages } from "../../../../packages/v1/source-control-github/src/server/gitHubPullRequestPageCollector.ts";
 import {
   LenientPullRequestSearch, PULL_REQUEST_SEARCH_MAX_ROWS, pageRows, toPullRequestRows, type GitHubPullRequestListItem,
-} from "../../v1/packages/source-control-github/src/server/gitHubPullRequestJson.ts";
+} from "../../../../packages/v1/source-control-github/src/server/gitHubPullRequestJson.ts";
 import { normalizeDestination } from "../host/index.ts";
 import { ForgeError, type CredentialSnapshot, type PullRequestKey } from "../protocol.ts";
 import { SEARCH_REPOSITORY, crossRepositorySearchQuery, searchCursorAt, type PullRequestSearchKey } from "../search-request.ts";

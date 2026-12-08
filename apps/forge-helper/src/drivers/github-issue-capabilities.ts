@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { GraphQL, GraphQLClient, GraphQLGroup } from "effect/graphql";
-import * as GitHubGraphQlClient from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
+import * as GitHubGraphQlClient from "../../../../packages/v1/source-control-github/src/server/gitHubGraphQlClient.ts";
 
 export interface IssueCapabilityKey { host: string; repository: string; number: number }
 export interface IssueCapabilities { accountId: string; create: boolean; comment: boolean; update: boolean; close: boolean; reopen: boolean; metadata: boolean }

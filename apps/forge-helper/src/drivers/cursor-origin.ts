@@ -1,7 +1,7 @@
 import { prReaders } from "./pr-reads.ts";
 import * as Effect from "effect/Effect";
-import { driver } from "../../v1/packages/source-control-cursor-origin/src/server/driver.ts";
-import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
+import { driver } from "../../../../packages/v1/source-control-cursor-origin/src/server/driver.ts";
+import { SourceControlHost } from "../../../../packages/v1/source-control-core/src/server/SourceControlHost.ts";
 import { normalizeDestination } from "../host/settings.ts";
 import { ForgeError, type CredentialSnapshot, type PullRequestKey } from "../protocol.ts";
 import { toDetail, toSummary } from "./mapping.ts";

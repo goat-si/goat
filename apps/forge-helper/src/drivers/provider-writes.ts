@@ -1,6 +1,6 @@
 // Adapts the pinned v1 PullRequestProvider API (PullRequestProvider.ts:451-651).
 import type * as Effect from "effect/Effect";
-import type { PullRequestProviderApi, PullRequestProviderError } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
+import type { PullRequestProviderApi, PullRequestProviderError } from "../../../../packages/v1/source-control-core/src/server/PullRequestProvider.ts";
 import { ForgeError, type PullRequestKey } from "../protocol.ts";
 import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError, type WriteMethod } from "../pr-writes.ts";
 import { toSummary } from "./mapping.ts";

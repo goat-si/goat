@@ -37,7 +37,7 @@ import { FakeForgeDriver } from "../src/fake.ts";
 import { ForgeError, rememberGitLabCliToken, type ForgeDriver, type ForgeProviderStatus, type ForgeRequestContext, type PullRequestDetail } from "../src/protocol.ts";
 import { isActivity, isDetail, isProviderStatus, parseCredential, parseProviderRequest, parsePullRequestRequest } from "../src/validation.ts";
 import { toDetail } from "../src/drivers/mapping.ts";
-import type { ProviderChangeRequestDetail } from "../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
+import type { ProviderChangeRequestDetail } from "../../../packages/v1/source-control-core/src/server/PullRequestProvider.ts";
 
 const cleanSummary: PullRequestSummary = { ...summary, title: "safe title" };
 const detail: PullRequestDetail = {

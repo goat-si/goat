@@ -281,9 +281,9 @@ export interface PullRequestActivity {
 }
 
 export type PauseMechanism = "primary-quota-reserve" | "rate-limit-backoff" | `primary-${"core" | "graphql" | "search" | "code_search"}` | `reserve-${"core" | "graphql" | "search" | "code_search"}`;
-export type RefusalReport = import("../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts").GitHubRefusal;
+export type RefusalReport = import("../../../packages/v1/source-control-github/src/server/GitHubRequestPolicy.ts").GitHubRefusal;
 /** `quota.spend`: the admitted credential's GitHub spend in the previous and current clock hour. */
-export interface SpendReport { readonly windows: ReadonlyArray<import("../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts").GitHubSpendWindow> }
+export interface SpendReport { readonly windows: ReadonlyArray<import("../../../packages/v1/source-control-github/src/server/GitHubRequestPolicy.ts").GitHubSpendWindow> }
 export interface Pause { readonly mechanism: PauseMechanism; readonly until: number }
 /** Value-free quota of one GitHub bucket for the admitted credential (host diagnostics). */
 export interface QuotaReport { readonly resource: "core" | "graphql" | "search" | "code_search"; readonly limit: number; readonly remaining: number; readonly resetAtMs: number; readonly restored: boolean }

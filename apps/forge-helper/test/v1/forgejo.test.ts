@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { makeProviderRuntime, requestCredential } from "../../src/drivers/runtime.ts";
-import { driver } from "../../v1/packages/source-control-forgejo/src/server/driver.ts";
+import { driver } from "../../../../packages/v1/source-control-forgejo/src/server/driver.ts";
 
 test("Forgejo comment writes do not replay a redirected request", async () => {
   const { createForgejoAdapter } = await import("../../src/drivers/forgejo.ts");

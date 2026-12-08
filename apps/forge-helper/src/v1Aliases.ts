@@ -1,5 +1,6 @@
 // One alias map for both Vite and the generated paths in tsconfig.v1.json.
-// Values are relative to apps/forge-helper. Only exact v1 package exports are mapped.
+// Values are relative to apps/forge-helper and point into the workspace packages under packages/v1 (or the web
+// lift for the browser-side modules aliases.json maps). Only exact v1 package exports are mapped.
 // Regenerate the TypeScript projection with: node scripts/check-v1.ts --write-paths
 import { readFileSync } from "node:fs";
 
@@ -21,21 +22,21 @@ const coreServerExports = [
 ];
 for (const name of coreServerExports) {
   aliases[`@goat/source-control-core/server/${name}`] =
-    `v1/packages/source-control-core/src/server/${name}.ts`;
+    `../../packages/v1/source-control-core/src/server/${name}.ts`;
 }
 for (const name of ["github", "gitlab", "forgejo", "bitbucket", "azure-devops", "gitcafe", "cursor-origin"]) {
   aliases[`@goat/source-control-${name}/server/driver`] =
-    `v1/packages/source-control-${name}/src/server/driver.ts`;
+    `../../packages/v1/source-control-${name}/src/server/driver.ts`;
 }
 aliases["@goat/source-control-github/server/gitHubMediaFetch.testkit"] =
-  "v1/packages/source-control-github/src/server/gitHubMediaFetch.testkit.ts";
+  "../../packages/v1/source-control-github/src/server/gitHubMediaFetch.testkit.ts";
 for (const name of ["TestSourceControlHost", "fakeSourceControlDriver"]) {
-  aliases[`@goat/source-control-testing/${name}`] = `v1/packages/source-control-testing/src/${name}.ts`;
+  aliases[`@goat/source-control-testing/${name}`] = `../../packages/v1/source-control-testing/src/${name}.ts`;
 }
 for (const name of ["HostProcess", "collectStreamText", "diffCutLines", "gitPatchPath", "randomUuid", "shell", "testing/symlinks"]) {
-  aliases[`@goat/shared/${name}`] = `v1/packages/shared/src/${name}.ts`;
+  aliases[`@goat/shared/${name}`] = `../../packages/v1/shared/src/${name}.ts`;
 }
-// The web lift has this file (in place in packages/v1/shared), but its browser alias map does not need this export.
+// The web lift uses this file in place too, but its browser alias map does not need this export.
 aliases["@goat/shared/schemaJson"] = "../../packages/v1/shared/src/schemaJson.ts";
 
 export const v1Aliases: Readonly<Record<string, string>> = Object.freeze(aliases);
