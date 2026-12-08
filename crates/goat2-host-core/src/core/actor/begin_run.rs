@@ -175,24 +175,27 @@ impl Actor {
         match &checkpoint_cwd {
             Ok(cwd) => {
                 let earlier = self.abandoned_checkpoint.take();
-                let checkpoints = Arc::clone(&self.host.inner.checkpoints);
-                let (thread, folder, run) = (self.id.clone(), cwd.clone(), run_id.clone());
-                let mut checkpoint = helpers::AbortOnDrop(Some(tokio::spawn(async move {
-                    if let Some(earlier) = earlier {
-                        let _ = earlier.await;
-                    }
-                    checkpoints
-                        .before_run_with(&thread, &folder, &run, previous_run)
-                        .await;
-                })));
+                let mut checkpoint = self.host.inner.checkpoints.spawn_before_run(
+                    &self.id,
+                    cwd,
+                    &run_id,
+                    previous_run,
+                    earlier,
+                );
                 if !helpers::run_unless_stopped(
                     &stopped_before_publish,
                     &checkpoint_stop_notify,
-                    checkpoint.join(),
+                    checkpoint.finished(),
                 )
                 .await
                 {
-                    self.abandoned_checkpoint = checkpoint.0.take();
+                    // The run stays active until its start is marked in the folder: a revert
+                    // (refused while a run is active) or another thread's restore can only begin
+                    // after the mark, and then waits for this checkpoint to end, so the checkpoint
+                    // never takes away a newer revert's Undo. Only a restore already running holds
+                    // the mark back.
+                    checkpoint.marked().await;
+                    self.abandoned_checkpoint = Some(checkpoint);
                     tracing::info!(thread = %self.id, run = %run_id, "stopped during the pre-run checkpoint; the checkpoint finishes on its own");
                 }
             }

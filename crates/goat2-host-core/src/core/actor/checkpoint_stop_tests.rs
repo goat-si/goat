@@ -182,6 +182,51 @@ async fn ended_stopped(host: &Host, fake: &FakeEngine, tid: &ThreadId) {
     );
 }
 
+/// Reverts `tid` to turn 1 with its files.
+async fn revert(host: &Host, tid: &ThreadId, n: u32) -> crate::api::CommandReply {
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "revert_checkpoint",
+        "reqId": format!("req-revert-{n}"),
+        "clientRequestId": format!("checkpoint-stop-revert-{n}"),
+        "threadId": tid.as_str(),
+        "turn": 1,
+        "restoreFiles": true
+    }))
+    .unwrap();
+    host.command(frame).await
+}
+
+/// Ends the first run, waits for its checkpoint (turn 1), edits the file and reverts to turn 1:
+/// the revert's Undo is available through one undo ref.
+async fn first_run_checkpointed_then_reverted(
+    host: &Host,
+    fake: &FakeEngine,
+    repo: &Path,
+    tid: &ThreadId,
+) {
+    let cwd = repo.to_string_lossy().into_owned();
+    std::fs::write(repo.join("a.txt"), "first run\n").unwrap();
+    assert!(fake.finish_turn(tid, "first done"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !host.inner.checkpoints.has_checkpoint(tid, &cwd, 1).await {
+            // discipline-allow: test-fixed-sleep polling a condition with a bound
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the first run's checkpoint");
+    until("the first run to end", Duration::from_secs(5), || {
+        host.store()
+            .fold(tid)
+            .is_some_and(|f| f.active_run_id.is_none())
+    })
+    .await;
+    std::fs::write(repo.join("a.txt"), "edited by hand\n").unwrap();
+    let reverted = revert(host, tid, 1).await.expect("revert_checkpoint");
+    assert!(reverted.checkpoint_revert.unwrap().undo_available);
+    assert_eq!(undo_refs(repo).len(), 1, "the revert keeps an undo ref");
+}
+
 /// The previous run's end-of-run seal is held (a large repository), so the next run's pre-run
 /// checkpoint waits for it up to the baseline budget. Before the fix the start's stop watch was
 /// registered only after that checkpoint: StopThread found no pending start, asked the actor, and
@@ -220,38 +265,7 @@ async fn a_stop_during_a_slow_pre_run_checkpoint_answers_without_waiting_for_it(
 async fn a_stop_in_the_checkpoints_first_steps_still_archives_the_revert_undo() {
     let dir = tempfile::tempdir().unwrap();
     let (host, fake, repo, tid, first_run) = thread_in_repo(dir.path()).await;
-    let cwd = repo.to_string_lossy().into_owned();
-    std::fs::write(repo.join("a.txt"), "first run\n").unwrap();
-    assert!(fake.finish_turn(&tid, "first done"));
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !host.inner.checkpoints.has_checkpoint(&tid, &cwd, 1).await {
-            // discipline-allow: test-fixed-sleep polling a condition with a bound
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the first run's checkpoint");
-    until("the first run to end", Duration::from_secs(5), || {
-        host.store()
-            .fold(&tid)
-            .is_some_and(|f| f.active_run_id.is_none())
-    })
-    .await;
-
-    // A revert to the first run's checkpoint: its Undo is available through the undo ref.
-    std::fs::write(repo.join("a.txt"), "edited by hand\n").unwrap();
-    let revert: ClientFrame = serde_json::from_value(serde_json::json!({
-        "type": "revert_checkpoint",
-        "reqId": "req-revert",
-        "clientRequestId": "checkpoint-stop-revert",
-        "threadId": tid.as_str(),
-        "turn": 1,
-        "restoreFiles": true
-    }))
-    .unwrap();
-    let reverted = host.command(revert).await.expect("revert_checkpoint");
-    assert!(reverted.checkpoint_revert.unwrap().undo_available);
-    assert_eq!(undo_refs(&repo).len(), 1, "the revert keeps an undo ref");
+    first_run_checkpointed_then_reverted(&host, &fake, &repo, &tid).await;
 
     // The next start is held right after it marked itself under way, before the Undo goes.
     let (entered, release) = host.inner.checkpoints.arm_start_pause();
@@ -276,4 +290,118 @@ async fn a_stop_in_the_checkpoints_first_steps_still_archives_the_revert_undo() 
     )
     .await;
     host.shutdown().await;
+}
+
+/// A Stop that wins before the start has marked itself under way in its folder: the run stays
+/// active (a revert is refused) until the mark is held, so a revert made after the stopped run
+/// ends comes after the mark, waits for the checkpoint, and keeps its own Undo. When the run ended
+/// before the mark, a revert could take the folder first and the late checkpoint then archived
+/// that revert's fresh undo ref.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_before_the_start_mark_keeps_a_later_reverts_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake, repo, tid, first_run) = thread_in_repo(dir.path()).await;
+    first_run_checkpointed_then_reverted(&host, &fake, &repo, &tid).await;
+
+    let (entered, release) = host.inner.checkpoints.arm_mark_pause();
+    send(&host, &tid, "second").await;
+    tokio::time::timeout(Duration::from_secs(10), entered)
+        .await
+        .expect("the start reached its mark")
+        .unwrap();
+    let second_run = next_run(&host, &tid, &first_run).await;
+    let answered = stop_promptly(&host, &tid).await;
+    assert_eq!(answered.run_id.as_ref(), Some(&second_run));
+
+    // The start has no mark yet: the stopped run must not end (a bounded look for an end that
+    // must not come), and a revert is refused meanwhile.
+    let ended = tokio::time::timeout(Duration::from_millis(500), async {
+        while host
+            .store()
+            .fold(&tid)
+            .is_some_and(|f| f.active_run_id.is_some())
+        {
+            // discipline-allow: test-fixed-sleep polling a condition with a bound
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        ended.is_err(),
+        "the stopped run ended before its start was marked"
+    );
+    assert!(
+        revert(&host, &tid, 2).await.is_err(),
+        "a revert ran while the stopped start was not marked"
+    );
+
+    let _ = release.send(());
+    ended_stopped(&host, &fake, &tid).await;
+    // The stopped input stays queued (the thread is busy) until the person drops it; then a revert
+    // is allowed. It waits for the stopped start's checkpoint, which archived the earlier Undo, and
+    // keeps its own.
+    let held = host.store().fold(&tid).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    host.command(ClientFrame::CancelQueued {
+        req_id: "req-drop".into(),
+        client_request_id: "checkpoint-stop-drop".into(),
+        thread_id: tid.clone(),
+        machine: None,
+        input_id: held,
+    })
+    .await
+    .expect("drop the stopped input");
+    until("the thread to be idle", Duration::from_secs(5), || {
+        host.store()
+            .card(&tid)
+            .is_some_and(|card| !crate::worktree::restore::card_is_busy(&host, &card))
+    })
+    .await;
+    let reverted = revert(&host, &tid, 3).await.expect("revert after the stop");
+    assert!(reverted.checkpoint_revert.unwrap().undo_available);
+    assert_eq!(
+        undo_refs(&repo).len(),
+        1,
+        "the stopped start's checkpoint took the newer revert's Undo"
+    );
+    host.shutdown().await;
+}
+
+/// A stopped start's checkpoint still running at shutdown is stopped and awaited by the host's
+/// shutdown: once it returns, the checkpoint touches no ref (the next host owns the folder).
+/// Left detached it went on after shutdown and archived the undo ref.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_starts_checkpoint_does_nothing_after_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake, repo, tid, first_run) = thread_in_repo(dir.path()).await;
+    first_run_checkpointed_then_reverted(&host, &fake, &repo, &tid).await;
+    host.inner
+        .checkpoints
+        .set_seal_shutdown_wait_for_test(Duration::from_millis(200));
+
+    let (entered, release) = host.inner.checkpoints.arm_start_pause();
+    send(&host, &tid, "second").await;
+    tokio::time::timeout(Duration::from_secs(10), entered)
+        .await
+        .expect("the start reached the checkpoint")
+        .unwrap();
+    next_run(&host, &tid, &first_run).await;
+    stop_promptly(&host, &tid).await;
+    ended_stopped(&host, &fake, &tid).await;
+
+    host.shutdown().await;
+    let _ = release.send(());
+    // A bounded look for a ref change that must not come.
+    let archived = tokio::time::timeout(Duration::from_secs(1), async {
+        while !undo_refs(&repo).is_empty() {
+            // discipline-allow: test-fixed-sleep polling a condition with a bound
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        archived.is_err(),
+        "the stopped start's checkpoint archived a ref after shutdown returned"
+    );
 }

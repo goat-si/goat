@@ -1570,7 +1570,7 @@ struct Actor {
     tui_wait_armed: bool,
     /// A pre-run checkpoint a Stop stopped waiting for: it runs to its end on its own task (its
     /// revert invalidation and undo refs are never cut short), and the next start waits for it.
-    abandoned_checkpoint: Option<tokio::task::JoinHandle<()>>,
+    abandoned_checkpoint: Option<crate::checkpoint::StartTask>,
     not_before: Option<Instant>,
     disk_retry_until: Option<Instant>,
     disk_retry_wait: Option<tokio::task::AbortHandle>,

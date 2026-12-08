@@ -24,8 +24,15 @@ Two defects found on a live host:
   finishes every step (the start mark, the revert Undo invalidation, the undo ref archive, the baseline under its
   budget), because those first steps run outside the budget and cancelling them would leave a stale Undo behind a
   durable `run.started` (review round 1). The next start on the thread waits for a checkpoint left running this way,
-  so one thread's checkpoints stay in order. A start dropped by shutdown aborts its checkpoint task, as the inline
-  wait was dropped before. The start then ends as stopped before dispatch, through the existing path. Publishing the run clears the first registration, so a Stop
+  so one thread's checkpoints stay in order. The start then ends as stopped before dispatch, through the existing path.
+- The checkpoint task (`CheckpointService::spawn_before_run`) first marks the start under way in its folder, then
+  waits for an earlier checkpoint of the thread, then does the rest. On Stop the actor still waits for that mark
+  before it ends the run. While the run is active a revert is refused, so any later revert or restore comes after
+  the mark and waits for the checkpoint; the checkpoint never takes a newer revert's Undo (review round 2). Only a
+  restore already running delays the mark.
+- Checkpoint tasks are tracked with the end-of-run seals: host shutdown waits for them (bounded), stops them at
+  their next await and joins them, and a stopped service skips the checkpoint's ref and index work, so none touches
+  the next host's refs after shutdown returns (review round 2). Publishing the run clears the first registration, so a Stop
   it caught is applied again to the second one (`Host::stop_pending_start`).
 - The registration holds the engine session in the host's runtime. A start dropped before it clears the registration
   (shutdown drops the actor mid-start) now clears it through a drop guard. Without the guard the earlier registration
@@ -51,6 +58,11 @@ Two defects found on a live host:
 - `core::actor::checkpoint_stop_tests::a_stop_in_the_checkpoints_first_steps_still_archives_the_revert_undo` (Stop while
   the start is held right after its start mark, with a revert's undo ref present) fails when Stop cancels the whole
   checkpoint (the undo ref is never archived) and passes after.
+- `core::actor::checkpoint_stop_tests::a_stop_before_the_start_mark_keeps_a_later_reverts_undo` fails when the run
+  ends before the start mark (`the stopped run ended before its start was marked`) and passes after.
+- `core::actor::checkpoint_stop_tests::a_stopped_starts_checkpoint_does_nothing_after_shutdown` fails with a detached
+  checkpoint task (`archived a ref after shutdown returned`). It passes with the tracked task alone (fence check
+  removed) and with both.
 - `checkpoint::capture::io_tests` (4 tests): fail on the baseline (steps ran on the worker thread; a dropped capture
   left `goat-checkpoint-index-*` without the shared guard) and pass after.
 - `worktree::wiring::scan_tests` (3 tests): fail on the baseline (`(0, 6)` skips for missing folders, 4 scans of one
