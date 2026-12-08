@@ -6,11 +6,14 @@
 //! that changes epoch replays its cards; the projection diffs that replay against what it held and reports only
 //! the differences, so clients see card changes and removals, never a reset.
 //!
-//! Order: a machine's host may deliver two threads' cards out of seq order (goat2-host ws `CardsSeen`), so each
-//! thread is judged against its own last seq; removed threads keep a bounded record whose oldest entries raise a
-//! floor. The projection resumes from the machine's last `cards_caught_up` cursor, never from the newest live seq,
-//! so an overtaken card is not skipped; anything sent twice is refused by its thread's fence (reviews of
-//! bac49cdf4da, fad8e6032ff and 9a996bac840).
+//! Order: a machine's host once delivered two threads' cards out of seq order; since goat2-host-core
+//! `core::card_forward` one forwarder relays every live card in cardSeq order across threads (also its catch-up
+//! after a lag), so after `cards_caught_up` live frames arrive in seq order (goat2-host-ws `CardsSeen` docs). Each
+//! thread is still judged against its own last seq (that also drops a live card the answer already covered);
+//! removed threads keep a bounded record whose oldest entries raise a floor; anything sent twice is refused by its
+//! thread's fence (reviews of bac49cdf4da, fad8e6032ff and 9a996bac840). In memory the projection resumes from its
+//! last `cards_caught_up` cursor; the disk mirror (FLEET-WIRE-2) saves the newest source seq applied after that
+//! cursor, which the ordered relay makes a cursor no card below it is still owed to.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};

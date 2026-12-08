@@ -110,13 +110,39 @@ fn fleet_machine_summary_roundtrips_and_omits_optional_none_fields() {
             "threads": 4,
             "agents": 2,
             "lastSeenAt": "2026-12-01T12:00:00Z",
-            "version": "0.9.0"
+            "version": "0.9.0",
+            "liveHeads": {
+                "storeEpoch": 1_796_688_000_000_u64,
+                "digestSeq": 3,
+                "heads": [{
+                    "threadId": "thr_1",
+                    "titleShort": "Fix the build",
+                    "status": "needs_you",
+                    "providerInstanceId": "codex",
+                    "needsYouKind": "approval",
+                    "requestHash": "0123456789abcdef",
+                    "activityBucket30s": 59_889_600,
+                    "unreadAttention": true
+                }],
+                "overflow": 0,
+                "contentHash": "ab".repeat(32)
+            }
         })
     );
     assert_eq!(
         serde_json::from_value::<FleetMachineSummary>(full_val).unwrap(),
         full
     );
+    // A digest over the per-machine cap, or a hash that is not 64 lowercase hex, is refused on read.
+    let mut too_many = serde_json::to_value(&full).unwrap();
+    let head = too_many["liveHeads"]["heads"][0].clone();
+    too_many["liveHeads"]["heads"] = json!(vec![head; goat2_contracts::MAX_FLEET_LIVE_HEADS + 1]);
+    assert!(serde_json::from_value::<FleetMachineSummary>(too_many.clone()).is_err());
+    assert!(!validator.is_valid(&too_many));
+    let mut bad_hash = serde_json::to_value(&full).unwrap();
+    bad_hash["liveHeads"]["contentHash"] = json!("AB".repeat(32));
+    assert!(serde_json::from_value::<FleetMachineSummary>(bad_hash.clone()).is_err());
+    assert!(!validator.is_valid(&bad_hash));
 
     let minimal = FleetMachineSummary {
         machine: MachineRef {

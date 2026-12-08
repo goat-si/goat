@@ -382,7 +382,8 @@ impl Host {
             let store_epoch =
                 tokio::task::spawn_blocking(move || live_heads_store_epoch(&data_dir))
                     .await
-                    .unwrap_or_else(|_| now_epoch_ms());
+                    .ok()
+                    .flatten();
             let mut rx = {
                 let Some(inner) = weak.upgrade() else { return };
                 // Subscribe before reading the index: no change falls between the two.
@@ -393,15 +394,18 @@ impl Host {
                 counter.reset(cards.iter());
                 // The tracker's node id is filled in when served (the machine id is read later, beside the first
                 // pressure reading); the content hash does not cover it.
-                let mut heads = goat2_mesh::live_heads::LiveHeadTracker::new(
-                    String::new(),
-                    store_epoch,
-                    goat2_mesh::live_heads::DEFAULT_LIVE_HEADS_PER_MACHINE,
-                );
-                heads.reset(live_cards(&cards));
+                let heads = store_epoch.map(|store_epoch| {
+                    let mut heads = goat2_mesh::live_heads::LiveHeadTracker::new(
+                        String::new(),
+                        store_epoch,
+                        goat2_mesh::live_heads::DEFAULT_LIVE_HEADS_PER_MACHINE,
+                    );
+                    heads.reset(live_cards(&cards));
+                    heads
+                });
                 let Some(inner) = weak.upgrade() else { return };
                 *inner.fleet_work.lock().expect("fleet work") = Some(counter);
-                *inner.live_heads.lock().expect("live heads") = Some(heads);
+                *inner.live_heads.lock().expect("live heads") = heads;
                 inner.sched.touch();
                 rx
             };
@@ -745,9 +749,11 @@ fn now_epoch_ms() -> u64 {
 }
 
 /// The live heads store epoch for this start: the start time in ms, kept above the last one this data dir used so a
-/// clock that stepped back never makes a hub read the new heads as stale (`LiveHeadTracker::new`). An unreadable or
-/// unwritable file falls back to the clock and says so in the log.
-pub(crate) fn live_heads_store_epoch(data_dir: &std::path::Path) -> u64 {
+/// clock that stepped back never makes a hub read the new heads as stale (`LiveHeadTracker::new`). The new epoch is
+/// written to a temporary file, synced and renamed over the old one before it is used, so a crash leaves either the
+/// old or the new value. None when that cannot be done (the file is unreadable or holds no number, or the write
+/// fails): this host then announces no live heads rather than an epoch that might go backwards.
+pub(crate) fn live_heads_store_epoch(data_dir: &std::path::Path) -> Option<u64> {
     let path = data_dir.join(LIVE_HEADS_EPOCH_FILE);
     let last = match std::fs::read_to_string(&path) {
         Ok(text) => text.trim().parse::<u64>().ok(),
@@ -755,16 +761,30 @@ pub(crate) fn live_heads_store_epoch(data_dir: &std::path::Path) -> u64 {
         Err(_) => None,
     };
     let Some(last) = last else {
-        tracing::warn!(target: "goat2_host_core::core", "live heads epoch file unreadable: using the clock");
-        return now_epoch_ms();
+        tracing::warn!(target: "goat2_host_core::core", file = LIVE_HEADS_EPOCH_FILE, "live heads epoch file unreadable: live heads are off");
+        return None;
     };
-    let epoch = now_epoch_ms()
-        .max(last.saturating_add(1))
-        .min(MAX_LIVE_HEADS_EPOCH);
-    if std::fs::write(&path, epoch.to_string()).is_err() {
-        tracing::warn!(target: "goat2_host_core::core", "live heads epoch file not written: the next start uses the clock");
+    if last >= MAX_LIVE_HEADS_EPOCH {
+        tracing::warn!(target: "goat2_host_core::core", "live heads epoch exhausted: live heads are off");
+        return None;
     }
-    epoch
+    let epoch = now_epoch_ms().max(last + 1);
+    let write = || -> std::io::Result<()> {
+        use std::io::Write as _;
+        let tmp = data_dir.join(format!("{LIVE_HEADS_EPOCH_FILE}.tmp"));
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(epoch.to_string().as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &path)?;
+        #[cfg(unix)]
+        std::fs::File::open(data_dir)?.sync_all()?;
+        Ok(())
+    };
+    if write().is_err() {
+        tracing::warn!(target: "goat2_host_core::core", file = LIVE_HEADS_EPOCH_FILE, "live heads epoch not saved: live heads are off");
+        return None;
+    }
+    Some(epoch)
 }
 
 #[cfg(test)]
@@ -772,8 +792,8 @@ mod live_heads_epoch_tests {
     #[test]
     fn the_store_epoch_grows_on_every_start_even_when_the_clock_steps_back() {
         let dir = tempfile::tempdir().unwrap();
-        let first = super::live_heads_store_epoch(dir.path());
-        let second = super::live_heads_store_epoch(dir.path());
+        let first = super::live_heads_store_epoch(dir.path()).unwrap();
+        let second = super::live_heads_store_epoch(dir.path()).unwrap();
         assert!(second > first);
         // a clock far behind the last epoch used: the epoch still grows
         let ahead = super::now_epoch_ms() + 3_600_000;
@@ -782,6 +802,25 @@ mod live_heads_epoch_tests {
             ahead.to_string(),
         )
         .unwrap();
-        assert_eq!(super::live_heads_store_epoch(dir.path()), ahead + 1);
+        assert_eq!(super::live_heads_store_epoch(dir.path()), Some(ahead + 1));
+        assert!(
+            !dir.path()
+                .join(format!("{}.tmp", super::LIVE_HEADS_EPOCH_FILE))
+                .exists()
+        );
+    }
+
+    #[test]
+    fn an_unreadable_or_unwritable_epoch_turns_live_heads_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(super::LIVE_HEADS_EPOCH_FILE);
+        std::fs::write(&file, "garbage").unwrap();
+        assert_eq!(super::live_heads_store_epoch(dir.path()), None);
+        // the file is left as it was: nothing guesses a lower epoch over it
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "garbage");
+        assert_eq!(
+            super::live_heads_store_epoch(&dir.path().join("missing-dir")),
+            None
+        );
     }
 }

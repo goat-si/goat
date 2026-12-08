@@ -221,22 +221,43 @@ impl PenLinks {
                 unique.len()
             };
             self.links.gate().resize(slots_for_mesh_size(peer_count));
-            // `sync` is called only with a Pen member snapshot. Before the first snapshot, an
-            // empty in-memory members map is not evidence that a cached machine has left.
-            // Compare only known persisted bindings so test remotes and unknown devices survive.
+            // `sync` is called only with a Pen member snapshot. A snapshot that lacks a member is not proof it left
+            // for good: Pen may report a member late or briefly drop it (module docs: a binding outlives such gaps).
+            // So a bound machine absent from the snapshot leaves this hub's memory but keeps its disk cache; the
+            // disk is purged only for an explicit decision: a disabled binding, or a cached machine whose binding
+            // is gone (forget_machine), which the hub holds detached. Test remotes are attached and never purged.
             let member_ids: HashSet<&str> = members.iter().map(|m| m.node_id.as_str()).collect();
-            let absent: Vec<String> = self
-                .bindings
-                .lock()
-                .bindings
-                .iter()
-                .filter(|b| {
-                    b.extra.get("enabled") == Some(&serde_json::Value::Bool(false))
-                        || !member_ids.contains(b.pen_node_id.as_str())
-                })
-                .map(|b| b.device_id.clone())
+            let (disabled, absent): (Vec<String>, Vec<String>) = {
+                let held = self.bindings.lock();
+                let disabled = held
+                    .bindings
+                    .iter()
+                    .filter(|b| b.extra.get("enabled") == Some(&serde_json::Value::Bool(false)))
+                    .map(|b| b.device_id.clone())
+                    .collect();
+                let absent = held
+                    .bindings
+                    .iter()
+                    .filter(|b| !member_ids.contains(b.pen_node_id.as_str()))
+                    .map(|b| b.device_id.clone())
+                    .collect();
+                (disabled, absent)
+            };
+            for device in &disabled {
+                self.links.remove(device);
+            }
+            for device in absent.iter().filter(|d| !disabled.contains(d)) {
+                self.links.remove_preserving_cache(device);
+            }
+            let unbound: Vec<String> = self
+                .links
+                .hub()
+                .counters()
+                .into_iter()
+                .filter(|c| !c.attached && self.bindings.node_of(&c.node_id).is_none())
+                .map(|c| c.node_id)
                 .collect();
-            for device in absent {
+            for device in unbound {
                 self.links.remove(&device);
             }
             let (gone, rotated, current_nodes) = {
@@ -259,7 +280,8 @@ impl PenLinks {
                         }
                     }
                     if let Some(device) = self.bindings.device_of(node) {
-                        self.links.remove(&device);
+                        // left the snapshot: out of memory, disk kept (see above)
+                        self.links.remove_preserving_cache(&device);
                     }
                     self.alerts.clear(node);
                 }

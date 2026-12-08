@@ -1,6 +1,6 @@
 //! Serial, off-thread persistence for the remote card projection.
 use std::collections::HashSet;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 
 use goat2_mesh::cards::MirrorChange;
@@ -15,14 +15,26 @@ enum Message {
     Stop,
 }
 
+/// Card changes the writer may fall behind by. Past it a machine's card change is dropped and the machine's cache
+/// rows are purged until its next snapshot (a restart then replays it), so a slow disk never grows memory.
+pub(crate) const WRITER_QUEUE: usize = 4096;
+
 pub(crate) struct Writer {
-    sender: mpsc::Sender<Message>,
+    sender: mpsc::SyncSender<Message>,
+    /// Machines whose card change did not fit in the queue.
+    overflowed: Arc<Mutex<HashSet<String>>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Writer {
     pub(crate) fn start(cache: RemoteCardCache) -> std::io::Result<Arc<Self>> {
-        let (sender, receiver) = mpsc::channel();
+        Self::start_with_queue(cache, WRITER_QUEUE)
+    }
+
+    fn start_with_queue(cache: RemoteCardCache, queue: usize) -> std::io::Result<Arc<Self>> {
+        let (sender, receiver) = mpsc::sync_channel(queue);
+        let overflowed = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let lost = overflowed.clone();
         let thread = std::thread::Builder::new()
             .name("remote-card-cache".into())
             .spawn(move || {
@@ -39,10 +51,25 @@ impl Writer {
                             Message::Change(change) => apply(&mut cache, &mut untrusted, change),
                         }
                     }
+                    // A machine that lost a change is behind on disk: purge it until its next snapshot.
+                    let lost: Vec<String> = lost
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .drain()
+                        .collect();
+                    for node in lost {
+                        invalidate(
+                            &mut cache,
+                            &mut untrusted,
+                            &node,
+                            &CacheError::SnapshotRequired,
+                        );
+                    }
                 }
             })?;
         Ok(Arc::new(Self {
             sender,
+            overflowed,
             thread: Some(thread),
         }))
     }
@@ -57,7 +84,28 @@ impl Writer {
 
 impl CardMirror for Writer {
     fn enqueue(&self, change: MirrorChange) {
-        if self.sender.send(Message::Change(change)).is_err() {
+        let node = match &change {
+            // card changes never wait on the disk: one that does not fit marks its machine
+            MirrorChange::Snapshot { machine, .. } | MirrorChange::Delta { machine, .. } => {
+                Some(machine.node_id.clone())
+            }
+            // detach and purge are rare and must not be lost: they wait for room
+            MirrorChange::Detached { .. } | MirrorChange::Purge { .. } => None,
+        };
+        let sent = match node {
+            Some(node) => match self.sender.try_send(Message::Change(change)) {
+                Err(mpsc::TrySendError::Full(_)) => {
+                    let mut lost = self.overflowed.lock().unwrap_or_else(|p| p.into_inner());
+                    if lost.insert(node.clone()) {
+                        tracing::warn!(node_id = %node, "remote card cache writer behind: this machine waits for its next snapshot");
+                    }
+                    true
+                }
+                other => other.is_ok(),
+            },
+            None => self.sender.send(Message::Change(change)).is_ok(),
+        };
+        if !sent {
             tracing::warn!("remote card cache writer stopped; persistence unavailable");
         }
     }
@@ -157,6 +205,53 @@ fn invalidate(
 mod tests {
     use super::*;
     use goat2_contracts::{Epoch, MachineRef};
+
+    #[test]
+    fn a_full_queue_drops_card_changes_and_purges_that_machine_until_its_next_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.sqlite");
+        let machine = MachineRef {
+            node_id: "node".into(),
+            name: "name".into(),
+        };
+        let snapshot = |seq| MirrorChange::Snapshot {
+            machine: machine.clone(),
+            epoch: Epoch::new("one"),
+            seq,
+            cards: vec![],
+        };
+        let writer = Writer::start_with_queue(RemoteCardCache::open(&path).unwrap(), 1).unwrap();
+        writer.enqueue(snapshot(4));
+        writer.flush();
+        let cursor = |path: &std::path::Path| {
+            RemoteCardCache::open(path)
+                .unwrap()
+                .load_machine_cursor("node")
+                .unwrap()
+        };
+        assert_eq!(cursor(&path).unwrap().remote_seq, 4);
+        // park the writer on a flush nobody answers yet, so the one-place queue fills deterministically
+        let (parked, release) = mpsc::sync_channel(0);
+        writer.sender.send(Message::Flush(parked)).unwrap();
+        // a burst larger than the queue: bounded memory, the machine is purged rather than left half written
+        for seq in 5..20 {
+            writer.enqueue(MirrorChange::Delta {
+                machine: machine.clone(),
+                epoch: Epoch::new("one"),
+                seq,
+                cards: vec![],
+                removals: vec![],
+            });
+        }
+        assert!(writer.overflowed.lock().unwrap().contains("node"));
+        release.recv().unwrap();
+        writer.flush();
+        assert!(cursor(&path).is_none());
+        // the next snapshot is trusted again
+        writer.enqueue(snapshot(300));
+        writer.flush();
+        assert_eq!(cursor(&path).unwrap().remote_seq, 300);
+    }
 
     #[test]
     fn stale_stream_is_purged_and_ignored_until_snapshot() {

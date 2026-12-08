@@ -530,6 +530,11 @@ impl LiveHeadDirectory {
         self.machines.len()
     }
 
+    /// Every machine held, heads or none, by node id.
+    pub fn node_ids(&self) -> impl Iterator<Item = &str> {
+        self.machines.keys().map(String::as_str)
+    }
+
     /// Replaces a machine's heads with a full digest newer than what the hub holds.
     pub fn apply_digest(&mut self, d: LiveHeadDigest) -> Result<(), LiveHeadError> {
         if d.node_id.is_empty() || d.node_id.len() > MAX_LIVE_HEAD_ID_BYTES {

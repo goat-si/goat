@@ -126,27 +126,21 @@ impl PenLinks {
         {
             return;
         }
-        let applied = {
+        let mut applied = self.live_heads.directory().apply_digest(digest.clone());
+        if applied == Err(LiveHeadError::Full) {
+            // Machines that left keep their heads (never shown: rows come from current members) until room is
+            // needed. Read the current members first (lock order: members, then the directory, as fleet rows take
+            // them), then drop every held machine, heads or none, that is not one of them, and try once more.
+            let current: BTreeSet<String> = {
+                let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                held.keys()
+                    .filter_map(|node| self.bindings.device_of(node))
+                    .collect()
+            };
             let mut dir = self.live_heads.directory();
-            match dir.apply_digest(digest.clone()) {
-                Err(LiveHeadError::Full) => {
-                    // Machines that left the mesh keep their heads until room is needed: drop every machine that is
-                    // no longer bound, then try once more.
-                    let gone: Vec<String> = dir
-                        .rows()
-                        .map(|(node, _)| node.to_owned())
-                        .collect::<BTreeSet<_>>()
-                        .into_iter()
-                        .filter(|d| self.bindings.node_of(d).is_none())
-                        .collect();
-                    for d in gone {
-                        dir.remove_machine(&d);
-                    }
-                    dir.apply_digest(digest)
-                }
-                other => other,
-            }
-        };
+            reclaim_departed(&mut dir, &current);
+            applied = dir.apply_digest(digest);
+        }
         match applied {
             Ok(()) => {
                 self.live_heads.pulls.fetch_add(1, Ordering::Relaxed);
@@ -228,5 +222,39 @@ impl PenLinks {
                 Some(Err(e)) => return Err(e.to_string()),
             }
         }
+    }
+}
+
+/// Drops every held machine (heads or none) whose device id is not in `current`.
+fn reclaim_departed(dir: &mut LiveHeadDirectory, current: &BTreeSet<String>) {
+    let gone: Vec<String> = dir
+        .node_ids()
+        .filter(|d| !current.contains(*d))
+        .map(str::to_owned)
+        .collect();
+    for d in gone {
+        dir.remove_machine(&d);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goat2_mesh::live_heads::LiveHeadTracker;
+
+    #[test]
+    fn a_full_directory_reclaims_departed_machines_with_or_without_heads() {
+        let mut dir = LiveHeadDirectory::new(2);
+        // a departed machine with no live threads holds a place too
+        dir.apply_digest(LiveHeadTracker::new("gone", 1, 64).digest())
+            .unwrap();
+        dir.apply_digest(LiveHeadTracker::new("kept", 1, 64).digest())
+            .unwrap();
+        let newcomer = LiveHeadTracker::new("new", 1, 64).digest();
+        assert_eq!(dir.apply_digest(newcomer.clone()), Err(LiveHeadError::Full));
+        let current = BTreeSet::from(["kept".to_owned(), "new".to_owned()]);
+        reclaim_departed(&mut dir, &current);
+        dir.apply_digest(newcomer).unwrap();
+        assert_eq!(dir.node_ids().collect::<Vec<_>>(), vec!["kept", "new"]);
     }
 }
