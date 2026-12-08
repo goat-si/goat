@@ -101,3 +101,7 @@ On `8b7c015b73`, the isolated watcher passed and the four-thread full forge reru
 429 tests; host wiring passed 72. Contract generation passed six, round trips 44, the
 host-core/host test-target check and all-target clippy passed, as did formatting, five helper
 tests, 56 fake-host/port tests, nine browser tests, workspace typecheck, ratchets and v1-lift.
+
+Restacked onto the GH-32 squash `b4ad334a5e`, preserving both template and repository-parent
+wire fields and target-peer capabilities. Combined contract generation passed six tests and
+round trips passed 44; workspace and host gates are running.
