@@ -49,7 +49,7 @@ import { isSubjectOfPullRequest } from "../../v1/packages/source-control-github/
 import { listMilestoneCandidates, readMilestone, readMilestonePermission, setMilestone } from "./github-milestone.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
-import type { PullRequestThreadCommentsResult } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
+import type { PullRequestThreadCommentsResult } from "../../../../packages/v1/contracts/src/pullRequest.ts";
 import { GraphQLClient, GraphQLGroup } from "effect/graphql";
 import * as GitHubGraphQlClient from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
 import { PullRequestFilesViewed } from "../../v1/packages/source-control-github/src/server/pullRequestReads.graphql.ts";

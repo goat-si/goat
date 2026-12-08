@@ -5,8 +5,8 @@ import type { CapabilityContextRecord, TurnCapability } from "@goat/contracts";
 import {
   formatComposerContextReference,
   projectComposerContextForProvider,
-} from "../../../packages/shared/src/composerContextReferences.ts";
-import { turnCapabilityContextRecord } from "../../../packages/shared/src/turnCapabilities.ts";
+} from "../../../../../../../packages/v1/shared/src/composerContextReferences.ts";
+import { turnCapabilityContextRecord } from "../../../../../../../packages/v1/shared/src/turnCapabilities.ts";
 import { formatCapabilityChipMarkdown } from "./composerChipNodes.tsx";
 
 const CONTEXT_ENVELOPE_OPEN = '<goat_context version="1">';

@@ -32,9 +32,9 @@ const manifest = JSON.parse(readFileSync(path.join(v1, "manifest.json"), "utf8")
 };
 if (manifest.version !== 1 || manifest.upstream !== "goat-si/goat" || manifest.pin !== pin || manifest.hash !== "sha256") fail("Manifest header or pin changed");
 const validHash = (value: string | undefined) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
-// v1 provider-* and source-control-* modules the web lift uses in place from their GOAT 2 workspace package
+// v1 contracts, shared, provider-* and source-control-* modules the web lift uses in place from their GOAT 2 workspace package
 // (scripts/v1-lift.py WORKSPACE_PKG_RE): recorded at packages/v1/<pkg>/..., every other web reference under apps/web/src/v1.
-const workspacePackage = /^packages\/((?:provider|source-control)-[a-z-]+\/.*)$/;
+const workspacePackage = /^packages\/((?:(?:provider|source-control)-[a-z-]+|contracts|shared)\/.*)$/;
 const webTarget = (upstream: string) => {
   const inPackage = workspacePackage.exec(upstream)?.[1];
   return inPackage && existsSync(path.join(repo, "packages/v1", inPackage)) ? `packages/v1/${inPackage}` : `apps/web/src/v1/${upstream}`;
@@ -201,7 +201,7 @@ seeds.push(path.join(repo, "packages/v1/source-control-definitions/src/registry.
 const scanned = walkImports(seeds, false);
 const production = walkImports([path.join(helper, "src/main.ts")], true);
 const webRoot = path.join(repo, "apps/web/src/v1") + path.sep;
-const workspaceRoot = /^packages\/v1\/(?:provider|source-control)-[a-z-]+\//;
+const workspaceRoot = /^packages\/v1\/(?:(?:provider|source-control)-[a-z-]+|contracts|shared)\//;
 const isWebReference = (file: string) =>
   file.startsWith(webRoot) || workspaceRoot.test(path.relative(repo, file).split(path.sep).join("/"));
 for (const file of new Set([...scanned, ...production])) {

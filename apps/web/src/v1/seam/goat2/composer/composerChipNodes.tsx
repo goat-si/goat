@@ -24,7 +24,7 @@ import {
   MessagesSquareIcon,
   MonitorIcon,
 } from "../../../components/solar";
-import { serializeComposerFileLink } from "../../../packages/shared/src/composerTrigger.ts";
+import { serializeComposerFileLink } from "../../../../../../../packages/v1/shared/src/composerTrigger.ts";
 import { cn } from "../../../lib/utils";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { buildNativeAppIconRef, NativeAppLogo } from "../../assets/NativeAppLogo.tsx";

@@ -33,8 +33,6 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "apps/web/src/v1/components/usage/UsageLimitsPooled.tsx": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's click on a usage-page link" },
   "apps/web/src/v1/packages/client-runtime/src/connection/environmentLoopbackUrl.ts": { maxMatches: 1, rules: "OS-LISTEN", reason: "URL normalization (0.0.0.0 to loopback), not a bind" },
   "apps/web/src/v1/packages/client-runtime/src/work-log/commandLabel.ts": { maxMatches: 3, rules: "OS-ELEVATE", reason: "labels an agent's shell command that starts with sudo in the work log, not a call" },
-  "apps/web/src/v1/packages/shared/src/hostClassification.ts": { maxMatches: 2, rules: "OS-LISTEN", reason: "host classification, not a bind" },
-  "apps/web/src/v1/packages/shared/src/preview.ts": { maxMatches: 3, rules: "OS-LISTEN", reason: "preview URL normalization (wildcard hosts to loopback), not a bind" },
   "apps/web/src/v1/seam/browser/useOpenLink.ts": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's click on an external link" },
   "apps/web/src/v1/seam/components/chat/LiveVisualFrame.tsx": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's Cmd/Ctrl-click on a link in a live visual" },
   "apps/web/src/v1/seam/components/settings/ProviderAuthTerminal.tsx": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's click on the sign-in URL a provider printed" },

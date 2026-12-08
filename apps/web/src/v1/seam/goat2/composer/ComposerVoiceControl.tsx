@@ -2,7 +2,7 @@ import { localizeHostError } from "../../../../i18n/hostErrors";
 import { useEffect, useRef, useState } from "react";
 import { useWebT } from "../../../../i18n/index.ts";
 import { ComposerVoiceButton, transcribeSpeechAudio } from "../../components/chat/ComposerVoiceButton.tsx";
-import { encodeMonoPcm16Wav, uint8ArrayToBase64 } from "../../../packages/contracts/src/voiceWav.ts";
+import { encodeMonoPcm16Wav, uint8ArrayToBase64 } from "../../../../../../../packages/v1/contracts/src/voiceWav.ts";
 import { hostAuthToken, hostHttpBase } from "../../../../host/hostHttpBase.ts";
 import { startVoiceCapture, voiceCaptureSupported, VoiceCaptureCancelled, type VoiceCapture } from "../../../../voice/voiceCapture.ts";
 import { openSpeechStream, type SpeechStream } from "../../../../voice/speechStream.ts";

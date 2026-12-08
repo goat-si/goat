@@ -691,9 +691,15 @@ export interface DesktopPreviewTabState {
   audioMuted: boolean;
   /** Chromium reports playback even when audioMuted is true. */
   audible: boolean;
+  /** A download owned by this guest is still progressing; absent on older hosts. */
+  downloading?: boolean;
   controller: "human" | "agent" | "none";
   /** A screenshot or stream of the guest is pending, so the client keeps it painting while hidden. */
   capturing: boolean;
+  /** Additive internal IPC signal; absent on older hosts. */
+  unresponsive?: boolean;
+  /** Loading has continued for at least ten seconds; absent on older hosts. */
+  slowLoading?: boolean;
   favicon?: DesktopPreviewFavicon;
   updatedAt: string;
 }
@@ -1257,6 +1263,11 @@ export interface DesktopPreviewBridge extends AnnotationVoiceBridge, DesktopPrev
   setForwardedShortcuts?: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) => Promise<void>;
   createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => Promise<void>;
   closeTab: (tabId: string) => Promise<void>;
+  reserveIdleTabClose: (tabId: string, guest: number, version: number) => Promise<string | null>;
+  beginIdleTabCleanup: (tabId: string, id: string, version: number) => Promise<boolean>;
+  requestIdleTabCloseCancel: (tabId: string, id: string, version: number) => Promise<void>;
+  finishIdleTabClose: (tabId: string, id: string, version: number) => Promise<boolean>;
+  cancelIdleTabClose: (tabId: string, id: string, version: number) => Promise<void>;
   registerWebview: (tabId: string, guestId: number, reportDraw?: boolean) => Promise<void>;
   navigate: (tabId: string, url: string) => Promise<void>;
   goBack: (tabId: string) => Promise<void>;
@@ -1271,6 +1282,7 @@ export interface DesktopPreviewBridge extends AnnotationVoiceBridge, DesktopPrev
   hardReload: (tabId: string) => Promise<void>;
   setColorScheme: (tabId: string, colorScheme: DesktopPreviewColorScheme) => Promise<void>;
   setAudioMuted: (tabId: string, audioMuted: boolean) => Promise<void>;
+  setExplicitHumanTakeover?: (tabId: string, active: boolean) => Promise<void>;
   /** Tells the tab's server whether its webview is on screen. */
   setShown: (tabId: string, shown: boolean) => Promise<void>;
   setCaptureDrawn?: (tabId: string, webContentsId: number, drawn: boolean) => Promise<void>;

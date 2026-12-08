@@ -32,7 +32,7 @@ import {
   BUILT_IN_THEMES,
   GOAT_DARK_THEME_COLORS,
   GOAT_LIGHT_THEME_COLORS,
-} from "../../packages/shared/src/themePalettes";
+} from "@goat/shared/themePalettes";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { hasNativeLocalFontsApi, installLocalFontsFallback } from "../hooks/localFontsFallback";
 import {
