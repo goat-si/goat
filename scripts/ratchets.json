@@ -14,7 +14,7 @@
       "description": "Rust todo! and unimplemented! outside tests"
     },
     "unwired-stub-placeholders": {
-      "max": 48,
+      "max": 42,
       "description": "Unwired placeholder text and null snapshots"
     },
     "file-lines-over-1000": {

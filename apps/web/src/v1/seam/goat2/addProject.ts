@@ -37,7 +37,7 @@ export async function addProject(deps: AddProjectDeps): Promise<void> {
   // The host refuses projects (its projects module is missing): say why before asking for a folder (review P3-3).
   const unavailable = deps.projectsUnavailable?.() ?? null;
   if (unavailable !== null) {
-    deps.toastError("Failed to add project", `Projects are not available yet: ${unavailable}`);
+    deps.toastError("Failed to add project", `Projects are unavailable: ${unavailable}`);
     return;
   }
   if (!deps.pickFolder) {

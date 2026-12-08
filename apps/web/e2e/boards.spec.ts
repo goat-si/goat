@@ -1336,9 +1336,9 @@ test("while the host refuses projects, the project filter shows v1's disabled st
   await open(page, "1NEM-1");
   await page.evaluate(() => {
     const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
-    for (const subId of fake.projectSubs) fake.emit({ type: "error", subId, code: "not_available", message: "the projects module is not on this host yet" });
+    for (const subId of fake.projectSubs) fake.emit({ type: "error", subId, code: "not_available", message: "projects.json is already open in another GOAT host" });
   });
-  const filter = page.getByRole("button", { name: "Filter threads by project (unavailable: the projects module is not on this host yet)", exact: true });
+  const filter = page.getByRole("button", { name: "Filter threads by project (unavailable: projects.json is already open in another GOAT host)", exact: true });
   await expect(filter).toBeVisible();
   // The folder button itself is v1's disabled state; the reason shows on hover.
   await expect(filter.locator("button")).toBeDisabled();
@@ -1350,10 +1350,10 @@ test("while the host refuses projects, the project filter shows v1's disabled st
   await refusedPalette.getByRole("option", { name: /Local folder/ }).click();
   await refusedPalette.getByRole("combobox").fill("/Users/you/project");
   await refusedPalette.getByRole("button", { name: /^(Create & )?Add/ }).click();
-  await expect(page.getByText("Projects are not available yet: the projects module is not on this host yet").first()).toBeVisible();
+  await expect(page.getByText("Projects are unavailable: projects.json is already open in another GOAT host").first()).toBeVisible();
   await page.keyboard.press("Escape");
   await filter.hover();
-  await expect(page.getByText("Projects are not available yet: the projects module is not on this host yet")).toBeVisible();
+  await expect(page.getByText("Projects are unavailable: projects.json is already open in another GOAT host")).toBeVisible();
 });
 test("new thread is v1's draft hero: no project, a chosen project as start_thread's folder, or start without a project (owner brief 2026-11-29)", async ({ page }) => {
   await open(page, "1NEM-1");
