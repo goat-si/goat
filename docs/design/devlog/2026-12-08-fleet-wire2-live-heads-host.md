@@ -54,3 +54,16 @@ has its own entry: [2026-12-08-fleet-wire2-remote-card-cache.md](./2026-12-08-fl
 - Library suites, clippy, fmt, ratchets, layers, discipline and contracts-rs typecheck: see the PR description.
 
 NOT RUN: GOAT 1 comparison on the home Mac; post-merge run on another OS; real-Pen E2E (needs `GOAT2_PEN_E2E_BIN`).
+## Review round 2 (same reviewer, on `3131b050a3`): FAIL, 1 P1 + 1 P2; fixed in `22c986a35d`
+
+- Closed: the round 1 ordering P1 (the reviewer confirmed the ordered forwarder and that peer subscriptions do not
+  coalesce pushes).
+- P1: the round 1 bounded queue marked a dropped change only in memory and purged after the batch, so a later delta
+  could commit a cursor past the lost one. Now the enqueue side blocks the machine under the same lock as the
+  `try_send`: no later delta is queued until a snapshot is, and the disk keeps the cursor behind the lost change
+  (test `after_a_dropped_change_no_later_delta_moves_the_disk_cursor_until_a_snapshot`, which fails on the round 1
+  code).
+- P2: detach and purge no longer wait on a full queue under the hub's locks: a lifecycle lane drained before every
+  queued message, with a per-machine purge count so a change queued before a purge cannot write the machine back
+  (test `a_purge_never_waits_and_a_change_queued_before_it_does_not_write_the_machine_back`).
+- Two review rounds is the limit (AGENTS.md "Review rules"); these fixes are verified by the regressions above.
