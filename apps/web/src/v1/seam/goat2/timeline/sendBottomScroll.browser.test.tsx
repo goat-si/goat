@@ -126,6 +126,7 @@ it("a steer sent from the bottom of a long running thread keeps the timeline at 
   let lowest = bottomTop;
   let pill = false;
   let watching = true;
+  cleanups.push(() => { watching = false; });
   void (async () => {
     while (watching) {
       await frame();
