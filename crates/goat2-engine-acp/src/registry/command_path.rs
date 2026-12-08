@@ -225,11 +225,24 @@ fn is_executable(candidate: &Path, platform: &str, extensions: &[String]) -> boo
 ///
 /// A command with a separator is probed as given; a bare name is looked up on the environment's
 /// PATH, where an empty POSIX entry means the current directory (anchored to an absolute path).
+/// On Windows a bare name PATH misses may still be an official per-user install
+/// ([goat2_engine_api::windows_installs]).
 pub fn resolve_executable(
     command: &str,
     platform: &str,
     environment: &Environment,
 ) -> Option<PathBuf> {
+    if let Some(found) = search_path(command, platform, environment) {
+        return Some(found);
+    }
+    if platform != "win32" || command.contains(['/', '\\']) {
+        return None;
+    }
+    windows_installed_cli(command, environment)
+}
+
+/// [resolve_executable] without the Windows install fallback: a path as given, a bare name on PATH.
+fn search_path(command: &str, platform: &str, environment: &Environment) -> Option<PathBuf> {
     let extensions = if platform == "win32" {
         windows_path_extensions(environment)
     } else {
@@ -268,27 +281,40 @@ pub fn resolve_executable(
             }
         }
     }
-    if platform != "win32" {
+    None
+}
+
+/// The first official per-user Windows install of the bare name `command`
+/// ([goat2_engine_api::windows_installs]: `agy`, `devin`, `grok`, `omo`) that is a file with a
+/// PATHEXT extension. Callers try PATH first.
+fn windows_installed_cli(command: &str, environment: &Environment) -> Option<PathBuf> {
+    let extensions = windows_path_extensions(environment);
+    goat2_engine_api::windows_installs::installed_cli(
+        command,
+        &|variable| {
+            environment
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(variable))
+                .map(|(_, value)| value.clone())
+        },
+        &|cli| is_executable(cli, "win32", &extensions),
+    )
+}
+
+/// What a Windows launch of the bare name `program` starts when PATH has no hit for it at all: its
+/// official per-user install ([windows_installed_cli]), the same file [resolve_executable] reports
+/// to the probe. None for a path, a name with an extension, a PATH hit (std's or the npm shim
+/// follower's to start) and every other name. `environment` holds the child's PATH and PATHEXT and
+/// the host's root variables.
+pub fn windows_launch_fallback(program: &Path, environment: &Environment) -> Option<PathBuf> {
+    let command = program.to_str()?;
+    if command.is_empty()
+        || command.contains(['/', '\\', ':'])
+        || search_path(command, "win32", environment).is_some()
+    {
         return None;
     }
-    // A GUI host may predate agy's PATH update. Devin Desktop puts only devin-desktop on
-    // PATH; its extension carries the separate CLI that implements `devin acp`.
-    let relative = if command.eq_ignore_ascii_case("agy") {
-        "agy/bin/agy.exe"
-    } else if command.eq_ignore_ascii_case("devin") {
-        "Programs/Devin/resources/app/extensions/windsurf/devin/bin/devin.exe"
-    } else {
-        return None;
-    };
-    let (_, local) = environment
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("LOCALAPPDATA"))?;
-    let root = Path::new(local);
-    if !root.is_absolute() {
-        return None;
-    }
-    let cli = root.join(relative);
-    is_executable(&cli, platform, &extensions).then_some(cli)
+    windows_installed_cli(command, environment)
 }
 
 /// v1 `localCommandPath.ts:6-11`: absolute without resolving symlinks or `..`.
@@ -488,6 +514,136 @@ mod tests {
         assert_eq!(
             resolve_executable(override_path.to_str().unwrap(), "win32", &environment),
             None
+        );
+    }
+
+    /// The Devin CLI installer's and xAI's Grok installers' native CLIs, after a PATH miss only:
+    /// the Devin CLI before the copy inside Devin Desktop, PATH before both.
+    #[test]
+    fn windows_finds_the_devin_cli_and_grok_installers_only_after_a_path_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("Local AppData");
+        let profile = dir.path().join("Profile");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let environment = env(&[
+            ("LocalAppData", local.to_str().unwrap()),
+            ("UserProfile", profile.to_str().unwrap()),
+            ("PATH", bin.to_str().unwrap()),
+            ("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
+        ]);
+        let place = |path: &Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        };
+        let desktop =
+            local.join("Programs/Devin/resources/app/extensions/windsurf/devin/bin/devin.exe");
+        let devin_cli = local
+            .join("devin")
+            .join("cli")
+            .join("bin")
+            .join("devin.exe");
+        let grok = profile.join(".grok").join("bin").join("grok.exe");
+        for (name, installed) in [("devin", &devin_cli), ("grok", &grok)] {
+            // A script where the installer puts its native CLI is never taken.
+            place(&installed.with_extension("cmd"));
+            assert_eq!(resolve_executable(name, "win32", &environment), None);
+            place(installed);
+            assert_eq!(
+                resolve_executable(name, "win32", &environment).as_ref(),
+                Some(installed)
+            );
+            assert_eq!(
+                resolve_executable(&name.to_uppercase(), "win32", &environment).as_ref(),
+                Some(installed)
+            );
+            // Off Windows the same files are not looked for.
+            assert_eq!(resolve_executable(name, "linux", &environment), None);
+        }
+        place(&desktop);
+        assert_eq!(
+            resolve_executable("devin", "win32", &environment),
+            Some(devin_cli.clone())
+        );
+        std::fs::remove_file(&devin_cli).unwrap();
+        assert_eq!(
+            resolve_executable("devin", "win32", &environment),
+            Some(desktop)
+        );
+        // An explicit path is probed as given, never replaced by an install.
+        let custom = dir.path().join("custom").join("grok.exe");
+        assert_eq!(
+            resolve_executable(custom.to_str().unwrap(), "win32", &environment),
+            None
+        );
+        // Any PATH hit wins, a script included (std or the shim follower decides what it runs).
+        place(&bin.join("grok.cmd"));
+        let found = resolve_executable("grok", "win32", &environment).unwrap();
+        assert!(
+            found
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&bin.join("grok.cmd").to_string_lossy())
+        );
+        // A relative or empty root is not a profile folder.
+        for root in ["Profile", ""] {
+            let relative = env(&[("USERPROFILE", root), ("PATHEXT", ".EXE")]);
+            assert_eq!(resolve_executable("grok", "win32", &relative), None);
+        }
+        // Only the listed names have installs.
+        place(&profile.join(".grok").join("bin").join("agent.exe"));
+        assert_eq!(resolve_executable("agent", "win32", &environment), None);
+    }
+
+    /// A launch takes the install only for the bare name with no PATH hit, so it starts the file
+    /// the probe reported and leaves every PATH hit to std or the npm shim follower.
+    #[test]
+    fn windows_launch_fallback_is_the_bare_name_after_a_path_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("Profile");
+        let bin = dir.path().join("bin");
+        let grok = profile.join(".grok").join("bin").join("grok.exe");
+        std::fs::create_dir_all(grok.parent().unwrap()).unwrap();
+        std::fs::create_dir(&bin).unwrap();
+        let mut environment = env(&[
+            ("USERPROFILE", profile.to_str().unwrap()),
+            ("PATH", bin.to_str().unwrap()),
+            ("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
+        ]);
+        assert_eq!(
+            windows_launch_fallback(Path::new("grok"), &environment),
+            None
+        );
+        std::fs::write(&grok, b"").unwrap();
+        assert_eq!(
+            windows_launch_fallback(Path::new("grok"), &environment),
+            Some(grok.clone())
+        );
+        assert_eq!(
+            windows_launch_fallback(Path::new("grok"), &environment),
+            resolve_executable("grok", "win32", &environment)
+        );
+        for program in [
+            "grok.exe".to_owned(),
+            "bin\\grok".to_owned(),
+            "C:grok".to_owned(),
+            dir.path().join("grok").to_string_lossy().into_owned(),
+            String::new(),
+        ] {
+            assert_eq!(
+                windows_launch_fallback(Path::new(&program), &environment),
+                None,
+                "{program}"
+            );
+        }
+        std::fs::write(bin.join("grok.cmd"), b"@echo off").unwrap();
+        assert_eq!(
+            windows_launch_fallback(Path::new("grok"), &environment),
+            None
+        );
+        environment.remove("PATH");
+        assert_eq!(
+            windows_launch_fallback(Path::new("grok"), &environment),
+            Some(grok)
         );
     }
 

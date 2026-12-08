@@ -296,15 +296,22 @@ pub fn resolve_on_host(
 }
 
 /// With no provider override, keep a usable PATH install first. A refused wrapper is never run:
-/// the only alternative is the CLI in the current user's registered Codex desktop package.
+/// the alternatives are OpenAI's standalone install (`standalone`, [standalone_install]), whose
+/// folder a host started before the install has not got on PATH, then the CLI in the current
+/// user's registered Codex desktop package.
 #[cfg(windows)]
-pub(crate) fn use_desktop_fallback(
+pub(crate) fn use_installed_fallback(
     options: &mut crate::engine::CodexEngineOptions,
+    standalone: impl FnOnce() -> Option<PathBuf>,
     package_root: impl FnOnce() -> Option<PathBuf>,
 ) {
     if options.program != Path::new("codex")
         || crate::probe::resolve_binary(&options.program, options).is_some()
     {
+        return;
+    }
+    if let Some(cli) = standalone().filter(|p| p.is_absolute() && p.is_file()) {
+        options.program = cli;
         return;
     }
     if let Some(root) = package_root().filter(|p| p.is_absolute()) {
@@ -313,6 +320,17 @@ pub(crate) fn use_desktop_fallback(
             options.program = cli;
         }
     }
+}
+
+/// `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`, where `irm
+/// https://chatgpt.com/codex/install.ps1 | iex` puts the CLI (goat2_engine_api::windows_installs).
+#[cfg(windows)]
+pub(crate) fn standalone_install() -> Option<PathBuf> {
+    goat2_engine_api::windows_installs::installed_cli(
+        "codex",
+        &|name| std::env::var(name).ok(),
+        &|cli| cli.is_file(),
+    )
 }
 
 /// Resolve the Store application's identity, so updates or a different installation volume do

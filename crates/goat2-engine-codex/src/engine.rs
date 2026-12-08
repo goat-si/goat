@@ -479,8 +479,9 @@ pub(crate) fn instance_options(
     }
     #[cfg(windows)]
     if launch.is_none_or(|spec| spec.binary.is_none()) {
-        crate::windows_program::use_desktop_fallback(
+        crate::windows_program::use_installed_fallback(
             &mut out,
+            crate::windows_program::standalone_install,
             crate::windows_program::registered_desktop_root,
         );
     }
