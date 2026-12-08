@@ -222,7 +222,7 @@ impl ForgeHost {
         });
         let pr_driver = cfg.pr_driver.unwrap_or_else(|| {
             Arc::new(GhCliPrDriver {
-                program: PathBuf::from("gh"),
+                program: cfg.gh_program.clone().unwrap_or_else(|| PathBuf::from("gh")),
                 credentials: cli_credentials.clone(),
             })
         });
@@ -292,6 +292,9 @@ pub use thread_links::*;
 
 #[cfg(test)]
 mod host_config_tests;
+
+#[cfg(test)]
+mod pr_base_provider_tests;
 
 #[cfg(test)]
 #[path = "azure_wiring_tests.rs"]
