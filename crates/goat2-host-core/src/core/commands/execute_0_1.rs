@@ -250,7 +250,8 @@ pub(super) async fn execute_1(
                 )),
                 Err(
                     crate::pen_links::MachineOpError::Unreachable
-                    | crate::pen_links::MachineOpError::InvalidInterest,
+                    | crate::pen_links::MachineOpError::InvalidInterest
+                    | crate::pen_links::MachineOpError::StatusUnavailable,
                 ) => Err(Refused::passing(
                     Reason::NotAvailable,
                     "the remote machine cannot be retried",
@@ -325,6 +326,9 @@ pub(super) async fn execute_1(
                     Reason::NotAvailable,
                     "the remote machine could not be reached over Pen 2",
                 )),
+                Err(crate::pen_links::MachineOpError::StatusUnavailable) => {
+                    Err(Refused::passing_error(open_machine_status_unavailable()))
+                }
                 Err(crate::pen_links::MachineOpError::InvalidInterest) => Err(command_error(
                     Reason::InvalidRequest,
                     "invalid machine interest level",
@@ -672,5 +676,33 @@ pub(super) async fn execute_1(
             reply
         }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+/// `open_machine` brought the link up but could not read the machine's status: refused, and worth retrying.
+fn open_machine_status_unavailable() -> CommandError {
+    let mut error = command_error(
+        Reason::NotAvailable,
+        "connected to the remote machine, but its status could not be read",
+    );
+    error.retryable = true;
+    error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_machine_status_unavailable_is_a_retryable_passing_not_available_refusal() {
+        let refused = Refused::passing_error(open_machine_status_unavailable());
+        assert!(
+            refused.passing,
+            "the refusal must not be cached by the dedupe"
+        );
+        assert_eq!(refused.error.reason, Reason::NotAvailable.as_str());
+        assert_eq!(refused.error.code, Reason::NotAvailable.code());
+        assert!(refused.error.retryable, "a later open may read the status");
+        assert!(refused.error.message.contains("status could not be read"));
     }
 }
