@@ -213,7 +213,7 @@ describe("tool image output in timeline", () => {
         ]),
       },
       assets: {
-        timg_agyshot: { mime: "image/png", body: PNG_1X1_B64 },
+        timg_agyshot: { mime: "image/png", body: `data:image/png;base64,${PNG_1X1_B64}` },
       },
     };
     const fake = new FakeHost(world, { connect: "open" });
@@ -257,7 +257,7 @@ describe("tool image output in timeline", () => {
         expect.objectContaining({ type: "create_asset_url", threadId, attachmentId: "timg_agyshot" }),
       );
       const img = row.querySelector<HTMLImageElement>("img") ?? container.querySelector<HTMLImageElement>("img");
-      expect(img?.getAttribute("src")).toContain("data:image/png");
+      expect(img?.getAttribute("src")).toContain(`data:image/png;base64,${PNG_1X1_B64}`);
       expect(container.textContent).toContain("media_0.png");
     });
     expect(container.textContent).not.toContain(OUTPUT_NOT_KEPT);
