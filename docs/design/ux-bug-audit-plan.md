@@ -14,7 +14,7 @@ coordinator. Out of scope: the Windows console work (lane W) and macOS TCC work 
 
 - `scripts/disk-preflight.sh` runs before `pnpm install`, Playwright and vitest browser runs. Below 40 GB free the
   lane stops and reports `disk: <N> GB free on <host>, preflight refused` (AGENTS.md section 4).
-- Every UI edit is preceded by reading `DESIGN.md` and `goat2-skill/references/08_design_system.md` (AGENTS.md,
+- Every UI edit is preceded by reading `DESIGN.md` and `.agents/skills/goat2/references/design-system.md` (AGENTS.md,
   "Design philosophy & UI invariants").
 
 ## Method (cxc-dev-design Audit mode)
