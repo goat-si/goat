@@ -48,3 +48,7 @@ Observed on the code commit `190ca11b2b`:
 - `cargo fmt --check` exit 0; `cargo clippy -p goat2-host-core -p goat2-host --all-targets --locked -- -D warnings` exit 0.
 - \`cargo test -p goat2-host-core --lib --locked\`: 1445 passed, 0 failed, 3 ignored. \`cargo test -p goat2-host --lib --locked\`:
   109 passed, 0 failed.
+- \`pnpm check:ratchets\` exit 0 (\`host-core-inner-fields\` 83 / 143, \`host-core-inner-locks\` 40 / 54, LOWERABLE, not lowered);
+  \`node scripts/check-discipline.ts origin/goat2 HEAD\` 0 findings.
+- Review: Grok 4.7 (read-only, one round) APPROVE, no findings.
+- NOT RUN: \`cargo test --workspace\`, macOS/Windows builds (platform-neutral moves).
