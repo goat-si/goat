@@ -737,6 +737,18 @@ pub(crate) async fn execute_peer_settings_frame(
             | ClientFrame::ListComputerUseApps { .. }
             | ClientFrame::RevokeComputerUseApp { .. }
             | ClientFrame::DeviceSettings { .. }) => run_filtered(host, &filter, own).await,
+            // Fleet > Routing's Remote MCP Connect (MESH_CAP_UI_REMOTE_FLEET_ROUTING): every string of the
+            // answer passes the filter except a new client token, which goes to the person once.
+            ClientFrame::FleetRouting { request, .. } => {
+                let mut value = peer_fleet_routing(host, request).await?;
+                let token = value.get_mut("token").map(Value::take);
+                crate::control::redact_host_value(host, &mut value);
+                filter.redact_value_strings(&mut value);
+                if let (Some(token), Some(fields)) = (token, value.as_object_mut()) {
+                    fields.insert("token".into(), token);
+                }
+                Ok(json!({ "fleetRouting": value }))
+            }
             // Settings > Memory (MESH_CAP_UI_REMOTE_MEMORY): this machine's memory status as one
             // filtered snapshot (the asking host reads it again), and its memory commands.
             ClientFrame::SubscribeMemory { .. } => {
@@ -1233,6 +1245,55 @@ fn refuse_hidden_bot_overwrite(
         }
     }
     Ok(())
+}
+
+/// Fleet > Routing's Remote MCP Connect on this machine for a person on another one: the same calls as
+/// the local `/api/fleet/remote-mcp/*` routes. Runs outside the request-key store, so a new client
+/// token is never kept here (a retried mint makes a second token, which the person can revoke).
+async fn peer_fleet_routing(
+    host: &Host,
+    request: goat2_contracts::FleetRoutingRequest,
+) -> Result<Value, CommandError> {
+    use goat2_contracts::FleetRoutingRequest as R;
+    let out = match request {
+        R::RemoteMcpStatus => WsHost::remote_mcp_status(host).await,
+        R::RemoteMcpSettings {
+            enabled,
+            default_scope,
+        } => {
+            let mut body = serde_json::Map::new();
+            if let Some(enabled) = enabled {
+                body.insert("enabled".into(), json!(enabled));
+            }
+            if let Some(scope) = default_scope {
+                body.insert("defaultScope".into(), json!(scope));
+            }
+            WsHost::remote_mcp_update_settings(host, Value::Object(body)).await
+        }
+        R::RemoteMcpGrant {
+            label,
+            scope,
+            ttl_days,
+            confirm_autonomous,
+        } => {
+            let mut body = json!({ "label": label, "scope": scope, "ttlDays": ttl_days });
+            if let Some(confirm) = confirm_autonomous {
+                body["confirmAutonomous"] = json!(confirm);
+            }
+            WsHost::remote_mcp_create_grant(host, body).await
+        }
+        R::RemoteMcpRevoke { grant_id } => WsHost::remote_mcp_revoke_grant(host, &grant_id).await,
+        R::RemoteMcpRevokeAll => WsHost::remote_mcp_revoke_all(host).await,
+    };
+    out.map_err(|err| {
+        let reason = match err.status {
+            400 | 422 => Reason::InvalidRequest,
+            401 | 403 => Reason::NotAllowed,
+            404 | 409 | 503 => Reason::NotAvailable,
+            _ => Reason::Internal,
+        };
+        command_error(reason, err.message)
+    })
 }
 
 /// Runs a frame as this host's own command and passes every string of the reply through the

@@ -165,6 +165,8 @@ pub struct NativeDaemon {
     generation: std::sync::atomic::AtomicU64,
     /// True when shared across host-lifetime surfaces (`PhysicalIosService` + `Goat2PhoneEngine`).
     shared: std::sync::atomic::AtomicBool,
+    /// Shared privacy curtain gate unifying `PhysicalIosService` and `Goat2PhoneEngine`.
+    privacy_curtain: std::sync::Arc<goat2_phone::PrivacyCurtainGate>,
     config: DaemonConfig,
     run_dir: PathBuf,
     socket_path: PathBuf,
@@ -199,6 +201,7 @@ impl NativeDaemon {
             token_path: run_dir.join("ws.token"),
             generation: std::sync::atomic::AtomicU64::new(0),
             shared: std::sync::atomic::AtomicBool::new(false),
+            privacy_curtain: std::sync::Arc::new(goat2_phone::PrivacyCurtainGate::new()),
             run_dir,
             config,
             state: Mutex::new(DaemonState::default()),
@@ -211,6 +214,14 @@ impl NativeDaemon {
     pub fn mark_shared(&self) {
         self.shared
             .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn is_shared(&self) -> bool {
+        self.shared.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn privacy_curtain(&self) -> std::sync::Arc<goat2_phone::PrivacyCurtainGate> {
+        std::sync::Arc::clone(&self.privacy_curtain)
     }
 
     pub(crate) fn generation(&self) -> u64 {
@@ -339,6 +350,7 @@ impl NativeDaemon {
     pub async fn shutdown(&self) {
         let mut st = self.state.lock().await;
         st.sealed = true;
+        self.privacy_curtain.set_global_curtain(true);
         if let Some(r) = st.running.take() {
             Self::kill(r).await;
         }
@@ -555,6 +567,10 @@ impl goat2_phone::SidecarDaemonProvider for NativeDaemon {
     async fn shutdown(&self) {
         NativeDaemon::shutdown(self).await;
     }
+
+    fn privacy_curtain(&self) -> Option<std::sync::Arc<goat2_phone::PrivacyCurtainGate>> {
+        Some(NativeDaemon::privacy_curtain(self))
+    }
 }
 
 impl super::native_backend::NativeRustIosBackend {
@@ -563,6 +579,7 @@ impl super::native_backend::NativeRustIosBackend {
     pub fn with_shared_daemon(daemon: std::sync::Arc<NativeDaemon>, data_dir: PathBuf) -> Self {
         daemon.mark_shared();
         let mut config = goat2_phone::Goat2PhoneConfig::default();
+        config.privacy_curtain = Some(daemon.privacy_curtain());
         config.sidecar = goat2_phone::SidecarConfig {
             socket_path: Some(daemon.socket_path().to_path_buf()),
             attach_existing_socket: true,

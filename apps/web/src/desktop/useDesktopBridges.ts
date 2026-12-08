@@ -2,9 +2,11 @@ import { effectiveThreadCwd } from "../host/threadCwd.ts";
 // Renderer wiring for Wave 1 Electron preload bridges (window.goat2Desktop, apps/desktop/src/preload.cts:166-201):
 // - onDeepLink: validates and navigates to goat-thread://v1/<threadId> (bot thread in Bot mode, user thread in Threads mode)
 // - onOpenFile: validates containment and opens a workspace file in the matching non-bot thread's right-panel Files viewer
+//   (both wait until the host's cards have caught up, then replay in arrival order)
 // - setPowerSaveBlock: ref-counted per-mode power-save block while any local (non-fenced, non-remote) thread is running
+//   and the local host's keepAwakeWhileAgentsWork setting is on
 // - startFileDrag / pickFolder / getPathForFile: thin safe wrappers for renderer surfaces (e.g. V1FilesSurface)
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ThreadCard } from "../host/wire.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { handleIncomingSnapShotEvent, refreshSnapShotState } from "./snapShot.ts";
@@ -15,6 +17,9 @@ export type Goat2DesktopBridge = Partial<DesktopBridge>;
 export type PowerSaveBlockMode = DesktopPowerSaveBlockMode;
 
 export const ACTIVE_LOCAL_RUNS_POWER_KEY = "goat2:active-local-runs";
+
+/** Open-file and deep-link events kept while the host's cards catch up; older ones are dropped beyond this. */
+export const MAX_PENDING_DESKTOP_EVENTS = 32;
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const CONTROL_OR_WHITESPACE_RE = /[\s\u0000-\u001f\u007f]/;
@@ -324,62 +329,111 @@ export type UseDesktopBridgesOptions = (
   readonly rows: ReadonlyArray<{ readonly botId: string; readonly threadId: string | null }>;
   readonly activeThreadId: string | null;
   readonly setUi: (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
+  /** The host's cards (and the bot rows built from them) have caught up. Until then open-file and deep-link events
+   * wait, because matching them against an empty card map drops the file or sends a bot thread to Threads mode. */
+  readonly ready: boolean;
+  /** The local host's keepAwakeWhileAgentsWork setting; null while unknown (loading or refused), which holds nothing. */
+  readonly keepAwakeWhileAgentsWork: boolean | null;
+}
+
+type PendingDesktopEvent =
+  | { readonly kind: "deep-link"; readonly threadId: string }
+  | { readonly kind: "open-file"; readonly filePath: string };
+
+/** A source of the local host's settings (HostClient.watchSettings): null while unknown or refused. */
+export interface KeepAwakeSettingsSource {
+  watchSettings(cb: (settings: { readonly keepAwakeWhileAgentsWork: boolean } | null) => void): () => void;
+}
+
+/** The local host's keepAwakeWhileAgentsWork setting, live from its settings feed (the one Settings > General writes
+ * with update_settings); null until the first settings frame, when the host refuses the feed, or while disabled. */
+export function useLocalKeepAwakeSetting(source: KeepAwakeSettingsSource | null, enabled: boolean): boolean | null {
+  const [value, setValue] = useState<boolean | null>(null);
+  // ratchet-allow react-effect-hooks -- subscribes to the local host's settings feed (external store) for keep-awake
+  useEffect(() => {
+    setValue(null);
+    if (!enabled || source === null) return;
+    return source.watchSettings((settings) => setValue(settings === null ? null : settings.keepAwakeWhileAgentsWork === true));
+  }, [source, enabled]);
+  return enabled ? value : null;
 }
 
 /**
  * Mounts renderer subscriptions to Wave 1 Electron preload bridges:
  * - `onDeepLink` -> validates threadId and navigates to the target thread (or bot home for a bot session thread)
  * - `onOpenFile` -> validates workspace containment and opens the file in the matching user thread's Files viewer
- * - `setPowerSaveBlock` -> holds `prevent-app-suspension` while any local thread is running, releases when idle/unmounted
+ * - both queue (newest {@link MAX_PENDING_DESKTOP_EVENTS}) until `ready`, then replay in arrival order
+ * - `setPowerSaveBlock` -> holds `prevent-app-suspension` while any local thread is running and keep-awake is on,
+ *   releases when idle, when the setting turns off or unknown, or on unmount
  */
 export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
   const latestRef = useRef(options);
   latestRef.current = options;
+  const pendingRef = useRef<PendingDesktopEvent[]>([]);
+  // Set by the ready effect after it drained the queue, so an event never jumps ahead of older queued ones.
+  const deliverRef = useRef(false);
+  const handleRef = useRef<((event: PendingDesktopEvent) => void) | null>(null);
 
   const hasRunningLocal = "cards" in options ? hasActiveLocalRunningThread(options.cards) : options.hasRunningLocal;
+  const holdsAwake = hasRunningLocal && options.keepAwakeWhileAgentsWork === true;
 
   useEffect(() => {
     const bridge = readGoat2DesktopBridge();
     if (!bridge) return;
 
     const cleanups: Array<() => void> = [];
+    const revealWindow = () => {
+      try {
+        void Promise.resolve(bridge.revealWindow?.()).catch(() => undefined);
+      } catch {
+        // ignore
+      }
+    };
+    const handle = (event: PendingDesktopEvent) => {
+      const options = latestRef.current;
+      const { setUi } = options;
+      if (event.kind === "deep-link") {
+        const bot = options.rows.find((row) => row.threadId === event.threadId);
+        if (bot) {
+          setUi({ mode: "bots", botId: bot.botId, panelThreadId: null });
+        } else {
+          setUi({ mode: "threads", threadId: event.threadId });
+        }
+        revealWindow();
+        return;
+      }
+      const cards = "cards" in options ? options.cards : options.readCards();
+      const match = resolveOpenFileTarget(event.filePath, cards, options.activeThreadId);
+      if (match) {
+        setUi({ mode: "threads", threadId: match.threadId });
+        openFileInThreadPanel({ threadId: match.threadId, relativePath: match.relativePath });
+        revealWindow();
+      }
+    };
+    handleRef.current = handle;
+    const receive = (event: PendingDesktopEvent) => {
+      if (deliverRef.current) {
+        handle(event);
+        return;
+      }
+      const pending = pendingRef.current;
+      pending.push(event);
+      if (pending.length > MAX_PENDING_DESKTOP_EVENTS) pending.splice(0, pending.length - MAX_PENDING_DESKTOP_EVENTS);
+    };
 
     if (bridge.onDeepLink) {
       const unsubscribe = bridge.onDeepLink((event) => {
         if (event.kind !== "thread") return;
         const threadId = sanitizeDeepLinkThreadId(event.threadId);
         if (threadId === null) return;
-        const { rows, setUi } = latestRef.current;
-        const bot = rows.find((row) => row.threadId === threadId);
-        if (bot) {
-          setUi({ mode: "bots", botId: bot.botId, panelThreadId: null });
-        } else {
-          setUi({ mode: "threads", threadId });
-        }
-        try {
-          void Promise.resolve(bridge.revealWindow?.()).catch(() => undefined);
-        } catch {
-          // ignore
-        }
+        receive({ kind: "deep-link", threadId });
       });
       cleanups.push(unsubscribe);
     }
 
     if (bridge.onOpenFile) {
       const unsubscribe = bridge.onOpenFile((filePath) => {
-        const options = latestRef.current;
-        const { activeThreadId, setUi } = options;
-        const cards = "cards" in options ? options.cards : options.readCards();
-        const match = resolveOpenFileTarget(filePath, cards, activeThreadId);
-        if (match) {
-          setUi({ mode: "threads", threadId: match.threadId });
-          openFileInThreadPanel({ threadId: match.threadId, relativePath: match.relativePath });
-          try {
-            void Promise.resolve(bridge.revealWindow?.()).catch(() => undefined);
-          } catch {
-            // ignore
-          }
-        }
+        receive({ kind: "open-file", filePath });
       });
       cleanups.push(unsubscribe);
     }
@@ -397,11 +451,27 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
 
     return () => {
       for (const cleanup of cleanups) cleanup();
+      handleRef.current = null;
+      pendingRef.current = [];
     };
   }, []);
 
+  const ready = options.ready;
+  // ratchet-allow react-effect-hooks -- replays desktop IPC events queued before the host's cards caught up
   useEffect(() => {
-    if (!hasRunningLocal) return;
+    if (!ready) return;
+    const pending = pendingRef.current;
+    pendingRef.current = [];
+    const handle = handleRef.current;
+    if (handle) for (const event of pending) handle(event);
+    deliverRef.current = true;
+    return () => {
+      deliverRef.current = false;
+    };
+  }, [ready]);
+
+  useEffect(() => {
+    if (!holdsAwake) return;
     return acquirePowerSaveHold(ACTIVE_LOCAL_RUNS_POWER_KEY, "prevent-app-suspension");
-  }, [hasRunningLocal]);
+  }, [holdsAwake]);
 }

@@ -13,7 +13,7 @@ import {
   type FleetRuntimeStoreSnapshot,
   type TailscaleStatusReason,
 } from "./fleetRuntimeClient.ts";
-import { RemoteMcpConnectBand } from "./RemoteMcpConnectBand.tsx";
+import { RemoteMcpMachineScope } from "./RemoteMcpMachineScope.tsx";
 
 export interface TailscaleProxyRoutingSectionProps {
   /** Optional snapshot override for isolated tests. */
@@ -574,7 +574,7 @@ export function TailscaleProxyRoutingSection({
       </section>
 
       {/* Band 3: Remote MCP Connect (M5, #363 / #364) */}
-      <RemoteMcpConnectBand {...(isRemoteSession !== undefined ? { isRemoteSession } : {})} />
+      <RemoteMcpMachineScope {...(isRemoteSession !== undefined ? { isRemoteSession } : {})} />
     </div>
   );
 }

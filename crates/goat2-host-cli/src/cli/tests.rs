@@ -204,6 +204,12 @@ fn parses_all_subcommands_cleanly() {
         parse_slice(&["computer-use", "off"]).unwrap().command,
         CliCommand::ComputerUse { enabled: false }
     );
+    assert_eq!(
+        parse_slice(&["computer-use", "install-driver"])
+            .unwrap()
+            .command,
+        CliCommand::ComputerUseInstallDriver
+    );
     assert_eq!(parse_slice(&["--help"]).unwrap().command, CliCommand::Help);
     assert_eq!(
         parse_slice(&["settings", "-h"]).unwrap().command,
@@ -3376,4 +3382,93 @@ async fn repl_cli_routes_inline_file_and_stdin_over_verified_host_with_redaction
 
     assert_eq!(received.lock().unwrap().len(), 5);
     server.abort();
+}
+
+/// #4145 / #4146: `goat2 computer-use install-driver` reports a refused install with its reason and
+/// the step that works, and a successful one without host paths, never claiming computer use is on.
+#[test]
+fn install_driver_outcome_names_the_reason_and_never_turns_computer_use_on() {
+    use goat2_host_cua::driver_setup::{DriverInstallError, DriverMissingCause};
+    use goat2_host_cua::provision::{ProvisionSource, ProvisionedDriver, TargetPlatform};
+
+    let refused = super::computer_use_cmd::install_driver_outcome(Err(
+        DriverInstallError::Unsupported(DriverMissingCause::MacOutsideApp),
+    ));
+    let super::CliOutcome::Error { code, message } = &refused else {
+        panic!("macOS must be refused: {refused:?}");
+    };
+    assert_eq!(code, "computer_use_unsupported");
+    assert!(message.contains(DriverMissingCause::MacOutsideApp.next_step()));
+    assert_eq!(refused.exit_code(), super::EXIT_ERROR);
+
+    let failed = super::computer_use_cmd::install_driver_outcome(Err(DriverInstallError::Failed(
+        goat2_host_cua::provision::ProvisionError::Sha256Mismatch {
+            expected: "a".into(),
+            actual: "b".into(),
+        },
+    )));
+    let super::CliOutcome::Error { code, message } = &failed else {
+        panic!("a failed install is an error: {failed:?}");
+    };
+    assert_eq!(code, "computer_use_driver_install_failed");
+    assert!(message.contains("SHA-256 check"));
+
+    // A raw provisioning error can name host paths; the CLI shows only the typed summary.
+    let packaged =
+        super::computer_use_cmd::install_driver_outcome(Err(DriverInstallError::Failed(
+            goat2_host_cua::provision::ProvisionError::PackagedDriverUnavailable(
+                "expected regular bundled cua-driver.exe beside C:/Users/secret/goat2-host.exe"
+                    .into(),
+            ),
+        )));
+    let super::CliOutcome::Error { message, .. } = &packaged else {
+        panic!("a refused bundle is an error: {packaged:?}");
+    };
+    assert!(!message.contains("secret"), "{message}");
+    assert!(message.contains(DriverMissingCause::BundledDriverIncomplete.next_step()));
+
+    let ok = super::computer_use_cmd::install_driver_outcome(Ok(ProvisionedDriver {
+        executable: "/secret/data/cua-driver/x/cua-driver".into(),
+        root_dir: "/secret/data/cua-driver/x".into(),
+        source: ProvisionSource::AutoInstalled,
+        platform: TargetPlatform::LinuxX86_64,
+    }));
+    let super::CliOutcome::Applied(value) = &ok else {
+        panic!("an install is applied: {ok:?}");
+    };
+    assert_eq!(value["driverInstalled"], true);
+    assert_eq!(value["platform"], "linux-x86_64");
+    assert_eq!(value["source"], "installed");
+    assert!(value.get("computerUseEnabled").is_none());
+    assert!(!value.to_string().contains("/secret"));
+    let human =
+        super::output::format_outcome(&ok, Some(&CliCommand::ComputerUseInstallDriver), false);
+    assert!(
+        human.stdout.starts_with("Computer use driver "),
+        "{}",
+        human.stdout
+    );
+}
+
+/// On this Mac the command refuses before touching the data dir (macOS needs the signed app).
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn install_driver_on_macos_refuses_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let out = super::run_args(vec![
+        "computer-use".into(),
+        "install-driver".into(),
+        "--json".into(),
+        "--data-dir".into(),
+        data.display().to_string(),
+    ])
+    .await;
+    assert_eq!(out.exit_code, super::EXIT_ERROR, "{out:?}");
+    assert!(
+        out.stdout.contains("computer_use_unsupported")
+            || out.stderr.contains("computer_use_unsupported"),
+        "{out:?}"
+    );
+    assert!(!data.join("cua-driver").exists());
 }

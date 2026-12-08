@@ -138,10 +138,15 @@ impl Shared {
             .flavor
             .watch_prompt_outcome(&self.session_id(), &self.agent_env);
         let prepared = conn.prepare_request(message);
+        let rpc_id = serde_json::to_string(prepared.raw_id()).unwrap_or_default();
+        if let Some(turn) = self.state.lock().expect("state").turn.as_mut()
+            && turn.turn_id == turn_id
+        {
+            turn.register_prompt_rpc_id(rpc_id.clone(), prompt_seq);
+        }
         let gated = gate.map(|gate| {
-            let id = serde_json::to_string(prepared.raw_id()).unwrap_or_default();
-            let verdict = self.gated.register(id.clone(), gate);
-            (id, verdict)
+            let verdict = self.gated.register(rpc_id.clone(), gate);
+            (rpc_id, verdict)
         });
         let mut response = Box::pin(prepared.block_task());
         let mut answered = None;
@@ -200,9 +205,23 @@ impl Shared {
                             }
                         }
                         None => {
-                            shared
-                                .capture_transcript_usage_before_settle(&task_turn_id, prompt_seq)
-                                .await;
+                            let is_current = shared
+                                .state
+                                .lock()
+                                .expect("state")
+                                .turn
+                                .as_ref()
+                                .is_some_and(|t| {
+                                    t.turn_id == task_turn_id && t.prompt_seq == prompt_seq
+                                });
+                            if is_current {
+                                shared
+                                    .capture_transcript_usage_before_settle(
+                                        &task_turn_id,
+                                        prompt_seq,
+                                    )
+                                    .await;
+                            }
                             shared.settle(&task_turn_id, prompt_seq, Ok(response));
                         }
                     }
@@ -228,10 +247,11 @@ impl Shared {
         let mut state = self.state.lock().expect("state");
         if let Some(turn) = state.turn.as_mut()
             && turn.turn_id == turn_id
-            && turn.prompt_seq == prompt_seq
-            && let Some(prev) = turn.prompt_abort.replace(handle.abort_handle())
         {
-            prev.abort();
+            turn.mark_steer_sent(prompt_seq);
+            turn.prompt_aborts.push((prompt_seq, handle.abort_handle()));
+        } else {
+            handle.abort();
         }
         Ok(())
     }

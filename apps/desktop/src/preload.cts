@@ -411,6 +411,8 @@ const preview: DesktopPreviewBridge = Object.freeze({
 type PermissionGuideTargetInput = {
   readonly bundlePath?: string;
   readonly name?: string;
+  /** The running app itself (main resolves its own bundle); never combined with bundlePath. */
+  readonly self?: true;
 };
 
 function normalizePermissionGuideTarget(
@@ -420,15 +422,18 @@ function normalizePermissionGuideTarget(
   if (typeof target !== "object" || target === null || Array.isArray(target)) return { ok: false };
   const record = target as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (key !== "bundlePath" && key !== "name") return { ok: false };
+    if (key !== "bundlePath" && key !== "name" && key !== "self") return { ok: false };
   }
   const bundlePath = Object.hasOwn(record, "bundlePath") ? record["bundlePath"] : undefined;
   const name = Object.hasOwn(record, "name") ? record["name"] : undefined;
+  const self = Object.hasOwn(record, "self") ? record["self"] : undefined;
   if (bundlePath !== undefined && typeof bundlePath !== "string") return { ok: false };
   if (name !== undefined && typeof name !== "string") return { ok: false };
-  const normalized: { bundlePath?: string; name?: string } = {};
+  if (self !== undefined && (self !== true || bundlePath !== undefined)) return { ok: false };
+  const normalized: { bundlePath?: string; name?: string; self?: true } = {};
   if (bundlePath !== undefined) normalized.bundlePath = bundlePath;
   if (name !== undefined) normalized.name = name;
+  if (self === true) normalized.self = true;
   return { ok: true, target: normalized };
 }
 

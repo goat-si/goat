@@ -809,8 +809,15 @@ async function stopAllComputerUseFromMain(): Promise<StopComputerUseOutcome> {
       });
   if (outcome.ok) {
     lastActiveTrayComputerUse = null;
+    // Drop the stop entry now: open windows send a fresh menu only on their next state change, and the
+    // cached per-window menus would otherwise bring the stale entry back as a fallback.
+    for (const [renderer, menu] of trayMenus) {
+      if (menu.computerUse) trayMenus.set(renderer, { ...menu, computerUse: null });
+    }
     if (liveAppWindows().length === 0) {
       desktopTray?.update({ needsYou: 0, running: 0, recentThreads: [], computerUse: null });
+    } else {
+      desktopTray?.updateComputerUse(null);
     }
   }
   return outcome;

@@ -81,7 +81,7 @@ import { ProvidersProvider, useProviderEntries } from "./providers/context.tsx";
 import { useMachineProviders } from "./providers/machineProviders.ts";
 import { setProvidersOpener } from "./providers/navigation.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts";
-import { hasActiveLocalRunningThread, readGoat2DesktopBridge, useDesktopBridges } from "./desktop/useDesktopBridges.ts";
+import { hasActiveLocalRunningThread, readGoat2DesktopBridge, useDesktopBridges, useLocalKeepAwakeSetting } from "./desktop/useDesktopBridges.ts";
 import { appendSnapShotContextToMessage } from "./desktop/snapShot.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
 import { useDesktopStrings } from "./desktop/useDesktopStrings.ts";
@@ -1270,9 +1270,12 @@ function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof useUi>[0
   useRemoteReadSync(ui.readPositions);
   const tracksPower = Boolean(readGoat2DesktopBridge()?.setPowerSaveBlock);
   const hasRunningLocal = useHostSelector((s) => tracksPower && hasActiveLocalRunningThread(s.state.cards), Object.is);
+  const cardsCaughtUp = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
+  const keepAwakeWhileAgentsWork = useLocalKeepAwakeSetting(client, tracksPower);
   useDesktopBridges({
     readCards: () => client.getSnapshot().state.cards,
     hasRunningLocal, rows, activeThreadId: ui.mode === "threads" ? ui.threadId : null, setUi,
+    ready: cardsCaughtUp, keepAwakeWhileAgentsWork,
   });
   return null;
 }

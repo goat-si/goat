@@ -249,6 +249,12 @@ pub enum PhoneAccessDecision {
 pub trait PhoneAccessPolicy: Send + Sync {
     async fn check_readiness(&self, thread: &ThreadId) -> PhoneReadiness;
     async fn check_mutation(&self, thread: &ThreadId, device_id: &str) -> PhoneAccessDecision;
+
+    /// Optionally resolves a host-known device alias (such as an Android AVD name) to its live
+    /// runtime device identifier (such as `emulator-5554`).
+    async fn resolve_device_alias(&self, _requested: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Fail-closed default [`PhoneAccessPolicy`] used until the host attaches its live policy.
@@ -306,6 +312,25 @@ pub trait PhoneEngine: Send + Sync {
 
     /// Propagates a host-side device pause (revoking control and fencing in-flight writers).
     async fn pause_device(&self, _device_id: &str) {}
+
+    /// Propagates a host-side device resume (clearing per-device pause/curtain and demoting
+    /// global emergency stop so `device_id` can observe and re-claim control again).
+    async fn resume_device(&self, _device_id: &str) {}
+
+    /// Propagates a host-side global emergency-stop resume across all managed phone devices.
+    async fn resume_all(&self) -> Value {
+        serde_json::json!({ "resumed": false })
+    }
+
+    /// Returns true while global emergency stop or global privacy curtain is active.
+    fn is_emergency_stopped(&self) -> bool {
+        false
+    }
+
+    /// Returns true while `device_id` is stopped/curtained by emergency stop or per-device pause.
+    fn is_device_stopped(&self, _device_id: &str) -> bool {
+        false
+    }
 
     /// Propagates a host-side control-disabled / read-only toggle (revoking control).
     async fn revoke_device_control(&self, _device_id: &str) {}

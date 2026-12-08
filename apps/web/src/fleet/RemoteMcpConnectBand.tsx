@@ -18,6 +18,7 @@ import {
   createRemoteMcpClientToken,
   disconnectAndRevokeAllRemoteMcp,
   refreshRemoteMcpStatus,
+  remoteMcpTargetGeneration,
   revokeRemoteMcpClientToken,
   updateRemoteMcpSettings,
   useRemoteMcpStatus,
@@ -324,11 +325,13 @@ export function RemoteMcpConnectBand({
 
   const handleRevokeOne = async (grant: RemoteMcpGrantRow) => {
     if (mutationsLocked) return;
+    // The machine this was asked for: another machine chosen (or gone) while confirming stops it.
+    const target = remoteMcpTargetGeneration();
     const confirmed = await confirmDialog(
       tr("fleet.remoteMcp.revokeConfirm", { label: grant.label }),
       { variant: "destructive" },
     );
-    if (!confirmed) return;
+    if (!confirmed || target !== remoteMcpTargetGeneration()) return;
     setFormError(null);
     try {
       await revokeRemoteMcpClientToken(grant.grantId);
@@ -340,10 +343,11 @@ export function RemoteMcpConnectBand({
 
   const handleRevokeAll = async () => {
     if (mutationsLocked) return;
+    const target = remoteMcpTargetGeneration();
     const confirmed = await confirmDialog(tr("fleet.remoteMcp.revokeAllConfirm"), {
       variant: "destructive",
     });
-    if (!confirmed) return;
+    if (!confirmed || target !== remoteMcpTargetGeneration()) return;
     setFormError(null);
     try {
       await disconnectAndRevokeAllRemoteMcp();

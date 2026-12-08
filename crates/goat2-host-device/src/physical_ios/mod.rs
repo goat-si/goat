@@ -5,6 +5,8 @@ pub mod idle;
 pub mod native_backend;
 #[cfg(feature = "native-rust-ios")]
 mod native_backend_map;
+#[cfg(feature = "native-rust-ios")]
+mod native_backend_media;
 #[cfg(all(test, feature = "native-rust-ios"))]
 mod native_backend_tests;
 #[cfg(feature = "native-rust-ios")]
@@ -276,6 +278,15 @@ pub trait PhysicalIosBackend: Send + Sync {
     async fn stop_media_stream(&self, udid: &str, stop_all: bool) -> Result<(), PhysicalIosError>;
     async fn close_tunnel(&self, udid: &str) -> Result<(), PhysicalIosError>;
     fn set_block_sensitive_apps(&self, _enabled: bool) {}
+    fn is_privacy_curtain_active(&self, _udid: &str) -> bool {
+        false
+    }
+    async fn pause_device(&self, _udid: &str) -> Result<(), PhysicalIosError> {
+        Ok(())
+    }
+    async fn resume_device(&self, _udid: &str) -> Result<(), PhysicalIosError> {
+        Ok(())
+    }
     fn seal_shutdown(&self) {}
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError>;
     async fn stream_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError>;
@@ -393,7 +404,7 @@ impl PhysicalIosService {
             return Err(PhysicalIosError::SidecarUnavailable("shutting down".into()));
         }
         let p = self.device_policy(id);
-        if p.paused {
+        if p.paused || self.backend.is_privacy_curtain_active(id) {
             return Err(PhysicalIosError::DevicePaused);
         }
         if control && !p.allow_control {
@@ -504,7 +515,7 @@ impl PhysicalIosService {
         *self.last_list_activity.lock().unwrap() = Some(Instant::now());
         for d in &mut devices {
             let p = self.device_policy(&d.udid);
-            d.paused = p.paused;
+            d.paused = p.paused || self.backend.is_privacy_curtain_active(&d.udid);
             d.allow_control = p.allow_control;
             if let Some(host) = self
                 .wifi_hosts
@@ -1315,6 +1326,7 @@ impl PhysicalIosService {
         // so any already-accepted in-flight sidecar request aborts before final HID injection.
         // If sidecar fails to acknowledge, SidecarBackend fences/terminates the sidecar fail-closed.
         let revoke_res = self.backend.revoke_control(&id, epoch).await;
+        let pause_res = self.backend.pause_device(&id).await;
         self.ensure_running()?;
         let lock = self.lock(&id);
         let _guard = lock.lock().await;
@@ -1323,7 +1335,7 @@ impl PhysicalIosService {
             .idle
             .sleep_device_now(&id, self.backend.as_ref(), Instant::now())
             .await;
-        if let Err(err) = revoke_res {
+        if let Err(err) = revoke_res.and(pause_res) {
             return Ok(StopMediaOutcome::Failed(err.code().into()));
         }
         Ok(outcome)
@@ -1334,6 +1346,7 @@ impl PhysicalIosService {
         let id = validate_udid(id)?;
         let lock = self.lock(&id);
         let _guard = lock.lock().await;
+        self.backend.resume_device(&id).await?;
         self.policies
             .lock()
             .unwrap()

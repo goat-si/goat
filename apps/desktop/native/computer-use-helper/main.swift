@@ -722,7 +722,11 @@ final class DriverService {
           "driverPid": Int(attachment.driver?.pid ?? 0), "generation": Int(attachment.generation),
         ])
         return DispatchQueue.main.sync {
-          OverlayChannel(channel: fd, closesChannel: true) { [weak sessions] in
+          OverlayChannel(
+            channel: fd,
+            closesChannel: true,
+            isDriverPid: { [weak sessions] pid in sessions?.isLiveDriverPid(pid) ?? false }
+          ) { [weak sessions] in
             sessions?.native(of: attachment)
           }
         }

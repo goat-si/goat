@@ -181,17 +181,27 @@ export function resolveLocalGuideTarget(
   }
   const record = rawTarget as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (key !== "bundlePath" && key !== "name") {
+    if (key !== "bundlePath" && key !== "name" && key !== "self") {
       return { ok: false, reason: "invalid_target" };
     }
   }
   const rawBundlePath = Object.hasOwn(record, "bundlePath") ? record["bundlePath"] : undefined;
   const rawName = Object.hasOwn(record, "name") ? record["name"] : undefined;
+  const rawSelf = Object.hasOwn(record, "self") ? record["self"] : undefined;
   if (rawBundlePath !== undefined && typeof rawBundlePath !== "string") {
     return { ok: false, reason: "invalid_target" };
   }
   if (rawName !== undefined && typeof rawName !== "string") {
     return { ok: false, reason: "invalid_target" };
+  }
+  if (rawSelf !== undefined) {
+    // { self: true } names the running app (a TCC grantee such as SnapShot's screencapture), never a helper.
+    if (rawSelf !== true || rawBundlePath !== undefined) return { ok: false, reason: "invalid_target" };
+    const own = ownGuideBundle(executable);
+    if (!own) return { ok: true };
+    const resolved = resolveTrustedGuideTarget(own, "local", executable, opts);
+    if (!resolved) return { ok: false, reason: "not_authorized" };
+    return { ok: true, target: { bundlePath: resolved, name: sanitizeGuideTargetName(rawName) ?? bundleDisplayName(resolved) } };
   }
   if (rawBundlePath !== undefined) {
     const resolved = resolveTrustedGuideTarget(rawBundlePath, "local", executable, opts);

@@ -37,6 +37,7 @@ const FLAGS: { readonly [K in RemoteHostCapabilityFlag]: true } = {
   remoteMemory: true,
   remoteSecrets: true,
   remoteBots: true,
+  remoteFleetRouting: true,
   remoteSkillsMcp: true,
   remoteMcpEdit: true,
   remoteSecretAnswers: true,

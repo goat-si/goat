@@ -7,6 +7,7 @@
 
 pub mod args;
 pub mod client;
+pub mod computer_use_cmd;
 pub mod domains;
 pub mod output;
 pub mod service_cmd;
@@ -145,6 +146,9 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         }
         args::CliCommand::UpdateCheck { .. } | args::CliCommand::UpdateApply { .. } => {
             update_cmd::execute(&data_dir, &parsed.command).await
+        }
+        args::CliCommand::ComputerUseInstallDriver => {
+            computer_use_cmd::execute_install_driver(&data_dir).await
         }
         args::CliCommand::Ssh(cmd @ args::SshCommand::Add { .. }) => {
             use std::io::IsTerminal as _;

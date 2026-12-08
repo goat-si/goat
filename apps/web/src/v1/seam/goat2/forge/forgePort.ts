@@ -17,6 +17,7 @@ import { useSyncExternalStore } from "react";
 import { readFreshLru, writeLru, type CacheEntry } from "./forgeCache.ts";
 import { createPrActionsPort, type PrActionsPort, type PrActionMethod, type PrActionScope } from "./forgePrActionsPort.ts";
 import { dispatchIssueWrite } from "./issueWriteDispatch.ts";
+import { mergeSummaryIntoThreadStatus, pullRequestKey, resolveThreadPullRequests, summaryToRef } from "./forgeThreadPullRequests.ts";
 import type { PrTemplateChoice } from "./PrTemplatePicker.tsx";
 import type {
   ForgeProviderStatus,
@@ -59,8 +60,11 @@ export {
   getCachedLiveGitStatus,
   getWorkspaceMutationRevision,
   notifyWorkspaceMutation,
+  pullRequestKey,
   resolveScopeMachineNodeId,
+  resolveThreadPullRequests,
   subscribeWorkspaceMutation,
+  summaryToRef,
   useWorkspaceMutationRevision,
   WORKSPACE_MUTATION_DEBOUNCE_MS,
 };
@@ -153,6 +157,10 @@ export interface ForgePort extends PrActionsPort {
   subscribe(listener: () => void): () => void;
   /** Monotonic version counter bumped on capability changes and PR updates. */
   getVersion(): number;
+  /** Like getVersion, but a `pull_request_changed` push leaves it alone: list screens key refetches on it. */
+  getListVersion?(): number;
+  /** Every `pull_request_changed` detail any subscription of this port receives, for updating listed rows in place. */
+  subscribePullRequestChanges?(listener: (detail: PullRequestDetail) => void): () => void;
   getGitStatus(input: ForgeGitStatusInput): Promise<GitStatusResult>;
   initGit(input: Omit<CommandBody<"git_init">, "type">): Promise<GitInitResult>;
   publishRepository?(input: Omit<CommandBody<"publish_repository">, "type">, clientRequestId?: string): Promise<PublishRepositoryResult>;
@@ -206,14 +214,6 @@ export interface ForgePort extends PrActionsPort {
   listProviders?(cwd?: string, scope?: WorkspaceFileScope): Promise<ReadonlyArray<ForgeProviderStatus>>;
 }
 
-export function pullRequestKey(ref: PullRequestRef): string {
-  return `${ref.host.toLowerCase()}/${ref.repository.toLowerCase()}#${ref.number}`;
-}
-
-export function summaryToRef(summary: PullRequestSummary): PullRequestRef {
-  return { host: summary.host, repository: summary.repository, number: summary.number };
-}
-
 /** Reads the current branch recorded on a thread's workspace card, if available. */
 export function resolveThreadCurrentBranch(
   client: HostClient | null,
@@ -222,84 +222,6 @@ export function resolveThreadCurrentBranch(
   if (!client || !threadId || typeof client.getSnapshot !== "function") return null;
   const branch = findThreadCard(client.getSnapshot().state.cards, threadId)?.workspace?.branch;
   return typeof branch === "string" && branch.trim().length > 0 ? branch.trim() : null;
-}
-
-/**
- * Merges `status.pullRequests` and `status.pullRequest` (deduplicated by `pullRequestKey`),
- * placing the PR matching `currentBranch` first when present, otherwise keeping `status.pullRequest` first.
- */
-export function resolveThreadPullRequests(
-  status: ThreadPullRequestStatus,
-  currentBranch?: string | null,
-): PullRequestSummary[] {
-  const ordered: PullRequestSummary[] = [];
-  const seen = new Set<string>();
-  const append = (summary: PullRequestSummary | null | undefined) => {
-    if (!summary) return;
-    const key = pullRequestKey(summaryToRef(summary));
-    if (seen.has(key)) return;
-    seen.add(key);
-    ordered.push(summary);
-  };
-
-  if (status.pullRequest) {
-    append(status.pullRequest);
-  }
-  if (status.pullRequests) {
-    for (const summary of status.pullRequests) {
-      append(summary);
-    }
-  }
-
-  const trimmedBranch = currentBranch?.trim() ?? "";
-  if (trimmedBranch.length > 0 && ordered.length > 1) {
-    const branchIndex = ordered.findIndex((pr) => pr.headBranch === trimmedBranch);
-    if (branchIndex > 0) {
-      const matched = ordered[branchIndex];
-      if (matched) {
-        ordered.splice(branchIndex, 1);
-        ordered.unshift(matched);
-      }
-    }
-  }
-  return ordered;
-}
-
-function mergeSummaryIntoThreadStatus(
-  existing: ThreadPullRequestStatus | undefined,
-  summary: PullRequestSummary,
-  detail?: PullRequestDetail,
-): ThreadPullRequestStatus {
-  const targetKey = pullRequestKey(summaryToRef(summary));
-  if (!existing) {
-    return {
-      pullRequest: summary,
-      pullRequests: [summary],
-      ...(detail !== undefined ? { detail } : {}),
-    };
-  }
-  const mergedList = resolveThreadPullRequests(existing).map((item) =>
-    pullRequestKey(summaryToRef(item)) === targetKey ? summary : item,
-  );
-  if (!mergedList.some((item) => pullRequestKey(summaryToRef(item)) === targetKey)) {
-    mergedList.push(summary);
-  }
-  const existingPrimaryKey = existing.pullRequest
-    ? pullRequestKey(summaryToRef(existing.pullRequest))
-    : null;
-  const nextPrimary =
-    existingPrimaryKey === null || existingPrimaryKey === targetKey
-      ? summary
-      : existing.pullRequest;
-  const nextDetail =
-    detail !== undefined && nextPrimary && pullRequestKey(summaryToRef(nextPrimary)) === targetKey
-      ? detail
-      : existing.detail;
-  return {
-    pullRequest: nextPrimary,
-    pullRequests: mergedList,
-    ...(nextDetail !== undefined ? { detail: nextDetail } : {}),
-  };
 }
 
 function unavailableError(): Error {
@@ -313,7 +235,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   let prWriteMethods = new Set<string>();
   let prWriteEpoch = 0;
   let version = 0;
+  let listVersion = 0;
   const listeners = new Set<() => void>();
+  const changeListeners = new Set<(detail: PullRequestDetail) => void>();
   const threadCache = new Map<string, CacheEntry<ThreadPullRequestStatus>>();
   // Bumped per thread by invalidateThreadPullRequest: a read started before a link change neither joins a later
   // read nor fills the cache with the old answer.
@@ -334,8 +258,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   let stopCapability: (() => void) | null = null;
   let stopPullCapability: (() => void) | null = null;
 
-  const notify = () => {
+  const notify = (listChanged = true) => {
     version += 1;
+    if (listChanged) listVersion += 1;
     for (const listener of listeners) listener();
   };
 
@@ -478,6 +403,11 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     ...actions,
     isEnabled: () => enabled,
     getVersion: () => version,
+    getListVersion: () => listVersion,
+    subscribePullRequestChanges(listener) {
+      changeListeners.add(listener);
+      return () => { changeListeners.delete(listener); };
+    },
     subscribe(listener) {
       listeners.add(listener);
       if (listeners.size === 1) startWatching();
@@ -877,7 +807,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
           timelineGeneration.set(key, (timelineGeneration.get(key) ?? 0) + 1);
           cachePrDetail(detail, undefined, machineNodeId);
           cb(detail);
-          notify();
+          for (const listener of [...changeListeners]) listener(detail);
+          notify(false);
         },
         (error) => {
           onError?.(new Error(error.message || error.code));
@@ -979,21 +910,23 @@ export function useForgeCapability(client: HostClient | null): boolean {
   );
 }
 
-/** Reactive ForgePort handle and monotonic version (re-renders on capability or `pull_request_changed` updates). */
+/** Reactive ForgePort handle and monotonic versions (re-renders on capability or `pull_request_changed` updates);
+ * `listVersion` skips pushes and falls back to `version` for ports without getListVersion. */
 export function useForgePort(client: HostClient | null): {
   readonly port: ForgePort;
   readonly enabled: boolean;
   readonly version: number;
+  readonly listVersion: number;
 } {
   const snapshot = useSyncExternalStore(
     subscriberForClient(client),
     () => {
       const port = resolvePort(client);
-      return `${overrideEpoch}:${port.isEnabled() ? 1 : 0}:${port.getVersion()}`;
+      return `${overrideEpoch}:${port.isEnabled() ? 1 : 0}:${port.getVersion()}:${port.getListVersion?.() ?? port.getVersion()}`;
     },
-    () => "0:0:0",
+    () => "0:0:0:0",
   );
   const port = resolvePort(client);
-  const numericVersion = Number(snapshot.split(":")[2] ?? "0");
-  return { port, enabled: port.isEnabled(), version: numericVersion };
+  const [, , numericVersion = "0", numericListVersion = "0"] = snapshot.split(":");
+  return { port, enabled: port.isEnabled(), version: Number(numericVersion), listVersion: Number(numericListVersion) };
 }
