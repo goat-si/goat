@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Utc;
-use goat2_contracts::{
-    ProjectId, ProjectScript, ProjectText, ThreadEnvMode, ThreadEnvModeKnown, ThreadId,
-};
+use goat2_contracts::{ProjectId, ProjectText, ThreadId};
+#[cfg(unix)]
+use goat2_contracts::{ProjectScript, ThreadEnvMode, ThreadEnvModeKnown};
 use serde_json::json;
 
 use super::*;

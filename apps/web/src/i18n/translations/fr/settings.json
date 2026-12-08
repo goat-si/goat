@@ -13,6 +13,10 @@
   "settings.nav.searchPlaceholder": "Rechercher dans les paramètres",
   "settings.securitySystem.osPermissionsTitle": "Autorisations système",
   "settings.securitySystem.osPermissionsUnavailable": "La vérification des autorisations système est disponible dans l'application de bureau.",
+  "settings.securitySystem.remoteOsPermissions": "Les autorisations système de {machine} sont affichées dans « Utilisation de l’ordinateur ». En accorder une demande une personne devant l’écran de {machine}, où le système la demande.",
+  "settings.securitySystem.remoteSecretsOn": "Secrets de {machine}, stockés uniquement là-bas. Une valeur saisie ici part une fois vers {machine} et n’est plus jamais affichée.",
+  "settings.securitySystem.remoteThisApp": "Cet onglet décrit cette fenêtre et cette app. La version de GOAT et les mises à jour de {machine} sont dans « Parc de machines ».",
+  "settings.securitySystem.remoteUnavailable": "Impossible d’ouvrir d’ici les secrets de {machine} pour l’instant : {machine} est hors ligne, ou GOAT 2 sur cette machine doit être mis à jour.",
   "settings.subpage.backTo": "Retour à {page}",
   "settings.topbar.breadcrumb": "Paramètres › {section}"
 }

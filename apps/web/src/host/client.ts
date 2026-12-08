@@ -26,7 +26,7 @@ import { sanitizeProviderEntries } from "../providers/sanitize.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, DecisionItem, InboxUnreadable, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
-import { MachineInterestCoordinator, collectAcceptedClientRequestIds, extractRemoteHostCapabilities, isStaleCardUpdate, type ElevatedMachineInterest, type MachineInterestHoldOptions, type RemoteHostCapabilities } from "@goat2/client";
+import { MachineInterestCoordinator, backoffCeilingMs, collectAcceptedClientRequestIds, createMachineCounterStore, extractRemoteHostCapabilities, isStaleCardUpdate, orderFleetMachines, type BackoffPolicy, type ElevatedMachineInterest, type MachineInterestHoldOptions, type RemoteHostCapabilities } from "@goat2/client";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
@@ -108,7 +108,8 @@ export interface InboxFeed {
   readonly unavailable: string | null;
 }
 const INBOX_MAX_RESYNC_ATTEMPTS = 5;
-const INBOX_RESYNC_BACKOFF_MS: ReadonlyArray<number> = [25, 50, 100, 200, 250];
+/** Resync waits 25, 50, 100, 200, then 250 ms. */
+const INBOX_RESYNC_BACKOFF: BackoffPolicy = { baseMs: 25, maxMs: 250 };
 export const MAX_INBOX_PARTS = 256;
 export const MAX_INBOX_ITEMS = 50_000;
 export const INBOX_PARTIAL_STALL_MS = 10_000;
@@ -476,6 +477,8 @@ export class HostClient {
   private fleetWatchers = new Set<(feed: FleetFeed) => void>();
   private fleetSubId: string | null = null;
   private lastFleet: FleetFeed | null = null;
+  /** Host ThreadCounters order (#4495) of the fleet feed: every snapshot passes it before it is published. */
+  private readonly fleetCounters = createMachineCounterStore();
   private inboxWatchers = new Set<(feed: InboxFeed) => void>();
   private inboxSubId: string | null = null;
   private lastInbox: InboxFeed | null = null;
@@ -610,6 +613,8 @@ export class HostClient {
   private remoteDevices = false;
   /** host_status.remoteMemory: this host runs Settings > Memory on another machine (memory frames with machine). */
   private remoteMemory = false;
+  /** host_status.remoteSecrets: this host runs Settings > Security & System > Secrets on another machine (secret frames with machine). */
+  private remoteSecrets = false;
   private remoteArtifacts = false;
   /** host_status.remoteBots: this host runs Settings > Bots & Channels on another machine (bot and Slack frames with machine). */
   private remoteBots = false;
@@ -824,6 +829,7 @@ export class HostClient {
       this.remoteComputerUse = caps?.remoteComputerUse === true;
       this.remoteDevices = caps?.remoteDevices === true;
       this.remoteMemory = caps?.remoteMemory === true;
+      this.remoteSecrets = caps?.remoteSecrets === true;
       this.remoteArtifacts = caps?.remoteArtifacts === true;
       this.remoteBots = caps?.remoteBots === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
@@ -1570,7 +1576,10 @@ export class HostClient {
     }
     if (frame.type === "fleet") {
       if (frame.subId !== this.fleetSubId) return; // a stale subscription's snapshot
-      this.publishFleet({ snapshot: frame.snapshot, unavailable: null });
+      // A machine's counters never step back to an older (storeEpoch, counterSeq) the host already moved past.
+      const machines = orderFleetMachines(this.fleetCounters, frame.snapshot.machines, Date.now());
+      const snapshot = machines === frame.snapshot.machines ? frame.snapshot : { ...frame.snapshot, machines: [...machines] };
+      this.publishFleet({ snapshot, unavailable: null });
       return;
     }
     // Canonical inbox feed (subscribe_inbox, B-F09 / C5-20 / C5-31): supports whole and split snapshots.
@@ -2225,6 +2234,10 @@ export class HostClient {
     if (body.type === "device_settings") {
       const target = (body as { machine?: MachineRef }).machine;
       return target && !this.remoteDevices ? remoteSettingsOutdatedError(target) : null;
+    }
+    if (body.type === "list_secrets" || body.type === "create_secret" || body.type === "rotate_secret" || body.type === "revoke_secret") {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && !this.remoteSecrets ? remoteSettingsOutdatedError(target) : null;
     }
     if (body.type.startsWith("memory_") && body.type !== "memory_turn_receipt") {
       const target = (body as { machine?: MachineRef }).machine;
@@ -3566,8 +3579,7 @@ export class HostClient {
       this.publishInbox({ loaded: false, items: [], unavailable: reason });
       return;
     }
-    const delayMs =
-      INBOX_RESYNC_BACKOFF_MS[Math.min(this.inboxResyncAttempts - 1, INBOX_RESYNC_BACKOFF_MS.length - 1)] ?? 250;
+    const delayMs = backoffCeilingMs(this.inboxResyncAttempts - 1, INBOX_RESYNC_BACKOFF);
     this.inboxResyncTimer = setTimeout(() => {
       this.inboxResyncTimer = null;
       if (this.inboxWatchers.size > 0 && this.snapshot.connection === "open" && this.inboxSubId === null) {

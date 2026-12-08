@@ -549,6 +549,18 @@ pub(crate) async fn execute_peer_settings_frame(
     }
     | ClientFrame::SlackChannel {
         client_request_id, ..
+    }
+    | ClientFrame::ListSecrets {
+        client_request_id, ..
+    }
+    | ClientFrame::CreateSecret {
+        client_request_id, ..
+    }
+    | ClientFrame::RotateSecret {
+        client_request_id, ..
+    }
+    | ClientFrame::RevokeSecret {
+        client_request_id, ..
     } = &mut *frame
     {
         if client_request_id.trim().is_empty() {
@@ -740,6 +752,13 @@ pub(crate) async fn execute_peer_settings_frame(
                 run_filtered(host, &filter, own).await
             }
             own @ (ClientFrame::MemoryListFiles { .. } | ClientFrame::MemoryReadFile { .. } | ClientFrame::MemorySearch { .. } | ClientFrame::MemoryForget { .. } | ClientFrame::MemorySyncNow { .. } | ClientFrame::MemoryCompact { .. } | ClientFrame::MemoryRebuildIndex { .. } | ClientFrame::MemoryDreamNow { .. } | ClientFrame::MemoryCancelDream { .. } | ClientFrame::MemoryDreamPending { .. } | ClientFrame::MemoryDreamResolve { .. } | ClientFrame::MemoryListHistoryRuns { .. } | ClientFrame::MemoryRevertRun { .. } | ClientFrame::MemoryRemoveFile { .. } | ClientFrame::MemorySemanticAction { .. } | ClientFrame::MemoryEffectivePrompt { .. }) => run_filtered(host, &filter, own).await,
+            // Settings > Security & System > Secrets (MESH_CAP_UI_REMOTE_SECRETS): this machine's vault as
+            // the person's own commands. A value typed at home is stored here only; every reply is metadata
+            // (never the value), and every string of it passes the filter.
+            own @ (ClientFrame::ListSecrets { .. }
+            | ClientFrame::CreateSecret { .. }
+            | ClientFrame::RotateSecret { .. }
+            | ClientFrame::RevokeSecret { .. }) => run_filtered(host, &filter, own).await,
             // Settings > Bots & Channels (MESH_CAP_UI_REMOTE_BOTS): this machine's bots and its Slack
             // channel as the person's own commands. Slack tokens typed at home are stored here only
             // (write-only: the settings reply carries no token); every string of a reply is filtered.

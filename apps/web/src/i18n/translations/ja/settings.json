@@ -13,6 +13,10 @@
   "settings.nav.searchPlaceholder": "設定を検索",
   "settings.securitySystem.osPermissionsTitle": "OS 権限",
   "settings.securitySystem.osPermissionsUnavailable": "OS 権限の確認はデスクトップアプリで利用できます。",
+  "settings.securitySystem.remoteOsPermissions": "{machine} の OS 権限は「コンピューター操作」に表示されます。権限の付与には、システムが確認する {machine} の画面の前に人が必要です。",
+  "settings.securitySystem.remoteSecretsOn": "{machine} のシークレットです。保存先はそのマシンだけです。ここで入力した値は {machine} に一度だけ送られ、二度と表示されません。",
+  "settings.securitySystem.remoteThisApp": "このタブはこのウィンドウとこのアプリについてです。{machine} の GOAT のバージョンと更新は「フリート」にあります。",
+  "settings.securitySystem.remoteUnavailable": "{machine} のシークレットを今はここから開けません。{machine} がオフラインか、このマシンの GOAT 2 の更新が必要です。",
   "settings.subpage.backTo": "{page} に戻る",
   "settings.topbar.breadcrumb": "設定 › {section}"
 }

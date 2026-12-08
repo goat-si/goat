@@ -82,7 +82,6 @@ fn deserialize_ui_settings_rejects_disallowed_frames() {
             "response": { "type": "credentials", "values": { "apiKey": "sk-x" } }
         }),
         json!({ "type": "search_acp_registry", "reqId": "r", "clientRequestId": "c", "query": "ki" }),
-        json!({ "type": "create_secret", "reqId": "r", "clientRequestId": "c", "name": "k", "value": "v" }),
         json!({ "type": "workspace_read_file", "reqId": "r", "clientRequestId": "c", "cwd": "/repo", "relativePath": "a", "threadId": "t1" }),
         json!("not-an-object"),
         json!({ "reqId": "r" }),

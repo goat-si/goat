@@ -523,6 +523,7 @@ pub(crate) fn set_owner_only_mode(_path: &Path, _mode: u32) -> std::io::Result<(
 /// Create `dir` with `0o700` permissions on Unix, or verify an existing entry is a real directory
 /// (never a symlink) and tighten it to `0o700`. Returns `Ok(true)` when newly created.
 pub(crate) fn create_owner_only_dir(dir: &Path) -> std::io::Result<bool> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {

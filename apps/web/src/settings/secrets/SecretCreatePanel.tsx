@@ -1,5 +1,5 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
-import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useContext, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import {
   CARD_STYLE,
@@ -11,6 +11,7 @@ import {
   SELECT_STYLE,
 } from "../projects/styles.tsx";
 import type { SecretsCopy } from "./copy.ts";
+import { ForgetSecretValueOnFailure } from "./forgetOnFailure.ts";
 import {
   SECRET_SCOPES,
   validateSecretDomain,
@@ -45,6 +46,7 @@ export interface SecretCreatePanelProps {
 }
 
 export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePanelProps) {
+  const forgetOnFailure = useContext(ForgetSecretValueOnFailure);
   const idPrefix = useId();
   const nameId = `${idPrefix}-name`;
   const scopeId = `${idPrefix}-scope`;
@@ -114,9 +116,11 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
         setScope("global");
         setFormError(null);
       } else {
+        if (forgetOnFailure) clearSecretInput();
         setFormError(result.message || copy.genericSaveError);
       }
     } catch {
+      if (forgetOnFailure) clearSecretInput();
       setFormError(copy.genericSaveError);
     } finally {
       submittingRef.current = false;

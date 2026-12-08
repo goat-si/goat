@@ -3,7 +3,7 @@
 // interactively answered inline via the real host commands, with direct "Open thread" jump.
 import { useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { skipDecisionItem } from "../../../packages/client-runtime/src/state/decisionInbox";
+import { skipDecisionItem } from "../../packages/client-runtime/src/state/decisionInbox";
 import { decisionInbox } from "../../state/decisionInbox";
 import { InboxDetail } from "./InboxDecisionDetail";
 import { InboxSidebar } from "./InboxSidebar";

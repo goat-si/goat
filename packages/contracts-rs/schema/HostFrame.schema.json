@@ -28936,6 +28936,10 @@
           "description": "This host sends a person's answer to a secret request of a thread on another machine\n(`answer_secret_request` with `machine`) to that machine, over the direct peer link and\nnever into a cache or log. Clients send `machine` on it only when this is true. Omitted\nwhen false.",
           "type": "boolean"
         },
+        "remoteSecrets": {
+          "description": "This host also routes `list_secrets`, `create_secret`, `rotate_secret` and `revoke_secret` with\n`machine` to the named Pen peer (Settings > Security & System > Secrets for another machine).\nClients send `machine` only when this is true.",
+          "type": "boolean"
+        },
         "remoteSettings": {
           "description": "This host routes machine-targeted settings and provider frames (`subscribe_settings`,\n`subscribe_providers`, `update_settings`, `set_provider_instance`,\n`delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when\nfalse (older hosts drop unknown `machine` fields and would apply writes locally).",
           "type": "boolean"

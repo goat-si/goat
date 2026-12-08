@@ -406,6 +406,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     initialUrl: URL,
     init: {
       readonly headers?: Readonly<Record<string, string>>;
+      readonly cache?: RequestCache;
       readonly timeoutMs: number;
       readonly urlPolicy?: ValidateFeedUrlOptions;
     },
@@ -417,6 +418,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       const response = await this.fetchImpl(currentUrl.toString(), {
         method: "GET",
         ...(init.headers !== undefined ? { headers: init.headers } : {}),
+        ...(init.cache !== undefined ? { cache: init.cache } : {}),
         redirect: "manual",
         signal,
       });
@@ -495,6 +497,8 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       const transitionPolicy = this.deriveTransitionUrlPolicy(manifestUrl);
       const response = await this.fetchValidated(manifestUrl, {
         headers: { accept: "application/json" },
+        // Skip any client-side HTTP cache so a fresh release is seen as soon as the feed changes.
+        cache: "no-store",
         timeoutMs: this.requestTimeoutMs,
         urlPolicy: transitionPolicy,
       });
@@ -531,8 +535,12 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
 
       const cmp = compareSemverVersions(offer.version, this.options.currentVersion);
       if (cmp < 0 && !this.allowDowngrade) {
+        // A verified feed that still names an older build (for example a CDN serving a cached feed
+        // right after a newer build was installed by hand) means there is nothing to install. Never
+        // keep it as an offer: downloadUpdate() and quitAndInstall() still reject any downgrade.
         this.pendingOffer = null;
-        throw new UpdateDiagnostic("updateDiagnostic10");
+        this.emit("update-not-available", offer.info);
+        return { updateInfo: offer.info };
       }
       if (cmp === 0) {
         this.pendingOffer = null;

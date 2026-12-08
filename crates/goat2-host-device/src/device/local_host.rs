@@ -392,6 +392,7 @@ mod tests {
     use axum::http::StatusCode;
     use axum::routing::get;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(unix)]
     use std::time::Instant;
 
     #[tokio::test]

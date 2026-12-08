@@ -23,7 +23,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use goat2_contracts::{ProjectScript, RunId, SettledOverride, ThreadId};
 use serde::{Deserialize, Serialize};
@@ -426,6 +428,8 @@ impl ProjectScripts {
             });
         } else {
             for (child, pgid, reaped) in doomed {
+                #[cfg(not(unix))]
+                let _ = pgid;
                 let mut slot = child.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(mut c) = slot.take() {
                     #[cfg(unix)]
@@ -573,6 +577,8 @@ impl ProjectScripts {
         let launch;
         #[cfg(unix)]
         let log_id = script_id.clone();
+        // Only the Unix sandbox launch wait below reads the tracked parts.
+        #[cfg_attr(not(unix), allow(unused_variables))]
         let (child_arc, reaped, stopped, handle, pgid) = {
             let mut guard = self
                 .running_scripts
@@ -1499,6 +1505,8 @@ async fn observe_completed_run(host: &Host, thread_id: &ThreadId, run_id: &RunId
 
 type LineSink = Arc<dyn Fn(&str) + Send + Sync>;
 
+// Only the Unix runner produces outcomes; elsewhere run_shell_script always returns an error.
+#[cfg_attr(not(unix), allow(dead_code))]
 enum ScriptOutcome {
     Completed {
         exit_code: Option<i32>,

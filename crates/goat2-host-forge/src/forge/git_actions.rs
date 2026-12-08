@@ -40,7 +40,7 @@ pub use status::{GitStatusOptions, read_git_status, read_git_status_with_options
 pub(super) use status::{read_fresh_git_status_with_options, read_status_for_request};
 pub mod isolated_fetch;
 pub mod progress;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod progress_tests;
 pub mod provider;
 mod push;

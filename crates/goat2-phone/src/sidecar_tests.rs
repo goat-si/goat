@@ -15,10 +15,13 @@ use crate::provision::{
     TargetPlatform, VERIFIED_MANIFEST_FILE, cache_dir_for, is_packaged_host,
     provision_sidecar_with_ops, sha256_file_sync, validate_archive_entry_path, validate_https_url,
 };
+#[cfg(unix)]
 use crate::{
-    ActionEffect, BatchActionRequest, CommandReceipt, CommandTarget, CommandVerdict,
-    DeviceDescriptor, Goat2PhoneAdapter, LiveInputEvent, Orientation, PhoneCommand, PhoneError,
-    Platform, SnapshotId,
+    ActionEffect, CommandReceipt, DeviceDescriptor, LiveInputEvent, Orientation, PhoneError,
+    Platform,
+};
+use crate::{
+    BatchActionRequest, CommandTarget, CommandVerdict, Goat2PhoneAdapter, PhoneCommand, SnapshotId,
 };
 
 struct CountingMockOps {
@@ -561,6 +564,7 @@ async fn uds_sidecar_end_to_end_drives_devices_observe_act_control_estop_and_fai
 
 /// What the fake daemon's `observe` receipt reports. `None` flags are omitted from the detail.
 #[derive(Clone, Copy)]
+#[cfg(unix)]
 struct FakeObserve {
     locked: Option<bool>,
     secure: Option<bool>,
@@ -573,6 +577,7 @@ struct FakeObserve {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg(unix)]
 enum MalformedElements {
     /// `elements` is a single secure element object instead of an array.
     SecureObject,
@@ -582,6 +587,7 @@ enum MalformedElements {
     BadEntry,
 }
 
+#[cfg(unix)]
 const CLEAN_OBSERVE: FakeObserve = FakeObserve {
     locked: Some(false),
     secure: Some(false),
@@ -687,6 +693,7 @@ async fn spawn_fake_observe_daemon(
     })
 }
 
+#[cfg(unix)]
 const FAKE_PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake-png-body";
 
 #[cfg(unix)]

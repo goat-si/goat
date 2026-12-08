@@ -9,7 +9,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 import type * as Api from "./surfaces.types.ts";
 export { addComposerFolders, notifyFileAttachmentsUnavailable } from "./composer/folderDrop.ts";
 import { ProviderInstanceId } from "@goat/contracts";
-import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "../../packages/client-runtime/src/providerSkills.ts";
+import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "../packages/client-runtime/src/providerSkills.ts";
 import { useProviderWorkspaceSnapshotRefresh } from "../../components/chat/useProviderWorkspaceSnapshotRefresh.ts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment.ts";
 import { tryToServerProvider } from "./providerPort.ts";

@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactN
 import { Slider as SliderPrimitive } from "@base-ui/react/slider";
 import { useClient } from "../host/HostProvider.tsx";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
-import { resolveModelShortName } from "../v1/packages/client-runtime/src/modelShortName.ts";
+import { resolveModelShortName } from "../../../../packages/v1/client-runtime/src/modelShortName.ts";
 import { effortStepFraction, findReasoningDescriptor, modelSelectionsEqual, resolveEffortStepIndex, selectableProviderOptionChoices, withImplicitFastModeDefault } from "./modelTraits.ts";
 import { useProviderCall, useProviderEntries } from "./context.tsx";
 import { favoriteKey, toggleFavorite, useFavorites } from "./favorites.ts";

@@ -276,7 +276,7 @@ impl HostDesk {
         let _ = self.host.set(std::sync::Arc::downgrade(&host.inner));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn open_test_audit_log(
         &self,
         dir: &std::path::Path,

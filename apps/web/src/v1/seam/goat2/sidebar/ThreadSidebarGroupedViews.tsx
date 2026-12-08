@@ -1,8 +1,10 @@
 // Additional sidebar list views driven by the unified Organize popover:
-// - ThreadSidebarStatusView: Pinned isolated at top + Needs you / Running / Idle sections + Snoozed (windowed)
+// - ThreadSidebarStatusView: Pinned isolated at top + Needs you / Running / Idle sections + Snoozed (windowed); header
+//   counts take a remote machine's host ThreadCounters when it sends them (sidebarStatusCounts.ts)
 // - ThreadSidebarFlatView: Pinned isolated at top + flat chronological list + Snoozed (windowed)
 // - ThreadSidebarArchivedView: real archived threads inline (stabilized archived-only snapshot, windowed, click-to-open & Unarchive)
 import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { MachineThreadCounts } from "@goat2/client";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { ThreadPriorityRank } from "@goat/client-runtime/state/thread-list-priority";
 import { sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
@@ -20,6 +22,9 @@ import { cardEnvironmentId, projectFolderOf, type Goat2SidebarCard } from "./car
 import { setSidebarArchivedOnly } from "./sidebarOrganizeState.ts";
 import { sortSettledSidebarThreads, type SidebarProjectLookup } from "./sidebarProjects.ts";
 import { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, windowRows } from "./ThreadSidebarVirtualList.tsx";
+import { statusSectionCounts } from "./sidebarStatusCounts.ts";
+
+const NO_HOST_COUNTED: ReadonlyMap<string, MachineThreadCounts> = new Map();
 
 function wakeMsOf(thread: Pick<EnvironmentThreadShell, "snoozedUntil">): number {
   const parsed = thread.snoozedUntil == null ? Number.NaN : Date.parse(thread.snoozedUntil);
@@ -271,6 +276,8 @@ export interface ThreadSidebarGroupedViewProps {
   readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
   readonly sectionOf: (thread: EnvironmentThreadShell) => SidebarSection;
   readonly renderRow: (thread: EnvironmentThreadShell, section: SidebarSection) => ReactNode;
+  /** Remote machines counted by their host's ThreadCounters, by node id (status view headers only). */
+  readonly hostCountedMachines?: ReadonlyMap<string, MachineThreadCounts> | undefined;
 }
 
 export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
@@ -281,8 +288,21 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
   const [idleCount, setIdleCount] = useState(SECTION_INITIAL_COUNT);
 
   const { pinned, needsYou, running, idle, snoozed } = deriveStatusBuckets(props);
+  const counts = statusSectionCounts(
+    { needsYou, running, idle },
+    (thread) => props.cardByKey.get(props.keyOf(thread))?.machine?.nodeId ?? null,
+    props.hostCountedMachines ?? NO_HOST_COUNTED,
+  );
 
-  if (pinned.length === 0 && needsYou.length === 0 && running.length === 0 && idle.length === 0 && snoozed.length === 0) {
+  if (
+    pinned.length === 0 &&
+    needsYou.length === 0 &&
+    running.length === 0 &&
+    idle.length === 0 &&
+    snoozed.length === 0 &&
+    counts.needsYou === 0 &&
+    counts.running === 0
+  ) {
     return (
       <div
         data-goat2-thread-list=""
@@ -312,7 +332,10 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
   const sections: ReadonlyArray<{
     readonly id: "needs-you" | "running" | "idle";
     readonly label: string;
-    readonly total: number;
+    /** The header count; null when unknown (no number shown). */
+    readonly total: number | null;
+    /** Rows listed under the header. */
+    readonly rows: number;
     readonly window: {
       readonly shown: ReadonlyArray<EnvironmentThreadShell>;
       readonly hidden: number;
@@ -324,7 +347,8 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
     {
       id: "needs-you",
       label: t("sidebar.status.needsYou"),
-      total: needsYou.length,
+      total: counts.needsYou,
+      rows: needsYou.length,
       window: needsYouWindow,
       onShowMore: () => setNeedsYouCount((n) => n + SECTION_PAGE_COUNT),
       section: "priority",
@@ -332,7 +356,8 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
     {
       id: "running",
       label: t("sidebar.status.running"),
-      total: running.length,
+      total: counts.running,
+      rows: running.length,
       window: runningWindow,
       onShowMore: () => setRunningCount((n) => n + SECTION_PAGE_COUNT),
       section: "active",
@@ -340,7 +365,8 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
     {
       id: "idle",
       label: t("sidebar.status.idle"),
-      total: idle.length,
+      total: counts.idle,
+      rows: idle.length,
       window: idleWindow,
       onShowMore: () => setIdleCount((n) => n + SECTION_PAGE_COUNT),
       section: "settled",
@@ -366,13 +392,15 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
       ) : null}
 
       {sections.map((bucket) =>
-        bucket.total > 0 ? (
+        bucket.rows > 0 || (bucket.total ?? 0) > 0 ? (
           <li key={bucket.id} data-status-group={bucket.id} className="list-none">
             <div className="mx-0.5 flex h-8 items-center justify-between gap-2 px-2">
               <span className="text-xs font-medium text-sidebar-muted-foreground">{bucket.label}</span>
-              <span className="text-xs tabular-nums text-sidebar-muted-foreground/80">
-                {bucket.total}
-              </span>
+              {bucket.total !== null ? (
+                <span data-status-count="" className="text-xs tabular-nums text-sidebar-muted-foreground/80">
+                  {bucket.total}
+                </span>
+              ) : null}
             </div>
             <ul role="presentation" className="flex flex-col gap-px">
               {bucket.window.shown.map((thread) => props.renderRow(thread, bucket.section))}

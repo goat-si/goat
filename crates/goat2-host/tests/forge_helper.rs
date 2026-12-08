@@ -37,6 +37,7 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 /// Loader hook for fixtures that import the lifted v1 sources.
+#[cfg(unix)]
 fn v1_hooks() -> PathBuf {
     helper_dependencies();
     fixture("../support/v1Hooks.ts")

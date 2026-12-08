@@ -634,7 +634,7 @@ fn ignore_labels(
 
 /// Test seam: steps run just before a folder is opened and just before it is checked again, keyed
 /// by the folder's canonical path so parallel tests do not see each other's.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod list_hook {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
@@ -652,7 +652,6 @@ pub(crate) mod list_hook {
         HOOKS.lock().unwrap().push((folder, stage, Box::new(step)));
     }
 
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub(super) fn run(folder: &Path, stage: Stage) {
         let step = {
             let mut hooks = HOOKS.lock().unwrap();
