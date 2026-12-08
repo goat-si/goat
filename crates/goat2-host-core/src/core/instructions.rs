@@ -613,6 +613,8 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "machine.uncordon",
             "machine.drain",
             "machine.complete_drain",
+            "machine.hide",
+            "machine.unhide",
             "machine.placement",
             "ssh.host_list",
             "ssh.host_status",

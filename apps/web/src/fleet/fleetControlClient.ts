@@ -25,6 +25,9 @@ export type FleetDrainMutationAction = "cordon" | "uncordon" | "drain" | "comple
 export interface FleetDrainMutationResult {
   readonly nodeId: string;
   readonly drainState: HostDrainState;
+  readonly scope?: "local" | "fleet" | "outbound_only";
+  readonly fleetWide?: boolean;
+  readonly fallbackReason?: "remote_outdated" | "peer_unreachable" | "unknown_outcome";
 }
 
 type FetchLike = typeof fetch;
@@ -178,13 +181,25 @@ export async function mutateFleetDrainState(
       (action === "cordon" ? "cordoned" : action === "uncordon" ? "active" : action === "complete-drain" ? "drained" : "draining");
     const resolvedNodeId =
       typeof payload.nodeId === "string" && payload.nodeId.trim().length > 0 ? payload.nodeId.trim() : nodeId;
-    return { nodeId: resolvedNodeId, drainState };
+    const scope = payload.scope === "local" || payload.scope === "fleet" || payload.scope === "outbound_only" ? payload.scope : undefined;
+    const fallbackReason = payload.fallbackReason === "remote_outdated" || payload.fallbackReason === "peer_unreachable" || payload.fallbackReason === "unknown_outcome" ? payload.fallbackReason : undefined;
+    return { nodeId: resolvedNodeId, drainState, ...(scope !== undefined ? { scope } : {}), ...(typeof payload.fleetWide === "boolean" ? { fleetWide: payload.fleetWide } : {}), ...(fallbackReason !== undefined ? { fallbackReason } : {}) };
   }
   return {
     nodeId,
     drainState:
       action === "cordon" ? "cordoned" : action === "uncordon" ? "active" : action === "complete-drain" ? "drained" : "draining",
   };
+}
+
+export async function mutateFleetVisibility(config: FleetHostHttpConfig, nodeId: string, hidden: boolean, fetchImpl: FetchLike = globalThis.fetch): Promise<void> {
+  const res = await fetchImpl(`${config.baseUrl}/api/fleet/${hidden ? "hide" : "unhide"}`, {
+    method: "POST", headers: authHeaders(config.token, true), body: JSON.stringify({ nodeId }),
+  });
+  const body: unknown = await res.json();
+  if (!res.ok || (body !== null && typeof body === "object" && ["error", "needs_human"].includes(String((body as Record<string, unknown>).status)))) {
+    throw new Error(extractMutationError(body, res.status));
+  }
 }
 
 const mergedSnapshotCache = new WeakMap<
@@ -218,6 +233,8 @@ export interface FleetControlSyncResult {
   readonly controlPlane: HostControlPlaneMetadata | null | undefined;
   readonly onCordonMachine: ((machineId: string, cordoned: boolean) => Promise<void>) | undefined;
   readonly onDrainMachine: ((machineId: string, draining: boolean) => Promise<void>) | undefined;
+  readonly onHideMachine: ((machineId: string, hidden: boolean) => Promise<void>) | undefined;
+  readonly fallbackNotices: Readonly<Record<string, FleetDrainMutationResult["fallbackReason"]>>;
   readonly onRetryControlPlane: (() => void) | undefined;
 }
 
@@ -235,6 +252,7 @@ export function useFleetControlSync(
   const [drainStates, setDrainStates] = useState<Readonly<Record<string, HostDrainState>> | null>(null);
   const [controlPlane, setControlPlane] = useState<HostControlPlaneMetadata | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [fallbackNotices, setFallbackNotices] = useState<Readonly<Record<string, FleetDrainMutationResult["fallbackReason"]>>>({});
 
   const machineIdsKey = snapshot?.machines.map((m) => m.status.machine.nodeId).join("\0") ?? "";
 
@@ -267,6 +285,8 @@ export function useFleetControlSync(
       controlPlane: undefined,
       onCordonMachine: undefined,
       onDrainMachine: undefined,
+      onHideMachine: undefined,
+      fallbackNotices,
       onRetryControlPlane: undefined,
     };
   }
@@ -277,6 +297,7 @@ export function useFleetControlSync(
       cordoned ? "cordon" : "uncordon",
       machineId,
     );
+    setFallbackNotices((current) => ({ ...current, [machineId]: result.fleetWide === false && result.drainState !== "active" ? result.fallbackReason : undefined }));
     setDrainStates((current) => {
       const next: Record<string, HostDrainState> = { ...(current ?? {}) };
       if (result.drainState === "active") {
@@ -295,6 +316,7 @@ export function useFleetControlSync(
       draining ? "drain" : "uncordon",
       machineId,
     );
+    setFallbackNotices((current) => ({ ...current, [machineId]: result.fleetWide === false && result.drainState !== "active" ? result.fallbackReason : undefined }));
     setDrainStates((current) => {
       const next: Record<string, HostDrainState> = { ...(current ?? {}) };
       if (result.drainState === "active") {
@@ -316,6 +338,8 @@ export function useFleetControlSync(
     controlPlane,
     onCordonMachine,
     onDrainMachine,
+    onHideMachine: (machineId, hidden) => mutateFleetVisibility(httpConfig, machineId, hidden),
+    fallbackNotices,
     onRetryControlPlane,
   };
 }

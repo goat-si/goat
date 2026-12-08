@@ -186,6 +186,18 @@ impl GatePolicy {
                     ),
                 })
             }
+            "machine.hide" | "machine.unhide" => Ok(Self {
+                scope: SETTINGS_WRITE_SCOPE.to_owned(),
+                full_access_bypass: true,
+                allow_session: true,
+                summary: "Allow this agent to hide or show a machine?".to_owned(),
+                detail: format!(
+                    "The agent wants to run {path} to change whether a bound machine shows in this host's fleet views."
+                ),
+                handoff_title: format!(
+                    "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                ),
+            }),
             _ => {
                 if let Some((node_id, label)) = target
                     .and_then(|t| t.strip_prefix("host:"))

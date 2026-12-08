@@ -393,6 +393,12 @@ pub struct MachineStatus {
     #[ts(optional)]
     #[schemars(with = "bool")]
     pub enabled: Option<bool>,
+    /// True when this hub hides the machine from its fleet views (#4438): it is left out of thread lists across
+    /// hosts, host status, placement and machine pickers until it is shown again. Omitted when not hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub hidden: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub path: Option<MachinePath>,
@@ -422,6 +428,8 @@ impl<'de> Deserialize<'de> for MachineStatus {
             link: Option<MachineLinkStatus>,
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             enabled: Option<bool>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            hidden: Option<bool>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             path: Option<MachinePath>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -442,6 +450,7 @@ impl<'de> Deserialize<'de> for MachineStatus {
             state: r.state,
             link: r.link,
             enabled: r.enabled,
+            hidden: r.hidden,
             path: r.path,
             direct_route: r.direct_route,
             last_seen_at: r.last_seen_at,

@@ -44,6 +44,9 @@ const LOCAL_DEVICE_ID: &str = "local-dev-01";
 const REMOTE_DEVICE_ID: &str = "remote-dev-02";
 const UI_TOKEN: &str = "bridge1-ui-token";
 
+#[path = "pen_links_two_hosts/fleet_drain.rs"]
+mod fleet_drain;
+
 /// Duplex wrapper that breaks reads/writes immediately when `online` is flipped to `false`,
 /// matching real Pen/TCP stream teardown when a peer drops offline.
 struct SwitchableDuplex {
@@ -174,6 +177,8 @@ struct TwoHostFixture {
     remote_access: Arc<PeerAccess>,
     remote_online: Arc<AtomicBool>,
     transport_opens: Arc<AtomicUsize>,
+    /// The remote's `serve_peers` inbox: another hub attaches to the same remote through it (#4438).
+    peer_tx: mpsc::Sender<(PeerIo, Peer)>,
     peer_server: tokio::task::JoinHandle<()>,
     ui_server: tokio::task::JoinHandle<()>,
 }
@@ -308,7 +313,7 @@ async fn setup_two_hosts_seeded(config: PenLinksConfig, seed_run: bool) -> TwoHo
         target_node: REMOTE_PEN_NODE.to_owned(),
         caller_node: LOCAL_PEN_NODE.to_owned(),
         caller_name: "Local Mac".to_owned(),
-        streams: peer_tx,
+        streams: peer_tx.clone(),
         access: remote_access.clone(),
         online: remote_online.clone(),
         opens: transport_opens.clone(),
@@ -364,6 +369,7 @@ async fn setup_two_hosts_seeded(config: PenLinksConfig, seed_run: bool) -> TwoHo
         remote_access,
         remote_online,
         transport_opens,
+        peer_tx,
         peer_server,
         ui_server,
     }

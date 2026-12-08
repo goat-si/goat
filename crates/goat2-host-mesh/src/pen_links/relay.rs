@@ -241,6 +241,23 @@ impl PenLinks {
             .unwrap_or(DrainState::Active)
     }
 
+    /// Record the [DrainState] a machine just reported for itself (#4438: it answered a fleet-wide drain change).
+    /// Updates the tracked state and the machine's cached host status together, so neither shows the state it
+    /// left until its next status arrives.
+    pub fn record_target_drain_state(&self, device_id: &str, state: DrainState) {
+        if let Some(node) = self.bindings.node_of(device_id)
+            && let Some(status) = self
+                .members
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get_mut(&node)
+                .and_then(|m| m.last_status.as_mut())
+        {
+            status.drain_state = Some(state);
+        }
+        self.set_machine_drain_state(device_id, state);
+    }
+
     /// Set the tracked [DrainState] for `device_id` and wake fleet subscribers.
     pub fn set_machine_drain_state(&self, device_id: &str, state: DrainState) {
         {

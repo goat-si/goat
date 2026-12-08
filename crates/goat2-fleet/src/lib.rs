@@ -155,6 +155,7 @@ pub fn this_device(
                 machine,
                 state: MachineState::Online,
                 enabled: None,
+                hidden: None,
                 path: None,
                 direct_route: None,
                 link: None,

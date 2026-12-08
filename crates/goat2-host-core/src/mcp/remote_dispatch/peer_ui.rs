@@ -587,6 +587,53 @@ pub(crate) async fn fleet_update_report_rpc(
         .unwrap_or(MemberReport::NoAnswer { relayed })
 }
 
+/// What a member answered when this hub asked it to set its own drain state (#4438).
+#[derive(Debug)]
+pub(crate) enum MachineDrainAnswer {
+    /// The member ran the transition on itself: its result, or its own refusal (`not_draining`, ...).
+    Answered(SurfaceResult),
+    /// The member runs a GOAT 2 without [goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN]; nothing was sent.
+    Outdated,
+    /// The member was not reached (dial, handshake or identity); nothing was sent.
+    Unreachable(String),
+    /// The request left but no answer came back: the member may or may not have applied it.
+    Unknown(String),
+}
+
+/// Asks one Pen member (by its device id) to apply `action` to its own drain registry (#4438).
+pub(crate) async fn machine_drain_rpc(
+    host: &Host,
+    device_id: &str,
+    action: goat2_host_peer::rpc::MachineDrainAction,
+) -> MachineDrainAnswer {
+    let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id).await
+    {
+        Ok(client) => client,
+        Err(SurfaceResult::Error { error }) if error.reason == "remote_outdated" => {
+            return MachineDrainAnswer::Outdated;
+        }
+        Err(SurfaceResult::Error { error }) => {
+            return MachineDrainAnswer::Unreachable(error.message);
+        }
+        Err(_) => {
+            return MachineDrainAnswer::Unreachable("no answer to the handshake".to_owned());
+        }
+    };
+    if client.peer_device_id != device_id {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return MachineDrainAnswer::Unreachable("the machine's identity changed".to_owned());
+    }
+    if !client.supports_machine_drain {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return MachineDrainAnswer::Outdated;
+    }
+    match send_peer_rpc(client, PeerRpcBody::MachineDrain { action }).await {
+        Ok((response, _, _)) => MachineDrainAnswer::Answered(response.into_surface()),
+        Err(SurfaceResult::Error { error }) => MachineDrainAnswer::Unknown(error.message),
+        Err(_) => MachineDrainAnswer::Unknown("the answer was lost".to_owned()),
+    }
+}
+
 /// GOAT 1 #3148 (P1-03.4): a phone's command is checked when its frame arrives, but a write to another machine leaves
 /// only after the peer dial (and an upload) that take time. Read the caller's authority again right before the request
 /// goes out; a phone removed (or whose Pen session ended) meanwhile sends nothing. Outside a phone's command it always

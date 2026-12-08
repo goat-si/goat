@@ -218,6 +218,8 @@ export interface FleetScreenProps {
   readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
   /** Optional host drain toggle callback (finish active runs then pause). */
   readonly onDrainMachine?: ((machineId: string, draining: boolean) => void | Promise<void>) | undefined;
+  readonly onHideMachine?: ((machineId: string, hidden: boolean) => void | Promise<void>) | undefined;
+  readonly fallbackNotices?: Readonly<Record<string, string | undefined>> | undefined;
   /** Optional override for host-reported Raft/control-plane health metadata. */
   readonly controlPlane?: HostControlPlaneMetadata | null | undefined;
   /** Optional retry/refresh action for the Raft control-plane recovery banner. */
@@ -298,6 +300,8 @@ export function FleetScreen(props: FleetScreenProps) {
   const webT = useWebT();
   const live = props.live && props.unavailable === null;
   const view = useGoat2FleetView(props.snapshot, props.live, props.unavailable !== null);
+  // Hidden machines (#4438) leave the graph and analysis (the React Compiler memoizes this).
+  const visibleView = view === null ? null : { ...view, snapshot: { ...view.snapshot, machines: view.snapshot.machines.filter((m) => !view.records.get(m.id)?.status?.hidden) } };
   const hostCards = useOptionalHostCards(props.cards === undefined);
   const cards = props.cards ?? hostCards;
   const sharedCheck = useSharedFleetUpdateCheck(props.updateCheck === undefined);
@@ -440,7 +444,7 @@ export function FleetScreen(props: FleetScreenProps) {
         }}
       >
         <FleetAnalysis
-          view={view}
+          view={visibleView ?? view}
           live={live}
           unavailable={props.unavailable}
           alerts={props.alerts}
@@ -551,7 +555,7 @@ export function FleetScreen(props: FleetScreenProps) {
             {raftBanner}
             {props.alerts}
             <FleetGraphCard
-              view={view}
+              view={visibleView ?? view}
               live={live}
               unavailable={props.unavailable}
               selected={props.selectedMachineId}
@@ -593,6 +597,8 @@ export function FleetScreen(props: FleetScreenProps) {
               onOpenSettings={props.onOpenSettings}
               onToggleCordon={cordonHandler}
               onToggleDrain={drainHandler}
+              onHideMachine={props.onHideMachine ? (id, hidden) => { void Promise.resolve(props.onHideMachine?.(id, hidden)).catch((err: unknown) => { setStatusNoticeIsError(true); setStatusNotice(errorMessageOf(err)); }); } : undefined}
+              fallbackNotices={props.fallbackNotices}
               dotOf={dotOf}
               machineLine={(v, m, isLive) => machineLine(v, m, isLive, tr)}
             />
@@ -622,7 +628,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
   const view = useGoat2FleetView(props.snapshot, props.live, (props.unavailable ?? null) !== null);
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
-  const machines = (view?.snapshot.machines ?? []).filter((m) => q === "" || m.label.toLowerCase().includes(q));
+  const machines = (view?.snapshot.machines ?? []).filter((m) => !view?.records.get(m.id)?.status?.hidden && (q === "" || m.label.toLowerCase().includes(q)));
   const current = machines.filter((m) => m.id === view?.currentMachineId);
   const others = machines.filter((m) => m.id !== view?.currentMachineId);
   const attention = overviewAttention(view) ?? 0;

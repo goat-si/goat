@@ -344,5 +344,12 @@
   "fleet.tabs.devices": "Dispositivos",
   "fleet.tabs.routing": "Enrutamiento",
   "fleet.tabs.table": "Tabla",
-  "fleet.title": "Flota"
+  "fleet.title": "Flota",
+  "fleet.visibility.hidden": "Oculta",
+  "fleet.visibility.hide": "Ocultar máquina",
+  "fleet.visibility.hideHidden": "Ocultar ocultas ({count})",
+  "fleet.visibility.older": "Solo esta máquina deja de asignar trabajo allí: {name} usa una versión anterior de GOAT 2",
+  "fleet.visibility.show": "Mostrar máquina",
+  "fleet.visibility.showHidden": "Mostrar ocultas ({count})",
+  "fleet.visibility.unreachable": "Solo esta máquina deja de asignar trabajo allí: no se pudo contactar con {name}"
 }

@@ -344,5 +344,12 @@
   "fleet.tabs.devices": "设备",
   "fleet.tabs.routing": "路由",
   "fleet.tabs.table": "表格",
-  "fleet.title": "设备集群"
+  "fleet.title": "设备集群",
+  "fleet.visibility.hidden": "已隐藏",
+  "fleet.visibility.hide": "隐藏机器",
+  "fleet.visibility.hideHidden": "隐藏已隐藏的机器 ({count})",
+  "fleet.visibility.older": "只有此机器停止向其分配工作：{name} 运行的是旧版 GOAT 2",
+  "fleet.visibility.show": "显示机器",
+  "fleet.visibility.showHidden": "显示隐藏的机器 ({count})",
+  "fleet.visibility.unreachable": "只有此机器停止向其分配工作：无法连接到 {name}"
 }

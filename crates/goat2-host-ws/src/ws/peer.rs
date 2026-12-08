@@ -2318,6 +2318,7 @@ const KNOWN_PEER_RPC_OPS: &[&str] = &[
     "ui_provider_flow",
     "opencodex_child_sync",
     "fleet_update_report",
+    "machine_drain",
     "ui_attachment_offer",
     "ui_attachment_chunk",
     "ui_asset_open",
@@ -2495,7 +2496,9 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         // An artifact chunk writes into its put session's part file (lane AT PR 4): it finishes.
         | PeerRpcBody::ArtifactPutChunk { .. }
         // Holds this machine's admission until OpenCodex ends: never cut by a closing stream.
-        | PeerRpcBody::OpencodexChildSync { .. } => true,
+        | PeerRpcBody::OpencodexChildSync { .. }
+        // A drain transition persists once started (#4438): a closing stream never leaves it half done.
+        | PeerRpcBody::MachineDrain { .. } => true,
         PeerRpcBody::UiThreadPanel { frame, .. } => super::remote_panel::is_mutating_panel_frame(frame),
         PeerRpcBody::UiSettings { frame } => {
             goat2_host_peer::remote_settings::is_mutating_settings_frame(frame)
@@ -2659,6 +2662,15 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                             {
                                 let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
                                     "not_allowed", goat2_host_peer::thread_commands::MANAGE_THREADS_DENIED, false);
+                                let Ok(encoded) = serde_json::to_string(&denied) else { break };
+                                if out_tx.try_send(encoded).is_err() { break; }
+                                continue;
+                            }
+                            // Likewise a drain change from a peer this machine does not trust with its settings
+                            // (#4438): a definite refusal, so the sender reports it instead of an unknown outcome.
+                            if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::MachineDrain { .. }) {
+                                let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
+                                    "not_allowed", "Only a full peer may change this machine's drain state", false);
                                 let Ok(encoded) = serde_json::to_string(&denied) else { break };
                                 if out_tx.try_send(encoded).is_err() { break; }
                                 continue;

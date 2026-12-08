@@ -75,6 +75,31 @@ afterEach(() => {
 });
 
 describe("FleetScreen optimistic reconciliation and async rollback (F8)", () => {
+  it("hides remote machines by default and offers their visibility actions", () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const restoreShims = installMinimalShims();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onHideMachine = vi.fn();
+    const snapshot = { machines: [
+      { status: { machine: { nodeId: "local", name: "Local" }, state: "online" } },
+      { status: { machine: { nodeId: "remote", name: "Remote" }, state: "online", hidden: true } },
+      { status: { machine: { nodeId: "other", name: "Other" }, state: "online" } },
+    ] } as unknown as FleetSnapshot;
+    act(() => root.render(<V1I18n><FleetScreen snapshot={snapshot} unavailable={null} live tab="table" onTab={vi.fn()} selectedMachineId={null} onSelectMachine={vi.fn()} onOpenSettings={vi.fn()} onHideMachine={onHideMachine} /></V1I18n>));
+    expect(container.querySelector('[data-fleet-machine-row="remote"]')).toBeNull();
+    const toggle = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.includes("Show hidden (1)"));
+    expect(toggle).toBeDefined();
+    act(() => toggle?.click());
+    expect(container.querySelector('[data-fleet-machine-row="remote"]')?.textContent).toContain("Hidden");
+    act(() => (container.querySelector('[data-fleet-host-menu-trigger="other"]') as HTMLButtonElement).click());
+    act(() => (document.querySelector('[data-fleet-action="visibility"]') as HTMLButtonElement).click());
+    expect(onHideMachine).toHaveBeenCalledWith("other", true);
+    act(() => root.unmount());
+    container.remove();
+    restoreShims();
+  });
   it("does not flicker back to stale pre-mutation baseline on intervening telemetry ticks and reconciles once host confirms", () => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     const restoreShims = installMinimalShims();

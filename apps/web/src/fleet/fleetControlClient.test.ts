@@ -8,6 +8,7 @@ import {
   fetchFleetDrainStates,
   mergeSnapshotDrainStates,
   mutateFleetDrainState,
+  mutateFleetVisibility,
   resolveHostHttpConfig,
   useFleetControlSync,
   type FleetControlSyncResult,
@@ -42,6 +43,13 @@ afterEach(() => {
 });
 
 describe("fleetControlClient", () => {
+  it("sends visibility changes and reads fleet-wide fallback results", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse({ status: "ok", value: { nodeId: "dev-2", hidden: true } })).mockResolvedValueOnce(jsonResponse({ status: "ok", value: { nodeId: "dev-2", drainState: "cordoned", scope: "outbound_only", fleetWide: false, fallbackReason: "remote_outdated" } }));
+    const config = { baseUrl: "http://host", token: "token" };
+    await mutateFleetVisibility(config, "dev-2", true, fetchMock);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "http://host/api/fleet/hide", { method: "POST", headers: { Authorization: "Bearer token", "Content-Type": "application/json" }, body: JSON.stringify({ nodeId: "dev-2" }) });
+    expect(await mutateFleetDrainState(config, "cordon", "dev-2", fetchMock)).toEqual({ nodeId: "dev-2", drainState: "cordoned", scope: "outbound_only", fleetWide: false, fallbackReason: "remote_outdated" });
+  });
   it("resolves host HTTP config from window.goat2Host or query params and returns null in fake-host mode", () => {
     expect(resolveHostHttpConfig(new URL("http://localhost:5173/?fake=demo") as unknown as Location)).toBeNull();
 

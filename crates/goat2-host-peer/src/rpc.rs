@@ -153,6 +153,14 @@ pub enum PeerRpcBody {
     FleetUpdateReport {
         include_runtimes: bool,
     },
+    /// Another machine of the fleet sets this machine's own cordon/drain state
+    /// ([crate::peer::MESH_CAP_MACHINE_DRAIN], #4438). Needs [crate::peer::PeerCapability::ManageSettings]
+    /// (owner-trusted full peers only). The answer is this machine's drain transition result
+    /// (`nodeId`, `drainState`, `acceptingPlacements`, `activeRuns`), and the new state rides every later
+    /// `/mesh/host_status` as `drainState`.
+    MachineDrain {
+        action: MachineDrainAction,
+    },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
     /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
@@ -517,11 +525,38 @@ impl PeerRpcBody {
             | Self::UiProviderFlow { .. }
             | Self::OpencodexChildSync { .. }
             | Self::FleetUpdateReport { .. }
+            | Self::MachineDrain { .. }
             | Self::UiAttachmentOffer { .. }
             | Self::UiAttachmentChunk { .. }
             | Self::UiAssetOpen { .. }
             | Self::UiAssetRead { .. }
             | Self::UiArtifactRead { .. } => false,
+        }
+    }
+}
+
+/// The drain transition a [PeerRpcBody::MachineDrain] asks the receiving machine to apply to itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MachineDrainAction {
+    /// Refuse new placements; running work continues.
+    Cordon,
+    /// Back to active from cordoned, draining or drained (the reverse of every other action).
+    Uncordon,
+    /// Refuse new placements and let running work finish (draining, or drained at zero runs).
+    Drain,
+    /// Draining to drained once no run is left; refused otherwise.
+    CompleteDrain,
+}
+
+impl MachineDrainAction {
+    /// The MCP path this action belongs to.
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Cordon => "machine.cordon",
+            Self::Uncordon => "machine.uncordon",
+            Self::Drain => "machine.drain",
+            Self::CompleteDrain => "machine.complete_drain",
         }
     }
 }

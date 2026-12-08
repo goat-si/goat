@@ -344,5 +344,12 @@
   "fleet.tabs.devices": "Geräte",
   "fleet.tabs.routing": "Routing",
   "fleet.tabs.table": "Tabelle",
-  "fleet.title": "Geräteflotte"
+  "fleet.title": "Geräteflotte",
+  "fleet.visibility.hidden": "Ausgeblendet",
+  "fleet.visibility.hide": "Maschine ausblenden",
+  "fleet.visibility.hideHidden": "Ausgeblendete verbergen ({count})",
+  "fleet.visibility.older": "Nur diese Maschine weist dort keine Arbeit mehr zu: {name} verwendet ein älteres GOAT 2",
+  "fleet.visibility.show": "Maschine anzeigen",
+  "fleet.visibility.showHidden": "Ausgeblendete anzeigen ({count})",
+  "fleet.visibility.unreachable": "Nur diese Maschine weist dort keine Arbeit mehr zu: {name} war nicht erreichbar"
 }

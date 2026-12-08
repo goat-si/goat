@@ -1999,6 +1999,22 @@ impl McpHost for Host {
         crate::control::machine::complete_drain(self, caller, args).await
     }
 
+    async fn machine_hide(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineHideArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::hide(self, caller, args).await
+    }
+
+    async fn machine_unhide(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineHideArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::unhide(self, caller, args).await
+    }
+
     async fn machine_placement(
         &self,
         caller: &Caller,

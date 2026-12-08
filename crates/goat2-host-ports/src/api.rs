@@ -1786,6 +1786,26 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// `machine.hide`: hide a bound machine from this hub's fleet views (#4438).
+    async fn machine_hide(&self, caller: &Caller, args: MachineHideArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.hide is not supported here",
+            false,
+        )
+    }
+    /// `machine.unhide`: show a hidden machine again (#4438).
+    async fn machine_unhide(&self, caller: &Caller, args: MachineHideArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.unhide is not supported here",
+            false,
+        )
+    }
     /// `machine.placement`: rank eligible fleet machines for workload placement.
     async fn machine_placement(
         &self,

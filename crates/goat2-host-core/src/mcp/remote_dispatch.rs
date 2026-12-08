@@ -1785,6 +1785,8 @@ pub(crate) struct PeerRpcClient {
     supports_opencodex_child_sync: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT].
     supports_fleet_update_report: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN] (#4438).
+    supports_machine_drain: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY].
     supports_wait_reply: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS].
@@ -2090,6 +2092,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT),
+        supports_machine_drain: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN),
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,
@@ -2643,6 +2650,22 @@ async fn handle_peer_rpc_body(
                     SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
                 }
             }
+        }
+        PeerRpcBody::MachineDrain { action } => {
+            // Another machine sets this machine's own drain state (#4438): full peers only, the same trust as
+            // changing this machine's settings (checked again here for callers without the stream gate).
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+                return PeerRpcResponse::from_surface(
+                    req_id,
+                    SurfaceResult::err(
+                        ErrorCode::PermissionDenied,
+                        "not_allowed",
+                        "Only a full peer may change this machine's drain state",
+                        false,
+                    ),
+                );
+            }
+            crate::control::machine::apply_peer_drain_action(host, action)
         }
         PeerRpcBody::UiAttachmentOffer {
             thread_id,

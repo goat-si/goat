@@ -344,5 +344,12 @@
   "fleet.tabs.devices": "Appareils",
   "fleet.tabs.routing": "Routage",
   "fleet.tabs.table": "Tableau",
-  "fleet.title": "Parc de machines"
+  "fleet.title": "Parc de machines",
+  "fleet.visibility.hidden": "Masquée",
+  "fleet.visibility.hide": "Masquer la machine",
+  "fleet.visibility.hideHidden": "Masquer les machines masquées ({count})",
+  "fleet.visibility.older": "Seule cette machine cesse d’y affecter du travail : {name} utilise une ancienne version de GOAT 2",
+  "fleet.visibility.show": "Afficher la machine",
+  "fleet.visibility.showHidden": "Afficher les machines masquées ({count})",
+  "fleet.visibility.unreachable": "Seule cette machine cesse d’y affecter du travail : {name} est inaccessible"
 }

@@ -57,6 +57,8 @@ export interface FleetHostMenuProps {
   /** Wired when the host supports drain; undefined renders the action honestly disabled. */
   readonly onToggleDrain?: ((machineId: string) => void) | undefined;
   readonly onOpenSettings?: ((machineId: string) => void) | undefined;
+  readonly hidden?: boolean | undefined;
+  readonly onHideMachine?: ((machineId: string, hidden: boolean) => void) | undefined;
 }
 
 export function FleetHostMenu(props: FleetHostMenuProps) {
@@ -274,6 +276,13 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
             <span>{webT("fleet.menu.settings")}</span>
           </button>
         </>
+      ) : null}
+      {props.onHideMachine ? (
+        <button type="button" role="menuitem" data-fleet-action="visibility"
+          className="hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)]"
+          style={itemStyle(true)} onClick={() => { props.onHideMachine?.(machineId, !props.hidden); setOpen(false); triggerRef.current?.focus(); }}>
+          {webT(props.hidden ? "fleet.visibility.show" : "fleet.visibility.hide")}
+        </button>
       ) : null}
     </div>
   ) : null;

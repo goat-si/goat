@@ -23,10 +23,11 @@ use serde_json::{Value, json};
 
 use crate::api::{
     Caller, ErrorCode, MachineCompleteDrainArgs, MachineConnectArgs, MachineCordonArgs,
-    MachineDrainArgs, MachineForgetArgs, MachinePlacementArgs, MachineStatusArgs, MachineTrustArgs,
-    MachineUncordonArgs, SurfaceResult, WsHost,
+    MachineDrainArgs, MachineForgetArgs, MachineHideArgs, MachinePlacementArgs, MachineStatusArgs,
+    MachineTrustArgs, MachineUncordonArgs, SurfaceResult, WsHost,
 };
 use crate::core::Host;
+use goat2_host_peer::rpc::MachineDrainAction;
 
 /// Error returned by [MachineDrainRegistry] operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -630,6 +631,273 @@ pub fn complete_drain_machine(
     }
 }
 
+/// Apply `action` to `node_id` in this host's own drain registry only (scope `local` for this machine,
+/// `outbound_only` for a remote one).
+pub fn apply_local_drain_action(
+    host: &Host,
+    node_id: &str,
+    action: MachineDrainAction,
+) -> SurfaceResult {
+    match action {
+        MachineDrainAction::Cordon => cordon_machine(host, node_id),
+        MachineDrainAction::Uncordon => uncordon_machine(host, node_id),
+        MachineDrainAction::Drain => drain_machine(host, node_id, None),
+        MachineDrainAction::CompleteDrain => complete_drain_machine(host, node_id, None),
+    }
+}
+
+/// Target side of `PeerRpcBody::MachineDrain` (#4438): another machine of the fleet asked this machine to
+/// apply `action` to itself. The new state is this machine's own (scope `local`), and it rides every
+/// later `/mesh/host_status` as `drainState`, so every hub sees it.
+pub(crate) fn apply_peer_drain_action(host: &Host, action: MachineDrainAction) -> SurfaceResult {
+    let Some(me) = WsHost::this_machine(host) else {
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "machine_identity_unknown",
+            "This machine does not know its own device id yet; try again in a moment.",
+            true,
+        );
+    };
+    apply_local_drain_action(host, &me.node_id, action)
+}
+
+fn clamp_message(message: &str) -> String {
+    message
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(240)
+        .collect()
+}
+
+/// Set `node_id`'s cordon/drain state for the whole fleet (#4438).
+///
+/// This machine, or a machine that is not a bound Pen member of this hub, changes in this host's own
+/// registry (scope `local` or `outbound_only`, as before). A bound remote machine is asked to change
+/// its own state over Pen 2 (`PeerRpcBody::MachineDrain`, scope `fleet`): it reports the new state to
+/// every hub in `PeerHostStatus.drainState`, so every hub stops (or resumes) placing work there. This
+/// hub then drops its own outbound entry for the machine (the target is authoritative) and shows the new
+/// state at once. A member that runs an older GOAT 2, is not reached, or whose answer is lost gets this
+/// hub's outbound-only exclusion instead, marked `fleetWide: false` with the reason.
+pub async fn set_machine_drain(
+    host: &Host,
+    node_id: &str,
+    action: MachineDrainAction,
+) -> SurfaceResult {
+    if !validate_device_id(node_id) {
+        return drain_registry_error_to_surface(DrainRegistryError::InvalidNodeId);
+    }
+    let is_local = WsHost::this_machine(host).is_some_and(|m| m.node_id == node_id);
+    let links = host
+        .inner
+        .pen_links
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let bound = links.as_ref().is_some_and(|l| l.is_bound_device(node_id));
+    if is_local || !bound {
+        return apply_local_drain_action(host, node_id, action);
+    }
+    let (reason, message) =
+        match crate::mcp::remote_dispatch::machine_drain_rpc(host, node_id, action).await {
+            crate::mcp::remote_dispatch::MachineDrainAnswer::Answered(SurfaceResult::Ok {
+                value,
+                ..
+            }) => return record_fleet_drain(host, links.as_deref(), node_id, &value),
+            crate::mcp::remote_dispatch::MachineDrainAnswer::Answered(refusal) => return refusal,
+            crate::mcp::remote_dispatch::MachineDrainAnswer::Outdated => (
+                "remote_outdated",
+                "The machine runs an older GOAT 2 that cannot change its own drain state from another machine; only this machine stops placing work there until it is updated.".to_owned(),
+            ),
+            crate::mcp::remote_dispatch::MachineDrainAnswer::Unreachable(message) => {
+                ("peer_unreachable", message)
+            }
+            crate::mcp::remote_dispatch::MachineDrainAnswer::Unknown(message) => {
+                return unknown_drain_outcome(host, node_id, action, &message);
+            }
+        };
+    tracing::info!(
+        node = %node_id,
+        action = action.path(),
+        reason,
+        "fleet-wide drain change did not reach the machine; applying this hub's outbound exclusion"
+    );
+    let mut res = apply_local_drain_action(host, node_id, action);
+    if let SurfaceResult::Ok { ref mut value, .. } = res
+        && let Some(obj) = value.as_object_mut()
+    {
+        obj.insert("fleetWide".into(), json!(false));
+        obj.insert("fallbackReason".into(), json!(reason));
+        obj.insert("fallbackMessage".into(), json!(clamp_message(&message)));
+    }
+    res
+}
+
+/// The request left for the machine but its answer was lost (#4438): the machine may or may not have changed.
+/// Never reported as done, so a keyed call stays unsettled until the caller reads `host.status`. A cordon or
+/// drain still gets this hub's outbound exclusion, the safe side; an uncordon changes nothing here.
+fn unknown_drain_outcome(
+    host: &Host,
+    node_id: &str,
+    action: MachineDrainAction,
+    message: &str,
+) -> SurfaceResult {
+    let excluded = matches!(
+        action,
+        MachineDrainAction::Cordon | MachineDrainAction::Drain
+    ) && matches!(
+        apply_local_drain_action(host, node_id, action),
+        SurfaceResult::Ok { .. }
+    );
+    let local = if excluded {
+        " Until then this host does not place work there."
+    } else {
+        ""
+    };
+    SurfaceResult::err(
+        ErrorCode::UnknownOutcome,
+        "unknown_outcome",
+        format!(
+            "The request reached the machine but no answer came back ({}), so it may or may not have changed its drain state.{local} Read host.status for its drainState before trying again.",
+            clamp_message(message)
+        ),
+        true,
+    )
+}
+
+/// The target applied a fleet-wide drain change: show it on this hub at once and drop this hub's own
+/// outbound entry for the machine, which would otherwise mask the target's state.
+fn record_fleet_drain(
+    host: &Host,
+    links: Option<&crate::pen_links::PenLinks>,
+    node_id: &str,
+    value: &Value,
+) -> SurfaceResult {
+    let Some(state) = value
+        .get("drainState")
+        .and_then(Value::as_str)
+        .and_then(DrainState::parse)
+    else {
+        return SurfaceResult::err(
+            ErrorCode::Internal,
+            "invalid_remote_response",
+            "The machine answered without a drain state; read host.status to see its state.",
+            false,
+        );
+    };
+    let registry = drain_registry_for_host(host);
+    let kept = if registry.state(node_id) != DrainState::Active {
+        registry.uncordon(node_id).err()
+    } else {
+        None
+    };
+    if let Some(links) = links {
+        links.record_target_drain_state(node_id, state);
+    }
+    host.inner.sched.touch();
+    if let Some(err) = kept {
+        tracing::warn!(node = %node_id, %err, "could not drop this hub's outbound drain entry");
+        // A restrictive target state agrees with the kept exclusion; an active one does not, and this hub
+        // would keep refusing the machine while reporting it active.
+        if state.is_accepting_placements() {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "local_exclusion_kept",
+                format!(
+                    "The machine is {} for the fleet now, but this host could not drop its own earlier exclusion ({err}), so this host still does not place work there. Call machine.uncordon again, or repair this host's drain state store.",
+                    state.as_str()
+                ),
+                true,
+            );
+        }
+    }
+    SurfaceResult::ok(json!({
+        "nodeId": node_id,
+        "drainState": state.as_str(),
+        "activeRuns": value.get("activeRuns").cloned().unwrap_or(Value::Null),
+        "acceptingPlacements": state.is_accepting_placements(),
+        "scope": "fleet",
+        "fleetWide": true,
+    }))
+}
+
+/// The device id a drain call acts on: `host` (device id, Pen node id, unique name or `local`) or
+/// `nodeId`; both must name the same machine when both are given.
+#[allow(clippy::result_large_err)]
+fn resolve_drain_node(
+    host: &Host,
+    node_id: Option<&str>,
+    raw_host: Option<&str>,
+) -> Result<String, SurfaceResult> {
+    let from_host = match raw_host {
+        None => None,
+        Some(raw) => Some(
+            match super::remote_settings::resolve_target(host, Some(raw))? {
+                Some(machine) => machine.node_id,
+                None => WsHost::this_machine(host)
+                    .map(|m| m.node_id)
+                    .ok_or_else(|| {
+                        SurfaceResult::err(
+                            ErrorCode::Unavailable,
+                            "machine_identity_unknown",
+                            "This machine does not know its own device id yet; try again in a moment.",
+                            true,
+                        )
+                    })?,
+            },
+        ),
+    };
+    let resolved = match (node_id, from_host) {
+        (Some(id), Some(resolved)) if id != resolved => {
+            return Err(SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "nodeId and host name different machines; pass one of them.",
+                false,
+            ));
+        }
+        (_, Some(resolved)) => resolved,
+        (Some(id), None) => id.to_owned(),
+        (None, None) => {
+            return Err(SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Pass nodeId or host to name the machine.",
+                false,
+            ));
+        }
+    };
+    if !validate_device_id(&resolved) {
+        return Err(drain_registry_error_to_surface(
+            DrainRegistryError::InvalidNodeId,
+        ));
+    }
+    Ok(resolved)
+}
+
+async fn drain_call(
+    host: &Host,
+    caller: &Caller,
+    path: &'static str,
+    action: MachineDrainAction,
+    node_id: Option<&str>,
+    raw_host: Option<&str>,
+) -> SurfaceResult {
+    let node_id = match resolve_drain_node(host, node_id, raw_host) {
+        Ok(id) => id,
+        Err(res) => return res,
+    };
+    let _fenced =
+        match crate::control::gate::fence_and_authorize_write(host, caller, path, None).await {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
+    let mut res = set_machine_drain(host, &node_id, action).await;
+    if let SurfaceResult::Ok { ref mut value, .. } = res {
+        crate::control::redact_host_value(host, value);
+    }
+    res
+}
+
 /// Admit a placement key for `node_id` on `host`, enforcing its current [DrainState].
 pub fn admit_placement_for_host(
     host: &Host,
@@ -749,6 +1017,7 @@ pub(crate) async fn status(
         .into_iter()
         .map(|machine| {
             let node_id = machine.status.machine.node_id.clone();
+            let hidden = machine.status.hidden == Some(true);
             let drain_state = machine_drain_state(host, &node_id);
             let relay = pen_links.as_ref().map(|links| {
                 if local_node_id.as_deref() == Some(node_id.as_str()) {
@@ -761,6 +1030,9 @@ pub(crate) async fn status(
             let mut val = serde_json::to_value(&telemetry.machine).unwrap_or(Value::Null);
             if let Value::Object(ref mut obj) = val {
                 obj.insert("drainState".into(), json!(telemetry.drain_state.as_str()));
+                if hidden {
+                    obj.insert("hidden".into(), json!(true));
+                }
                 if let Some(ref counters) = telemetry.relay {
                     obj.insert("relayTelemetry".into(), relay_telemetry_json(counters));
                 }
@@ -983,77 +1255,50 @@ pub(crate) async fn forget(host: &Host, caller: &Caller, args: MachineForgetArgs
     SurfaceResult::ok(out)
 }
 
-/// `machine.cordon`: cordon a machine so it refuses new placements while preserving running work.
+/// `machine.cordon`: cordon a machine so it refuses new placements while preserving running work; a bound
+/// remote machine cordons itself and every hub sees it (#4438).
 pub(crate) async fn cordon(host: &Host, caller: &Caller, args: MachineCordonArgs) -> SurfaceResult {
-    const PATH: &str = "machine.cordon";
-    if !validate_device_id(&args.node_id) {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_node_id",
-            "nodeId must start with a letter or digit and use only letters, digits, '.', '_' or '-' (1 to 256 characters).",
-            false,
-        );
-    }
-    let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
-            Ok(guard) => guard,
-            Err(res) => return res,
-        };
-    let mut res = cordon_machine(host, &args.node_id);
-    if let SurfaceResult::Ok { ref mut value, .. } = res {
-        crate::control::redact_host_value(host, value);
-    }
-    res
+    drain_call(
+        host,
+        caller,
+        "machine.cordon",
+        MachineDrainAction::Cordon,
+        args.node_id.as_deref(),
+        args.host.as_deref(),
+    )
+    .await
 }
 
-/// `machine.uncordon`: uncordon a machine back to active placement admission.
+/// `machine.uncordon`: return a cordoned, draining or drained machine to active placement admission
+/// (the reverse of cordon and drain, fleet-wide for a bound remote machine).
 pub(crate) async fn uncordon(
     host: &Host,
     caller: &Caller,
     args: MachineUncordonArgs,
 ) -> SurfaceResult {
-    const PATH: &str = "machine.uncordon";
-    if !validate_device_id(&args.node_id) {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_node_id",
-            "nodeId must start with a letter or digit and use only letters, digits, '.', '_' or '-' (1 to 256 characters).",
-            false,
-        );
-    }
-    let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
-            Ok(guard) => guard,
-            Err(res) => return res,
-        };
-    let mut res = uncordon_machine(host, &args.node_id);
-    if let SurfaceResult::Ok { ref mut value, .. } = res {
-        crate::control::redact_host_value(host, value);
-    }
-    res
+    drain_call(
+        host,
+        caller,
+        "machine.uncordon",
+        MachineDrainAction::Uncordon,
+        args.node_id.as_deref(),
+        args.host.as_deref(),
+    )
+    .await
 }
 
-/// `machine.drain`: transition a machine into draining (or drained if zero runs are active).
+/// `machine.drain`: transition a machine into draining (or drained if zero runs are active); a bound
+/// remote machine drains itself and every hub sees it (#4438).
 pub(crate) async fn drain(host: &Host, caller: &Caller, args: MachineDrainArgs) -> SurfaceResult {
-    const PATH: &str = "machine.drain";
-    if !validate_device_id(&args.node_id) {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_node_id",
-            "nodeId must start with a letter or digit and use only letters, digits, '.', '_' or '-' (1 to 256 characters).",
-            false,
-        );
-    }
-    let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
-            Ok(guard) => guard,
-            Err(res) => return res,
-        };
-    let mut res = drain_machine(host, &args.node_id, None);
-    if let SurfaceResult::Ok { ref mut value, .. } = res {
-        crate::control::redact_host_value(host, value);
-    }
-    res
+    drain_call(
+        host,
+        caller,
+        "machine.drain",
+        MachineDrainAction::Drain,
+        args.node_id.as_deref(),
+        args.host.as_deref(),
+    )
+    .await
 }
 
 /// `machine.complete_drain`: finalize draining once zero active runs remain.
@@ -1062,27 +1307,89 @@ pub(crate) async fn complete_drain(
     caller: &Caller,
     args: MachineCompleteDrainArgs,
 ) -> SurfaceResult {
-    const PATH: &str = "machine.complete_drain";
-    if !validate_device_id(&args.node_id) {
+    drain_call(
+        host,
+        caller,
+        "machine.complete_drain",
+        MachineDrainAction::CompleteDrain,
+        args.node_id.as_deref(),
+        args.host.as_deref(),
+    )
+    .await
+}
+
+/// Hide (`hidden: true`) or show a bound machine on this hub (#4438). A hidden machine keeps its binding,
+/// link and history; it is left out of `thread.list` with `allHosts`, `host.status`, placement and machine
+/// pickers, and `machine.status` still lists it with `hidden: true`.
+pub fn set_machine_hidden(host: &Host, node_id: &str, hidden: bool) -> SurfaceResult {
+    if !validate_device_id(node_id) {
+        return drain_registry_error_to_surface(DrainRegistryError::InvalidNodeId);
+    }
+    let links = host
+        .inner
+        .pen_links
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let Some(links) = links else {
         return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_node_id",
-            "nodeId must start with a letter or digit and use only letters, digits, '.', '_' or '-' (1 to 256 characters).",
-            false,
+            ErrorCode::Unavailable,
+            "not_available",
+            "Remote machines are not available on this host now.",
+            true,
         );
+    };
+    match links.set_machine_hidden(node_id, hidden) {
+        Ok(()) => {
+            host.inner.sched.touch();
+            SurfaceResult::ok(json!({ "nodeId": node_id, "hidden": hidden }))
+        }
+        Err(crate::pen_links::MachineEnableError::NotFound) => SurfaceResult::err(
+            ErrorCode::NotFound,
+            "machine_not_found",
+            "No remote machine is bound to that device id.",
+            false,
+        ),
+        Err(crate::pen_links::MachineEnableError::Persist(err)) => SurfaceResult::err(
+            ErrorCode::Internal,
+            "persist_failed",
+            format!("Could not save the machine's visibility: {err}"),
+            true,
+        ),
+    }
+}
+
+async fn hide_call(
+    host: &Host,
+    caller: &Caller,
+    path: &'static str,
+    args: MachineHideArgs,
+    hidden: bool,
+) -> SurfaceResult {
+    if !validate_device_id(&args.node_id) {
+        return drain_registry_error_to_surface(DrainRegistryError::InvalidNodeId);
     }
     let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
+        match crate::control::gate::fence_and_authorize_write(host, caller, path, None).await {
             Ok(guard) => guard,
             Err(res) => return res,
         };
-    let mut res = complete_drain_machine(host, &args.node_id, None);
+    let mut res = set_machine_hidden(host, &args.node_id, hidden);
     if let SurfaceResult::Ok { ref mut value, .. } = res {
         crate::control::redact_host_value(host, value);
     }
     res
 }
 
+/// `machine.hide`: hide a bound (often retired or powered-off) machine from this hub's fleet views.
+pub(crate) async fn hide(host: &Host, caller: &Caller, args: MachineHideArgs) -> SurfaceResult {
+    hide_call(host, caller, "machine.hide", args, true).await
+}
+
+/// `machine.unhide`: show a hidden machine again (the reverse of `machine.hide`).
+pub(crate) async fn unhide(host: &Host, caller: &Caller, args: MachineHideArgs) -> SurfaceResult {
+    hide_call(host, caller, "machine.unhide", args, false).await
+}
 /// `machine.placement`: rank eligible local and remote fleet machines for workload placement.
 pub(crate) async fn placement(
     host: &Host,
@@ -1170,6 +1477,10 @@ pub(crate) async fn placement(
     if let Some(links) = pen_links {
         for (pen_node_id, device_id, _name) in links.bound_members() {
             if local_node_id.as_deref() == Some(device_id.as_str()) {
+                continue;
+            }
+            // A machine this hub hides (#4438) is not offered for placement.
+            if links.machine_hidden(&device_id) {
                 continue;
             }
             let drain_state = machine_drain_state(host, &device_id);

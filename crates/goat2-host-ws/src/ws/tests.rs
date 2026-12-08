@@ -8220,6 +8220,7 @@ fn test_fleet_machine(
             },
             state: goat2_contracts::MachineState::Online,
             enabled: None,
+            hidden: None,
             path: Some(goat2_contracts::MachinePath::Direct),
             direct_route: None,
             link: None,

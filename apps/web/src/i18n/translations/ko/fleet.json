@@ -344,5 +344,12 @@
   "fleet.tabs.devices": "디바이스",
   "fleet.tabs.routing": "라우팅",
   "fleet.tabs.table": "테이블",
-  "fleet.title": "플릿"
+  "fleet.title": "플릿",
+  "fleet.visibility.hidden": "숨김",
+  "fleet.visibility.hide": "머신 숨기기",
+  "fleet.visibility.hideHidden": "숨긴 머신 감추기 ({count})",
+  "fleet.visibility.older": "이 머신에서만 작업 배치가 중단됩니다: {name}에서 이전 GOAT 2를 사용 중입니다",
+  "fleet.visibility.show": "머신 표시",
+  "fleet.visibility.showHidden": "숨긴 머신 표시 ({count})",
+  "fleet.visibility.unreachable": "이 머신에서만 작업 배치가 중단됩니다: {name}에 연결할 수 없습니다"
 }

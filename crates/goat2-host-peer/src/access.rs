@@ -405,6 +405,9 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         PeerRpcBody::UiSettings { .. } | PeerRpcBody::UiPatchProviderInstance { .. } => {
             PeerCapability::ManageSettings
         }
+        // Another machine sets this machine's own cordon/drain state (#4438): owner-trusted full
+        // peers only, the same trust as changing this machine's settings.
+        PeerRpcBody::MachineDrain { .. } => PeerCapability::ManageSettings,
         // Fleet maintenance from this machine's OpenCodex Home, and another machine's Update dialog reading this
         // machine's updates: owner-trusted full peers only.
         PeerRpcBody::OpencodexChildSync { .. } | PeerRpcBody::FleetUpdateReport { .. } => {
@@ -526,6 +529,18 @@ mod tests {
             }),
             PeerCapability::RemoteUpdate
         );
+        // #4438: another machine drains or cordons this machine only as a full peer.
+        for action in [
+            crate::rpc::MachineDrainAction::Cordon,
+            crate::rpc::MachineDrainAction::Uncordon,
+            crate::rpc::MachineDrainAction::Drain,
+            crate::rpc::MachineDrainAction::CompleteDrain,
+        ] {
+            assert_eq!(
+                required_peer_rpc_capability(&PeerRpcBody::MachineDrain { action }),
+                PeerCapability::ManageSettings
+            );
+        }
         assert!(!access.peer_may("worker-node", PeerCapability::RemoteUpdate));
         assert!(!access.peer_may("worker-node", PeerCapability::ManageSettings));
         assert!(!access.peer_may("worker-node", PeerCapability::ManageThreads));

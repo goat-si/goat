@@ -344,5 +344,12 @@
   "fleet.tabs.devices": "デバイス",
   "fleet.tabs.routing": "ルーティング",
   "fleet.tabs.table": "テーブル",
-  "fleet.title": "フリート"
+  "fleet.title": "フリート",
+  "fleet.visibility.hidden": "非表示",
+  "fleet.visibility.hide": "マシンを非表示",
+  "fleet.visibility.hideHidden": "非表示を隠す ({count})",
+  "fleet.visibility.older": "このマシンだけがそこでの作業の割り当てを停止します: {name} は古い GOAT 2 を使用しています",
+  "fleet.visibility.show": "マシンを表示",
+  "fleet.visibility.showHidden": "非表示を表示 ({count})",
+  "fleet.visibility.unreachable": "このマシンだけがそこでの作業の割り当てを停止します: {name} に接続できませんでした"
 }

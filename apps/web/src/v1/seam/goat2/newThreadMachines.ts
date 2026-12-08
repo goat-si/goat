@@ -73,7 +73,7 @@ export function newThreadMachineRows(
   const machines = snapshot?.machines ?? [];
   const local = localNodeId === null ? null : (machines.find((m) => m.status.machine.nodeId === localNodeId) ?? null);
   const others = machines
-    .filter((m) => m.status.machine.nodeId !== localNodeId)
+    .filter((m) => m.status.machine.nodeId !== localNodeId && !m.status.hidden)
     .map((m) => rowOf(m.status.machine.nodeId, m, m.status.machine, m.status.machine.name.trim() || m.status.machine.nodeId, live));
   others.sort((a, b) => (a.available === b.available ? a.name.localeCompare(b.name) : a.available ? -1 : 1));
   return [rowOf(THIS_MACHINE_KEY, local, null, thisMachineName, live), ...others];

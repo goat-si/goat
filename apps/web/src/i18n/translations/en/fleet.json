@@ -344,5 +344,12 @@
   "fleet.tabs.devices": "Devices",
   "fleet.tabs.routing": "Routing",
   "fleet.tabs.table": "Table",
-  "fleet.title": "Fleet"
+  "fleet.title": "Fleet",
+  "fleet.visibility.hidden": "Hidden",
+  "fleet.visibility.hide": "Hide machine",
+  "fleet.visibility.hideHidden": "Hide hidden ({count})",
+  "fleet.visibility.older": "Only this machine stops placing work there: {name} runs an older GOAT 2",
+  "fleet.visibility.show": "Show machine",
+  "fleet.visibility.showHidden": "Show hidden ({count})",
+  "fleet.visibility.unreachable": "Only this machine stops placing work there: {name} could not be reached"
 }
