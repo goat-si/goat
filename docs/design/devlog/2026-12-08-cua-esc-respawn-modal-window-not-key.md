@@ -29,8 +29,13 @@ reading code, then proven by red-first tests, observed).
   driver source at its pinned tag); the host only had one redundant window read on that path.
 
 ## Decisions
-- The hello's `inputMonitoring` is the helper's own preflight and wins over the driver's
-  `check_permissions` answer in helper mode (coordinator, this lane).
+- Through a helper, `escapeTapAvailable` is true only while the current driver's helper overlay
+  channel reports `{"escapeTap":true}`, which the helper sends once the tap's run loop source is
+  attached and the tap is enabled. The hello's `inputMonitoring` and the permission probes only
+  record the grant (a new grant may arm one restart); a closed channel, a stopped driver or a new
+  start resets the flag to false, and an older helper that never reports keeps the desktop's bare
+  Escape fallback. Round 1 trusted the hello's preflight; independent review rejected that because a
+  failed tap would have left no Escape stop at all (coordinator, after review rounds 1 and 2).
 - Restart reasons: `Start` and `Recover` (lost connection, timeout suspect, session recycle,
   cancelled capture) are charged to the respawn cap; `Reconfigure` (healthy driver, wider manifest,
   new grants or Escape tap) is not. The crash-loop cooldown still refuses a reconfigure before the
@@ -41,10 +46,10 @@ reading code, then proven by red-first tests, observed).
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_wave_m_cua_esc_crashloop_modal` | Wave-M | four fixes above | f99faa0eb8 (2026-12-08, pre-review) |
+| `goat2_wave_m_cua_esc_crashloop_modal` | Wave-M | four fixes above | fbca3639db (2026-12-08, independent review APPROVE; devlog-only commit on top) |
 
 ## Verification Proofs
-On f99faa0eb8, macOS, with `SDKROOT` set to the 26.5 Command Line Tools SDK for each cargo command
+On f99faa0eb8 (round 1), macOS, with `SDKROOT` set to the 26.5 Command Line Tools SDK for each cargo command
 (the default 27.0 SDK does not link with the installed linker on this machine):
 - `cargo test -p goat2-host-cua -p goat2-host-screen -p goat2-host-skills -p goat2-host-mcp-catalog`:
   goat2-host-cua lib 665 passed, 1 failed, 7 ignored. The failure,
@@ -57,14 +62,16 @@ On f99faa0eb8, macOS, with `SDKROOT` set to the 26.5 Command Line Tools SDK for 
 - `cargo clippy -p goat2-host-cua -p goat2-host-screen -p goat2-host-skills -p goat2-host-mcp-catalog --all-targets -- -D warnings`: exit 0.
 - `cargo fmt --check`: exit 0.
 - `node --test src/cua/cuaSafetyBridge.test.ts` (apps/desktop): 14/14 pass.
+On c42e0d8d78: `cargo test -p goat2-host-cua --lib` 670 passed, 1 failed (the same pre-existing load
+flake), clippy and fmt clean. On fbca3639db: `scripts/test-computer-use-helper.sh` all 9 suites pass
+(HumanInput 31 checks), `swiftc -typecheck` of every helper source clean; `pnpm check:ratchets` pass
+(prompt budget 18846 / 18846); `pnpm -r typecheck` exit 0; `apps/desktop` tests 1187/1190 under load, the
+2 `DesktopShellEnvironment` login-shell failures pass 24/24 when run alone.
 NOT RUN: live check on a Mac with the signed helper and the real driver (Maps, Stocks); Windows and
 Linux runs; 50-run load proof of the new fake-driver tests on an idle lane machine.
 
 ## Open Gaps
-1. The hello reports the Input Monitoring preflight, not whether the helper's Escape tap really
-   started. If the tap fails to start despite the grant, the desktop holds no Escape stop and the
-   person stops from the tray or the Stop button. Next step: the helper reports its tap state.
-2. The key-window scope stall and the driver's own "Window menu" hint live in the external driver;
+1. The key-window scope stall and the driver's own "Window menu" hint live in the external driver;
    fix them there.
-3. `crates/goat2-engine-sdk/src/pi/pi-goat-mcp-extension.ts` still lists `foreground: true` as a
+2. `crates/goat2-engine-sdk/src/pi/pi-goat-mcp-extension.ts` still lists `foreground: true` as a
    fallback for Tier 2 refusals.
