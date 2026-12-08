@@ -1229,8 +1229,9 @@ export function dispatchGoat2Command(
     // (crates/goat2-host-core/src/mcp/remote_attachments.rs). An owner without that refuses with its reason.
     return buildCommandBody(wire, input).pipe(
       Effect.flatMap((body) => {
-        // Only frames the host forwards to the thread's machine leave here (REMOTE_THREAD_OPS, shared with web).
-        const op = remoteThreadOp(body.type, { remoteThreadCommands: wire.remoteThreadCommands(), remoteThreadWorkspace: wire.remoteThreadWorkspace(), remoteSecretAnswers: wire.remoteSecretAnswers(), remoteAssets: wire.remoteAssets(), remoteSkills: wire.remoteSkills() });
+        // Only frames the host forwards to the thread's machine leave here (REMOTE_THREAD_OPS, shared with web), read
+        // against every remote* flag of the host status, as the web client does.
+        const op = remoteThreadOp(body.type, wire.remoteCapabilities() ?? undefined);
         if (op?.remote !== "owner") {
           const target = wireThread(threadId, wire);
           const message = op?.remote === "unsupported"

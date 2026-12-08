@@ -2,6 +2,7 @@
 import type { ClientFrame, HostFrame } from "./wire.ts";
 import type { CommandBody, CommandResult } from "./wire.ts";
 import { hostStatusBotModelPolicy, type ComputerUseHelperSource, type ComputerUsePermissions } from "@goat2/contracts-rs";
+import { extractRemoteHostCapabilities } from "@goat2/client";
 
 // Lane C's generated contract (C5-38, goat2 80285478915) plus CUA helper additive fields (562d6fb8fc6).
 // Its enums are open, so the reply is still checked field by field below: a malformed or newer host
@@ -247,6 +248,7 @@ export class HostCapabilityFeed {
     this.send({ type: "subscribe_host_status", subId: this.subId });
   }
   private set(value: null | HostCapabilityFrame, errored = false) {
+    const remote = value === null ? null : extractRemoteHostCapabilities(value);
     this.enabled = {
       computerUsePermissions: value === null ? (errored ? false : null) : value.computerUsePermissions === true,
       computerUseApps: value === null ? null : value.computerUseApps === true,
@@ -254,9 +256,9 @@ export class HostCapabilityFeed {
       keepAwakeWhileAgentsWork: value === null ? null : value.keepAwakeWhileAgentsWork === true,
       forge: value === null ? null : value.forge === true,
       vcsLiveStatus: value === null ? null : value.vcsLiveStatus === true,
-      remotePanels: value === null ? null : value.remotePanels === true,
-      remoteSettings: value === null ? (errored ? false : null) : value.remoteSettings === true,
-      remoteThreadContext: value === null ? (errored ? false : null) : value.remoteThreadContext === true,
+      remotePanels: remote === null ? null : remote.remotePanels,
+      remoteSettings: remote === null ? (errored ? false : null) : remote.remoteSettings,
+      remoteThreadContext: remote === null ? (errored ? false : null) : remote.remoteThreadContext,
       sshConnect: value === null ? null : value.sshConnect === true,
       machineIdentity: value === null ? null : value.machineIdentity === true,
       tailnetPeers: value === null ? null : value.tailnetPeers === true,
@@ -264,17 +266,17 @@ export class HostCapabilityFeed {
       keybindings: value === null ? (errored ? false : null) : value.keybindings === true,
       storageMeasure: value === null ? (errored ? false : null) : value.storageMeasure === true,
       // R2 remote parity S2: Settings > Skills & MCP for another machine (an older host acts on itself).
-      remoteSkillsMcp: value === null ? (errored ? false : null) : value.remoteSkillsMcp === true,
+      remoteSkillsMcp: remote === null ? (errored ? false : null) : remote.remoteSkillsMcp,
       // Adding and changing whole MCP servers there (command, arguments, URL, secret values) came later.
-      remoteMcpEdit: value === null ? (errored ? false : null) : value.remoteMcpEdit === true,
+      remoteMcpEdit: remote === null ? (errored ? false : null) : remote.remoteMcpEdit,
       // Settings > Source Control for another machine (its git and forge CLIs, its GitHub App sign-in).
-      remoteSourceControl: value === null ? (errored ? false : null) : value.remoteSourceControl === true,
+      remoteSourceControl: remote === null ? (errored ? false : null) : remote.remoteSourceControl,
       // Settings > Computer use for another machine (its permissions and its threads' allowed apps).
-      remoteComputerUse: value === null ? (errored ? false : null) : value.remoteComputerUse === true,
+      remoteComputerUse: remote === null ? (errored ? false : null) : remote.remoteComputerUse,
       // Settings > Devices for another machine (its device service).
-      remoteDevices: value === null ? (errored ? false : null) : value.remoteDevices === true,
+      remoteDevices: remote === null ? (errored ? false : null) : remote.remoteDevices,
       // Settings > Memory for another machine (its files, history, dreams, maintenance).
-      remoteMemory: value === null ? (errored ? false : null) : value.remoteMemory === true,
+      remoteMemory: remote === null ? (errored ? false : null) : remote.remoteMemory,
       // S5c-C1b: read without the generated field so this builds before and after it lands.
       botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
       // goat2_p7_host_events S1: BotProfile.tools and update_bot.tools (GOAT2_BOT_TOOLS on the host).

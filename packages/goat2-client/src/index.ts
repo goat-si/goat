@@ -3,7 +3,6 @@ export {
   PHONE_PUSH_COALESCE_MS,
   applyCardCursorCaughtUp,
   cardRevision,
-  cardSnoozed,
   cardsSettled,
   changedCardKeys,
   createPersistThrottle,
@@ -21,8 +20,8 @@ export {
   type LauncherRef,
   type LocalLauncherIds,
   type PersistThrottle,
-  type SnoozeFields,
 } from "./cardSync.ts";
+export { cardSnoozed, type SnoozeFields } from "./cardSnooze.ts";
 export {
   createClientWatch,
   createOwnedFlags,
@@ -104,6 +103,13 @@ export {
   type QueueInputFactory,
   type QueueTracker,
 } from "./queueTracker.ts";
+export {
+  REMOTE_HOST_CAPABILITY_FLAGS,
+  extractRemoteHostCapabilities,
+  type HostStatusFrame,
+  type RemoteHostCapabilities,
+  type RemoteHostCapabilityFlag,
+} from "./remoteCaps.ts";
 export { loadStoredJson, saveStoredJson } from "./storage.ts";
 export {
   applyChildReportedDraft,
@@ -154,6 +160,25 @@ export {
   type ToolOutput,
   type ToolOutputKind,
 } from "./threadSync.ts";
+export {
+  LOCAL_HOST_ENVIRONMENT_ID,
+  REMOTE_MACHINE_ID_PREFIX,
+  THREAD_LINK_AMBIGUOUS,
+  decodeRemoteMachineThreadId,
+  encodeRemoteMachineThreadId,
+  findThreadCard,
+  keyMachine,
+  machineForNode,
+  matchesThreadParent,
+  resolveLauncherOwnerKey,
+  resolveLauncherOwnerNode,
+  resolveParentScope,
+  resolveThreadOpenKey,
+  scopeRemoteTurnItem,
+  threadKey,
+  threadKeyNodeId,
+  threadKeyParts,
+} from "./threadIdentity.ts";
 export { utf8ByteLength } from "./utf8.ts";
 export {
   CLIENT_FRAME_MAX_BYTES,
