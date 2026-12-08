@@ -1372,6 +1372,7 @@ fn default_transport_selects_embedded_daemon_for_direct_and_mcp_stdio_for_helper
 #[cfg(unix)]
 #[tokio::test]
 async fn goat2_helper_passes_explicit_overlay_fd_and_inherits_only_that_socket() {
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::io::AsRawFd;
 
     let dir = tempfile::tempdir().unwrap();
@@ -1387,6 +1388,10 @@ async fn goat2_helper_passes_explicit_overlay_fd_and_inherits_only_that_socket()
     std::fs::write(&sentinel_path, "secret-sentinel").unwrap();
     let sentinel_file = std::fs::File::open(&sentinel_path).unwrap();
     let sentinel_fd = sentinel_file.as_raw_fd();
+    // The child looks for the sentinel by file identity: the other tests in this binary make descriptors at the
+    // same time, and a descriptor number alone can name one of theirs (or one the child opened itself).
+    let sentinel_meta = sentinel_file.metadata().unwrap();
+    let (sentinel_dev, sentinel_ino) = (sentinel_meta.dev(), sentinel_meta.ino());
 
     let script = format!(
         r#"#!/usr/bin/env python3
@@ -1402,12 +1407,20 @@ ov_fd = int(argv[idx + 1])
 
 sentinel_inherited = True
 try:
-    os.fstat({sentinel_fd})
+    st = os.fstat({sentinel_fd})
+    sentinel_inherited = (st.st_dev, st.st_ino) == ({sentinel_dev}, {sentinel_ino})
 except OSError as e:
     if e.errno == errno.EBADF:
         sentinel_inherited = False
     else:
         raise
+for name in os.listdir("/dev/fd"):
+    try:
+        st = os.fstat(int(name))
+    except OSError:
+        continue
+    if (st.st_dev, st.st_ino) == ({sentinel_dev}, {sentinel_ino}):
+        sentinel_inherited = True
 
 st = os.fstat(ov_fd)
 assert stat.S_ISSOCK(st.st_mode), f"fd {{ov_fd}} is not a socket"
@@ -1454,6 +1467,8 @@ for raw in sys.stdin:
         bundle_id = bundle_id,
         overlay_flag = OVERLAY_FD_ARG,
         sentinel_fd = sentinel_fd,
+        sentinel_dev = sentinel_dev,
+        sentinel_ino = sentinel_ino,
         meta_file = meta_file.display().to_string(),
         ready_file = ready_file.display().to_string(),
         version = version,
@@ -1643,7 +1658,8 @@ for raw in sys.stdin:
 async fn concurrent_unrelated_spawns_never_inherit_overlay_socket_or_pipes() {
     // Proves that launching CUA helpers never leaves non-CLOEXEC sockets or stdio pipes in
     // the parent process: unrelated concurrent `Command::spawn` calls (e.g. engine/agent
-    // spawns) must never inherit any non-baseline Unix socket OR any CUA anonymous FIFO pipe
+    // spawns) must never inherit any non-baseline Unix socketpair end (the overlay channel's
+    // shape; named and never-connected sockets of other tests are excluded) OR any CUA anonymous FIFO pipe
     // (identified by `state_dir`'s `st_dev`, distinguishing our atomic `O_CLOEXEC` FIFOs from
     // `st_dev == 0` `pipe()` fds created by unrelated parallel Rust tests calling std::Command).
     use std::os::unix::fs::MetadataExt;
@@ -1655,13 +1671,40 @@ async fn concurrent_unrelated_spawns_never_inherit_overlay_socket_or_pipes() {
         &probe_exe,
         format!(
             r#"#!/usr/bin/env python3
-import errno, json, os, stat, sys
+import errno, json, os, socket, stat, sys
 STATE_DEV = {state_dev}
+
+def socket_pair_end(fd):
+    # The other tests in this binary make listeners, accepted and client sockets and failed connects at the same
+    # time, and macOS sets close-on-exec on those in a second call, so one can reach this probe. The CUA overlay
+    # channel is a socketpair: AF_UNIX with no name of its own or of its peer, and connected, or with its peer gone.
+    # A socket that cannot be inspected counts as one.
+    try:
+        s = socket.socket(fileno=os.dup(fd))
+    except OSError:
+        return True
+    try:
+        if s.family != socket.AF_UNIX or s.getsockname():
+            return False
+        try:
+            if s.getpeername():
+                return False
+        except OSError:
+            pass
+        try:
+            s.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+        except OSError as e:
+            if e.errno == errno.ENOTCONN:
+                return False
+        return True
+    finally:
+        s.close()
+
 descriptors = []
 for fd in range(3, 128):
     try:
         st = os.fstat(fd)
-        if stat.S_ISSOCK(st.st_mode) or (stat.S_ISFIFO(st.st_mode) and st.st_dev == STATE_DEV):
+        if (stat.S_ISSOCK(st.st_mode) and socket_pair_end(fd)) or (stat.S_ISFIFO(st.st_mode) and st.st_dev == STATE_DEV):
             descriptors.append([fd, stat.S_IFMT(st.st_mode), st.st_dev, st.st_ino])
     except OSError as e:
         if e.errno != errno.EBADF:
