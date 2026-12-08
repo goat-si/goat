@@ -9,8 +9,7 @@
 //! local feed.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::{ClientFrame, CommandValue, HostFrame, MachineRef, Project};
@@ -29,17 +28,26 @@ const FEED_INTERVAL: Duration = Duration::from_secs(3);
 const MAX_UNREACHABLE_READS: u32 = 3;
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
-/// This UI connection's remote project feeds (a slot is freed when its feed task ends or is aborted).
+/// This UI connection's remote project feeds by `subId`, each with the generation of its task (a slot is freed when
+/// that task ends or is aborted; a replacement under the same id keeps its slot).
 #[derive(Default)]
 pub(in crate::ws) struct RemoteProjectsConn {
-    feeds: Arc<AtomicUsize>,
+    next_generation: u64,
+    feeds: Arc<Mutex<HashMap<String, u64>>>,
 }
 
-struct FeedSlot(Arc<AtomicUsize>);
+struct FeedSlot {
+    feeds: Arc<Mutex<HashMap<String, u64>>>,
+    sub_id: String,
+    generation: u64,
+}
 
 impl Drop for FeedSlot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        let mut feeds = self.feeds.lock().unwrap_or_else(|p| p.into_inner());
+        if feeds.get(&self.sub_id) == Some(&self.generation) {
+            feeds.remove(&self.sub_id);
+        }
     }
 }
 
@@ -73,20 +81,30 @@ pub(in crate::ws) fn handle_ui_frame(
         let ClientFrame::SubscribeProjects { sub_id, .. } = frame else {
             return None;
         };
-        // A reused id replaces its feed (and frees that feed's slot) before the new one counts.
+        // A reused id replaces its feed and keeps its slot.
         subs.remove(&sub_id);
-        if conn.feeds.fetch_add(1, Ordering::SeqCst) >= MAX_REMOTE_PROJECT_FEEDS {
-            conn.feeds.fetch_sub(1, Ordering::SeqCst);
-            error(
-                &tx.unbounded(),
-                Some(sub_id),
-                None,
-                "bad_frame",
-                "too many remote project feeds on this connection",
-            );
-            return None;
+        conn.next_generation = conn.next_generation.wrapping_add(1);
+        let generation = conn.next_generation;
+        {
+            let mut feeds = conn.feeds.lock().unwrap_or_else(|p| p.into_inner());
+            if !feeds.contains_key(&sub_id) && feeds.len() >= MAX_REMOTE_PROJECT_FEEDS {
+                drop(feeds);
+                error(
+                    &tx.unbounded(),
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "too many remote project feeds on this connection",
+                );
+                return None;
+            }
+            feeds.insert(sub_id.clone(), generation);
         }
-        let slot = FeedSlot(conn.feeds.clone());
+        let slot = FeedSlot {
+            feeds: conn.feeds.clone(),
+            sub_id: sub_id.clone(),
+            generation,
+        };
         let sub_tx = tx.for_subscription();
         let live = sub_tx.live.clone();
         let (host, id) = (host.clone(), sub_id.clone());

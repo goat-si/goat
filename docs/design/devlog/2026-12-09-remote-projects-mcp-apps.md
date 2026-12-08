@@ -69,3 +69,41 @@ older owner refused with nothing sent. Then fmt, clippy -D warnings on touched c
 - Goal narrowed: this PR is the host/protocol relay. Client opt-in (a `host_status` flag, `watchProjects(machine)`, the
   remote script hook, the `owner` op in `remoteThreadOps.ts`) is a follow-up; the client refusal for MCP apps stays
   until a real backend exists (P3-R).
+
+## Audit A2 (Grok): PASS-WITH-FIXES
+P1: a remote `subscribe_projects` must be routed before the local `watch_projects` arm (done: `remote_projects::names_a_machine`
+gate in `crates/goat2-host-ws/src/ws/mod.rs`). P2: stale Plan sentences struck; redaction in place, project always sent.
+
+## Check C1 (Grok): PASS
+No P0/P1. Fixed forward: P2 feed replacement at the 8-feed cap (slots keyed by `subId` and generation, so a resubscribe keeps
+its slot); P3 project `title` also redacted. Open P3: the web fake host and `hostDouble.ts` ignore `machine` on
+`subscribe_projects` (harmless until the client follow-up sends it); repository identity URLs are not redacted (the
+existing `UiNewThreadOptions` sends them as well).
+
+## Decisions
+- New capabilities instead of reusing `ui_remote_panels.add_project/1`: an older owner's closed `UiProjects` deserializer
+  refuses `subscribe_projects`, and a `ui_thread_control/1` owner refuses `mcp_app_request`.
+- The project feed polls snapshots (3 s, change-only, 3 unreachable reads tolerated) over `/mesh/rpc`, like
+  `remote_storage::forward_memory_status`; trust is `ControlThreads`, the same as Add project.
+- The relay forwards the owner's own answer. Until P3-R gives hosts an MCP app backend that answer is `not_available`
+  (or `thread_not_found`), so the web/mobile client gate (`remoteThreadOps.ts` `mcp_app_request: no(...)`) stays closed.
+
+## Branches & Commits
+Branch `goat2_remote_projects_mcp_app_p1` from `7fc45fb11c`. Head SHA: see the PR.
+
+## Verification
+Observed on the Linux lane machine (red first, then green):
+- Red: `cargo test -p goat2-contracts --test remote_projects_mcp_apps_frames` failed (schema refused `machine`);
+  `cargo test -p goat2-host --test remote_projects_mcp_apps` 0/4 (remote feed answered with this host's empty list,
+  `mcp_app_request` answered "not a command frame", no `remote_outdated`); the phone test failed (remote frame allowed).
+- Green: contracts 1/1, phone tests 2/2, integration 4/4, owner unit tests 2/2, goat2-host-peer lib 56/56.
+- Regression: `cargo test -p goat2-contracts` all binaries ok; `-p goat2-host-ws --lib` 269 passed;
+  `-p goat2-host-core --lib` 1476 passed (3 ignored); goat2-host `dev_import` 13, `inbox_frames` 7, `phone_ws` 22,
+  `project_clone_ws` 8, `projects_frames` 1, `projects_lifecycle` 9, `remote_dispatch_pen2` 113, `remote_panels` 33,
+  `remote_settings` 14, `remote_thread_view` 51, `remote_ui_thread_start` 23; `-p goat2-parity` all ok.
+- `cargo fmt --check` ok; `cargo clippy -p goat2-contracts -p goat2-host-peer -p goat2-host-core -p goat2-host-ws -p goat2-host
+  --all-targets -- -D warnings` exit 0; `pnpm check:ratchets` exit 0; `node scripts/check-discipline.ts` 0 findings;
+  `pnpm --filter @goat2/contracts-rs typecheck` and `pnpm --filter ./apps/web typecheck` exit 0.
+
+NOT RUN: `cargo test --workspace`; macOS/Windows runs; a live two-machine Pen 2 run against real peers (the integration
+tests use two real hosts over an in-memory Pen 2 loopback); a load/flake proof (no new fake-child deadline tests).

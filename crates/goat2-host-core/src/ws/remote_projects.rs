@@ -96,8 +96,8 @@ fn peer_project_request_id(peer_node_id: &str, request_id: &str) -> String {
     format!("peer-project:{:x}", hash.finalize())
 }
 
-/// One project as another machine sees it: its folder and every script's name and command pass through this
-/// host's secret filter (a script line can carry a token); the project itself is always sent.
+/// One project as another machine sees it: its title, its folder and every script's name and command pass through
+/// this host's secret filter (a script line can carry a token); the project itself is always sent.
 fn redact_project(filter: &PeerSecretFilter<'_>, mut project: Project) -> Project {
     let redact = |text: &ProjectText| -> ProjectText {
         let redacted = filter.redact_str(text.as_str());
@@ -108,6 +108,7 @@ fn redact_project(filter: &PeerSecretFilter<'_>, mut project: Project) -> Projec
             ProjectText::parse("[REDACTED]").expect("the redaction marker is a valid project text")
         })
     };
+    project.title = redact(&project.title);
     project.workspace_root = redact(&project.workspace_root);
     for script in &mut project.scripts {
         script.name = redact(&script.name);
