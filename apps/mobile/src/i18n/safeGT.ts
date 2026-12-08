@@ -11,7 +11,10 @@ export type SafeGTFn = (
  * Intl.PluralRules, and constructing it at import time stopped the whole bundle before React mounted.
  */
 function englishPluralCategory(value: number): "one" | "other" {
-  return Math.abs(value) === 1 ? "one" : "other";
+  // Intl.PluralRules first rounds the shortest decimal to 3 fraction digits (half away from zero),
+  // so exactly the values in [0.9995, 1.0005) become 1.
+  const magnitude = Math.abs(value);
+  return magnitude >= 0.9995 && magnitude < 1.0005 ? "one" : "other";
 }
 
 function isIcuSyntaxChar(ch: string): boolean {

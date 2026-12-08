@@ -44,6 +44,17 @@ describe("safeGT on Hermes without Intl.PluralRules", () => {
     expect(fallbackTranslate(template, { count: 1.5 })).toBe("1.5 machines");
     expect(fallbackTranslate(template, { count: 21 })).toBe("21 machines");
   });
+
+  it("matches Intl.PluralRules('en') including its 3-digit rounding", async () => {
+    const rules = new original("en");
+    Object.defineProperty(Intl, "PluralRules", { value: undefined, configurable: true, writable: true });
+    vi.resetModules();
+    const { fallbackTranslate } = await import("./safeGT");
+    const template = "{n, plural, one {one} other {other}}";
+    for (const n of [0, -0, 1, -1, 2, 1.5, 0.9999, 1.0001, 1.0004, 1.0005, 1.001, 0.9995, 0.99949, 1.00049, 1e21, -21]) {
+      expect(fallbackTranslate(template, { n }), String(n)).toBe(rules.select(n));
+    }
+  });
 });
 
 describe("mobile source avoids Intl APIs Hermes lacks", () => {
