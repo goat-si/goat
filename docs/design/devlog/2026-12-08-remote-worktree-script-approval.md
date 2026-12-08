@@ -52,8 +52,15 @@ Pinned paths above are at 42b655bd8a.
   -> clean; `cargo fmt --all --check` -> clean.
 - `pnpm --filter @goat2/web test` -> 790 files, 5409 passed, 1 skipped (existing `planMode` switch); `pnpm --filter @goat2/web typecheck` -> 0.
 - `pnpm check:ratchets`, `node scripts/check-discipline.ts` (0 findings), `python3 scripts/check-layers.py --manifests` -> ok.
-- NOT RUN: `pnpm check:i18n` (no keys added); mobile tests (mobile unchanged); `cargo test -p goat2-host-core` lib suite
-  and `cargo test --workspace`; Windows post-merge run of the host change.
+- `cargo test -p goat2-host --test remote_thread_view --test remote_panels --test admission` -> 49, 32, 24 passed;
+  `cargo test -p goat2-host --test worktree_threads -- approve skip_setup` -> local Approve & Run and Skip pass.
+- `cargo test -p goat2-host-core --lib` -> 1351 passed, 1 failed: `mcp::extra_dispatch::tests::pull_request_watch_rate_limit_and_eight_failures`
+  (`crates/goat2-host-core/src/mcp/extra_dispatch/tests.rs:797`, failures 0 vs 1). It fails the same way on the base 4ff50f2b10
+  run alone, so it predates this branch, which does not touch PR watches.
+- Independent review (Codex gpt-6.1-terra xhigh, diff 4ff50f2b10..d02403d600): APPROVE, no findings.
+- NOT RUN: `pnpm check:i18n` (no keys added); mobile tests (mobile unchanged); `cargo test --workspace`; Windows post-merge
+  run of the host change.
 
 ## Open Gaps
-- None known for desktop. Phone approval remains a deliberate R1-L1b boundary; changing it needs an owner decision.
+- Pre-existing red on base: `pull_request_watch_rate_limit_and_eight_failures` (goat2-host-core), owner of PR watches to fix.
+- None known for desktop approval. Phone approval remains a deliberate R1-L1b boundary; changing it needs an owner decision.
