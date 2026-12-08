@@ -5,6 +5,7 @@ import type { CommandResult, ThreadId } from "../wire.ts";
 import type { KeybindingEntry, MachineRef } from "@goat2/contracts-rs";
 import { newId, type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewTargetInput, type PreviewFrameWatch } from "./shared.ts";
 import { HostClientFeeds } from "./feeds.ts";
+import type { PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";
 
 export abstract class HostClientWatches extends HostClientFeeds {
   /** The pending computer-use permission capability, watched only while its page is open. */
@@ -91,6 +92,9 @@ export abstract class HostClientWatches extends HostClientFeeds {
   watchBotToolsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botTools"); }
   /** Any host_status capability flag by name (null until the host answers). */
   watchHostCapability(field: HostCapabilityField, cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, field); }
+  /** The host's pull request refresh epochs (`subscribe_pull_request_refreshes` / `pull_request_refreshes`): read
+   * pull request data again whenever `revision` moves. Subscribed only while host_status advertises threadPrTracking. */
+  watchPullRequestRefreshes(cb: (feed: PullRequestRefreshesFeed) => void): () => void { return this.pullRequestRefreshesFeed.watch(cb); }
   /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
   subscribePullRequest(
     input: {
