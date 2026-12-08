@@ -1,0 +1,75 @@
+// Code signing and Info.plist checks for the macOS release verification (verify-release-artifacts.ts).
+import { lstat } from "node:fs/promises";
+import { basename, join } from "node:path";
+import * as rt from "./release-types.ts";
+import type { CommandRunner, ReleaseChannel } from "./release-types.ts";
+import { isPlainObject } from "./verify-binary-format.ts";
+
+export interface SignedCtx {
+  readonly channel: ReleaseChannel;
+  readonly version: string;
+  readonly sha: string;
+  readonly team: string;
+  readonly requireSigning: boolean;
+  readonly runner: CommandRunner;
+  readonly problems: string[];
+  readonly checks: string[];
+}
+
+export async function readXmlDict(
+  runner: CommandRunner,
+  program: string,
+  args: readonly string[],
+): Promise<{ readonly ok: true; readonly dict: Record<string, unknown> } | { readonly ok: false; readonly error: string }> {
+  const res = await runner(program, args);
+  if (res.exitCode !== 0) return { ok: false, error: (res.stderr || res.stdout).trim() || `exit ${res.exitCode}` };
+  try {
+    const parsed = rt.parseXmlPlist(res.stdout);
+    return isPlainObject(parsed) ? { ok: true, dict: parsed } : { ok: false, error: "plist root is not a dict" };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export async function runSignedCheck(ctx: SignedCtx, program: string, args: readonly string[], label: string, validateOutput?: (combined: string) => string | null): Promise<boolean> {
+  const res = await ctx.runner(program, args);
+  const combined = `${res.stdout}\n${res.stderr}`.trim();
+  const extra = res.exitCode === 0 && validateOutput ? validateOutput(combined) : null;
+  if (res.exitCode === 0 && extra === null) { ctx.checks.push(label); return true; }
+  const reason = extra ?? (combined || `exit ${res.exitCode}`);
+  if (ctx.requireSigning) ctx.problems.push(`${label}: ${reason}`);
+  else ctx.checks.push(`unsigned/unverified: ${label}`);
+  return false;
+}
+
+export async function verifyTeamCodeSign(ctx: SignedCtx, targetPath: string, deep: boolean, label: string): Promise<void> {
+  await runSignedCheck(ctx, "codesign", deep ? ["--verify", "--deep", "--strict", targetPath] : ["--verify", "--strict", targetPath], `${label} codesign`);
+  await runSignedCheck(ctx, "codesign", ["-dvvv", targetPath], `${label} team/authority`, (out) => {
+    const found = rt.parseTeamIdentifier(out);
+    if (found !== ctx.team) return `expected TeamIdentifier=${ctx.team}, got ${found ?? "none"}`;
+    return ctx.requireSigning && !rt.hasDeveloperIdAuthority(out) ? "missing Authority=Developer ID Application:" : null;
+  });
+}
+
+/**
+ * The app starts goat2-host through Contents/Frameworks/<App> Host.app, a background-only launcher
+ * (apps/desktop/src/backend/hostLaunch.ts). Without it, headless browsers below the host show the app's icon in
+ * the Dock on macOS 27, so a release must carry it: team-signed, bundle id <app id>.host, LSBackgroundOnly.
+ */
+export async function verifyHostLauncherBundle(ctx: SignedCtx, appPath: string, label: string): Promise<void> {
+  const hostAppName = `${basename(appPath, ".app")} Host.app`;
+  const hostAppPath = join(appPath, "Contents", "Frameworks", hostAppName);
+  const hostLabel = `${label}: Contents/Frameworks/${hostAppName}`;
+  if (!(await lstat(hostAppPath).then((s) => s.isDirectory(), () => false))) {
+    ctx.problems.push(`${hostLabel}: missing (the host launcher bundle)`);
+    return;
+  }
+  await verifyTeamCodeSign(ctx, hostAppPath, false, hostLabel);
+  const expectedHostId = `${rt.expectedDesktopBundleId(ctx.channel)}.host`;
+  const info = await readXmlDict(ctx.runner, "plutil", ["-convert", "xml1", "-o", "-", join(hostAppPath, "Contents", "Info.plist")]);
+  if (!info.ok) ctx.problems.push(`${hostLabel}: Info.plist error: ${info.error}`);
+  else if (info.dict["CFBundleIdentifier"] !== expectedHostId) {
+    ctx.problems.push(`${hostLabel}: CFBundleIdentifier mismatch (expected ${expectedHostId}, got ${String(info.dict["CFBundleIdentifier"])})`);
+  } else if (info.dict["LSBackgroundOnly"] !== true) ctx.problems.push(`${hostLabel}: LSBackgroundOnly is not true`);
+  else ctx.checks.push(`${hostLabel}: CFBundleIdentifier and LSBackgroundOnly`);
+}

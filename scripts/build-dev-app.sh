@@ -1024,6 +1024,31 @@ xcrun swiftc -O -gnone -target "$(uname -m)-apple-macos13.0" \
   apps/desktop/native/passkey-helper/*.swift -o "$OUT/goat2-passkey-helper"
 install -m 755 "$OUT/goat2-passkey-helper" "$RES/bin/goat2-passkey-helper"
 rm -f "$OUT/goat2-passkey-helper"
+# Host.app: a background-only bundle (LSBackgroundOnly) whose launcher checks in with LaunchServices and then
+# execs Contents/Resources/bin/goat2-host in place (apps/desktop/native/host-launcher/main.swift, started by
+# apps/desktop/src/backend/hostLaunch.ts). macOS 27 gives a program without a bundle of its own (an agent's
+# headless Chromium) the identity of its nearest registered ancestor: through this launcher that is Host.app
+# (no Dock tile) instead of the app, while the host keeps its pid, path, signature and the app as responsible process.
+HOST_APP="$APP/Contents/Frameworks/$APP_NAME Host.app"
+mkdir -p "$HOST_APP/Contents/MacOS"
+xcrun swiftc -O -gnone -target "$(uname -m)-apple-macos13.0" -framework AppKit \
+  apps/desktop/native/host-launcher/main.swift -o "$HOST_APP/Contents/MacOS/$APP_NAME Host"
+HOST_INFO="$HOST_APP/Contents/Info.plist"
+cat > "$HOST_INFO" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSBackgroundOnly</key><true/>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+</dict></plist>
+PLIST
+plist_set CFBundleExecutable "$APP_NAME Host" "$HOST_INFO"
+plist_set CFBundleIdentifier "$BUNDLE_ID.host" "$HOST_INFO"
+plist_set CFBundleName "$APP_NAME Host" "$HOST_INFO"
+plist_set CFBundleShortVersionString "$APP_VERSION" "$HOST_INFO"
+plist_set CFBundleVersion "$BUILD_NUMBER" "$HOST_INFO"
 install -m 755 "$HC_STAGE/herdr-core" "$RES/bin/hc"
 mkdir -p "$RES/herdr-core"
 cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
@@ -1066,6 +1091,7 @@ fi
 node apps/desktop/scripts/sign-macos-ad-hoc.ts "${SIGN_APP_ARGS[@]}"
 codesign --verify --deep --strict "$APP"
 codesign --verify --strict "$RES/bin/goat2-host"
+codesign --verify --strict "$HOST_APP"
 codesign --verify --strict "$RES/bin/goat2-passkey-helper"
 [[ -x "$RES/bin/goat2" ]] && codesign --verify --strict "$RES/bin/goat2"
 APP_TEAM="$(codesign -dvvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
@@ -1083,6 +1109,11 @@ fi
 HOST_TEAM="$(codesign -dvvv "$RES/bin/goat2-host" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$HOST_TEAM" != "$APP_TEAM" ]]; then
   echo "goat2-host TeamIdentifier '$HOST_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
+  exit 1
+fi
+HOST_APP_TEAM="$(codesign -dvvv "$HOST_APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$HOST_APP_TEAM" != "$APP_TEAM" ]]; then
+  echo "$APP_NAME Host.app TeamIdentifier '$HOST_APP_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
   exit 1
 fi
 CLI_TEAM="$(codesign -dvvv "$RES/bin/goat2" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
