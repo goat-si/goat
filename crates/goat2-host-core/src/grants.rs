@@ -57,7 +57,7 @@ impl Grant {
     }
 }
 
-const PREFIX: &str = "grant_";
+use goat2_host_cua::gate_log::GRANT_REQUEST_PREFIX as PREFIX;
 
 /// The request's id: one per thread, run and grant; attempt n (after an earlier one closed
 /// without a decision) appends _n.
@@ -108,9 +108,7 @@ pub fn code_cell_request_id(
 }
 
 /// Whether a request is a grant request (any attempt); the actor closes them with their run.
-pub fn is_grant_request(id: &RequestId) -> bool {
-    id.as_str().starts_with(PREFIX)
-}
+pub use goat2_host_cua::gate_log::is_grant_request;
 
 fn attempt_of(base: &RequestId, id: &RequestId) -> Option<u32> {
     let rest = id.as_str().strip_prefix(base.as_str())?;

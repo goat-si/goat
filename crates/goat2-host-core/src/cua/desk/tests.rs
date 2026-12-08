@@ -1,4 +1,7 @@
+use goat2_contracts::{Actor, CreationSource, InputSource, ThreadCard, ThreadKind};
+
 use super::*;
+use crate::cua::desk_log::is_attempt_of;
 
 fn person_input(id: &str) -> LogEvent {
     LogEvent::InputAccepted(

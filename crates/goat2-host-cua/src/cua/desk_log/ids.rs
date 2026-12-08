@@ -74,7 +74,7 @@ pub fn open_permission_request<'a>(
         .map(|(_, id)| id.clone())
 }
 
-pub(super) fn attempt_id(base: &RequestId, attempt: u32) -> RequestId {
+pub fn attempt_id(base: &RequestId, attempt: u32) -> RequestId {
     if attempt == 0 {
         base.clone()
     } else {
@@ -83,7 +83,7 @@ pub(super) fn attempt_id(base: &RequestId, attempt: u32) -> RequestId {
 }
 
 /// The attempt number `n` when `id` is `base` (0) or `<base>_<n>`.
-pub(super) fn attempt_number(id: &RequestId, base: &RequestId) -> Option<u32> {
+pub fn attempt_number(id: &RequestId, base: &RequestId) -> Option<u32> {
     let rest = id.as_str().strip_prefix(base.as_str())?;
     if rest.is_empty() {
         Some(0)
@@ -93,7 +93,7 @@ pub(super) fn attempt_number(id: &RequestId, base: &RequestId) -> Option<u32> {
 }
 
 /// Whether `id` is `base` or one of its attempts `<base>_<n>`.
-pub(super) fn is_attempt_of(id: &RequestId, base: &RequestId) -> bool {
+pub fn is_attempt_of(id: &RequestId, base: &RequestId) -> bool {
     attempt_number(id, base).is_some()
 }
 
@@ -108,12 +108,12 @@ pub fn revoke_request_base(thread: &ThreadId, app: &str) -> RequestId {
     ))
 }
 
-pub(super) const ASK_PREFIX: &str = "Allow GOAT to use ";
-pub(super) const REVOKED_PREFIX: &str = "Always allow revoked: ";
+pub const ASK_PREFIX: &str = "Allow GOAT to use ";
+pub const REVOKED_PREFIX: &str = "Always allow revoked: ";
 
 /// Validates `app` against C5-47's `ComputerUseApp` wire constraints (trimmed, 1..=256 UTF-16
 /// code units, single plain line). Fails closed if the app name cannot be represented on the wire.
-pub(super) fn valid_computer_use_app(app: &str) -> Option<ComputerUseApp> {
+pub fn valid_computer_use_app(app: &str) -> Option<ComputerUseApp> {
     let candidate = ComputerUseApp {
         app: app.trim().to_owned(),
     };
@@ -123,7 +123,7 @@ pub(super) fn valid_computer_use_app(app: &str) -> Option<ComputerUseApp> {
 
 /// Clamps a needs-you request summary to the contract's char limit; the exact app identity travels
 /// in `RequestOpened.computer_use_app`, never in the summary.
-pub(super) fn clamp_summary(summary: String) -> String {
+pub fn clamp_summary(summary: String) -> String {
     let max = goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS;
     if summary.chars().count() <= max {
         summary
@@ -135,7 +135,7 @@ pub(super) fn clamp_summary(summary: String) -> String {
 /// The app a desk approval request names: scanned strictly from the structured `computer_use_app`
 /// field (never the clamped summary), accepted only when the request's id matches the desk's
 /// deterministic id for that app and the app is not excluded.
-pub(super) fn approval_app(o: &RequestOpened, thread: &ThreadId) -> Option<String> {
+pub fn approval_app(o: &RequestOpened, thread: &ThreadId) -> Option<String> {
     let run = o.run_id.as_ref()?;
     let app = o.computer_use_app.as_ref()?.app.as_str();
     if crate::cua::approvals::is_excluded(app) {
@@ -146,7 +146,7 @@ pub(super) fn approval_app(o: &RequestOpened, thread: &ThreadId) -> Option<Strin
 
 /// The app a desk revoke audit record names: runless, scanned strictly from `computer_use_app`,
 /// accepted only when the request's id matches `revoke_request_base(thread, app)`.
-pub(super) fn revoked_app(o: &RequestOpened, thread: &ThreadId) -> Option<String> {
+pub fn revoked_app(o: &RequestOpened, thread: &ThreadId) -> Option<String> {
     if o.run_id.is_some() {
         return None;
     }
