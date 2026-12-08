@@ -15,7 +15,7 @@ import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalize
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
-import { enableLeaseFocusEmulation, focusEmulationOwnership, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
+import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { attachAdoptedPopupLifecycle, createAutomationPopupActions, scrubPopupObservationDraft, syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
@@ -709,17 +709,14 @@ export function createAutomationPorts(deps: {
         const leaseId = `lease-${++leaseSeq}`;
         let leaseLive = true;
         let focusEmulated = false;
-        const focusOwner = focusEmulationOwnership(ref.tabId);
+        const focusClaim = focusEmulationClaim(ref.tabId);
         const offs: Array<() => void> = [];
         const endLease = (reason: AutomationRefusal["reason"] | null) => {
           if (!leaseLive) return;
           leaseLive = false;
           if (focusEmulated) {
             focusEmulated = false;
-            if (focusOwner.owns()) {
-              focusOwner.release();
-              void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
-            }
+            releaseLeaseFocusEmulation(session, focusClaim);
           }
           leases.delete(leaseId);
           allLeases.delete(endLease);
@@ -748,7 +745,7 @@ export function createAutomationPorts(deps: {
             ...(waitForDialogOpen ? { waitForOpen: () => waitForDialogOpen(ref.tabId) } : {}),
           },
           undefined,
-          focusOwner,
+          focusClaim,
         );
         const lease: CdpLease = {
           leaseId,
