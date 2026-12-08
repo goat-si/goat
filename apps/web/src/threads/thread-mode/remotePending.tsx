@@ -1,8 +1,9 @@
+import { useLatestRef } from "../../lib/useLatest.ts";
 // The pending view of a thread on another machine whose card has not arrived (split from ThreadMode.tsx).
 import { findLocalFleetMachine } from "../../fleet/localMachine.ts";
 import { useFleetFeed } from "../../fleet/useFleetFeed.ts";
 import { forgetInferredThreadKey } from "../inferredThreadKeys.ts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useClient, useMachineInterest, useMachineOpenState } from "../../host/HostProvider.tsx";
 import { threadKey } from "../../host/threadIdentity.ts";
 import type { FleetSnapshot, MachineRef, ThreadLocation } from "@goat2/contracts-rs";
@@ -46,13 +47,10 @@ export function RemoteThreadPending({ machine, threadId, settled, inferred, onRe
   const client = useClient();
   const open = useMachineOpenState(machine.nodeId);
   // The latest handler, fleet and guess, read when the answer arrives: a new closure or fleet frame never asks again.
-  const redirectRef = useRef(onRedirect);
-  redirectRef.current = onRedirect;
+  const redirectRef = useLatestRef(onRedirect);
   const fleet = useFleetFeed().snapshot;
-  const fleetRef = useRef(fleet);
-  fleetRef.current = fleet;
-  const inferredRef = useRef(inferred);
-  inferredRef.current = inferred;
+  const fleetRef = useLatestRef(fleet);
+  const inferredRef = useLatestRef(inferred);
   const isThisMachine = findLocalFleetMachine(fleet)?.status.machine.nodeId === machine.nodeId;
   // The guess is spent with this view: the same key opened later by a link or Back stays on its machine.
   const pendingNodeId = machine.nodeId;

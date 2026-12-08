@@ -1,3 +1,4 @@
+import { useLatestRef, useStableCallback } from "../../lib/useLatest.ts";
 // One thread: its timeline and composer column (split from ThreadMode.tsx).
 import { localizeHostError } from "../../i18n/hostErrors";
 import { effectiveThreadCwd } from "../../host/threadCwd.ts";
@@ -103,8 +104,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const keepsSideDraft = sideChatOf !== undefined && card !== null;
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
   const [composerAreaNode, setComposerAreaNode] = useState<HTMLDivElement | null>(null);
-  const composerAreaRefProp = useRef(composerAreaRef);
-  composerAreaRefProp.current = composerAreaRef;
+  const composerAreaRefProp = useLatestRef(composerAreaRef);
   const [attachComposerArea] = useState(() => (element: HTMLDivElement | null) => {
     setComposerAreaNode(element);
     composerAreaRefProp.current?.(element);
@@ -178,9 +178,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
               !thread.acceptedClientRequestIds.has(o.clientRequestId),
           )
         : [],
-    [snap.outbox, card?.id, card?.machine?.nodeId, thread.acceptedClientRequestIds],
+    [snap.outbox, card, thread.acceptedClientRequestIds],
   );
-  const copyOutboxToComposerRef = useRef<(text: string) => void>(() => {});
   // Unlogged messages (outbox), messages the host admitted to start the next run and steers on their way into the
   // running turn render as v1's optimistic user message (a steer with its inline Steer marker); only inputs the host
   // keeps waiting go to the Queued banner (v1 queued_turn, composerTurnPlan.ts:47-50).
@@ -190,21 +189,6 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     steering: card && !fenced ? thread.steering : NO_STEERING,
     caughtUp: view?.caughtUp === true,
   });
-  const pending = useMemo(
-    () =>
-      buildPendingTimelineMessages({
-        starting: thread.starting,
-        steering: handoff.steering,
-        running,
-        outbox,
-        fenced,
-        connection: snap.connection,
-        onRetry: (id) => client.resend(id),
-        onCopyToComposer: (o) => copyOutboxToComposerRef.current(o.text),
-        onDiscard: (id) => client.discard(id),
-      }),
-    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client],
-  );
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   // Every thread command of this view names the card's machine: a bare id resolves to a local thread with the same
   // id first (HostClient), and with the machine an older host refuses instead of acting here.
@@ -286,7 +270,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
     locale,
   });
-  copyOutboxToComposerRef.current = (rawText: string) => {
+  const copyOutboxToComposer = useStableCallback((rawText: string) => {
     const collapsed = collapseV1CapabilityContextForDraft(rawText);
     if (editing !== null) {
       setEditing(null);
@@ -297,7 +281,22 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     requestAnimationFrame(() => {
       inputRef.current?.focusAtEnd();
     });
-  };
+  });
+  const pending = useMemo(
+    () =>
+      buildPendingTimelineMessages({
+        starting: thread.starting,
+        steering: handoff.steering,
+        running,
+        outbox,
+        fenced,
+        connection: snap.connection,
+        onRetry: (id) => client.resend(id),
+        onCopyToComposer: (o) => copyOutboxToComposer(o.text),
+        onDiscard: (id) => client.discard(id),
+      }),
+    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client, copyOutboxToComposer],
+  );
   const { effectiveCuaStop, handleStopComputerUse, handleResumeComputerUse, showCuaStrip, handleReturnToBot } = useThreadComputerUse({ card, viewId, client, snap, desktopCursor, dock, thread, run, setError, locale });
   const followUpBehavior = useFollowUpBehavior();
   const remoteThreadContextSupported = useRemoteThreadContextSupported(client);
@@ -374,7 +373,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (!expanded && (editing !== null || (reviewComments.length === 0 && browserAnnotations.length === 0 && sentAttachments.length === 0))) return;
     if (!editing && card && modelChangePending(card.id)) return;
     busy.current = true; setSubmitting(true);
-    try { await submitText(expanded, snapshot, sentAttachments, options); } finally { busy.current = false; if (mounted.current) setSubmitting(false); }
+    await submitText(expanded, snapshot, sentAttachments, options).finally(() => { busy.current = false; if (mounted.current) setSubmitting(false); });
   };
   const submitText = async (
     text: string,

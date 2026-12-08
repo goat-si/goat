@@ -1,3 +1,4 @@
+import { useLatestRef, useStableCallback } from "../../../../lib/useLatest";
 // Seam (goat2_chat_media_parity S1): lifted and adapted from GOAT 1
 // apps/web/src/components/chat/ZoomableImage.tsx @98ff572b9c2.
 // Provides 1x-8x cursor-anchored click zoom, Ctrl+wheel / trackpad pinch zoom,
@@ -74,17 +75,16 @@ export function ZoomableImage({
   const viewerSize = useSyncExternalStore(subscribeViewerSize, getViewerSize, getViewerSize);
   const [zoom, setZoom] = useState(1);
   const [zoomViewerSize, setZoomViewerSize] = useState(viewerSize);
-  const onZoomChangeRef = useRef(onZoomChange);
-  onZoomChangeRef.current = onZoomChange;
+  const onZoomChangeRef = useLatestRef(onZoomChange);
+  const notifyZoomChange = useStableCallback((value: number) => onZoomChangeRef.current?.(value));
   if (zoomViewerSize !== viewerSize) {
     setZoomViewerSize(viewerSize);
     if (zoom !== 1) {
       setZoom(1);
-      queueMicrotask(() => onZoomChangeRef.current?.(1));
+      queueMicrotask(() => notifyZoomChange(1));
     }
   }
-  const zoomRef = useRef(zoom);
-  zoomRef.current = zoom;
+  const zoomRef = useLatestRef(zoom);
 
   const dragRef = useRef<{
     pointerId: number;

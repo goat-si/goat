@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 import { localizeHostError } from "../../../../i18n/hostErrors";
 // GOAT 2 seam: Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).
 // Bound 1:1 to `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` /
@@ -179,8 +180,7 @@ export function V1PullRequestDetailSurface({
   const confirmScopeKey = `${actionScopeKey}:${version}`;
   const lastRefKeyRef = useRef(refKey);
   const lastForcedRefreshRef = useRef(0);
-  const onDetailLoadedRef = useRef(onDetailLoaded);
-  onDetailLoadedRef.current = onDetailLoaded;
+  const onDetailLoadedRef = useLatestRef(onDetailLoaded);
 
   // ratchet-allow react-effect-hooks -- opens the Code tab when the right-panel store delivers a linked diff destination.
   useEffect(() => {

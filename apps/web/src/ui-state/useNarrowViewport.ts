@@ -1,8 +1,9 @@
+import { useLatestRef } from "../lib/useLatest.ts";
 // Responsive narrow-viewport sidebar state (G23 Item C / Issue #2):
 // Below 768px (`(max-width: 767px)`), the inline second sidebar auto-collapses without mutating the persisted
 // desktop `ui.sidebarOpen` preference. Toggling the sidebar while narrow opens it as an overlay drawer dismissed
 // by Escape, backdrop click, or toggling again; widening back >= 768px restores desktop `ui.sidebarOpen`.
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { isImeComposingEvent } from "./ime.ts";
 
 export const NARROW_VIEWPORT_QUERY = "(max-width: 767px)";
@@ -61,8 +62,7 @@ export function useResponsiveSidebar(
   const isNarrow = useNarrowViewport(options?.query);
   const sheetSelector = options?.sheetSelector ?? null;
   const [overlayOpen, setOverlayOpen] = useState(false);
-  const crossing = useRef({ overlayOpen, onWidenFromOverlay });
-  crossing.current = { overlayOpen, onWidenFromOverlay };
+  const crossing = useLatestRef({ overlayOpen, onWidenFromOverlay });
 
   // Crossing the 768px threshold in either direction resets transient overlay state while keeping desktopOpen intact.
   useEffect(() => {
@@ -78,7 +78,7 @@ export function useResponsiveSidebar(
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     // Held once found: by the time the sheet closes its element no longer matches the selector.
     let sheetEl: HTMLElement | null = null;
-    const sheet = () => (sheetEl ??= sheetSelector === null ? null : document.querySelector<HTMLElement>(sheetSelector));
+    const sheet = () => (sheetEl = sheetEl ?? (sheetSelector === null ? null : document.querySelector<HTMLElement>(sheetSelector)));
     const inerted: HTMLElement[] = [];
     const frame = sheetSelector === null ? 0 : requestAnimationFrame(() => {
       const el = sheet();

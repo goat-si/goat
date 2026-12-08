@@ -1,10 +1,10 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 // Adapted from GOAT 1 PreviewSessionThumbnail.tsx:49-97,171-296 @916b5ccc1b2.
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useEffect,
-  useRef,
   useState,
 } from "react";
 import type { AssetResource } from "@goat/contracts";
@@ -269,8 +269,7 @@ export function PreviewSessionPicture({
   const reason = event?.type === "unavailable" ? event.reason : undefined;
   const reportedReason: PreviewFrameNoPicture | undefined = hostStopped || reportedStopped ? "stopped" : reason;
   const hasLiveFrame = liveFrame !== null;
-  const onUnavailableReasonRef = useRef(onUnavailableReason);
-  onUnavailableReasonRef.current = onUnavailableReason;
+  const onUnavailableReasonRef = useLatestRef(onUnavailableReason);
   // oxlint-disable-next-line goat/react-effect-budget -- reports live-frame unavailable reasons (e.g. windowGone) to PreviewSessionCards for unpinned auto-dismiss
   useEffect(() => {
     onUnavailableReasonRef.current?.(card.id, reportedReason, hasLiveFrame);

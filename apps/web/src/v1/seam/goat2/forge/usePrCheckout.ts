@@ -1,5 +1,6 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 import { useWebT } from "../../../../i18n/index";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { GitPreparePullRequestThreadResult, MachineRef, PullRequestSummary, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { newId, type HostClient } from "../../../../host/client.ts";
 import { findThreadCard, threadKey } from "../../../../host/threadIdentity.ts";
@@ -15,8 +16,9 @@ export function usePrCheckout(client: HostClient | null, port: ForgePort, key: s
   const store = client ? checkoutStore(client) : null;
   const snapshot = useSyncExternalStore((listener) => store?.subscribe(key, listener) ?? (() => {}), () => store?.get(key) ?? EMPTY, () => EMPTY);
   const mounted = useRef(false);
-  const currentKey = useRef(key), epoch = useRef(0);
-  if (currentKey.current !== key) { currentKey.current = key; epoch.current++; }
+  const [scope, setScope] = useState(() => ({ key }));
+  if (scope.key !== key) setScope({ key });
+  const committedScope = useLatestRef(scope);
   // ratchet-allow react-effect-hooks -- v1 opens the prepared thread only while its originating panel is still mounted.
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, [key]);
   const card = client && threadId ? findThreadCard(client.getSnapshot().state.cards, threadId) : undefined;
@@ -64,8 +66,7 @@ export function usePrCheckout(client: HostClient | null, port: ForgePort, key: s
     // A prepared checkout starts its thread only in the mode it was prepared in.
     if (current.prepared && current.mode !== mode) return;
     if (!current.prepared && !port.supportsPrMethod?.("git_prepare_pull_request_thread")) { update((state) => ({ ...state, unavailable: true, message: t("pullRequestPanel.checkoutUnavailable") })); return; }
-    const attemptEpoch = epoch.current;
-    const canNavigate = () => mounted.current && currentKey.current === key && epoch.current === attemptEpoch;
+    const canNavigate = () => mounted.current && committedScope.current === scope;
     update((state) => ({ ...state, pending: true, message: null, mode }));
     if (current.prepared) { await startPrepared(current.prepared, canNavigate); return; }
     try {

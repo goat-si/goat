@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 // Global thread search helpers & debounced host search RPC adapter for Wave 6-W2 Command Palette.
 // Matches P5-S SearchRequest / SearchMatch / SearchResults shapes (crates/goat2-host/src/search/mod.rs)
 // with honest offline/error fallback.
@@ -482,7 +483,7 @@ export function usePaletteRemoteThreadSearch(input: {
   const scopeKey = `${projectScopeKey}\u0001${kindsScopeKey}\u0001${excludeSideChats ? "1" : "0"}`;
   const effectiveActive = active && !hasEmptyProjectScope;
 
-  const liveRef = useRef({
+  const liveRef = useLatestRef({
     effectiveActive,
     connected,
     trimmed,
@@ -493,30 +494,19 @@ export function usePaletteRemoteThreadSearch(input: {
     excludeSideChats,
     state,
   });
-  liveRef.current = {
-    effectiveActive,
-    connected,
-    trimmed,
-    searcher,
-    titlesOnly,
-    projectScopeKey,
-    kindsScopeKey,
-    excludeSideChats,
-    state,
-  };
 
-  const retrySearchRef = useRef<() => void>(() => {
+  const [retrySearch] = useState<() => void>(() => () => {
     retrySearchActiveRef.current = true;
     setRetryNonce((n) => n + 1);
   });
 
-  const retryFailedPeersRef = useRef<() => void>(() => {
+  const [retryFailedPeers] = useState<() => void>(() => () => {
     const live = liveRef.current;
     if (!live.effectiveActive || !live.trimmed || !live.connected || !live.searcher) return;
     if (live.state.retryingHosts) return;
     if (live.state.unavailableHosts.length === 0) {
       if (live.state.failed || live.state.allHostsFailed) {
-        retrySearchRef.current();
+        retrySearch();
       }
       return;
     }
@@ -691,8 +681,6 @@ export function usePaletteRemoteThreadSearch(input: {
     };
   }, [effectiveActive, connected, debounceMs, scopeKey, trimmed, searcher, titlesOnly, retryNonce]);
 
-  const retryFailedPeers = retryFailedPeersRef.current;
-  const retrySearch = retrySearchRef.current;
 
   // Synchronous render-1 projection so query transitions never flash stale results,
   // stale errors, or a premature empty state before the debounce effect commits.

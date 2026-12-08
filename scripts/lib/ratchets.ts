@@ -15,6 +15,10 @@ import {
 } from "./ratchet-source.ts";
 import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts";
 import { measurePromptBudget } from "./ratchets-prompt-budget.ts";
+import {
+  REACT_COMPILER_ALLOWLIST_PATH, bailoutKey, formatBailout, listAppFiles, loadWebCompiler, measureAppBailouts, readAllowlist,
+  unlistedBailouts, type CompilerTransform, type ReactCompilerAllowlist,
+} from "./react-compiler-bailouts.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings } from "./ratchet-source.ts";
 
@@ -44,6 +48,8 @@ export const RATCHET_IDS = [
   "windows-split-paths",
   "os-side-effect-apis",
   "prompt-budget",
+  "react-compiler-bailouts",
+  "react-compiler-unlisted-bailouts",
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -108,6 +114,10 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
     "OS prompt, window, focus, sound, sleep, background-item and non-loopback listen APIs beyond OS_SIDE_EFFECT_ALLOWLIST (docs/design/os-side-effects.md)",
   "prompt-budget":
     "Bytes of resident agent prompt text and tool listing: instructions.rs string literals, resident skill cores, goat_call Common paths list and the MCP tools listed to every engine with their contract schemas (scripts/lib/ratchets-prompt-budget.ts)",
+  "react-compiler-bailouts":
+    "apps/web/src components and hooks React Compiler leaves uncompiled (fresh identities every render; scripts/react-compiler-bailouts.ts)",
+  "react-compiler-unlisted-bailouts":
+    "React Compiler bailouts missing from scripts/react-compiler-bailouts.json, and entries there that compile now",
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -634,6 +644,8 @@ export function measureRepoRatchets(
     "windows-split-paths": [],
     "os-side-effect-apis": [],
     "prompt-budget": [],
+    "react-compiler-bailouts": [],
+    "react-compiler-unlisted-bailouts": [],
   };
 
   for (const file of files) {
@@ -652,10 +664,62 @@ export function measureRepoRatchets(
   byRatchet["production-pre-exec"].push(...staleAllowlistFindings(repoRoot));
   byRatchet["goat2-host-src-lines"].push(...measureHostFacadeLines(repoRoot));
   byRatchet["prompt-budget"].push(...measurePromptBudget(repoRoot));
+  const compiler = measureReactCompilerRatchets(repoRoot);
+  byRatchet["react-compiler-bailouts"].push(...compiler.bailouts);
+  byRatchet["react-compiler-unlisted-bailouts"].push(...compiler.unlisted);
   const layers = measureCrateLayers(repoRoot);
   byRatchet["crates-without-layer"].push(...layers.missing);
   byRatchet["crate-layer-violations"].push(...layers.violations);
   return byRatchet;
+}
+
+/**
+ * React Compiler bailouts in apps/web/src (owner 2026-12-08: a render-time `ref.current =` made the compiler skip
+ * useDirectoryEntries and its fresh values looped FileBrowserPanel into a renderer OOM). Runs the compiler the app ships
+ * (oxc-transform-react, resolved from apps/web) on every production source. A bailout the allowlist does not name is
+ * reported first, as file:line (function: reasons); an allowlist entry that compiles now is reported as stale.
+ */
+export function measureReactCompilerRatchets(
+  repoRoot: string,
+  options: {
+    readonly files?: readonly string[];
+    readonly read?: (file: string) => string;
+    readonly allowlist?: ReactCompilerAllowlist;
+    readonly transform?: CompilerTransform;
+  } = {},
+): { bailouts: RatchetFinding[]; unlisted: RatchetFinding[] } {
+  const bailouts = measureAppBailouts(
+    repoRoot,
+    options.files ?? listAppFiles(repoRoot, "apps/web/src"),
+    "apps/web/src",
+    options.read,
+    options.transform ?? loadWebCompiler(repoRoot),
+  );
+  const { unlisted, stale } = unlistedBailouts(bailouts, options.allowlist ?? readAllowlist(repoRoot));
+  const unlistedKeys = new Set(unlisted.map(bailoutKey));
+  const ordered = [...unlisted, ...bailouts.filter((bailout) => !unlistedKeys.has(bailoutKey(bailout)))];
+  return {
+    bailouts: ordered.map((bailout) => ({
+      ratchet: "react-compiler-bailouts",
+      file: bailout.file,
+      line: bailout.line,
+      detail: (unlistedKeys.has(bailoutKey(bailout)) ? "NEW " : "") + formatBailout(bailout),
+    })),
+    unlisted: [
+      ...unlisted.map((bailout): RatchetFinding => ({
+        ratchet: "react-compiler-unlisted-bailouts",
+        file: bailout.file,
+        line: bailout.line,
+        detail: `${formatBailout(bailout)}; make it compile (node scripts/react-compiler-bailouts.ts ${bailout.file}) or allowlist "${bailoutKey(bailout)}" in ${REACT_COMPILER_ALLOWLIST_PATH} with the reason`,
+      })),
+      ...stale.map((key): RatchetFinding => ({
+        ratchet: "react-compiler-unlisted-bailouts",
+        file: key.slice(0, key.indexOf("#")),
+        line: 1,
+        detail: `"${key}" compiles now: remove it from ${REACT_COMPILER_ALLOWLIST_PATH}`,
+      })),
+    ],
+  };
 }
 
 /** One finding per .rs file under crates/goat2-host/src, weighted by its line count. */

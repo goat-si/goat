@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../lib/useLatest.ts";
 import { HostErrorText } from "../../i18n/HostErrorText";
 // Remote-machine and "All environments" support for Settings > Memory (P1 machine-scoped settings).
 // Keeps MemorySettingsPage.tsx well under the 1000-line ratchet while letting people configure all six
@@ -156,8 +157,7 @@ export function MemoryRemoteScopeView() {
 
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const scopeGenRef = useRef(scopeGeneration);
-  scopeGenRef.current = scopeGeneration;
+  const scopeGenRef = useLatestRef(scopeGeneration);
   const nextSaveIdRef = useRef(0);
   const latestSaveIdRef = useRef(0);
 

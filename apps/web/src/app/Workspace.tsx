@@ -1,3 +1,4 @@
+import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
 // The GOAT 2 workspace: rail, sidebar, top bar, the screen for the open mode, the command palette and the auth gates.
 import { startWorkspaceFocus } from "@v1/surfaces";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
@@ -111,11 +112,12 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // /settings/connections -> Machines), /projects/<key> opens Projects settings, /fleet opens Fleet, /decisions opens
   // Inbox, and "/<environmentId>/<threadId>" opens the thread (or its bot if it is a bot's home thread).
   const [settingsHash, setSettingsHash] = useState("");
+  const navigationStateRef = useLatestRef({ rows, projects });
   useEffect(() => {
     setV1Navigator((to) => {
       // Target cleanup can run in a child ref before the v1 location catches up to this render.
       // A hash-only navigation must not route using that potentially stale location.
-      const cur = shortcutStateRef.current;
+      const cur = navigationStateRef.current;
       const patch = resolveV1Navigation(to, { bots: cur.rows, projects: cur.projects });
       if (to.hashOnly) setSettingsHash(to.hash);
       if (patch) {
@@ -183,8 +185,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   }, [closeRightPanelOverlay, closeSidebarOverlay, modeHasSidebar, ui.mode]);
   const sidebarActivity = useSidebarActivityToggle();
   const sidebarActivityShortcutLabel = useSidebarActivityShortcutLabel();
-  const sidebarActivityRef = useRef(sidebarActivity);
-  sidebarActivityRef.current = sidebarActivity;
+  const sidebarActivityRef = useLatestRef(sidebarActivity);
   const expandedWithSidebar = responsiveSidebar.inlineOpen && modeHasSidebar;
   // Shortcuts and the palette read the cards when they fire, from the store (the workspace holds no cards).
   const shortcutState = () => ({
@@ -192,21 +193,20 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     rows,
     main,
     bot,
-    get cards() { return client.getSnapshot().state.cards; },
+    cards: client.getSnapshot().state.cards,
     projects,
     rightPanelOpen: responsiveRightPanel.effectiveOpen,
     rightPanelOverlayOpen: responsiveRightPanel.overlayOpen,
   });
-  const shortcutStateRef = useRef(shortcutState());
-  shortcutStateRef.current = shortcutState();
+  const shortcutStateRef = useLatestRef(shortcutState);
   useEffect(() => {
     const stopFocus = startWorkspaceFocus();
     const deps = () => ({
-      state: shortcutStateRef.current,
+      state: shortcutStateRef.current(),
       client,
       setUi,
       toggleSidebar: () => {
-        const mode = shortcutStateRef.current.ui.mode;
+        const mode = shortcutStateRef.current().ui.mode;
         if (mode !== "fleet") toggleSidebar();
       },
       toggleSidebarActivity: () => {
@@ -233,7 +233,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const lights = desktop ? <div data-no-drag="" style={{ width: 52, height: 12, flexShrink: 0 }} /> : <P.TrafficLights />;
   const openGoatHome = () => setUi({ mode: "bots", botId: "main", panelThreadId: null });
   const toggleSidebarActivity = () => {
-    if (shortcutStateRef.current.ui.mode !== "threads") return;
+    if (shortcutStateRef.current().ui.mode !== "threads") return;
     void sidebarActivity.toggleActivity();
   };
   const toggleModeSidebar = () => {
@@ -277,9 +277,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       />
     );
   };
+  const openSplitDialog = useStableCallback(() => { splitOriginMessage.current = document.activeElement?.closest<HTMLElement>("[data-message-id]")?.dataset.messageId ?? null; setSplitDialog(true); });
   const botTopBar = renderTopBar(
     bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
-    <P.TopActions split={btn(webT("split.open"), () => { splitOriginMessage.current = document.activeElement?.closest<HTMLElement>("[data-message-id]")?.dataset.messageId ?? null; setSplitDialog(true); }, { "data-split-opener": "" })} share={hiddenProps("share")} stamp={stamp}
+    <P.TopActions split={btn(webT("split.open"), openSplitDialog, { "data-split-opener": "" })} share={hiddenProps("share")} stamp={stamp}
       panel={btn(webT("nav.toggleRightPanel"), toggleBotRightPanel, { "aria-pressed": responsiveRightPanel.effectiveOpen, "data-active": responsiveRightPanel.effectiveOpen })} />,
   );
 
@@ -555,8 +556,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId } })} />} panel={botRightPanel} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 
-  const projectsUnavailableRef = useRef(projectsUnavailable);
-  projectsUnavailableRef.current = projectsUnavailable;
+  const projectsUnavailableRef = useLatestRef(projectsUnavailable);
   const paletteBots = useMemo(
     () =>
       rows.map((r) => ({
@@ -589,7 +589,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         return result.ok && action ? { ok: true, applied: action.applied } : { ok: false, error: result.error?.message ?? "Clone cancellation failed." };
       }}
       openProjectFolder={(workspaceRoot, options, machine) => openPaletteProject(client, workspaceRoot, options, machine)}
-      cards={() => shortcutStateRef.current.cards}
+      cards={() => shortcutStateRef.current().cards}
       openThread={(threadId) => setUi({ mode: "threads", threadId })}
       openNewThread={() => setUi({ mode: "threads", threadId: null })}
       openBot={(botId) => setUi({ mode: "bots", botId, panelThreadId: null })}
@@ -599,10 +599,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       bots={paletteBots}
       cwd={activePaletteCwd}
       activeThreadId={activePaletteThreadId}
-      isNewChatOpen={() => shortcutStateRef.current.ui.mode === "threads" && shortcutStateRef.current.ui.threadId === null}
+      isNewChatOpen={() => { const current = shortcutStateRef.current().ui; return current.mode === "threads" && current.threadId === null; }}
       onToggleRightPanel={() => {
-        if (shortcutStateRef.current.ui.mode === "threads") {
-          toggleThreadRightPanel(shortcutStateRef.current.ui.threadId);
+        const current = shortcutStateRef.current().ui;
+        if (current.mode === "threads") {
+          toggleThreadRightPanel(current.threadId);
         } else {
           toggleBotRightPanel();
         }

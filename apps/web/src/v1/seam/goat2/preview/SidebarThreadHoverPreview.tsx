@@ -17,6 +17,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { useShallow } from "zustand/react/shallow";
 import { useRightPanelStore, type RightPanelSurface } from "../../../rightPanelStore";
 import { useGoat2BrowserTabsStore } from "../../previewStateStore";
@@ -154,7 +155,7 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
     });
   };
 
-  const latestHandlersRef = useRef({
+  const latestHandlersRef = useLatestRef({
     enabled,
     open: hover.open,
     onTriggerEnter: hover.onTriggerEnter,
@@ -162,14 +163,6 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
     closeImmediately: hover.closeImmediately,
     measureAnchor,
   });
-  latestHandlersRef.current = {
-    enabled,
-    open: hover.open,
-    onTriggerEnter: hover.onTriggerEnter,
-    onTriggerLeave: hover.onTriggerLeave,
-    closeImmediately: hover.closeImmediately,
-    measureAnchor,
-  };
 
   const hasSpace = space !== null;
   const useFragmentDomAttachment = explicitThreadKey !== undefined;

@@ -1,6 +1,7 @@
+import { useLatestRef } from "../../../../lib/useLatest";
 // Physical Esc emergency-stop keyboard listener hook and concise single-line thread history record
 // with explicit-only resume (never auto-resumes).
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useCuaCopy, type CuaLocale } from "./cuaCopy.ts";
 import { StopSquareGlyph } from "./cuaIcons.tsx";
 
@@ -88,8 +89,7 @@ export function useEscEmergencyStop({
   target,
   capture = false,
 }: UseEscEmergencyStopOptions): void {
-  const onStopRef = useRef(onEmergencyStop);
-  onStopRef.current = onEmergencyStop;
+  const onStopRef = useLatestRef(onEmergencyStop);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to external window keydown events only while computer use is active.
   useEffect(() => {

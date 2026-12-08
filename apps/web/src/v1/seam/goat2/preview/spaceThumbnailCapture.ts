@@ -3,6 +3,7 @@
 // or agent action settle, while skipping private tabs, sensitive URLs, and password-bearing pages.
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import { useEffect, useRef } from "react";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import type { PreviewBridge } from "../../../components/preview/previewBridge";
 import { selectTabAgentCursorPhase, useAgentCursorStore } from "../browser/agentCursorStore";
 import {
@@ -275,8 +276,7 @@ export function useSpacePreviewThumbnailCapture(input: UseSpacePreviewThumbnailC
   );
 
   const privateRef = useRef(false);
-  const latestRef = useRef({ threadId, tabId, runtimeTabId, url, visible, settled, unreachable });
-  latestRef.current = { threadId, tabId, runtimeTabId, url, visible, settled, unreachable };
+  const latestRef = useLatestRef({ threadId, tabId, runtimeTabId, url, visible, settled, unreachable });
   const lastCaptureRef = useRef<{ readonly url: string; readonly at: number }>({ url: "", at: 0 });
   const prevVisibleRef = useRef(visible);
   const prevAgentBusyRef = useRef(controller === "agent" || isActiveAgentPhase(cursorPhase));

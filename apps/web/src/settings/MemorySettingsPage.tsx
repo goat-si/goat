@@ -1,3 +1,4 @@
+import { useLatestRef } from "../lib/useLatest.ts";
 // Settings > Memory: calm achromatic 3-tab surface following $dev-design and frozen contracts.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { setV1Location, V1Boundary } from "@v1/surfaces";
@@ -156,12 +157,9 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const searchReqSeq = useRef(0);
   const historyReqSeq = useRef(0);
   const promptReqSeq = useRef(0);
-  const selectedPathRef = useRef<string | null>(selectedPath);
-  selectedPathRef.current = selectedPath;
-  const activeFileRef = useRef<MemoryFileDocument | null>(activeFile);
-  activeFileRef.current = activeFile;
-  const filesRef = useRef<readonly MemoryFileEntry[]>(files);
-  filesRef.current = files;
+  const selectedPathRef = useLatestRef(selectedPath);
+  const activeFileRef = useLatestRef(activeFile);
+  const filesRef = useLatestRef(files);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Sync lifted v1 router location for Settings navigation highlight on mount and unmount.
   useLayoutEffect(() => {
