@@ -39,10 +39,10 @@ describe("pull request wire values", () => {
     ]);
   });
 
-  it("reads an unknown check status as neutral so a finished run never shows as running", () => {
+  it("reads a check status the client does not know as neutral", () => {
     const known = ["pending", "action-required", "success", "failure", "skipped", "neutral", "cancelled"];
     expect(known.map(normalizePullRequestCheckStatus)).toEqual(known);
-    expect(normalizePullRequestCheckStatus("queued")).toBe("neutral");
+    expect(normalizePullRequestCheckStatus("stale")).toBe("neutral");
     expect(normalizePullRequestCheckStatus("")).toBe("neutral");
   });
 

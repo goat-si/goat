@@ -43,8 +43,8 @@ modules nothing imports found only test setup files and Vite alias targets. Noth
 
 ## Drift found and settled
 
-1. Unknown PR check status: the web read it as `neutral`, the phone as `pending` (a finished run kept showing as
-   running). Both now read `neutral`, as GOAT 1's GitHub mapper does for a conclusion it does not know
+1. Unknown PR check status: the web read it as `neutral`, the phone as `pending`. The host already maps forge states
+   into the known set (unfinished runs arrive as `pending`), so an unknown value is one a newer host added. Both now read `neutral`, as GOAT 1's GitHub mapper does for a conclusion it does not know
    (`packages/v1/source-control-github/src/server/gitHubPullRequestJson.ts`). Regression:
    `packages/v1/client-runtime/src/goat2/prMethods.refresh.test.ts` "reads a check status it does not know as neutral
    on the phone like the web", failing on the old `prMethods.ts`

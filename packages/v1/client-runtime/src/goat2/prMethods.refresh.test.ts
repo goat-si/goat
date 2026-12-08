@@ -91,7 +91,7 @@ describe("GOAT 2 pull request check statuses", () => {
                 pullRequestDetail: {
                   summary: SUMMARY,
                   checks: [
-                    { name: "ci", status: "queued", description: null, url: null },
+                    { name: "ci", status: "stale", description: null, url: null },
                     { name: "lint", status: "success", description: null, url: null },
                   ],
                 },
