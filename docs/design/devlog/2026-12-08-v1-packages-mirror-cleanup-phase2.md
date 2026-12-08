@@ -81,6 +81,8 @@ On `goat2_refactor_v1_mirror_phase2`, base `e9b1e65843`, Linux (cc-05):
 - `apps/forge-helper` `pnpm run typecheck` -> exit 0; `pnpm run test` -> 211 passed, 278 passed / 1 skipped.
 - `node apps/forge-helper/scripts/check-v1.ts` -> the 3 vendored GitHub drifts Phase 1 recorded, nothing else.
 - `pnpm check:ratchets` -> exit 0; `node scripts/check-discipline.ts` -> 0 findings; `pnpm check:i18n` -> 0 problems.
+- Independent review (Codex gpt-6.1-terra, xhigh, round 1 on `a009cbd548`): APPROVE, no P0/P1; two P2 (Open Gaps 5-6)
+  and one P3 (`docs/PROVENANCE.md` mirror paths, fixed: 8 paths and the themePalettes row).
 
 NOT RUN: mobile test suite and simulator (no mobile file or phone-read value changes: the phone's palettes,
 goatConnect text and keybinding consumers are unchanged), browser and e2e suites, Windows path handling of the plugin.
@@ -95,3 +97,10 @@ Phase 3 readiness, `client-runtime` (162 mirror files, 46 differ, observed on `e
 3. P3: GOAT 2 code imports two client-runtime mirror files directly (`providers/view.ts`, `providers/ModelChip.tsx`,
    `threads/contextWindowCatalog.ts`), and `scripts/lib/os-side-effect-allowlist.ts` lists 2 of its paths.
 4. P3 (outside this lane, unchanged): the forge helper's 3 vendored GitHub server files drift from its manifest.
+5. P2 (review r1): a bridged module's packages/v1 file is no longer hash-checked by the lift, yet the themePalettes seam
+   re-exports it (and `oklabMix.ts` behind it); a packages/v1 edit there changes the web without a lift failure. Fix
+   forward: check `bridge:` workspace files in place against GOAT 1 (or an `adapted:` record) too.
+6. P2 (review r1): `vite-plugin-v1.ts` routes to the seam only relative imports from inside the in-place packages; an
+   absolute import, or a relative one from other web code, reaches the packages/v1 file, and a redirect drops an import
+   query. No current importer does either (all use the alias or the package-relative path). Fix forward: cover or
+   reject those forms, with a resolver test.

@@ -1974,8 +1974,8 @@ v1 apps/desktop/src/preview/Manager.ts is split into TabLife.ts / Input.ts / Con
 | apps/web/src/v1/browser/useBrowserViewportResize.ts | apps/web/src/browser/useBrowserViewportResize.ts:1-253 | verbatim (scripts/v1-lift.d/browser.txt): viewport resize hook HostedBrowserWebview uses |
 | apps/web/src/v1/browser/browserDeviceToolbarState.ts | apps/web/src/browser/browserDeviceToolbarState.ts:1-11 | verbatim (scripts/v1-lift.d/browser.txt): reached by BrowserDeviceToolbar |
 | apps/web/src/v1/hooks/useViewportSize.ts | apps/web/src/hooks/useViewportSize.ts:1-15 | verbatim (scripts/v1-lift.d/browser.txt): window size for the hidden guest's size |
-| apps/web/src/v1/packages/shared/src/preview.ts | packages/shared/src/preview.ts:1-256 | verbatim (auto-lift, reached by PreviewAddressBar): resolveAddressBarInput, resolveSearchUrlTemplate |
-| apps/web/src/v1/packages/shared/src/previewViewport.ts | packages/shared/src/previewViewport.ts:1-174 | verbatim (auto-lift, reached by browserViewportLayout) |
+| packages/v1/shared/src/preview.ts | packages/shared/src/preview.ts:1-256 | verbatim (auto-lift, reached by PreviewAddressBar): resolveAddressBarInput, resolveSearchUrlTemplate |
+| packages/v1/shared/src/previewViewport.ts | packages/shared/src/previewViewport.ts:1-174 | verbatim (auto-lift, reached by browserViewportLayout) |
 | apps/web/src/v1/browser/browserSurfaceStore.test.ts | apps/web/src/browser/browserSurfaceStore.test.ts:1-71 | verbatim v1 test, runs in GOAT 2 vitest unit |
 | apps/web/src/v1/browser/hostedBrowserWebviewStyle.test.ts | apps/web/src/browser/hostedBrowserWebviewStyle.test.ts:1-30 | verbatim v1 test, runs in GOAT 2 vitest unit |
 | apps/web/src/v1/browser/browserViewportLayout.test.ts | apps/web/src/browser/browserViewportLayout.test.ts:1-102 | verbatim v1 test, runs in GOAT 2 vitest unit |
@@ -2533,7 +2533,7 @@ R-D's phones contract (goat2_mesh_phone_contract bf038bb855c, docs/design/mesh-p
 
 | GOAT 2 path | Source | How |
 |---|---|---|
-| `apps/web/src/v1/components/ui/qr-code.tsx`, `apps/web/src/v1/packages/shared/src/qrCode.ts` | v1 same paths (`@goat/shared/qrCode`, vendored Project Nayuki encoder, MIT) | verbatim (scripts/v1-lift.d/fleet.txt); reached through `@v1/surfaces` V1QRCodeSvg |
+| `apps/web/src/v1/components/ui/qr-code.tsx`, `packages/v1/shared/src/qrCode.ts` | v1 same paths (`@goat/shared/qrCode`, vendored Project Nayuki encoder, MIT) | verbatim (scripts/v1-lift.d/fleet.txt); reached through `@v1/surfaces` V1QRCodeSvg |
 | `apps/web/src/settings/DevicesSection.tsx` | v1 `apps/web/src/components/settings/AuthorizedClientsSettings.tsx` (QRCodeSvg with an expiry countdown, paired list with revoke) | adapted to Paper M1 "Devices that can connect": Pair a device (create_phone_invite; the QR text only in component state), a waiting phone's six-digit code with Accept / Decline (answer_phone_pairing), rows with Remove… and Revoke all others (one remove_phones, behind the app-root confirm); live only while host_status.phones is present, otherwise the board's Planned section |
 | `apps/web/src/host/phones.ts` (`PhonesFeedController`), `client.ts` watchPhones | none | new: subscribe_host_status for the capability, subscribe_phones only while it is present; waiting pairings dropped on reconnect (the host replays every waiting one, R-D doc b8b4ba39251); the last endings kept with their invite |
 | `apps/web/src/host/fakeHost.ts` servePhones, scanPhoneInvite | none | new: e2e hooks; the demo serves phones only after servePhones() |
@@ -3182,7 +3182,7 @@ Sources read from GOAT v1 (`goat-si/goat` `@916b5ccc1b2`, MIT). Zero new crate o
 
 ## Wave 5 Slice 2: Composer Triggers (`@ / # / $ / /`) & Inline TipTap Chips (Neon Worker 24 `goat2_neon_w5_tiptap_composer_s2`, 2026-11-30)
 
-Sources read from GOAT v1 (`goat-si/goat` `@916b5ccc1b2`, MIT). 100% Pure TS/Web — zero Rust edits; reuses lifted read-only `apps/web/src/v1/packages/shared/src/composerTrigger.ts`, `apps/web/src/v1/components/ContextChip.tsx`, and `apps/web/src/v1/components/composerInlineChip.ts` without modifying verbatim lifted files; preserves S24 `+` attachment button, `0698ff6` `ContextUsageRing`, and `sideChat/*` intact.
+Sources read from GOAT v1 (`goat-si/goat` `@916b5ccc1b2`, MIT). 100% Pure TS/Web — zero Rust edits; reuses lifted read-only `packages/v1/shared/src/composerTrigger.ts`, `apps/web/src/v1/components/ContextChip.tsx`, and `apps/web/src/v1/components/composerInlineChip.ts` without modifying verbatim lifted files; preserves S24 `+` attachment button, `0698ff6` `ContextUsageRing`, and `sideChat/*` intact.
 
 | GOAT 2 path | v1 source (`@916b5ccc1b2`) | How |
 |---|---|---|
@@ -3244,7 +3244,7 @@ Owner ruling (Aside): replace the custom Wave 6-W2 palette (`c50d19d6e62`) and d
 | `packages/client-runtime/src/threadPullRequestCompatibility.ts` | `packages/client-runtime/src/threadPullRequestCompatibility.ts` (`pkg:@goat/client-runtime/thread-pull-request-compatibility`) | verbatim (`v1-lift.d/palette.txt`) |
 | `packages/client-runtime/src/threadReference.ts` | `packages/client-runtime/src/threadReference.ts` (`pkg:@goat/client-runtime/thread-reference`) | verbatim (`v1-lift.d/palette.txt`) |
 | `packages/shared/src/cloneUrl.ts` | `packages/shared/src/cloneUrl.ts` (`pkg:@goat/shared/cloneUrl`) | verbatim (`v1-lift.d/palette.txt`) |
-| `packages/shared/src/themePalettes.ts` | `packages/shared/src/themePalettes.ts` (`pkg:@goat/shared/themePalettes`) | verbatim (`v1-lift.d/palette.txt`) |
+| `seam/packages/shared/src/themePalettes.ts` over `packages/v1/shared/src/themePalettes.ts` | `packages/shared/src/themePalettes.ts` (`bridge:` in `v1-lift.d/design_system.txt`) | re-exports GOAT 1 except the default palettes' codeBackground (DESIGN.md --surface-code-well); the phone keeps GOAT 1's values |
 
 ### Bridged / Extended Seams (`apps/web/src/v1/seam/...`)
 
@@ -3368,7 +3368,7 @@ Verbatim lift of GOAT 1 `@916b5ccc1b2` diagnostic display/formatting primitives 
 
 | GOAT 2 path | v1 source | How |
 |---|---|---|
-| `apps/web/src/v1/components/settings/{AboutVersionTitle,OpenSourceLicenses}.tsx`, `apps/web/src/v1/packages/shared/src/thirdPartyLicenses.ts` | same paths under apps/web/src, `packages/shared/src/thirdPartyLicenses.ts` | verbatim (`scripts/v1-lift.d/about.txt`): the copyable version title, the Third-party notices panel (load from `/third-party-licenses.json`, count, search, one open notice at a time, retry on a failed load) and the manifest decoder/filter |
+| `apps/web/src/v1/components/settings/{AboutVersionTitle,OpenSourceLicenses}.tsx`, `packages/v1/shared/src/thirdPartyLicenses.ts` | same paths under apps/web/src, `packages/shared/src/thirdPartyLicenses.ts` | verbatim (`scripts/v1-lift.d/about.txt`): the copyable version title, the Third-party notices panel (load from `/third-party-licenses.json`, count, search, one open notice at a time, retry on a failed load) and the manifest decoder/filter |
 | `apps/web/src/v1/assets/fonts/Pretendard-LICENSE.txt`, `apps/web/src/v1/components/BOAT-LOGO-NOTICE`, `apps/web/src/v1/components/files/office/LICENSE.opencode`, `apps/web/src/v1/components/files/pdf/{PDFJS-ASSET-NOTICES,SYNARA-LICENSE}` | same paths under apps/web/src | verbatim (`about.txt`): web notice files `third-party-licenses.config.json` names |
 | `apps/web/src/v1/seam/branding.ts` | apps/web/src/branding.ts | seam: `APP_VERSION` is the Dev build stamp from `window.goat2Host.build` (12-char goat2 commit, `+dirty`; the label of apps/desktop/src/main.ts), else the prototype's `VITE_GOAT2_COMMIT`, else "unknown" (v1: release semver from `import.meta.env.APP_VERSION`) |
 | `apps/web/src/v1/seam/goat2/AboutSettingsScreen.tsx`, `surfaces.ts` / `surfaces.types.ts` `AboutSettingsScreen` | components/settings/SettingsPanels.tsx:1336-1380 (About section), :1404-1416 (Open source licenses row); AboutVersionSection.tsx (update text) | adapted: Version row (lifted title, description = branch and build time), Icons row (v1 verbatim), Open source licenses row opening v1's panel inside About with a way back (v1: its own route). Updates: v1's update button, install policy and track rows wait for the updater (P6-H); an Updates row says "Automatic updates are not available in this build." (v1's sentence) "Install a newer Dev build to update." Not carried: mobile app / nightly beta rows, privacy policy, Diagnostics |
@@ -4229,7 +4229,7 @@ GOAT 1 references at `916b5ccc1b2`; full note in `docs/parity/failed-marks.md`.
 |---|---|---|
 | apps/web/src/v1/seam/goat2/forge/useViewedFiles.ts | goat-si/goat @ 98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84: apps/web/src/components/pullRequest/PullRequestCodeTab.tsx:606-625; apps/web/src/components/pullRequest/filesViewedStore.ts:74-86 | Adapt optimistic viewed-file toggle and rollback to GOAT 2 host admission, with unknown-outcome refresh gating. |
 | apps/web/src/v1/components/pullRequest/PullRequestCodeTab.tsx; apps/web/src/v1/seam/goat2/forge/V1PullRequestCode.tsx | goat-si/goat @ 98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84: apps/web/src/components/pullRequest/PullRequestCodeTab.tsx:557-603,748-773,970-1010 | Adapt viewer-state folding, header indicator and count to the GOAT 2 host read, retaining truncation. |
-| apps/web/src/v1/components/pullRequest/{PullRequestCodeTab.tsx,PullRequestDiffCommitMenu.tsx,pullRequestDiffModel.ts}; apps/web/src/v1/seam/goat2/forge/V1PullRequestCode.tsx; apps/web/src/v1/packages/shared/src/diffCutLines.ts | goat-si/goat @ 916b5ccc1b2: apps/web/src/components/pullRequest/PullRequestCodeTab.tsx:240-325,350-462,540-580,710-730,925-960,1309-1419; PullRequestDiffCommitMenu.tsx; pullRequestDiffModel.ts; packages/shared/src/diffCutLines.ts | Read-only PR diff, lifted model/menu and existing v1 diff viewer/tree. GOAT 2 host frames replace v1 query; review writes and viewed marks omitted. |
+| apps/web/src/v1/components/pullRequest/{PullRequestCodeTab.tsx,PullRequestDiffCommitMenu.tsx,pullRequestDiffModel.ts}; apps/web/src/v1/seam/goat2/forge/V1PullRequestCode.tsx; packages/v1/shared/src/diffCutLines.ts | goat-si/goat @ 916b5ccc1b2: apps/web/src/components/pullRequest/PullRequestCodeTab.tsx:240-325,350-462,540-580,710-730,925-960,1309-1419; PullRequestDiffCommitMenu.tsx; pullRequestDiffModel.ts; packages/shared/src/diffCutLines.ts | Read-only PR diff, lifted model/menu and existing v1 diff viewer/tree. GOAT 2 host frames replace v1 query; review writes and viewed marks omitted. |
 
 ## Machine-scoped settings across the fleet (`goat2_settings_fleet_scope_web`, 2026-12-04)
 
@@ -4469,7 +4469,7 @@ GOAT 1 source pin: `916b5ccc1b2`.
 | `pnpm-workspace.yaml` `allowBuilds.koffi: false` | `pnpm-workspace.yaml:20-21` | Verbatim rule and reason. |
 | `apps/desktop/src/backend/speechHelperEnv.ts`, `apps/desktop/src/main.ts` | `apps/server/src/speech/native.ts:207-216` | Adapted: the packaged app's Electron binary runs the helper as Node, through the forge helper's env contract (`GOAT2_SPEECH_HELPER_{ENTRY,NODE,RUN_AS_NODE}`). |
 | `scripts/stage-speech-helper.sh`, `scripts/build-dev-app.sh` | - (new) | Mirrors `stage-forge-helper.sh`; the staged tree and the signed Dev app must answer a `probe` from transcribe-cpp. |
-| `apps/web/src/v1/packages/shared/src/keybindings.ts` (`DEFAULT_KEYBINDINGS`, adapted), `apps/web/src/ui-state/{shortcuts,v1ShortcutsDispatch}.ts` (`open_composer_control`, `steer_queued_message`), `apps/web/src/v1/seam/goat2/composer/ComposerQueuedMessages.tsx` (`data-queued-steer`) | `packages/shared/src/keybindings.ts:168-300`, `apps/web/src/components/chat/composerShortcuts.ts`, `ChatComposer.tsx:3043-3061` (`openControl`), `ChatView.tsx:2812` (`thread.steerQueuedMessage`) @ `916b5ccc1b2` | Adapted: GOAT 1's default set less 14 rules GOAT 2 has no handler for (listed with lines in `docs/lanes/goat2_p6_keyboard.md`); the composer control shortcuts open the visible enabled `data-composer-shortcut` trigger as `openControl` did, and steer clicks the first marked Steer button of the running thread's queue in place of `QueuedRunsControl.steerNext`. |
+| `packages/v1/shared/src/keybindings.ts` (`DEFAULT_KEYBINDINGS`, adapted), `apps/web/src/ui-state/{shortcuts,v1ShortcutsDispatch}.ts` (`open_composer_control`, `steer_queued_message`), `apps/web/src/v1/seam/goat2/composer/ComposerQueuedMessages.tsx` (`data-queued-steer`) | `packages/shared/src/keybindings.ts:168-300`, `apps/web/src/components/chat/composerShortcuts.ts`, `ChatComposer.tsx:3043-3061` (`openControl`), `ChatView.tsx:2812` (`thread.steerQueuedMessage`) @ `916b5ccc1b2` | Adapted: GOAT 1's default set less 14 rules GOAT 2 has no handler for (listed with lines in `docs/lanes/goat2_p6_keyboard.md`); the composer control shortcuts open the visible enabled `data-composer-shortcut` trigger as `openControl` did, and steer clicks the first marked Steer button of the running thread's queue in place of `QueuedRunsControl.steerNext`. |
 
 ## Worktrees under their main checkout, "No project" for other folders (goat2_worktree_projects, 2026-12-05), from goat-si/goat `916b5ccc1b2` (MIT)
 
@@ -4501,7 +4501,7 @@ GOAT 1 source pin: `916b5ccc1b2`.
 
 | GOAT 2 | GOAT 1 (`916b5ccc1b2`) | Treatment |
 |---|---|---|
-| `apps/web/src/v1/lib/{imageCompression,imageCanvas,imageCompression.worker}.ts`, `apps/web/src/v1/packages/client-runtime/src/imageAttachmentSize.ts`, `apps/web/src/v1/packages/shared/src/imageDimensions.ts` (`scripts/v1-lift.d/composer_images.txt`), `heic-to` 1.5.2 | same paths | Verbatim lifts; `heic-to` at GOAT 1's locked version. |
+| `apps/web/src/v1/lib/{imageCompression,imageCanvas,imageCompression.worker}.ts`, `apps/web/src/v1/packages/client-runtime/src/imageAttachmentSize.ts`, `packages/v1/shared/src/imageDimensions.ts` (`scripts/v1-lift.d/composer_images.txt`), `heic-to` 1.5.2 | same paths | Verbatim lifts; `heic-to` at GOAT 1's locked version. |
 | `apps/web/src/v1/seam/goat2/useComposerAttachmentUploads.ts` | `apps/web/src/components/chat/useComposerAttachmentIntake.ts:245-346`, `preparingComposerImages.ts` | Adapted: every GIF/JPEG/PNG/WebP/HEIC image runs through `prepareImageForAttachment` (2000 px longest side, under the 10 MB image limit, HEIC to JPEG) one at a time before its upload starts; while it prepares its tile shows as uploading and holds its slot, so sending waits; GOAT 1's "could not be read as an image" and "too large to attach, even after compression" messages. |
 ## Offline voice input: model dialog (goat2_ts_p6_voice_offline S4, 2026-12-05)
 
