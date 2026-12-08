@@ -1792,23 +1792,67 @@ mod tests {
     }
 
     #[test]
-    fn artifact_commands_and_subscriptions_are_local_ui_only() {
-        let samples = [
+    fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_local_ui_only() {
+        // ART-UX (owner 2026-12-08): a phone or the owner's hosted web views this host's artifacts.
+        let id = "art_00000000000000000000000000000000";
+        let shell = json!({"kind":"web","origin":"https://app.trygoat.ai"});
+        let reads = [
             json!({"type":"artifact_list"}),
-            json!({"type":"artifact_get","artifactId":"art_00000000000000000000000000000000"}),
-            json!({"type":"artifact_read_text","artifactId":"art_00000000000000000000000000000000"}),
-            json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
-            json!({"type":"artifact_promote","threadId":"t","path":"a"}),
-            json!({"type":"artifact_restore","artifactId":"art_00000000000000000000000000000000","version":1,"expectedVersion":1}),
+            json!({"type":"artifact_get","artifactId":id}),
+            json!({"type":"artifact_read_text","artifactId":id}),
+            json!({"type":"artifact_render_open","artifactId":id,"shell":shell}),
         ];
-        for mut sample in samples {
+        let frame = |mut sample: serde_json::Value| {
             sample["reqId"] = json!("r");
             sample["clientRequestId"] = json!("c");
-            let frame: ClientFrame = serde_json::from_value(sample).unwrap();
-            assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+            serde_json::from_value::<ClientFrame>(sample).unwrap()
+        };
+        for sample in reads.clone() {
+            let read = frame(sample.clone());
+            assert_eq!(
+                phone_frame_policy(&read),
+                PhoneFramePolicy::Scope("orchestration:read"),
+                "{sample}"
+            );
+            assert!(
+                phone_frame_allowed_for_scopes(&read, &["orchestration:read"]),
+                "{sample}"
+            );
+            assert!(
+                !phone_frame_allowed_for_scopes(&read, &["memory:read"]),
+                "{sample}"
+            );
+            // Another machine's artifacts: read from that machine itself (1-hop), never through this host.
+            let mut remote = sample.clone();
+            remote["machine"] = json!({"nodeId":"peer","name":"Peer"});
+            assert_eq!(
+                phone_frame_policy(&frame(remote)),
+                PhoneFramePolicy::LocalUiOnly,
+                "{sample}"
+            );
         }
-        let feed: ClientFrame = serde_json::from_value(json!({"type":"subscribe_artifacts","subId":"a","machine":{"nodeId":"peer","name":"Peer"}})).unwrap();
-        assert_eq!(phone_frame_policy(&feed), PhoneFramePolicy::LocalUiOnly);
+        for sample in [
+            json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
+            json!({"type":"artifact_promote","threadId":"t","path":"a"}),
+            json!({"type":"artifact_restore","artifactId":id,"version":1,"expectedVersion":1}),
+        ] {
+            assert_eq!(
+                phone_frame_policy(&frame(sample.clone())),
+                PhoneFramePolicy::LocalUiOnly,
+                "{sample}"
+            );
+        }
+        let feed: ClientFrame =
+            serde_json::from_value(json!({"type":"subscribe_artifacts","subId":"a"})).unwrap();
+        assert_eq!(
+            phone_frame_policy(&feed),
+            PhoneFramePolicy::Scope("orchestration:read")
+        );
+        let remote_feed: ClientFrame = serde_json::from_value(json!({"type":"subscribe_artifacts","subId":"a","machine":{"nodeId":"peer","name":"Peer"}})).unwrap();
+        assert_eq!(
+            phone_frame_policy(&remote_feed),
+            PhoneFramePolicy::LocalUiOnly
+        );
     }
 
     #[test]

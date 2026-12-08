@@ -4,4 +4,9 @@
  * What an artifact may do when it runs. Every capability is off by default; P1-A never turns
  * one on (the bridges they gate arrive in later phases).
  */
-export type ArtifactCapabilities = { ai: boolean, storage: boolean, offlineSnapshot: boolean, share: boolean, };
+export type ArtifactCapabilities = { ai: boolean, storage: boolean, offlineSnapshot: boolean,
+/**
+ * A published copy of a pinned version exists (public publishing,
+ * `docs/design/artifacts-publish.md`); always `false` until that design ships.
+ */
+share: boolean, };

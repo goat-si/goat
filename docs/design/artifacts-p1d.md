@@ -102,3 +102,24 @@ Phones are refused for now (`phone_frame_policy`): the mobile surface is Phase 2
   diffed, the feed reuses a machine's list object until that machine changes, and the footer counts answered/total
   machines with the Connect Hub card.
 - artifact.create / promote default to the calling thread's project (host side) unless the call names one.
+
+## 6. ART-UX (2026-12-08): the owner's hosted web views artifacts
+
+The hosted web (`app.trygoat.ai`, signed in with the owner's account) reaches one machine at a time through the Pen
+relay: `POST /v2/ws-ticket` -> `/v2/tunnel/<nodeId>` -> Noise_IK -> `GET /ws` (`hostedPenTransport.ts`). On that
+machine it is a same-account verified client on the phone router.
+
+- **Policy** (`phone_frame_policy`): `subscribe_artifacts`, `artifact_list`, `artifact_get`,
+  `artifact_read_text` and `artifact_render_open` without `machine` need scope `orchestration:read`; with `machine`
+  they stay local UI only (a phone or the hosted web reads another machine from that machine itself, 1-hop), and every
+  write (`artifact_create`, `promote`, `restore`) stays local UI only. `host_status.remoteArtifacts` is false there.
+- **Routes**: the phone router serves `/api/artifacts/render/...` and `/api/artifacts/storage/...` (behind the same
+  admitted-client check), so the render a hosted shell opened is read over the same E2EE session.
+- **Frame**: an iframe cannot load a URL through a JS tunnel, so the hosted web frames its own page
+  `/artifact-shell.html` (served with the route's policy: `HTML_CSP`, `frame-ancestors 'self'`, `sandbox
+  allow-scripts allow-forms`, `FRAME_PERMISSIONS_POLICY`), reads the render document through the Pen session
+  (`HostedPenTransport.httpFetch`, origin `http://goat2.pen`), and posts it once to that page, which takes one document
+  only from its parent window and writes it into itself. The storage bridge is the desktop one: the first hello with its
+  port, storage calls with the handle over the same session; a later navigation closes it. No render URL or token ever
+  reaches a frame's address.
+- **Offline**: with no open session the panel says the machine is offline.

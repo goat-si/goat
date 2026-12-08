@@ -83,3 +83,39 @@ describe("hosted artifact frame (ART-UX)", () => {
     detach();
   });
 });
+
+describe("hosted ArtifactFrame (ART-UX)", () => {
+  it("frames the hosted frame page, never the render URL, and runs the document read through the tunnel", async () => {
+    const { createElement } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { act } = await import("react");
+    const { ArtifactFrame } = await import("./ArtifactFrame.tsx");
+    const { setHostedHttpSource } = await import("../hosted/hostedHttp.ts");
+    const requests: string[] = [];
+    const tunnel = (async (url: string, init?: RequestInit) => {
+      requests.push((init?.method ?? "GET") + " " + url);
+      if (url.endsWith(RENDER.renderUrl)) return new Response(DOCUMENT, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+      return new Response(JSON.stringify({ value: null }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    setHostedHttpSource(() => tunnel);
+    const client = { command: async () => ({ type: "command_result", reqId: "r", ok: true, value: { artifactRender: RENDER } }) };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const reply = marker("reply");
+    try {
+      await act(async () => {
+        root.render(createElement(ArtifactFrame, { client: client as never, artifact: { artifactId: "a", machine: null }, version: 1, title: "Hosted", storage: true }));
+      });
+      expect(await reply).toEqual({ id: 1, ok: true, value: null });
+      const iframe = host.querySelector("iframe[data-artifact-frame]");
+      expect(iframe?.getAttribute("src")).toBe(ARTIFACT_SHELL_PATH);
+      expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+      expect(requests).toEqual(["GET http://goat2.pen" + RENDER.renderUrl, "POST http://goat2.pen/api/artifacts/storage/set"]);
+    } finally {
+      await act(async () => { root.unmount(); });
+      host.remove();
+      setHostedHttpSource(null);
+    }
+  });
+});

@@ -46,12 +46,17 @@
             .unwrap();
         let host = Arc::new(
             crate::core::Host::open(
-                crate::core::HostOptions::new(
-                    data.clone(),
-                    1,
-                    "secret-ui-token".into(),
-                    data.display().to_string(),
-                ),
+                {
+                    let mut options = crate::core::HostOptions::new(
+                        data.clone(),
+                        1,
+                        "secret-ui-token".into(),
+                        data.display().to_string(),
+                    );
+                    // ART-UX: the hosted web reads this host's artifacts (whatever GOAT2_ARTIFACTS_STORE says).
+                    options.artifacts_store_enabled = Some(true);
+                    options
+                },
                 store.clone(),
                 Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
                 crate::stall::StallRecorder::open(&data).unwrap(),
@@ -93,7 +98,8 @@
                 uploads: Some(uploads.clone()),
                 speech: Some(speech),
                 push_target: None,
-                artifacts: None,
+                artifacts: crate::api::WsHost::artifact_render(&*host)
+                    .map(|svc| goat2_host_assets::artifact_render::router(Some(svc))),
             },
         );
         let (tx, rx) = mpsc::channel(32);
