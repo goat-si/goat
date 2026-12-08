@@ -222,6 +222,7 @@ vi.mock("../workspace/AndroidWorkspaceNavigation", () => ({
   AndroidWorkspaceNavigation: () => null,
   ANDROID_WORKSPACE_RAIL_WIDTH: 72,
 }));
+vi.mock("../workspace/WorkspaceMuseDock", () => ({ WorkspaceMuseDock: () => null }));
 vi.mock("../workspace/AndroidWorkspaceSidebar", () => ({
   AndroidWorkspaceSidebar: ({ children }: { children: ReactNode }) => children,
 }));
