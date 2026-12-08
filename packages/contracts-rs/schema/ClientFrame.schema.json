@@ -1235,10 +1235,99 @@
     },
     "IssueSearchInput": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "createdSince"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "offset"
+              ]
+            },
+            "properties": {
+              "assignedToMe": {
+                "const": false
+              },
+              "labels": {
+                "maxItems": 0
+              },
+              "page": {
+                "const": 1
+              },
+              "query": {
+                "const": ""
+              },
+              "state": {
+                "const": "open"
+              }
+            },
+            "required": [
+              "expectedAccountId",
+              "expectedHost",
+              "expectedRepository"
+            ]
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "expectedAccountId"
+                ]
+              },
+              {
+                "required": [
+                  "expectedHost"
+                ]
+              },
+              {
+                "required": [
+                  "expectedRepository"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "createdSince"
+            ]
+          }
+        }
+      ],
       "description": "Repository-scoped issue search; filters are interpreted by the host, never as raw qualifiers.",
       "properties": {
         "assignedToMe": {
           "type": "boolean"
+        },
+        "createdSince": {
+          "description": "A first-page-only, viewer-authored creation search for reconciling an uncertain create.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+          "type": "string"
+        },
+        "expectedAccountId": {
+          "description": "Viewer identity from the original create attempt, checked under the search credential.",
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+          "type": "string"
+        },
+        "expectedHost": {
+          "description": "Expected checkout origin for a reconciliation search.",
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+          "type": "string"
+        },
+        "expectedRepository": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+          "type": "string"
         },
         "labels": {
           "items": {
@@ -1281,6 +1370,248 @@
       "enum": [
         "open",
         "closed"
+      ],
+      "type": "string"
+    },
+    "IssueWriteInput": {
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "state"
+              },
+              "state": {
+                "const": "open"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stateReason": {
+                "const": "reopened"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "state"
+              },
+              "state": {
+                "const": "closed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stateReason": {
+                "enum": [
+                  "completed",
+                  "not_planned"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "title"
+                ]
+              },
+              {
+                "required": [
+                  "body"
+                ]
+              },
+              {
+                "required": [
+                  "labels"
+                ]
+              },
+              {
+                "required": [
+                  "assignees"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "capabilities",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "candidates",
+              "type": "string"
+            },
+            "query": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "assignees": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 30,
+              "type": "array"
+            },
+            "body": {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            "kind": {
+              "const": "create",
+              "type": "string"
+            },
+            "labels": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 30,
+              "type": "array"
+            },
+            "title": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "title",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "maxLength": 65536,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "kind": {
+              "const": "comment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "assignees": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 30,
+              "type": "array"
+            },
+            "body": {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            "kind": {
+              "const": "update",
+              "type": "string"
+            },
+            "labels": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 30,
+              "type": "array"
+            },
+            "title": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "state",
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/IssueWriteState"
+            },
+            "stateReason": {
+              "$ref": "#/$defs/IssueWriteStateReason"
+            }
+          },
+          "required": [
+            "kind",
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "IssueWriteState": {
+      "enum": [
+        "open",
+        "closed"
+      ],
+      "type": "string"
+    },
+    "IssueWriteStateReason": {
+      "enum": [
+        "completed",
+        "not_planned",
+        "reopened"
       ],
       "type": "string"
     },
@@ -16351,6 +16682,101 @@
         "reqId",
         "clientRequestId",
         "cwd",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "required": [
+              "expectedAccountId"
+            ]
+          },
+          "if": {
+            "properties": {
+              "input": {
+                "properties": {
+                  "kind": {
+                    "const": "capabilities"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "input": {
+                "properties": {
+                  "kind": {
+                    "const": "create"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "issue": {
+                "properties": {
+                  "number": {
+                    "const": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "description": "Issue repository operations use number 1 as a placeholder for capabilities, candidates and creation.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "expectedAccountId": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/IssueWriteInput"
+        },
+        "issue": {
+          "$ref": "#/$defs/IssueRef"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "issue_write",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "issue",
         "input"
       ],
       "type": "object"

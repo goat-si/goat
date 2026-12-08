@@ -405,6 +405,13 @@ impl Replay {
         {
             return self.synthesize(frame);
         }
+        // Likewise its open-time route read (goat2-engine-codex `read_usage`): the one
+        // config/read it sends without includeLayers.
+        let route_read =
+            |f: &Value| method(f) == "config/read" && f.pointer("/params/includeLayers").is_none();
+        if route_read(frame) && !self.exchanges.iter().any(|e| route_read(&e.outbound)) {
+            return self.synthesize(frame);
+        }
         self.report.outbound_checked += 1;
         let pos = self
             .exchanges
@@ -678,8 +685,11 @@ mod tests {
         assert_eq!(set_roots[0]["result"], json!({}));
         r.handle(&json!({"id":3,"method":"thread/start","params":{"model":"gpt-6-luna"}}))
             .unwrap();
-        r.handle(&json!({"id":4,"method":"config/read","params":{}}))
-            .unwrap();
+        // The driver's per-start setting read (its route read omits includeLayers).
+        r.handle(
+            &json!({"id":4,"method":"config/read","params":{"cwd":"/w","includeLayers":false}}),
+        )
+        .unwrap();
         let thread = r.thread().to_owned();
         let events = r.handle(&json!({"id":5,"method":"turn/start","params":{"threadId":thread,"model":"gpt-6-luna","input":[{"type":"text","text":"Respond with the following text: fixture simple ok"}]}})).unwrap();
         assert!(events.iter().any(|f| method(f) == "turn/completed"));

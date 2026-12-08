@@ -1709,8 +1709,55 @@ async fn fleet_apply_enforces_hub_before_children_for_servers_including_desktop_
         "child server must not run while Hub is behind"
     );
 
-    // 2. Headless Hub + Child selected in reversed order: Hub executes FIRST, then Child.
+    // 2. Hub (a desktop machine updated over SSH) + Child selected in reversed order: Hub executes FIRST, then
+    // Child.
     let ordered_behaviors = vec![
+        MockTargetBehavior {
+            target: mk_target("hub-1", "goat2-pen-hub-1", "hub", false, &[]),
+            servers: Ok(vec![
+                ServerProbeSnapshot {
+                    selectable: false,
+                    reason: Some("managed by desktop app updater".into()),
+                    ..mk_server(FleetServerKind::DesktopApp, "1.0.0", "1.0.0")
+                },
+                mk_server(
+                    FleetServerKind::HostServer,
+                    "goat2-v0.1.0-nightly.20261205.3",
+                    "goat2-v0.1.0-nightly.20261205.6",
+                ),
+            ]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+        MockTargetBehavior {
+            target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+            servers: Ok(vec![mk_server(
+                FleetServerKind::HostServer,
+                "goat2-v0.1.0-nightly.20261205.3",
+                "goat2-v0.1.0-nightly.20261205.6",
+            )]),
+            runtimes: Ok(vec![]),
+            probe_delay: None,
+            hang_probe: false,
+        },
+    ];
+    let ordered_backend = Arc::new(MockFleetBackend::new(ordered_behaviors));
+    let ordered_updater = FleetUpdater::new(Arc::clone(&ordered_backend) as Arc<dyn FleetBackend>);
+    let ordered_res = ordered_updater
+        .apply(vec!["cc-01:server".into(), "hub-1:server".into()], vec![])
+        .await;
+    assert_eq!(ordered_res.succeeded, 2);
+    let events = ordered_backend.trace();
+    assert_eq!(
+        events,
+        vec!["server:hub-1:server", "server:cc-01:server"],
+        "Hub must apply strictly before Child even when reversed"
+    );
+
+    // 2b. This machine as the Hub: its new server is only staged until it restarts after the apply, so the Child
+    // waits for the next apply (audit R1 P1).
+    let staged_behaviors = vec![
         MockTargetBehavior {
             target: mk_target("local", "local", "hub", true, &[]),
             servers: Ok(vec![mk_server(
@@ -1734,18 +1781,23 @@ async fn fleet_apply_enforces_hub_before_children_for_servers_including_desktop_
             hang_probe: false,
         },
     ];
-    let ordered_backend = Arc::new(MockFleetBackend::new(ordered_behaviors));
-    let ordered_updater = FleetUpdater::new(Arc::clone(&ordered_backend) as Arc<dyn FleetBackend>);
-    let ordered_res = ordered_updater
+    let staged_backend = Arc::new(MockFleetBackend::new(staged_behaviors));
+    let staged_updater = FleetUpdater::new(Arc::clone(&staged_backend) as Arc<dyn FleetBackend>);
+    let staged_res = staged_updater
         .apply(vec!["cc-01:server".into(), "local:server".into()], vec![])
         .await;
-    assert_eq!(ordered_res.succeeded, 2);
-    let events = ordered_backend.trace();
-    assert_eq!(
-        events,
-        vec!["server:local:server", "server:cc-01:server"],
-        "Hub must apply strictly before Child even when reversed"
+    assert_eq!(staged_res.servers[1].status, FleetApplyItemStatus::Updated);
+    assert_eq!(staged_res.servers[0].status, FleetApplyItemStatus::Skipped);
+    assert!(
+        staged_res.servers[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("restarts onto its new server"),
+        "{:?}",
+        staged_res.servers[0]
     );
+    assert_eq!(staged_backend.trace(), vec!["server:local:server"]);
 
     // 3. Hub server fails -> Child server is skipped fail-closed and never executes.
     let fail_behaviors = vec![
@@ -1985,4 +2037,30 @@ async fn fleet_apply_local_only_standalone_server_succeeds_without_hub_block() {
     assert_eq!(res.skipped, 0);
     assert_eq!(res.servers[0].status, FleetApplyItemStatus::Updated);
     assert_eq!(backend.trace(), vec!["server:local:server"]);
+}
+
+/// Audit R1/R2 P1: while a server updater (the Update dialog's or automatic updates') may still restart this
+/// machine, no other update starts here.
+#[tokio::test]
+async fn no_update_starts_while_this_machine_restarts_onto_its_new_server() {
+    let _serial = crate::service::auto_update::CLAIM_TEST_LOCK.lock().await;
+    let backend = LiveFleetBackend::new("box", "1.0.0", None, Arc::new(Vec::new));
+    let target = mk_target("local", "local", "box", true, &[]);
+    let server = build_server_entry(
+        &target,
+        mk_server(FleetServerKind::HostServer, "1.0.0", "1.1.0"),
+    );
+    let runtime = build_runtime_entry(&target, mk_cli("codex", "0.1.0", "0.2.0"));
+    let claim = crate::service::auto_update::claim_server_updater().unwrap();
+    for refused in [
+        backend.apply_server_update(&target, &server).await,
+        backend.apply_runtime_update(&target, &runtime).await,
+    ] {
+        let err = refused.unwrap_err();
+        assert!(err.contains("server update is still running"), "{err}");
+    }
+    drop(claim);
+    // Nothing staged: starting the restart is a no-op that claims nothing.
+    assert_eq!(backend.start_staged_server_update().await, Ok(()));
+    assert!(!crate::service::auto_update::server_updater_running());
 }

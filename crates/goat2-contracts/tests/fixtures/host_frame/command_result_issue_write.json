@@ -1,0 +1,1 @@
+{"type":"command_result","reqId":"req-1","ok":true,"value":{"issueWrite":{"kind":"created","number":8,"url":"https://github.com/acme/web/issues/8"}}}

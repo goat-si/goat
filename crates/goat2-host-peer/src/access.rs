@@ -405,11 +405,11 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         PeerRpcBody::UiSettings { .. } | PeerRpcBody::UiPatchProviderInstance { .. } => {
             PeerCapability::ManageSettings
         }
-        // Fleet maintenance from this machine's OpenCodex Home, and another machine's Update dialog reading this
-        // machine's updates: owner-trusted full peers only.
-        PeerRpcBody::OpencodexChildSync { .. } | PeerRpcBody::FleetUpdateReport { .. } => {
-            PeerCapability::RemoteUpdate
-        }
+        // Fleet maintenance from this machine's OpenCodex Home, and another machine's Update dialog reading and
+        // applying this machine's updates: owner-trusted full peers only.
+        PeerRpcBody::OpencodexChildSync { .. }
+        | PeerRpcBody::FleetUpdateReport { .. }
+        | PeerRpcBody::FleetUpdateApply { .. } => PeerCapability::RemoteUpdate,
         // Agent-origin remote dispatch operations.
         PeerRpcBody::LaunchThread { .. }
         | PeerRpcBody::SendThread { .. }
@@ -523,6 +523,14 @@ mod tests {
         assert_eq!(
             required_peer_rpc_capability(&PeerRpcBody::FleetUpdateReport {
                 include_runtimes: true,
+            }),
+            PeerCapability::RemoteUpdate
+        );
+        // Another machine applies this machine's updates only as a full peer.
+        assert_eq!(
+            required_peer_rpc_capability(&PeerRpcBody::FleetUpdateApply {
+                server_ids: vec!["local:server".into()],
+                runtime_ids: Vec::new(),
             }),
             PeerCapability::RemoteUpdate
         );

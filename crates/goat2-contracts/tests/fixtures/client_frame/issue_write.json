@@ -1,0 +1,1 @@
+{"type":"issue_write","reqId":"req-1","clientRequestId":"client-1","cwd":"/repo","issue":{"host":"github.com","repository":"acme/web","number":1},"input":{"kind":"create","title":"A problem","body":"Details"},"expectedAccountId":"viewer-1"}

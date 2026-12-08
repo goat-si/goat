@@ -3,6 +3,18 @@
 use super::*;
 
 impl Actor {
+    /// Hand the host the account's limits when they changed and the session's route makes them
+    /// the instance's ([read_usage]).
+    pub(super) fn report_usage(&mut self) {
+        if self.usage_route != UsageRouteState::Native {
+            return;
+        }
+        let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
+        if let Some(usage) = self.usage.changed(&instance, now_ms()) {
+            self.emit(EngineEvent::ProviderUsage { usage });
+        }
+    }
+
     // ---- internal completions ----
 
     pub(super) async fn on_internal(&mut self, internal: Internal) {
@@ -651,12 +663,47 @@ impl Actor {
                 // A failed or timed-out read changes nothing (no status field yet, lane C C5-17).
                 if let Some(read) = read {
                     self.usage.on_read(generation, read);
-                    let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
-                    if let Some(usage) = self.usage.changed(&instance, now_ms()) {
-                        self.emit(EngineEvent::ProviderUsage { usage });
-                    }
+                    self.report_usage();
                 }
             }
+            Internal::UsageRoute { route } => match route {
+                Some(crate::probe::UsageRoute::Native) => {
+                    self.usage_route = UsageRouteState::Native;
+                    self.report_usage();
+                }
+                Some(crate::probe::UsageRoute::Routed(named)) => {
+                    // What the host holds for this instance may be the sign-in's limits (an
+                    // earlier session, another project's session): shown over them while this
+                    // session lives, so no banner or ring shows limits that do not gate it.
+                    self.usage_route = UsageRouteState::Routed;
+                    let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
+                    self.emit(EngineEvent::ProviderUsageRouted {
+                        usage: crate::usage::unavailable_snapshot(
+                            &instance,
+                            crate::items::rfc3339_ms(now_ms()),
+                            Some(format!(
+                                "Routed through {named}: the Codex sign-in's own limits do not apply"
+                            )),
+                        ),
+                    });
+                }
+                None => {
+                    // Whether the sign-in's limits gate this session is unknown: what the host
+                    // held is replaced, so no banner shows limits that may not apply.
+                    self.usage_route = UsageRouteState::Unread;
+                    let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
+                    self.emit(EngineEvent::ProviderUsage {
+                        usage: crate::usage::unavailable_snapshot(
+                            &instance,
+                            crate::items::rfc3339_ms(now_ms()),
+                            Some(
+                                "Codex configuration unreadable: the sign-in's limits may not apply"
+                                    .to_owned(),
+                            ),
+                        ),
+                    });
+                }
+            },
             Internal::AdoptAnswered {
                 attempt,
                 ticket,

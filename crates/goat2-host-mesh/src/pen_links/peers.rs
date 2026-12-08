@@ -94,7 +94,8 @@ impl PenLinks {
                     st.abort();
                 }
                 if let Some(device) = self.bindings.device_of(&node) {
-                    self.links.remove(&device);
+                    // Ending a Pen session is not a membership removal; keep its disk cache for restart.
+                    self.links.remove_preserving_cache(&device);
                 }
                 self.alerts.clear(&node);
                 self.record_connection_disconnected(&node);

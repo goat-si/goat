@@ -8,7 +8,7 @@ export interface IssueDetail { host: string; repository: string; number: number;
 export type IssueListItem = Omit<IssueDetail, "body" | "bodyTruncated"> & { updatedAt: string };
 export interface IssueComment { id: number; url: string; body: string; createdAt: string; author: IssueActor | null; truncated?: true }
 export interface IssueCommentPage { items: IssueComment[]; hasOlder: boolean; page: number }
-export interface IssueSearchKey extends PullRequestKey { state: "open" | "closed"; query: string; labels: string[]; assignedToMe: boolean; page: number; offset?: number }
+export interface IssueSearchKey extends PullRequestKey { state: "open" | "closed"; query: string; labels: string[]; assignedToMe: boolean; page: number; offset?: number; createdSince?: string; expectedAccountId?: string }
 export interface IssueSearchPage { items: IssueListItem[]; hasMore: boolean; incomplete: boolean; nextPage?: number; nextOffset?: number }
 export const ISSUE_BODY_BYTES = 4096;
 const SEARCH_RESPONSE_BUDGET = 900_000;
@@ -21,6 +21,12 @@ export function boundIssueBody(value: string): { body: string; truncated: boolea
 }
 // T3 GitHubIssueTracker.ts:68-76: quote each term so it cannot add a search qualifier.
 export const issueSearchTerm = (value: string): string => `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+export function validIssueCreatedSince(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(value)) return false;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString() === `${value.slice(0, -1)}.000Z`;
+}
+export const validIssueAccountId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 512 && value.trim() === value && !/\p{Cc}/u.test(value);
 /** Extract only bounded page numbers from same-endpoint GitHub pagination links. Never follow a supplied URL. */
 export function issueCommentLinks(header: string | undefined, endpoint: string): { next: number | null; last: number | null } {
   if (!header) return { next: null, last: null };
@@ -73,7 +79,7 @@ export function parseIssueSearch(raw: unknown, key: IssueSearchKey): IssueSearch
     if (!record(item) || !Number.isSafeInteger(item.number) || (item.number as number) <= 0 || (item.number as number) > 4294967295) return fail();
     if (!text(item.updated_at, 64) || !Number.isFinite(Date.parse(item.updated_at))) return fail();
     const detail = parseGitHubIssue({ ...item, body: null }, { ...key, number: item.number as number });
-    if (detail.state !== key.state) return fail();
+    if (!key.createdSince && detail.state !== key.state) return fail();
     const { body: _body, bodyTruncated: _truncated, ...row } = detail;
     return { ...row, updatedAt: item.updated_at };
   });
@@ -129,7 +135,7 @@ export function isIssueSearchPage(value: unknown, key: IssueSearchKey): value is
   if (!record(value) || Object.keys(value).some((field) => !["items", "hasMore", "incomplete", "nextPage", "nextOffset"].includes(field)) || !Array.isArray(value.items) || value.items.length > 30 || typeof value.hasMore !== "boolean" || typeof value.incomplete !== "boolean") return false;
   if (value.hasMore !== Object.hasOwn(value, "nextPage") || value.nextPage !== undefined && (!Number.isSafeInteger(value.nextPage) || (value.nextPage as number) < key.page || (value.nextPage as number) > Math.min(key.page + 1, 34)) || value.nextOffset !== undefined && (!Number.isSafeInteger(value.nextOffset) || (value.nextOffset as number) < 1 || (value.nextOffset as number) > 29 || value.nextPage !== key.page || (value.nextOffset as number) !== (key.offset ?? 0) + value.items.length) || value.nextPage === key.page && value.nextOffset === undefined) return false;
   return value.items.every((item: unknown) => {
-    if (!record(item) || Object.hasOwn(item, "body") || !text(item.updatedAt, 64) || !Number.isFinite(Date.parse(item.updatedAt)) || item.state !== key.state || !Number.isSafeInteger(item.number)) return false;
+    if (!record(item) || Object.hasOwn(item, "body") || !text(item.updatedAt, 64) || !Number.isFinite(Date.parse(item.updatedAt)) || (!key.createdSince && item.state !== key.state) || !Number.isSafeInteger(item.number)) return false;
     const { updatedAt: _updated, ...rest } = item;
     return isIssueResult({ ...rest, body: "" }, { ...key, number: item.number as number });
   });

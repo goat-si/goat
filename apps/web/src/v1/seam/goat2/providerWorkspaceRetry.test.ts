@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { EnvironmentId, ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { createProviderWorkspaceSnapshotRefreshAtomFamily } from "../../packages/client-runtime/src/providerSkills.ts";
+import { createProviderWorkspaceSnapshotRefreshAtomFamily } from "../packages/client-runtime/src/providerSkills.ts";
 
 it("retries an old host without a digest at most three times", async () => {
   vi.useFakeTimers({ now: Date.parse("2026-01-01T00:00:00Z") });

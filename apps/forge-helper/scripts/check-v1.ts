@@ -32,9 +32,9 @@ const manifest = JSON.parse(readFileSync(path.join(v1, "manifest.json"), "utf8")
 };
 if (manifest.version !== 1 || manifest.upstream !== "goat-si/goat" || manifest.pin !== pin || manifest.hash !== "sha256") fail("Manifest header or pin changed");
 const validHash = (value: string | undefined) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
-// v1 contracts, shared, provider-* and source-control-* modules the web lift uses in place from their GOAT 2 workspace package
+// v1 contracts, shared, client-runtime, provider-* and source-control-* modules the web lift uses in place from their GOAT 2 workspace package
 // (scripts/v1-lift.py WORKSPACE_PKG_RE): recorded at packages/v1/<pkg>/..., every other web reference under apps/web/src/v1.
-const workspacePackage = /^packages\/((?:(?:provider|source-control)-[a-z-]+|contracts|shared)\/.*)$/;
+const workspacePackage = /^packages\/((?:(?:provider|source-control)-[a-z-]+|contracts|shared|client-runtime)\/.*)$/;
 const webTarget = (upstream: string) => {
   const inPackage = workspacePackage.exec(upstream)?.[1];
   return inPackage && existsSync(path.join(repo, "packages/v1", inPackage)) ? `packages/v1/${inPackage}` : `apps/web/src/v1/${upstream}`;

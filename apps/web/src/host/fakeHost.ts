@@ -293,6 +293,7 @@ let nextFakeForgeScope = 0;
 
 export class FakeHost implements Transport {
   private reviewedDeployments = new Set<number>();
+  private demoIssueCreationTimes = new Map<number, string>();
   // Cursor tokens are opaque in the fake; a stable token is assigned to each complete lineage.
   private lineageTokens = new Map<string, string>();
   private deleteReceipts = new Map<string, { receipt: ThreadDeleteReceipt; snapshot: FakeThread }>();
@@ -645,7 +646,7 @@ export class FakeHost implements Transport {
               ? {
                   pullRequestMethods: [
                     "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_deployments", "pull_request_run_action",
-                    ...(this.world.forgePullRequests.issues ? ["issue_get"] : []),
+                    ...(this.world.forgePullRequests.issues ? ["issue_get", "issue_write"] : []),
                     ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_update_comment"] : []),
                     ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_viewed_files", "pull_request_set_file_viewed"] : []),
                     ...(this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs ? ["pull_request_diff"] : []),
@@ -2315,11 +2316,45 @@ export class FakeHost implements Transport {
         const scene = this.world.forgePullRequests;
         if (!scene?.issues || (scene.cwd && scene.cwd !== frame.cwd)) return this.fail("not_available", "Issue search is not available in this demo.");
         const input = frame.input;
-        const items = scene.issues.filter((issue) => issue.state === input.state && (!input.query || `${issue.title} ${issue.body}`.toLowerCase().includes(input.query.toLowerCase())) && input.labels.every((label) => issue.labels.some((item) => item.name.toLowerCase() === label.toLowerCase())) && (!input.assignedToMe || issue.assignees.some((item) => item.login === "jun")));
+        if (input.createdSince && (input.expectedAccountId !== "demo-viewer" || input.expectedHost?.toLowerCase() !== scene.host.toLowerCase() || input.expectedRepository?.toLowerCase() !== scene.repository.toLowerCase())) return this.fail("not_allowed", "The signed-in account or repository changed.");
+        const items = scene.issues.filter((issue) => input.createdSince ? Date.parse(this.demoIssueCreationTimes.get(issue.number) ?? "") >= Date.parse(input.createdSince) : issue.state === input.state && (!input.query || `${issue.title} ${issue.body}`.toLowerCase().includes(input.query.toLowerCase())) && input.labels.every((label) => issue.labels.some((item) => item.name.toLowerCase() === label.toLowerCase())) && (!input.assignedToMe || issue.assignees.some((item) => item.login === "jun")));
+        if (input.createdSince) items.sort((a, b) => Date.parse(this.demoIssueCreationTimes.get(b.number) ?? "") - Date.parse(this.demoIssueCreationTimes.get(a.number) ?? ""));
         const start = (input.page - 1) * 30 + (input.offset ?? 0);
         const rows = items.slice(start, input.page * 30).map(({ body: _body, bodyTruncated: _truncated, ...item }) => ({ ...item, updatedAt: this.opts.now() }));
         const hasMore = items.length > input.page * 30;
-        return this.ok({ issueSearch: { items: rows, hasMore, incomplete: false, ...(hasMore ? { nextPage: input.page + 1 } : {}) } });
+        return this.ok({ issueSearch: { items: rows, hasMore, incomplete: !!input.createdSince && rows.length === 0, ...(hasMore ? { nextPage: input.page + 1 } : {}) } });
+      }
+      case "issue_write": {
+        const scene = this.world.forgePullRequests;
+        if (!scene?.issues || frame.issue.host.toLowerCase() !== scene.host.toLowerCase() || frame.issue.repository.toLowerCase() !== scene.repository.toLowerCase()) return this.fail("not_available", "This repository is unavailable in the demo.");
+        const input = frame.input;
+        if (input.kind === "capabilities") return this.ok({ issueWrite: { kind: "capabilities", accountId: "demo-viewer", create: true, comment: true, update: true, close: true, reopen: true, metadata: true } });
+        if (frame.expectedAccountId !== "demo-viewer") return this.fail("not_allowed", "The signed-in account changed.");
+        if (input.kind === "candidates") return this.ok({ issueWrite: { kind: "candidates", labels: ["bug", "providers"].filter((name) => !input.query || name.includes(input.query.toLowerCase())), assignees: ["jun"].filter((name) => !input.query || name.includes(input.query.toLowerCase())), truncated: false } });
+        if (input.kind === "create") {
+          const number = Math.max(0, ...scene.issues.map((issue) => issue.number)) + 1;
+          const url = `https://${scene.host}/${scene.repository}/issues/${number}`;
+          scene.issues.push({ host: scene.host, repository: scene.repository, number, url, title: input.title, body: input.body, state: "open", stateReason: null, commentCount: 0, author: null, labels: (input.labels ?? []).map((name) => ({ name, color: "6688aa" })), assignees: (input.assignees ?? []).map((login) => ({ login, name: null, avatarUrl: null })) });
+          // Reconciliation compares with the real UI attempt clock, even in a frozen demo scene.
+          this.demoIssueCreationTimes.set(number, new Date().toISOString());
+          if (scene.issueComments) scene.issueComments[number] = { items: [], hasOlder: false, page: 1 };
+          return this.ok({ issueWrite: { kind: "created", number, url } });
+        }
+        const index = scene.issues.findIndex((issue) => issue.number === frame.issue.number);
+        const issue = scene.issues[index];
+        if (!issue) return this.fail("not_available", "This issue is unavailable in the demo.");
+        if (input.kind === "comment") {
+          scene.issues[index] = { ...issue, commentCount: issue.commentCount + 1 };
+          const current = scene.issueComments?.[issue.number];
+          if (current && scene.issueComments) {
+            const id = Math.max(0, ...current.items.map((item) => item.id)) + 1;
+            const items = [...current.items, { id, url: `${issue.url}#issuecomment-${id}`, body: input.body, createdAt: this.opts.now(), author: { login: "jun", name: null, avatarUrl: null } }];
+            scene.issueComments[issue.number] = { ...current, items: items.slice(-20), hasOlder: current.hasOlder || items.length > 20 };
+          }
+        }
+        if (input.kind === "state") scene.issues[index] = { ...issue, state: input.state, stateReason: input.stateReason ?? null };
+        if (input.kind === "update") scene.issues[index] = { ...issue, ...(input.title === undefined ? {} : { title: input.title }), ...(input.body === undefined ? {} : { body: input.body }), ...(input.labels === undefined ? {} : { labels: input.labels.map((name) => ({ name, color: "6688aa" })) }), ...(input.assignees === undefined ? {} : { assignees: input.assignees.map((login) => ({ login, name: null, avatarUrl: null })) }) };
+        return this.ok({ issueWrite: { kind: "applied" } });
       }
       case "pull_request_workflow_runs": {
         if (!this.world.forgePullRequests) return this.fail("not_available", "Forge is not available in this demo.");

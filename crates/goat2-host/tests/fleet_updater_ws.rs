@@ -305,15 +305,30 @@ async fn host_commands_execute_ssh_prepare_and_fleet_updater_end_to_end() {
         .fleet_update_apply
         .expect("fleet_update_apply payload");
     assert!(apply_res.open_codex_order_enforced);
-    assert_eq!(apply_res.succeeded, 4);
+    // This machine is the Hub: its new server is staged and runs only after the restart that follows this
+    // apply, so the child server waits for the next apply instead of updating against an old Hub.
+    assert_eq!(apply_res.succeeded, 3);
     assert_eq!(apply_res.failed, 0);
+    assert_eq!(apply_res.skipped, 1);
+    let child_server = apply_res
+        .servers
+        .iter()
+        .find(|s| s.id == "peer-1:server")
+        .expect("child server result");
+    assert!(
+        child_server
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("restarts onto its new server"),
+        "{child_server:?}"
+    );
     {
         let log = trace.lock().unwrap();
-        let hub_srv_idx = log.iter().position(|e| e == "server:local").unwrap();
-        let child_srv_idx = log.iter().position(|e| e == "server:peer-1").unwrap();
+        assert!(log.iter().any(|e| e == "server:local"), "{log:?}");
         assert!(
-            hub_srv_idx < child_srv_idx,
-            "Hub server must execute before Child server: {log:?}"
+            !log.iter().any(|e| e == "server:peer-1"),
+            "the child server must not run before its Hub runs the new version: {log:?}"
         );
         let home_idx = log
             .iter()

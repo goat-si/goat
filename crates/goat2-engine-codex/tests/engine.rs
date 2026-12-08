@@ -3820,6 +3820,162 @@ async fn a_session_reads_its_accounts_limits_as_it_opens() {
     finish(h).await;
 }
 
+/// The session's route read as a recording expects it.
+fn route_read(id: u64) -> Entry {
+    Entry::ExpectOutbound {
+        label: None,
+        frame: json!({"id": id, "method": "config/read", "params": {"cwd": "/w"}}),
+        wildcards: vec!["/params/cwd".into()],
+    }
+}
+
+/// A session open whose limits Codex reports as used up: the route read, then the account's
+/// limits (a read answer and an update) before the route answer, so a driver that does not wait
+/// for the route would report them first.
+fn exhausted_open(config: Value) -> Transcript {
+    exhausted_open_answering(json!({"id": 98, "result": {"config": config, "origins": {}}}))
+}
+
+fn exhausted_open_answering(route_answer: Value) -> Transcript {
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
+    entries.push(route_read(98));
+    entries.push(expect(
+        json!({"id": 99, "method": "account/rateLimits/read"}),
+    ));
+    let used_up = json!({"limitId": "codex",
+        "primary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 1_795_960_000}});
+    entries.push(emit(json!({"id": 99, "result": {"rateLimits": used_up}})));
+    entries.push(emit(
+        json!({"method": "account/rateLimits/updated", "params": {"rateLimits": used_up}}),
+    ));
+    entries.push(emit(route_answer));
+    synthetic("usage-route", entries)
+}
+
+/// The first rate limits a session reports (whether as a routed reading), and that it reports
+/// nothing after them.
+async fn only_usage(mut h: EngineHandle) -> (bool, goat2_contracts::ProviderUsageSnapshot) {
+    let events = until(&mut h, |e| {
+        matches!(
+            e,
+            EngineEvent::ProviderUsage { .. } | EngineEvent::ProviderUsageRouted { .. }
+        )
+    })
+    .await;
+    let found = match events.last() {
+        Some(EngineEvent::ProviderUsage { usage }) => (false, usage.clone()),
+        Some(EngineEvent::ProviderUsageRouted { usage }) => (true, usage.clone()),
+        _ => panic!("{events:#?}"),
+    };
+    finish(h).await;
+    found
+}
+
+/// OpenCodex (or any endpoint that is not OpenAI's) serves the session from its own accounts:
+/// the Codex sign-in's limits never become the instance's, and what the host held for them is
+/// replaced by an unavailable reading naming the route (owner report 2026-12-08: a "weekly limit
+/// used up" banner on a thread ocx served).
+#[tokio::test]
+async fn a_session_routed_away_from_openai_never_reports_the_sign_ins_limits() {
+    let t = exhausted_open(json!({"openai_base_url": "http://127.0.0.1:10100/v1"}));
+    let h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let (routed, usage) = only_usage(h).await;
+    assert!(routed, "{usage:?}");
+    assert_eq!(
+        usage.status,
+        Some(goat2_contracts::ProviderUsageStatus::Unavailable),
+        "{usage:?}"
+    );
+    assert!(usage.windows.is_empty(), "{usage:?}");
+    let detail = usage.status_detail.unwrap_or_default();
+    assert!(detail.contains("http://127.0.0.1:10100"), "{detail}");
+}
+
+/// A custom model provider routes away from OpenAI too, and OPENAI_BASE_URL in the session's
+/// environment routes Codex's built-in provider when the config sets no endpoint.
+#[tokio::test]
+async fn a_custom_provider_or_openai_base_url_env_routes_the_session() {
+    let custom = exhausted_open(json!({
+        "model_provider": "gateway",
+        "model_providers": {"gateway": {"name": "Gateway", "base_url": "https://gw.example/v1"}}
+    }));
+    let h = start(&custom, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let (routed, usage) = only_usage(h).await;
+    assert!(routed, "{usage:?}");
+    assert!(usage.windows.is_empty(), "{usage:?}");
+    assert!(
+        usage
+            .status_detail
+            .unwrap_or_default()
+            .contains("https://gw.example"),
+        "custom provider"
+    );
+
+    let env = exhausted_open(json!({}));
+    let h = start(&env, RuntimeMode::ApprovalRequired, None, |o| {
+        o.env_set
+            .push(("OPENAI_BASE_URL".into(), "http://127.0.0.1:10100/v1".into()));
+    })
+    .await;
+    let (routed, usage) = only_usage(h).await;
+    assert!(routed, "{usage:?}");
+    assert!(usage.windows.is_empty(), "{usage:?}");
+    assert!(
+        usage
+            .status_detail
+            .unwrap_or_default()
+            .contains("http://127.0.0.1:10100"),
+        "env route"
+    );
+}
+
+/// Codex's own service (no endpoint, or OpenAI's set explicitly, which wins over the env) keeps
+/// the sign-in's limits: they gate the session, so the banner may show them.
+#[tokio::test]
+async fn a_session_on_openai_reports_the_sign_ins_limits_once_the_route_is_known() {
+    a_session_on_openai().await;
+}
+
+/// A route read Codex refuses decides nothing: the sign-in's limits are not reported, and what the
+/// host held is replaced by an unavailable reading (no banner for limits that may not apply).
+#[tokio::test]
+async fn an_unreadable_route_reports_no_sign_in_limits() {
+    let t = exhausted_open_answering(
+        json!({"id": 98, "error": {"code": -32603, "message": "config unavailable"}}),
+    );
+    let h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let (routed, usage) = only_usage(h).await;
+    assert!(!routed, "{usage:?}");
+    assert_eq!(
+        usage.status,
+        Some(goat2_contracts::ProviderUsageStatus::Unavailable),
+        "{usage:?}"
+    );
+    assert!(usage.windows.is_empty(), "{usage:?}");
+}
+
+async fn a_session_on_openai() {
+    for config in [
+        json!({}),
+        json!({"openai_base_url": "https://api.openai.com/v1"}),
+    ] {
+        let t = exhausted_open(config.clone());
+        let h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+            if config.get("openai_base_url").is_some() {
+                o.env_set
+                    .push(("OPENAI_BASE_URL".into(), "http://127.0.0.1:10100/v1".into()));
+            }
+        })
+        .await;
+        let (routed, usage) = only_usage(h).await;
+        assert!(!routed, "{config}: {usage:?}");
+        assert_eq!(usage.status, None, "{config}: {usage:?}");
+        assert_eq!(usage.windows.len(), 1, "{config}: {usage:?}");
+        assert_eq!(usage.windows[0].used_percent, 100.0, "{config}");
+    }
+}
+
 /// Codex `error` with `willRetry` for the owned turn reaches the host as
 /// `EngineEvent::ProviderRetry` with the cause and attempt (P0 "A turn waits forever when the model
 /// never answers"; v1 CodexAdapterV2.ts:4121); one for another turn is not the run's.
@@ -7633,13 +7789,17 @@ async fn a_refused_gate_writes_no_turn_start_and_a_later_turn_still_runs() {
     .expect("the allowed start settles");
     accepted(result);
     until(&mut h, is_finished).await;
-    // What the child really read: two setting reads, then one turn/start.
+    // What the child really read: the session's route read, two setting reads, then one
+    // turn/start.
     let read: Vec<String> = child_read(&stdin_log)
         .into_iter()
         .map(|(method, _)| method)
         .filter(|m| matches!(m.as_str(), "config/read" | "turn/start"))
         .collect();
-    assert_eq!(read, ["config/read", "config/read", "turn/start"]);
+    assert_eq!(
+        read,
+        ["config/read", "config/read", "config/read", "turn/start"]
+    );
     assert_eq!(
         logged(&log),
         [
@@ -7894,7 +8054,8 @@ async fn a_memory_pause_waits_for_a_slow_gated_write_then_refuses_the_next_turn(
     .expect("the refused start settles");
     assert_eq!(result, refused());
     assert_eq!(child_read_methods(&stdin_log, "turn/start").len(), 1);
-    assert_eq!(child_read_methods(&stdin_log, "config/read").len(), 2);
+    // The session's route read and one setting read per start.
+    assert_eq!(child_read_methods(&stdin_log, "config/read").len(), 3);
     finish(h).await;
 }
 

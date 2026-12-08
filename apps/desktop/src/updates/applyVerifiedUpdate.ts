@@ -1,10 +1,11 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { access, chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, lstat, mkdir, readdir, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
+import { claimStagingDir, HELPER_PID_FILENAME, STAGING_PREFIX, sweepStaleStaging } from "./updateLeftovers.ts";
 import { resolveWindowsPowerShell, startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
 
 /**
@@ -66,16 +67,20 @@ export interface InPlaceUpdateRequest {
 }
 
 export type InPlaceUpdateResult =
-  | { readonly kind: "helper-spawned"; readonly method: InPlaceMethod; readonly targetPath: string; readonly logPath: string }
+  | {
+      readonly kind: "helper-spawned";
+      readonly method: InPlaceMethod;
+      readonly targetPath: string;
+      readonly logPath: string;
+      /** The helper that still reads the downloaded file after this app exits (Windows setup.exe). */
+      readonly helperPid?: number;
+    }
   | { readonly kind: "deferred" }
   | { readonly kind: "not-applicable" };
 
 export type InPlaceMethod = "mac-dmg" | "mac-zip" | "linux-appimage" | "linux-tarball" | "windows-installer";
 
 export const SWAP_HELPER_LOG_FILENAME = "install-helper.log";
-const STAGING_PREFIX = "staging-";
-const HELPER_PID_FILENAME = "helper.pid";
-const STALE_STAGING_MS = 60 * 60 * 1000;
 
 /**
  * POSIX sh helper. It is a constant: every path reaches it as a positional parameter ($1..$10), so names such as
@@ -192,15 +197,6 @@ async function findSingleTopLevel(root: string, accept: (name: string) => boolea
   return found;
 }
 
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 /** Relative paths of a tree with their kind; symlinks are not followed. */
 async function listTree(root: string): Promise<Map<string, "dir" | "file" | "link" | "other">> {
   const out = new Map<string, "dir" | "file" | "link" | "other">();
@@ -226,37 +222,28 @@ export async function treeCoveredBy(oldRoot: string, newRoot: string): Promise<b
   return true;
 }
 
-async function removeStaleStaging(updatesDir: string): Promise<void> {
-  let names: string[];
-  try {
-    names = await readdir(updatesDir);
-  } catch {
-    return;
-  }
-  const now = Date.now();
-  for (const name of names) {
-    if (!name.startsWith(STAGING_PREFIX)) continue;
-    const full = join(updatesDir, name);
-    try {
-      // A helper still waiting for its app to quit owns this folder, however old it is.
-      const helperPid = Number.parseInt(await readFile(join(full, HELPER_PID_FILENAME), "utf8").catch(() => ""), 10);
-      if (Number.isInteger(helperPid) && helperPid > 0 && processAlive(helperPid)) continue;
-      const info = await lstat(full);
-      if (info.isDirectory() && !info.isSymbolicLink() && now - info.mtimeMs > STALE_STAGING_MS) {
-        await rm(full, { recursive: true, force: true });
-      }
-    } catch {
-      // A folder another attempt removed meanwhile.
-    }
-  }
-}
-
-async function makeStagingDir(updatesDir: string): Promise<string> {
+/**
+ * A fresh staging folder, claimed before it exists so no sweep (startup or another attempt's) touches it while it
+ * is filled; the caller releases the claim once the folder is removed or a helper owns it (helper.pid).
+ */
+async function makeStagingDir(
+  updatesDir: string,
+  deps: InPlaceUpdateDeps,
+  platform: NodeJS.Platform,
+): Promise<{ readonly dir: string; readonly release: () => void }> {
   await mkdir(updatesDir, { recursive: true, mode: 0o700 });
-  await removeStaleStaging(updatesDir);
-  const dir = await mkdtemp(join(updatesDir, STAGING_PREFIX));
-  await chmod(dir, 0o700);
-  return dir;
+  // Leftovers of attempts that ended over an hour ago; a disk image still mounted inside one is detached first.
+  await sweepStaleStaging(updatesDir, deps, { platform });
+  const dir = join(updatesDir, STAGING_PREFIX + randomBytes(6).toString("hex"));
+  const release = await claimStagingDir(dir);
+  try {
+    await mkdir(dir, { mode: 0o700 });
+    await chmod(dir, 0o700);
+  } catch (error) {
+    release();
+    throw error;
+  }
+  return { dir, release };
 }
 
 function swapSidePaths(targetPath: string, keepBackup: boolean): { readonly newTmp: string; readonly backup: string } {
@@ -486,7 +473,13 @@ export async function applyVerifiedUpdateInPlace(
       }
       return { kind: "deferred" };
     }
-    return { kind: "helper-spawned", method, targetPath: win32.dirname(request.execPath), logPath: started.logPath };
+    return {
+      kind: "helper-spawned",
+      method,
+      targetPath: win32.dirname(request.execPath),
+      logPath: started.logPath,
+      ...(started.helperPid !== undefined ? { helperPid: started.helperPid } : {}),
+    };
   }
 
   let targetPath: string;
@@ -508,7 +501,7 @@ export async function applyVerifiedUpdateInPlace(
     relaunchPath = join(targetPath, linuxTarball.exeName);
   }
 
-  const stagingDir = await makeStagingDir(request.updatesDir);
+  const { dir: stagingDir, release: releaseStaging } = await makeStagingDir(request.updatesDir, deps, request.platform);
   let keepBackup = false;
   try {
     let staged: string;
@@ -583,6 +576,8 @@ export async function applyVerifiedUpdateInPlace(
   } catch (error) {
     await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     throw error;
+  } finally {
+    releaseStaging();
   }
 }
 

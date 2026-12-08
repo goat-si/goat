@@ -936,6 +936,123 @@ mod usage_tests {
         assert!(!wire.contains("acct-secret"), "no account id on the wire");
     }
 
+    /// OPENCODEX-USAGE (owner report 2026-12-08): a Codex session routed away from OpenAI (ocx)
+    /// reports a routed reading instead of the sign-in's limits (goat2-engine-codex
+    /// `read_usage`). While it lives, the instance shows that reading over the used-up limits
+    /// any session reports, so the web shows no usage-limit banner for them; once it ends, the
+    /// account limits a live native session reported show again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_routed_session_replaces_used_up_limits_the_host_held() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            // discipline-allow: test-fixed-sleep bounded poll (5 s cap) for the host's first providers list; no fake child or deadline under test
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let providers = &host.inner.providers;
+        let codex = ProviderInstanceId::new("codex".to_owned());
+        let wire_usage = |host: &Host| {
+            let list = serde_json::to_value(host.current_providers().unwrap()).unwrap();
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["instanceId"] == "codex")
+                .unwrap()["usage"]
+                .clone()
+        };
+        let used_up: ProviderUsageSnapshot = serde_json::from_value(serde_json::json!({
+            "providerInstanceId": "codex",
+            "accountId": "acct-secret",
+            "checkedAt": "2026-12-08T00:00:01Z",
+            "windows": [{"id": "secondary", "kind": "weekly", "label": "Weekly limit",
+                "usedPercent": 100.0, "resetsAt": "2026-12-10T07:27:00Z",
+                "windowDurationMins": 10080, "exhausted": true}],
+        }))
+        .unwrap();
+        let native = super::UsageProducer::new("thread_native".into(), 1);
+        let routed = super::UsageProducer::new("thread_routed".into(), 1);
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            native.clone(),
+            used_up.clone(),
+        );
+        assert_eq!(wire_usage(&host)["windows"][0]["usedPercent"], 100.0);
+        let routed_reading: ProviderUsageSnapshot = serde_json::from_value(serde_json::json!({
+            "providerInstanceId": "codex",
+            "checkedAt": "2026-12-08T00:00:02Z",
+            "windows": [],
+            "status": "unavailable",
+            "statusDetail": "Routed through http://127.0.0.1:10100: the Codex sign-in's own limits do not apply",
+        }))
+        .unwrap();
+        providers.record_routed_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            routed.clone(),
+            routed_reading.clone(),
+        );
+        let shows_routed = |host: &Host| {
+            let usage = wire_usage(host);
+            assert_eq!(usage["status"], "unavailable", "{usage}");
+            assert_eq!(usage["windows"], serde_json::json!([]), "{usage}");
+            assert!(
+                usage["statusDetail"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("127.0.0.1:10100")),
+                "{usage}"
+            );
+        };
+        shows_routed(&host);
+        // Both sessions live (one project through OpenCodex, another on OpenAI): the native
+        // session's newer used-up report does not bring the banner back over the routed one.
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            native.clone(),
+            used_up.clone(),
+        );
+        shows_routed(&host);
+        // A routed reading for another instance, or from an older account epoch, is dropped.
+        let mut elsewhere = routed_reading.clone();
+        elsewhere.provider_instance_id = ProviderInstanceId::new("codex-2".to_owned());
+        providers.record_routed_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            super::UsageProducer::new("thread_other".into(), 1),
+            elsewhere,
+        );
+        providers.record_routed_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex") + 1,
+            super::UsageProducer::new("thread_old".into(), 1),
+            routed_reading,
+        );
+        // The routed session ends: the live native session's limits show again.
+        providers.usage_session_ended(&host, &routed);
+        let usage = wire_usage(&host);
+        assert_eq!(usage.get("status"), None, "{usage}");
+        assert_eq!(usage["windows"][0]["usedPercent"], 100.0, "{usage}");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn usage_status_detail_propagates_redacts_truncates_and_clears_on_stale() {
         use goat2_contracts::{MAX_USAGE_STATUS_DETAIL_CHARS, ProviderUsageStatus};

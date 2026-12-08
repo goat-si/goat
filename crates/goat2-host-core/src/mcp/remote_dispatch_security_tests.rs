@@ -205,6 +205,16 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             ),
         ),
         (
+            "fleet_update_apply",
+            PeerRpcRequest::new(
+                "req-fleet-apply",
+                PeerRpcBody::FleetUpdateApply {
+                    server_ids: vec!["local:server".into()],
+                    runtime_ids: vec!["local:codex".into()],
+                },
+            ),
+        ),
+        (
             "ui_attachment_offer",
             PeerRpcRequest::new(
                 "req-att-offer",
@@ -1260,4 +1270,180 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
 
     sender.shutdown().await;
     receiver.shutdown().await;
+}
+
+/// This machine and one SSH host; every update it is asked for is recorded, and so is its own server restart.
+#[derive(Default)]
+struct RecordingFleet {
+    events: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl crate::service::fleet_updater::FleetBackend for RecordingFleet {
+    async fn discover_targets(
+        &self,
+        _: Option<&[String]>,
+    ) -> Vec<crate::service::fleet_updater::FleetTarget> {
+        let target = |id: &str, local: bool| crate::service::fleet_updater::FleetTarget {
+            id: id.into(),
+            host: id.into(),
+            machine_label: id.into(),
+            is_local: local,
+            platform: "linux-x64".into(),
+            aliases: vec![id.into()],
+        };
+        vec![target("local", true), target("other-box", false)]
+    }
+    async fn probe_server(
+        &self,
+        _: &crate::service::fleet_updater::FleetTarget,
+    ) -> Result<Vec<crate::service::fleet_updater::ServerProbeSnapshot>, String> {
+        Ok(vec![crate::service::fleet_updater::ServerProbeSnapshot {
+            kind: goat2_contracts::FleetServerKind::HostServer,
+            platform: "linux-x64".into(),
+            current_version: Some("1.0.0".into()),
+            available_version: Some("1.1.0".into()),
+            selectable: true,
+            reason: None,
+        }])
+    }
+    async fn probe_runtimes(
+        &self,
+        _: &crate::service::fleet_updater::FleetTarget,
+    ) -> Result<Vec<crate::service::fleet_updater::RuntimeProbeSnapshot>, String> {
+        Ok(vec![crate::service::fleet_updater::RuntimeProbeSnapshot {
+            runtime: "codex".into(),
+            kind: goat2_contracts::FleetRuntimeKind::ProviderCli,
+            open_codex_role: None,
+            current_version: Some("0.1.0".into()),
+            available_version: Some("0.2.0".into()),
+            selectable: true,
+            reason: None,
+        }])
+    }
+    async fn apply_server_update(
+        &self,
+        target: &crate::service::fleet_updater::FleetTarget,
+        _: &goat2_contracts::FleetServerUpdateEntry,
+    ) -> Result<crate::service::fleet_updater::ApplyStepOutcome, String> {
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("server@{}", target.id));
+        Ok(crate::service::fleet_updater::ApplyStepOutcome {
+            status: goat2_contracts::FleetApplyItemStatus::Updated,
+            from_version: Some("1.0.0".into()),
+            to_version: Some("1.1.0".into()),
+        })
+    }
+    async fn apply_runtime_update(
+        &self,
+        target: &crate::service::fleet_updater::FleetTarget,
+        entry: &goat2_contracts::FleetRuntimeUpdateEntry,
+    ) -> Result<crate::service::fleet_updater::ApplyStepOutcome, String> {
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("{}@{}", entry.runtime, target.id));
+        Ok(crate::service::fleet_updater::ApplyStepOutcome {
+            status: goat2_contracts::FleetApplyItemStatus::Updated,
+            from_version: Some("0.1.0".into()),
+            to_version: Some("0.2.0".into()),
+        })
+    }
+    async fn sync_opencodex(
+        &self,
+        _: &crate::service::fleet_updater::FleetTarget,
+        _: goat2_contracts::OpenCodexRole,
+    ) -> Result<u32, String> {
+        Err("unused".into())
+    }
+    async fn start_staged_server_update(&self) -> Result<(), String> {
+        self.events.lock().unwrap().push("restart".into());
+        Ok(())
+    }
+}
+
+/// `fleet_update_apply`: another machine's Update dialog updates this machine only as a full peer, only this
+/// machine's own rows (never a third machine through it, even one this machine's own check knows), and this host's
+/// restart onto a new server starts last, after every other update and before the answer goes out.
+#[tokio::test]
+async fn fleet_update_apply_updates_only_this_machine_and_only_for_a_full_peer() {
+    use goat2_contracts::{FleetApplyItemStatus, FleetUpdateApplyResult};
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_test_host(dir.path()).await;
+    let backend = Arc::new(RecordingFleet::default());
+    let updater = Arc::new(crate::service::fleet_updater::FleetUpdater::new(
+        backend.clone(),
+    ));
+    host.set_fleet_updater(updater.clone());
+    // This machine's own check knows other-box, so its rows resolve here.
+    let checked = updater.check(true, None).await;
+    assert!(
+        checked
+            .app_and_servers
+            .iter()
+            .any(|e| e.id == "other-box:server"),
+        "{checked:?}"
+    );
+    let worker = Peer {
+        node_id: "worker-node".into(),
+        name: "worker-node".into(),
+    };
+    let full_peer = Peer {
+        node_id: "full-peer".into(),
+        name: "full-peer".into(),
+    };
+    let access = build_access(&worker.node_id, &full_peer.node_id);
+    let request = || {
+        PeerRpcRequest::new(
+            "req-apply",
+            PeerRpcBody::FleetUpdateApply {
+                server_ids: vec!["local:server".into(), "other-box:server".into()],
+                runtime_ids: vec!["local:codex".into(), "other-box:codex".into()],
+            },
+        )
+    };
+
+    for resp in [
+        handle_peer_rpc(&host, &full_peer, request()).await,
+        handle_peer_rpc_with_access(&host, &worker, request(), Some(&access)).await,
+    ] {
+        assert!(!resp.ok, "{resp:?}");
+        assert_eq!(resp.error.expect("error").reason, "not_allowed");
+    }
+    assert!(backend.events.lock().unwrap().is_empty());
+
+    let resp = handle_peer_rpc_with_access(&host, &full_peer, request(), Some(&access)).await;
+    assert!(resp.ok, "{resp:?}");
+    let result: FleetUpdateApplyResult =
+        serde_json::from_value(resp.value.expect("value")).unwrap();
+    let status = |items: &[goat2_contracts::FleetApplyItemResult], id: &str| {
+        items
+            .iter()
+            .find(|i| i.id == id)
+            .unwrap_or_else(|| panic!("no {id}: {result:?}"))
+            .status
+    };
+    assert_eq!(
+        status(&result.servers, "local:server"),
+        FleetApplyItemStatus::Updated
+    );
+    assert_eq!(
+        status(&result.runtimes, "local:codex"),
+        FleetApplyItemStatus::Updated
+    );
+    assert_eq!(
+        status(&result.servers, "other-box:server"),
+        FleetApplyItemStatus::Failed
+    );
+    assert_eq!(
+        status(&result.runtimes, "other-box:codex"),
+        FleetApplyItemStatus::Failed
+    );
+    assert_eq!(
+        *backend.events.lock().unwrap(),
+        vec!["server@local", "codex@local", "restart"]
+    );
+    host.shutdown().await;
 }

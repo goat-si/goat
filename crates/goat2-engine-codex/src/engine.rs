@@ -672,6 +672,7 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::TurnFinished { .. }
         | EngineEvent::TokenUsage { .. }
         | EngineEvent::ProviderUsage { .. }
+        | EngineEvent::ProviderUsageRouted { .. }
         | EngineEvent::ProviderCatalog { .. }
         | EngineEvent::GoalUpdated { .. }
         | EngineEvent::AuthRequired { .. }
@@ -727,6 +728,7 @@ fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) -> Option<Str
         }
         EngineEvent::TurnStarted { turn, .. } => fix(&mut turn.id),
         EngineEvent::ProviderUsage { .. }
+        | EngineEvent::ProviderUsageRouted { .. }
         | EngineEvent::ProviderCatalog { .. }
         | EngineEvent::GoalUpdated { .. }
         | EngineEvent::SessionRequestOpened { .. }
@@ -851,6 +853,8 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
         }
         // Numbers, labels and times from the rate-limit payload: nothing from the home.
         EngineEvent::ProviderUsage { usage } => EngineEvent::ProviderUsage { usage },
+        // An origin (no path, query or credentials) and fixed words.
+        EngineEvent::ProviderUsageRouted { usage } => EngineEvent::ProviderUsageRouted { usage },
         EngineEvent::GoalUpdated { goal } => EngineEvent::GoalUpdated {
             goal: redact_goal(redact, goal),
         },
@@ -974,6 +978,7 @@ async fn start_launched(
 ) -> Result<EngineHandle, EngineError> {
     // PERF-P1-07: the session's app-server gets its own memory-limited scope.
     launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
+    let route_env = launch_openai_base_url(&launch);
     let mut child = ChildProcess::spawn(&launch).map_err(|error| {
         EngineError::StartFailed(format!(
             "spawn {}: {}",
@@ -1085,6 +1090,7 @@ async fn start_launched(
         status_gen: 0,
         stopped_turns: HashSet::new(),
         usage: Default::default(),
+        usage_route: UsageRouteState::Pending,
         subagents,
         early: Vec::new(),
         pending: HashMap::new(),
@@ -1107,6 +1113,8 @@ async fn start_launched(
         actor.conn.clone(),
         actor.internal.clone(),
         actor.usage.generation(),
+        actor.cwd.clone(),
+        route_env,
     )
     .await;
     read_goal(
@@ -1860,11 +1868,52 @@ impl EngineSession for CodexSession {
     }
 }
 
-/// The account's limits once, as the session opens (src/usage.rs), so the composer ring has a
-/// value before the first turn. The request is written before this returns, so it comes before
-/// anything the actor sends (a fixed place in the session's frames); its answer arrives as
+/// The `OPENAI_BASE_URL` the session's Codex process sees: set by the launch, else inherited
+/// unless the launch removes it.
+fn launch_openai_base_url(launch: &Launch) -> Option<String> {
+    const NAME: &str = "OPENAI_BASE_URL";
+    if let Some((_, value)) = launch.env_set.iter().rev().find(|(k, _)| k == NAME) {
+        return Some(value.to_string_lossy().into_owned());
+    }
+    let removed = launch.env_remove.iter().any(|k| k == NAME)
+        || launch
+            .env_remove_prefixes
+            .iter()
+            .any(|p| NAME.starts_with(p.as_str()));
+    if removed {
+        return None;
+    }
+    std::env::var(NAME).ok()
+}
+
+/// The session's route and the account's limits once, as the session opens (src/usage.rs), so
+/// the composer ring has a value before the first turn. The route read (`config/read` for the
+/// session's cwd) decides whether those limits are the instance's at all: a session Codex sends
+/// to another endpoint (OpenCodex, a gateway) is not gated by the sign-in's limits, whatever
+/// Codex reports for it (`account/rateLimits/read` always reads the ChatGPT backend, and
+/// `account/rateLimits/updated` carries whatever limits the endpoint's response headers name).
+/// Both requests are written before this returns, so they come before anything the actor sends
+/// (a fixed place in the session's frames); their answers arrive as [Internal::UsageRoute] and
 /// [Internal::UsageRead], off the start path.
-async fn read_usage(conn: Connection, internal: mpsc::UnboundedSender<Internal>, generation: u64) {
+async fn read_usage(
+    conn: Connection,
+    internal: mpsc::UnboundedSender<Internal>,
+    generation: u64,
+    cwd: String,
+    route_env: Option<String>,
+) {
+    let route_conn = conn.clone();
+    let route_internal = internal.clone();
+    let mut route = Box::pin(async move {
+        let route = route_conn
+            // Without `includeLayers` (optional, false by default): the one read a recording
+            // can tell from the per-start setting read (src/bin/fake_codex.rs).
+            .request_value(methods::CONFIG_READ, &json!({ "cwd": cwd }))
+            .await
+            .ok()
+            .and_then(|answer| crate::probe::session_usage_route(answer, route_env.as_deref()));
+        let _ = route_internal.send(Internal::UsageRoute { route });
+    });
     let mut read = Box::pin(async move {
         let read = conn
             .request::<_, crate::usage::RateLimitsRead>(
@@ -1875,13 +1924,29 @@ async fn read_usage(conn: Connection, internal: mpsc::UnboundedSender<Internal>,
             .ok();
         let _ = internal.send(Internal::UsageRead { generation, read });
     });
-    // One poll runs the call up to its wait for the answer: the request is written by then.
+    // One poll runs each call up to its wait for the answer: the request is written by then.
     std::future::poll_fn(|cx| {
+        let _ = route.as_mut().poll(cx);
         let _ = read.as_mut().poll(cx);
         std::task::Poll::Ready(())
     })
     .await;
+    tokio::spawn(route);
     tokio::spawn(read);
+}
+
+/// Whether the session's limits reports are the instance's ([read_usage]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UsageRouteState {
+    /// The route read has not answered: limits are kept, nothing is reported yet.
+    Pending,
+    /// Codex's own OpenAI service: the sign-in's limits are reported.
+    Native,
+    /// Another endpoint: the sign-in's limits are never reported.
+    Routed,
+    /// The route read failed or answered unreadably: nothing is reported (the probe's rule, v1
+    /// `codexRoutesSpendNativeQuota`, records native limits only from a readable config).
+    Unread,
 }
 
 /// Begin the session's optional goal reconciliation without waiting on Codex's answer.
@@ -1976,6 +2041,10 @@ enum Internal {
     UsageRead {
         generation: u64,
         read: Option<crate::usage::RateLimitsRead>,
+    },
+    /// The session's route read ([read_usage]); None when it failed or was unreadable.
+    UsageRoute {
+        route: Option<crate::probe::UsageRoute>,
     },
 }
 
@@ -2192,6 +2261,8 @@ struct Actor {
     stopped_turns: HashSet<String>,
     /// The account's rate limits as merged so far (src/usage.rs).
     usage: crate::usage::AccountUsage,
+    /// Whether [Self::usage] is reported to the host at all ([read_usage]).
+    usage_route: UsageRouteState,
     /// Codex native subagents of this thread (src/subagents.rs).
     subagents: crate::subagents::Subagents,
     early: Vec<Inbound>,

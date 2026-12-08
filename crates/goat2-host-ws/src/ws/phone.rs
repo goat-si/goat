@@ -1263,6 +1263,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::ChangeThreadWorkspace { .. }
+        | ClientFrame::IssueWrite { .. }
         | ClientFrame::PullRequestRunAction { .. }
         | ClientFrame::PullRequestUpdate { .. }
         | ClientFrame::PullRequestComment { .. }

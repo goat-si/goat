@@ -13,6 +13,7 @@ pub(crate) use goat2_host_api as api;
 pub(crate) use goat2_host_diagnostics as diagnostics;
 pub(crate) use goat2_host_kit::{http_guard, util};
 pub(crate) use goat2_host_secrets as secrets;
+mod remote_card_mirror;
 
 /// Path aliases for the peer protocol the moved files name as `crate::ws` and `crate::ws::peer`
 /// (the facade re-exports goat2-host-peer at those paths).

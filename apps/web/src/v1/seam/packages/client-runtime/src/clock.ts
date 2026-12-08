@@ -3,7 +3,7 @@
 // unchanged, and pauses periodic UI tick clocks (secondTick, minuteTick) while document.visibilityState === "hidden",
 // resuming immediately on visibilitychange so hidden windows burn 0 timer CPU.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { ClockStore } from "../../../../packages/client-runtime/src/clock.ts";
+import type { ClockStore } from "../../../../../../../../packages/v1/client-runtime/src/clock.ts";
 
 export {
   beginServerClockSample,
@@ -14,7 +14,7 @@ export {
   toServerClock,
   type ClockStore,
   type DeadlineStore,
-} from "../../../../packages/client-runtime/src/clock.ts";
+} from "../../../../../../../../packages/v1/client-runtime/src/clock.ts";
 
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";

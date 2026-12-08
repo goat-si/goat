@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -9,6 +10,7 @@ import { makeFakeInPlaceDeps, type FakeInPlaceOptions } from "../test-fixtures/f
 import { FakeIpcMain, makeIdleWork, makeSignedFixture } from "../test-fixtures/updaterBackendTestkit.ts";
 import { createDesktopUpdaterBackend } from "./desktopUpdateBackend.ts";
 import type { UpdaterIpcEvent } from "./DesktopUpdaterIpc.ts";
+import { writeHandoffRecord } from "./updateCache.ts";
 
 const tempDirs: string[] = [];
 afterEach(async () => {
@@ -18,9 +20,9 @@ afterEach(async () => {
 const trustedEvent: UpdaterIpcEvent = { sender: { trusted: true }, senderFrame: { top: true } };
 
 /** A Windows backend with a signed setup.exe on the feed; records quits, OS opens and the helper count at quit. */
-async function windowsBackend(fakeOptions: FakeInPlaceOptions = {}) {
-  const dir = await mkdtemp(join(tmpdir(), "goat2-updater-backend-win-"));
-  tempDirs.push(dir);
+async function windowsBackend(fakeOptions: FakeInPlaceOptions = {}, sameDir?: string) {
+  const dir = sameDir ?? (await mkdtemp(join(tmpdir(), "goat2-updater-backend-win-")));
+  if (sameDir === undefined) tempDirs.push(dir);
   const userDataDir = join(dir, "userData");
   const localAppData = join(dir, "Local");
   const execPath = join(localAppData, "Programs", "GOAT 2", "GOAT 2.exe");
@@ -71,7 +73,7 @@ async function windowsBackend(fakeOptions: FakeInPlaceOptions = {}) {
     await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent);
     return (await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trustedEvent)) as { completed: boolean };
   };
-  return { backend, inPlace, record, install, setupPath: join(userDataDir, "updates", "cache", "goat2-1.2.0-x64.exe") };
+  return { dir, backend, inPlace, record, install, setupPath: join(userDataDir, "updates", "cache", "goat2-1.2.0-x64.exe") };
 }
 
 describe("createDesktopUpdaterBackend on Windows", () => {
@@ -100,6 +102,69 @@ describe("createDesktopUpdaterBackend on Windows", () => {
       assert.equal(w.backend.isQuittingForUpdate(), false);
     } finally {
       w.backend.dispose();
+    }
+  });
+
+  it("a GOAT started while the helper still waits keeps the setup.exe the helper will run", async () => {
+    // The helper waits for the old app, its host and anything else running from the install folder; a person can
+    // start GOAT again meanwhile. That new process never saw the handoff.
+    const w = await windowsBackend({ windowsHelperPid: process.pid });
+    try {
+      assert.equal((await w.install()).completed, true);
+    } finally {
+      w.backend.dispose();
+    }
+    const next = await windowsBackend({}, w.dir);
+    try {
+      const swept = await next.backend.sweepLeftovers();
+      assert.deepEqual(swept.prunedCache, []);
+      assert.equal((await stat(w.setupPath)).isFile(), true, "the waiting helper still finds its setup.exe");
+    } finally {
+      next.backend.dispose();
+    }
+  });
+
+  it("once the helper has ended, the next start prunes its setup.exe and forgets the handoff", async () => {
+    const ended = spawnSync(process.execPath, ["-e", ""]).pid;
+    const w = await windowsBackend({ windowsHelperPid: ended });
+    try {
+      assert.equal((await w.install()).completed, true);
+    } finally {
+      w.backend.dispose();
+    }
+    const next = await windowsBackend({}, w.dir);
+    try {
+      const swept = await next.backend.sweepLeftovers();
+      assert.deepEqual(swept.prunedCache, ["goat2-1.2.0-x64.exe"]);
+      assert.equal((await readdir(join(w.dir, "userData", "updates"))).includes("handed-off-update.json"), false);
+    } finally {
+      next.backend.dispose();
+    }
+  });
+
+  it("overlapping handoffs: every setup.exe a live helper still waits to run stays", async () => {
+    // A helper waits for a host; a GOAT started meanwhile hands a newer setup.exe to a second helper (which waits on
+    // the first one's lock); a third start must still keep both files.
+    const w = await windowsBackend();
+    w.backend.dispose();
+    const updatesDir = join(w.dir, "userData", "updates");
+    const cache = join(updatesDir, "cache");
+    await mkdir(cache, { recursive: true });
+    const first = join(cache, "goat2-1.2.0-x64.exe");
+    const second = join(cache, "goat2-1.3.0-x64.exe");
+    const ended = spawnSync(process.execPath, ["-e", ""]).pid;
+    const finished = join(cache, "goat2-1.1.0-x64.exe");
+    for (const file of [first, second, finished]) await writeFile(file, "setup");
+    await writeHandoffRecord(updatesDir, { file: finished, helperPid: ended, at: Date.now() });
+    await writeHandoffRecord(updatesDir, { file: first, helperPid: process.pid, at: Date.now() });
+    await writeHandoffRecord(updatesDir, { file: second, helperPid: process.pid, at: Date.now() });
+    const next = await windowsBackend({}, w.dir);
+    try {
+      const swept = await next.backend.sweepLeftovers();
+      assert.deepEqual(swept.prunedCache, ["goat2-1.1.0-x64.exe"], "only the finished helper's setup.exe goes");
+      assert.deepEqual((await readdir(cache)).sort(), ["goat2-1.2.0-x64.exe", "goat2-1.3.0-x64.exe"]);
+    } finally {
+      next.backend.dispose();
     }
   });
 });

@@ -250,6 +250,211 @@ struct CancelBackend {
     fail: bool,
     writes: AtomicUsize,
 }
+
+struct IssueBackend {
+    allowed: bool,
+    writes: AtomicUsize,
+}
+impl ScopedForgeBackend for IssueBackend {
+    fn dispatch(
+        &self,
+        request: &PullRequestRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: &SecretValue,
+    ) -> Result<
+        BoxFuture<'static, Result<goat2_contracts::PullRequestSummary, ForgeBackendError>>,
+        ForgeBackendError,
+    > {
+        AllWrites(std::sync::Mutex::new(Vec::new())).dispatch(request, context, identity, value)
+    }
+    fn dispatch_pr_write(
+        &self,
+        _: &PullRequestRef,
+        method: &str,
+        input: &Value,
+        _: &CredentialIdentity,
+        _: Option<&SecretValue>,
+        _: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
+        if method == "issue.capabilities" {
+            let allowed = self.allowed;
+            return Ok(async move { Ok(json!({"accountId":"viewer-1","create":allowed,"comment":allowed,"update":allowed,"close":allowed,"reopen":allowed,"metadata":allowed})) }.boxed());
+        }
+        if method == "issue.candidates" {
+            return Ok(async {
+                Ok(json!({"labels":["bug"],"assignees":["alice"],"truncated":false}))
+            }
+            .boxed());
+        }
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        if input.get("body").and_then(Value::as_str) == Some("unknown") {
+            return Ok(async { Err(Box::new(ForgeError::Timeout) as ForgeBackendError) }.boxed());
+        }
+        if method == "issue.create" {
+            return Ok(async {
+                Ok(json!({"number":8,"url":"https://example.test/org/repo/issues/8"}))
+            }
+            .boxed());
+        }
+        Ok(async { Ok(json!({})) }.boxed())
+    }
+}
+
+#[tokio::test]
+async fn issue_write_handler_refreshes_capabilities_and_confines_repository() {
+    for allowed in [false, true] {
+        let dir = scratch();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "https://example.test/org/repo.git",
+            ],
+        ] {
+            let mut command = std::process::Command::new("git");
+            goat2_engine_api::process::scrub_host_runtime_env(&mut command);
+            assert!(
+                command
+                    .current_dir(dir.path())
+                    .env("HOME", dir.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let backend = Arc::new(IssueBackend {
+            allowed,
+            writes: AtomicUsize::new(0),
+        });
+        let snapshot = CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://example.test".into(),
+                account: Some("fixture".into()),
+                secret_kind: None,
+            },
+            SecretValue::new("fixture-secret"),
+        )
+        .unwrap();
+        let host = super::super::ForgeHost::open(
+            dir.path().into(),
+            Some(super::super::ForgeHostConfig {
+                service: Some(ForgeService::with_credentials(backend.clone())),
+                credential_source: Some(Arc::new(Source(snapshot))),
+                ..Default::default()
+            }),
+            None,
+        );
+        let issue = goat2_contracts::PullRequestRef {
+            host: "example.test".into(),
+            repository: "org/repo".into(),
+            number: 1.try_into().unwrap(),
+        };
+        let mut wrong = issue.clone();
+        wrong.repository = "org/other".into();
+        assert!(
+            host.issue_write(
+                dir.path().into(),
+                wrong,
+                "issue.comment",
+                json!({"body":"hi","expectedAccountId":"viewer-1"})
+            )
+            .await
+            .is_err()
+        );
+        let capabilities = host
+            .issue_write(
+                dir.path().into(),
+                issue.clone(),
+                "issue.capabilities",
+                json!({}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(capabilities["accountId"], "viewer-1");
+        assert_eq!(
+            host.issue_write(
+                dir.path().into(),
+                issue.clone(),
+                "issue.candidates",
+                json!({"expectedAccountId":"viewer-1"})
+            )
+            .await
+            .is_ok(),
+            allowed
+        );
+        assert!(
+            host.issue_write(
+                dir.path().into(),
+                issue.clone(),
+                "issue.comment",
+                json!({"body":"hi","expectedAccountId":"other"})
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            host.issue_write(
+                dir.path().into(),
+                issue.clone(),
+                "issue.create",
+                json!({"title":"bug","body":"","labels":["missing"],"expectedAccountId":"viewer-1"})
+            )
+            .await
+            .is_err()
+        );
+        for (method, input) in [
+            (
+                "issue.comment",
+                json!({"body":"hi","expectedAccountId":"viewer-1"}),
+            ),
+            (
+                "issue.state",
+                json!({"state":"closed","stateReason":"completed","expectedAccountId":"viewer-1"}),
+            ),
+            (
+                "issue.state",
+                json!({"state":"open","stateReason":"reopened","expectedAccountId":"viewer-1"}),
+            ),
+            (
+                "issue.update",
+                json!({"title":"changed","expectedAccountId":"viewer-1"}),
+            ),
+            (
+                "issue.create",
+                json!({"title":"bug","body":"","labels":["bug"],"expectedAccountId":"viewer-1"}),
+            ),
+        ] {
+            assert_eq!(
+                host.issue_write(dir.path().into(), issue.clone(), method, input)
+                    .await
+                    .is_ok(),
+                allowed
+            );
+        }
+        assert_eq!(
+            backend.writes.load(Ordering::SeqCst),
+            if allowed { 5 } else { 0 }
+        );
+        if allowed {
+            let error = host
+                .issue_write(
+                    dir.path().into(),
+                    issue,
+                    "issue.comment",
+                    json!({"body":"unknown","expectedAccountId":"viewer-1"}),
+                )
+                .await
+                .unwrap_err();
+            assert!(ForgeHost::is_pull_request_write_outcome_unknown(&error));
+            assert_eq!(backend.writes.load(Ordering::SeqCst), 6);
+        }
+    }
+}
 impl ScopedForgeBackend for CancelBackend {
     fn dispatch(
         &self,

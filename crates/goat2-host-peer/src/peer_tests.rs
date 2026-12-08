@@ -33,10 +33,16 @@ fn peer_host_status_roundtrips_drain_state_and_relay_telemetry() {
         })),
         drain_state: Some(DrainState::Draining),
         auto_update: None,
+        live_heads: Some(goat2_mesh::live_heads::LiveHeadTracker::new("dev-1", 7, 64).poke()),
     };
 
     let raw = serde_json::to_value(&sample).unwrap();
     assert_eq!(raw["drainState"], "draining");
+    assert_eq!(raw["liveHeads"]["nodeId"], "dev-1");
+    assert_eq!(
+        raw["liveHeads"]["contentHash"].as_str().map(str::len),
+        Some(64)
+    );
     assert_eq!(raw["relayTelemetry"]["bytesIn"], 4096);
     assert_eq!(raw["relayTelemetry"]["bytesOut"], 2048);
     assert_eq!(raw["relayTelemetry"]["relayedConnections"], 1);
@@ -48,4 +54,19 @@ fn peer_host_status_roundtrips_drain_state_and_relay_telemetry() {
 
     let decoded: PeerHostStatus = serde_json::from_value(raw).unwrap();
     assert_eq!(decoded, sample);
+
+    // An older peer sends no announcement; one this host cannot read is dropped, never the status.
+    let mut old = serde_json::to_value(&sample).unwrap();
+    old.as_object_mut().unwrap().remove("liveHeads");
+    assert_eq!(
+        serde_json::from_value::<PeerHostStatus>(old)
+            .unwrap()
+            .live_heads,
+        None
+    );
+    let mut bad = serde_json::to_value(&sample).unwrap();
+    bad["liveHeads"]["contentHash"] = json!("not-hex");
+    let read: PeerHostStatus = serde_json::from_value(bad).unwrap();
+    assert_eq!(read.live_heads, None);
+    assert_eq!(read.drain_state, Some(DrainState::Draining));
 }

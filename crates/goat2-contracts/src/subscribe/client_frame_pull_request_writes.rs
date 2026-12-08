@@ -928,6 +928,26 @@ macro_rules! client_frame_pull_request_writes {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Issue repository operations use number 1 as a placeholder for capabilities, candidates and creation.
+            #[serde(deserialize_with = "closed_issue_write")]
+            #[schemars(extend("additionalProperties" = false))]
+            #[schemars(extend("allOf" = [
+                {"if": {"properties": {"input": {"properties": {"kind": {"const": "capabilities"}}}}}, "else": {"required": ["expectedAccountId"]}},
+                {"if": {"properties": {"input": {"properties": {"kind": {"const": "create"}}}}}, "then": {"properties": {"issue": {"properties": {"number": {"const": 1}}}}}}
+            ]))]
+            IssueWrite {
+                #[serde(deserialize_with = "client_frame_id")] #[schemars(length(min = 1, max = 256))] req_id: String,
+                #[serde(deserialize_with = "client_frame_id")] #[schemars(length(min = 1, max = 256))] client_request_id: String,
+                cwd: crate::ProjectText,
+                issue: crate::IssueRef,
+                input: Box<crate::IssueWriteInput>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
+                #[ts(optional)] #[schemars(with = "String", length(min = 1, max = 512))] expected_account_id: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
+                #[ts(optional)] #[schemars(with = "ThreadId")] thread_id: Option<ThreadId>,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+                #[ts(optional)] #[schemars(with = "ClosedMachineRef")] machine: Option<crate::MachineRef>,
+            },
         }
     };
 }

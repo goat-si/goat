@@ -28,6 +28,8 @@ import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
 import { V1IssuesScreen } from "./V1IssuesScreen.tsx";
 import { PullRequestListSkeleton, V1PullRequestsRow } from "./V1PullRequestsRow.tsx";
 import { V1PullRequestsToolbar } from "./V1PullRequestsToolbar.tsx";
+import { NewIssueButton } from "./IssueWriteControls.tsx";
+import { issueExecutor, issueRepositoriesForPages } from "./issueWritePort.ts";
 import { useGitHubPullRequestSearch } from "./useGitHubPullRequestSearch.ts";
 import {
   availablePullRequestInvolvement, buildListedPullRequests,
@@ -40,7 +42,7 @@ import {
   filterPullRequests,
   groupPullRequests,
   hasAnyNonDefaultFilter, hasUnavailableLabelFilter,
-  isNoRepositoryError,
+  isNoRepositoryError, isWideSplitViewport,
   mergeExternalPullRequestFilters,
   mergeListedPullRequests,
   partitionPullRequestsByInvolvement,
@@ -60,16 +62,8 @@ import {
   type PullRequestScreenFilters,
 } from "./pullRequestsScreen.logic.ts";
 
-const WIDE_SPLIT_MEDIA_QUERY = "(min-width: 1024px)";
 const INITIAL_EXCERPT_PREFETCH_COUNT = 5;
 const INTENT_PREFETCH_DELAY_MS = 120;
-function isWideSplitViewport(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia(WIDE_SPLIT_MEDIA_QUERY).matches
-  );
-}
 
 function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -97,7 +91,7 @@ const INVOLVEMENT_GROUP_LABEL_KEYS = {
 
 type PartitionPage = ProjectPullRequestPageState & { involvement: "authored" | "reviewing" };
 export interface V1PullRequestsScreenProps {
-  readonly projects: ReadonlyArray<Pick<Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">>;
+  readonly projects: ReadonlyArray<Pick<Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt"> & Partial<Pick<Project, "repositoryIdentity">>>;
   readonly projectsUnavailable: string | null;
   readonly externalFilters?: PullRequestExternalFilterPatch | undefined;
   readonly externalFiltersVersion?: number | undefined;
@@ -704,7 +698,7 @@ export function V1PullRequestsScreen({
     setDetailMaximized(false);
   };
 
-  if (showIssues) return <V1IssuesScreen port={port} projects={workspaceProjects} version={version} onBack={() => setShowIssues(false)} />;
+  if (showIssues) return <V1IssuesScreen port={port} projects={workspaceProjects} repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} version={version} onBack={() => setShowIssues(false)} />;
   return (
     <div
       data-pulls-screen=""
@@ -735,6 +729,7 @@ export function V1PullRequestsScreen({
               scope={search.scope}
               onScopeChange={(scope) => { if (scope === "github" && (filters.involvement === "assigned" || filters.involvement === "mentions")) updateFilters({ involvement: "all" }); search.setScope(scope); }}
             />
+            {enabled && port.supportsIssueWrite?.() && port.issueWrite ? <NewIssueButton repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} execute={issueExecutor(port)} /> : null}
             {labelsUnavailable ? <p data-pulls-label-unavailable="" role="status" className="text-sm text-muted-foreground">{webT("pulls.filter.labelUnavailable")}</p> : null}
             {search.unresolved.length > 0 ? (
               <p data-pulls-search-unresolved="" className="text-xs text-muted-foreground">
