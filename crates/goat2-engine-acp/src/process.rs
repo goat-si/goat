@@ -210,8 +210,7 @@ impl Launch {
     fn program_and_lead_args(&self) -> io::Result<(PathBuf, Vec<OsString>)> {
         resolve_launch(
             &self.program,
-            self.child_path().as_deref(),
-            self.child_var("PATHEXT").as_deref(),
+            &|name| self.child_var(name),
             self.cwd.as_deref(),
         )
     }
@@ -275,53 +274,52 @@ pub(crate) fn same_env_name(name: &std::ffi::OsStr, other: &str, windows: bool) 
 /// name or a full shim path that is an npm cmd-shim (npm-global installs leave only shims on PATH)
 /// runs what the shim runs, its native `.exe` or `node.exe` with its script, never through
 /// `cmd.exe` (crate::windows_shim, fuck-powershell `npm-global-install-is-only-shims`), and a bare
-/// name with no PATH hit at all runs its official per-user install when there is one
-/// ([windows_launch_fallback](crate::registry::command_path::windows_launch_fallback), the file the
-/// probe reports); everything else is [resolve_program]'s, with no leading arguments.
+/// name GOAT would otherwise start nothing for runs its official per-user install when there is
+/// one ([windows_launch_fallback](crate::registry::command_path::windows_launch_fallback), the file
+/// the probe reports); everything else is [resolve_program]'s, with no leading arguments.
+/// `child_var` reads the child's environment (PATH, PATHEXT, the profile folders).
 pub fn resolve_launch(
     program: &Path,
-    child_path: Option<&std::ffi::OsStr>,
-    child_pathext: Option<&std::ffi::OsStr>,
+    child_var: &dyn Fn(&str) -> Option<OsString>,
     cwd: Option<&Path>,
 ) -> io::Result<(PathBuf, Vec<OsString>)> {
+    let child_path = child_var("PATH");
     #[cfg(windows)]
-    if let Some(found) = crate::windows_shim::resolve_on_host(program, child_path, child_pathext) {
-        return Ok(found.into_parts());
+    {
+        let pathext = child_var("PATHEXT");
+        if let Some(found) =
+            crate::windows_shim::resolve_on_host(program, child_path.as_deref(), pathext.as_deref())
+        {
+            return Ok(found.into_parts());
+        }
+        if let Some(installed) = windows_installed_program(program, child_var) {
+            return Ok((installed, Vec::new()));
+        }
     }
-    #[cfg(windows)]
-    if let Some(installed) = windows_installed_program(program, child_path, child_pathext) {
-        return Ok((installed, Vec::new()));
-    }
-    #[cfg(not(windows))]
-    let _ = child_pathext;
-    Ok((resolve_program(program, child_path, cwd)?, Vec::new()))
+    Ok((
+        resolve_program(program, child_path.as_deref(), cwd)?,
+        Vec::new(),
+    ))
 }
 
 /// [windows_launch_fallback](crate::registry::command_path::windows_launch_fallback) for this
-/// launch: the child's PATH (std searches the host's when the child has none) and PATHEXT, and
-/// the host's own profile folders.
+/// launch: the child's PATH (std searches the host's when the child has none), PATHEXT and profile
+/// folders, and std's own folders.
 #[cfg(windows)]
 fn windows_installed_program(
     program: &Path,
-    child_path: Option<&std::ffi::OsStr>,
-    child_pathext: Option<&std::ffi::OsStr>,
+    child_var: &dyn Fn(&str) -> Option<OsString>,
 ) -> Option<PathBuf> {
     let mut environment = crate::registry::command_path::Environment::new();
-    let path = child_path
-        .map(std::ffi::OsStr::to_os_string)
-        .or_else(|| std::env::var_os("PATH"));
-    let pathext = child_pathext.map(std::ffi::OsStr::to_os_string);
-    for (name, value) in [
-        ("PATH", path),
-        ("PATHEXT", pathext),
-        ("LOCALAPPDATA", std::env::var_os("LOCALAPPDATA")),
-        ("USERPROFILE", std::env::var_os("USERPROFILE")),
-    ] {
+    for name in ["PATH", "PATHEXT", "LOCALAPPDATA", "USERPROFILE"] {
+        let value = child_var(name)
+            .or_else(|| (name == "PATH").then(|| std::env::var_os("PATH")).flatten());
         if let Some(value) = value.and_then(|value| value.into_string().ok()) {
             environment.insert(name.to_owned(), value);
         }
     }
-    crate::registry::command_path::windows_launch_fallback(program, &environment)
+    let std_folders = goat2_engine_api::windows_installs::host_std_folders();
+    crate::registry::command_path::windows_launch_fallback(program, &environment, &std_folders)
 }
 
 /// Names only: `env_set` carries credentials (`XAI_API_KEY`, Gemini keys), as round 7 part 5a.6

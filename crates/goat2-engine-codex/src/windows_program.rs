@@ -295,10 +295,11 @@ pub fn resolve_on_host(
     }
 }
 
-/// With no provider override, keep a usable PATH install first. A refused wrapper is never run:
-/// the alternatives are OpenAI's standalone install (`standalone`, [standalone_install]), whose
-/// folder a host started before the install has not got on PATH, then the CLI in the current
-/// user's registered Codex desktop package.
+/// With no provider override, keep a usable PATH install first. A refused wrapper is never run.
+/// When PATH holds nothing GOAT can start and std would find no native `codex.exe`, the
+/// alternatives are OpenAI's standalone install (`standalone`, [standalone_install]), whose folder
+/// a host started before the install has not got on PATH, then the CLI in the current user's
+/// registered Codex desktop package.
 #[cfg(windows)]
 pub(crate) fn use_installed_fallback(
     options: &mut crate::engine::CodexEngineOptions,
@@ -308,6 +309,23 @@ pub(crate) fn use_installed_fallback(
     if options.program != Path::new("codex")
         || crate::probe::resolve_binary(&options.program, options).is_some()
     {
+        return;
+    }
+    // A native codex.exe anywhere std looks keeps PATH's answer (the refusal of an earlier
+    // script, with its way out), never an install from elsewhere.
+    let path = options
+        .env_set
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "PATH")
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var_os("PATH"));
+    if goat2_engine_api::windows_installs::std_finds_native(
+        "codex",
+        path.as_deref().and_then(std::ffi::OsStr::to_str),
+        &goat2_engine_api::windows_installs::host_std_folders(),
+        &|candidate| candidate.is_file(),
+    ) {
         return;
     }
     if let Some(cli) = standalone().filter(|p| p.is_absolute() && p.is_file()) {

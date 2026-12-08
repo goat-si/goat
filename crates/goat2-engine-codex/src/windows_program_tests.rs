@@ -296,6 +296,18 @@ fn default_takes_the_standalone_install_before_the_desktop_package() {
     assert_eq!(resolve(), standalone, "standalone before the package");
     std::fs::write(bin.join("codex.cmd"), b"@echo custom wrapper").unwrap();
     assert_eq!(resolve(), standalone, "a foreign script is never started");
+    // A native codex.exe in a later PATH folder keeps PATH's answer (the script's refusal).
+    let later = root.join("later");
+    std::fs::create_dir_all(&later).unwrap();
+    std::fs::write(later.join("codex.exe"), b"").unwrap();
+    let mut options =
+        options_with_path(Path::new(&format!("{};{}", bin.display(), later.display())));
+    super::use_installed_fallback(
+        &mut options,
+        || Some(standalone.clone()),
+        || Some(package.clone()),
+    );
+    assert_eq!(options.program, Path::new("codex"), "a later native exe");
     std::fs::write(bin.join("codex.exe"), b"").unwrap();
     assert_eq!(resolve(), Path::new("codex"), "PATH wins");
     std::fs::remove_dir_all(root).unwrap();

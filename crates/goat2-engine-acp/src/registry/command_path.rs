@@ -225,20 +225,19 @@ fn is_executable(candidate: &Path, platform: &str, extensions: &[String]) -> boo
 ///
 /// A command with a separator is probed as given; a bare name is looked up on the environment's
 /// PATH, where an empty POSIX entry means the current directory (anchored to an absolute path).
-/// On Windows a bare name PATH misses may still be an official per-user install
-/// ([goat2_engine_api::windows_installs]).
+/// On Windows a bare name whose launch would start nothing is reported as the official per-user
+/// install the launch then starts ([windows_launch_fallback]).
 pub fn resolve_executable(
     command: &str,
     platform: &str,
     environment: &Environment,
 ) -> Option<PathBuf> {
-    if let Some(found) = search_path(command, platform, environment) {
-        return Some(found);
-    }
+    let found = search_path(command, platform, environment);
     if platform != "win32" || command.contains(['/', '\\']) {
-        return None;
+        return found;
     }
-    windows_installed_cli(command, environment)
+    let std_folders = goat2_engine_api::windows_installs::host_std_folders();
+    windows_launch_fallback(Path::new(command), environment, &std_folders).or(found)
 }
 
 /// [resolve_executable] without the Windows install fallback: a path as given, a bare name on PATH.
@@ -284,37 +283,54 @@ fn search_path(command: &str, platform: &str, environment: &Environment) -> Opti
     None
 }
 
-/// The first official per-user Windows install of the bare name `command`
-/// ([goat2_engine_api::windows_installs]: `agy`, `devin`, `grok`, `omo`) that is a file with a
-/// PATHEXT extension. Callers try PATH first.
-fn windows_installed_cli(command: &str, environment: &Environment) -> Option<PathBuf> {
-    let extensions = windows_path_extensions(environment);
-    goat2_engine_api::windows_installs::installed_cli(
-        command,
-        &|variable| {
-            environment
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(variable))
-                .map(|(_, value)| value.clone())
-        },
-        &|cli| is_executable(cli, "win32", &extensions),
+/// What a Windows launch of the bare name `program` starts when it would otherwise start nothing:
+/// its official per-user install (goat2_engine_api::windows_installs: `agy`, `codex`, `devin`,
+/// `grok`, `omo`). None while the npm shim follower takes a PATH hit or std finds a native
+/// `<name>.exe` (in `std_folders` too), for a path or a name with an extension, and for every
+/// other name. `environment` is the child's (PATH, PATHEXT and the profile folders). The probe
+/// ([resolve_executable]) and the launch (crate::process::resolve_launch) both ask this, so the
+/// file the probe reports is the file started.
+pub fn windows_launch_fallback(
+    program: &Path,
+    environment: &Environment,
+    std_folders: &[String],
+) -> Option<PathBuf> {
+    let name = program.to_str()?;
+    let lookup = |wanted: &str| {
+        environment
+            .iter()
+            .find(|(variable, _)| variable.eq_ignore_ascii_case(wanted))
+            .map(|(_, value)| value.clone())
+    };
+    let path = read_environment_path(environment, "win32");
+    let pathext = lookup("PATHEXT");
+    let is_file = |candidate: &Path| candidate.is_file();
+    let files = crate::windows_shim::Files {
+        read: &read_head,
+        is_file: &is_file,
+    };
+    if crate::windows_shim::resolve(name, path, pathext.as_deref(), std_folders, &files).is_some() {
+        return None;
+    }
+    goat2_engine_api::windows_installs::launch_fallback(
+        program,
+        path,
+        std_folders,
+        &lookup,
+        &is_file,
     )
 }
 
-/// What a Windows launch of the bare name `program` starts when PATH has no hit for it at all: its
-/// official per-user install ([windows_installed_cli]), the same file [resolve_executable] reports
-/// to the probe. None for a path, a name with an extension, a PATH hit (std's or the npm shim
-/// follower's to start) and every other name. `environment` holds the child's PATH and PATHEXT and
-/// the host's root variables.
-pub fn windows_launch_fallback(program: &Path, environment: &Environment) -> Option<PathBuf> {
-    let command = program.to_str()?;
-    if command.is_empty()
-        || command.contains(['/', '\\', ':'])
-        || search_path(command, "win32", environment).is_some()
-    {
-        return None;
-    }
-    windows_installed_cli(command, environment)
+/// The first 64 KiB of a file, lossily decoded (a shim is a few hundred bytes).
+fn read_head(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(64 * 1024)
+        .read_to_end(&mut head)
+        .ok()?;
+    Some(String::from_utf8_lossy(&head).into_owned())
 }
 
 /// v1 `localCommandPath.ts:6-11`: absolute without resolving symlinks or `..`.
@@ -576,14 +592,24 @@ mod tests {
             resolve_executable(custom.to_str().unwrap(), "win32", &environment),
             None
         );
-        // Any PATH hit wins, a script included (std or the shim follower decides what it runs).
+        // A script on PATH GOAT would not run (not an npm shim it follows) does not hide the
+        // install: the launch would start nothing, so the probe reports what the launch starts.
         place(&bin.join("grok.cmd"));
+        assert_eq!(
+            resolve_executable("grok", "win32", &environment),
+            Some(grok.clone())
+        );
+        // A native exe std starts wins whatever PATHEXT says (std appends .exe itself).
+        place(&bin.join("grok.exe"));
         let found = resolve_executable("grok", "win32", &environment).unwrap();
         assert!(
             found
                 .to_string_lossy()
-                .eq_ignore_ascii_case(&bin.join("grok.cmd").to_string_lossy())
+                .eq_ignore_ascii_case(&bin.join("grok.exe").to_string_lossy())
         );
+        let mut cmd_only = environment.clone();
+        cmd_only.insert("PATHEXT".into(), ".CMD".into());
+        assert_ne!(resolve_executable("grok", "win32", &cmd_only), Some(grok));
         // A relative or empty root is not a profile folder.
         for root in ["Profile", ""] {
             let relative = env(&[("USERPROFILE", root), ("PATHEXT", ".EXE")]);
@@ -594,10 +620,10 @@ mod tests {
         assert_eq!(resolve_executable("agent", "win32", &environment), None);
     }
 
-    /// A launch takes the install only for the bare name with no PATH hit, so it starts the file
-    /// the probe reported and leaves every PATH hit to std or the npm shim follower.
+    /// The launch takes the install only for a bare name it would start nothing for, and it is the
+    /// file the probe reports.
     #[test]
-    fn windows_launch_fallback_is_the_bare_name_after_a_path_miss() {
+    fn windows_launch_fallback_is_the_bare_name_the_launch_would_miss() {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("Profile");
         let bin = dir.path().join("bin");
@@ -605,21 +631,18 @@ mod tests {
         std::fs::create_dir_all(grok.parent().unwrap()).unwrap();
         std::fs::create_dir(&bin).unwrap();
         let mut environment = env(&[
-            ("USERPROFILE", profile.to_str().unwrap()),
+            ("UserProfile", profile.to_str().unwrap()),
             ("PATH", bin.to_str().unwrap()),
             ("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
         ]);
-        assert_eq!(
-            windows_launch_fallback(Path::new("grok"), &environment),
-            None
-        );
+        let launch = |environment: &Environment, std_folders: &[String]| {
+            windows_launch_fallback(Path::new("grok"), environment, std_folders)
+        };
+        assert_eq!(launch(&environment, &[]), None);
         std::fs::write(&grok, b"").unwrap();
+        assert_eq!(launch(&environment, &[]), Some(grok.clone()));
         assert_eq!(
-            windows_launch_fallback(Path::new("grok"), &environment),
-            Some(grok.clone())
-        );
-        assert_eq!(
-            windows_launch_fallback(Path::new("grok"), &environment),
+            launch(&environment, &[]),
             resolve_executable("grok", "win32", &environment)
         );
         for program in [
@@ -630,21 +653,29 @@ mod tests {
             String::new(),
         ] {
             assert_eq!(
-                windows_launch_fallback(Path::new(&program), &environment),
+                windows_launch_fallback(Path::new(&program), &environment, &[]),
                 None,
                 "{program}"
             );
         }
+        // A script GOAT does not follow is never run, so the install still stands in.
         std::fs::write(bin.join("grok.cmd"), b"@echo off").unwrap();
-        assert_eq!(
-            windows_launch_fallback(Path::new("grok"), &environment),
-            None
+        assert_eq!(launch(&environment, &[]), Some(grok.clone()));
+        // A native grok.exe where std looks keeps std's launch, PATHEXT notwithstanding.
+        let system = dir.path().join("system");
+        std::fs::create_dir(&system).unwrap();
+        std::fs::write(system.join("grok.exe"), b"").unwrap();
+        assert_eq!(launch(&environment, &[system.display().to_string()]), None);
+        std::fs::write(bin.join("grok.exe"), b"").unwrap();
+        environment.insert("PATHEXT".into(), ".CMD".into());
+        assert_eq!(launch(&environment, &[]), None);
+        // The child's profile folder decides, as in the probe.
+        std::fs::remove_file(bin.join("grok.exe")).unwrap();
+        environment.insert(
+            "UserProfile".into(),
+            dir.path().join("Other").display().to_string(),
         );
-        environment.remove("PATH");
-        assert_eq!(
-            windows_launch_fallback(Path::new("grok"), &environment),
-            Some(grok)
-        );
+        assert_eq!(launch(&environment, &[]), None);
     }
 
     #[cfg(unix)]

@@ -107,7 +107,7 @@ impl Launch {
     /// The program std is handed and the arguments that go before `args`. On Windows a bare name or
     /// a full shim path that is an npm cmd-shim runs what the shim runs (its native `.exe`, or
     /// `node.exe` with its script), never through `cmd.exe` ([windows_shim]), and a bare name with
-    /// no PATH hit at all runs its official per-user install when there is one (OmO's
+    /// GOAT would otherwise start nothing for runs its official per-user install when there is one (OmO's
     /// `%USERPROFILE%\.local\bin\omo.exe`, goat2_engine_api::windows_installs); everything else
     /// is [resolve_program]'s.
     fn program_and_lead_args(&self) -> io::Result<(PathBuf, Vec<OsString>)> {
@@ -124,12 +124,15 @@ impl Launch {
         {
             // std searches the host's PATH when the child has none.
             let search = child_path.clone().or_else(|| std::env::var_os("PATH"));
-            let pathext = self.child_var("PATHEXT");
+            let std_folders = goat2_engine_api::windows_installs::host_std_folders();
             if let Some(installed) = goat2_engine_api::windows_installs::launch_fallback(
                 &self.program,
                 search.as_deref().and_then(std::ffi::OsStr::to_str),
-                pathext.as_deref().and_then(std::ffi::OsStr::to_str),
-                &|name| std::env::var(name).ok(),
+                &std_folders,
+                &|name| {
+                    self.child_var(name)
+                        .and_then(|value| value.into_string().ok())
+                },
                 &|candidate| candidate.is_file(),
             ) {
                 return Ok((installed, Vec::new()));
