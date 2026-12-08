@@ -39,16 +39,17 @@ submodules under `crates/goat2-engine-acp/src/engine/` with zero behavior change
 
 ## Verification Proofs
 Observed on Linux x86_64 (lidge), code commit `e506cde071`:
-- File sizes after: `engine.rs` 639, largest new module `session_engine.rs` 663, `protocol_v2_tests.rs` 960.
+- File sizes after: `engine.rs` 639, largest new module `session_engine.rs` 663, `protocol_v2_tests.rs` 959.
 - `cargo test -p goat2-engine-acp -- --list`: 861 tests, sorted list identical to the baseline list.
 - `cargo test -p goat2-engine-acp` -> exit 0, every binary `ok`, 0 failed (lib unit tests 569 passed).
 - `cargo clippy -p goat2-engine-acp -p goat2-host --all-targets -- -D warnings` -> exit 0; `cargo fmt --check` -> exit 0.
 - `node scripts/check-ratchets.ts` -> `rust-file-lines-over-1000` 243 (was 244); `node scripts/check-discipline.ts
   origin/goat2 HEAD` -> 0 findings.
 - Line-multiset comparison of the original file against the new tree (trimmed, `pub(super) ` normalized):
-  residual is only the two inline test `mod ... {` wrappers with their braces, plus `mod`/`use` lines and module docs.
+  residual is the two inline test `mod ... {` wrappers with their braces, `mod`/`use` lines, module docs and rustfmt line wraps.
 - `cargo rustdoc -p goat2-engine-acp --lib -- --document-private-items`: two `private_intra_doc_links` warnings in
   `engine/` (`start_inner_gated`, `start_turn_with`); both items were private before the split as well.
 
 NOT RUN: macOS and Windows builds (the moved code has no platform `cfg` of its own); `cargo test --workspace`.
 
+Independent review (Codex gpt-6.1-terra, xhigh) of b88b0b0de9: PASS, no P0/P1; its two P3s (a test file line count, a trailing blank line in this entry) are fixed.
