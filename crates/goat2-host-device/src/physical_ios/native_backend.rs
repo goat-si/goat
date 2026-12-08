@@ -60,6 +60,10 @@ struct NativeState {
     test_observe_capture: Option<TestCaptureHook>,
 }
 
+/// How long a physical coordinate tap holds the touch down before lifting it. iOS HID drops a
+/// touch whose begin and end arrive back to back as a no-op; matches `PHONE_TAP_DWELL`.
+const PHYSICAL_TAP_DWELL: std::time::Duration = std::time::Duration::from_millis(80);
+
 /// Where the agent-iphone daemon's loopback WebSocket comes from.
 pub(super) enum DaemonLink {
     /// Production: this backend's own supervised daemon.
@@ -82,7 +86,7 @@ pub struct NativeRustIosBackend {
     /// daemon-only methods (lock state, keep-awake, wait_auth, apps, pairing, video) are used.
     uds: bool,
     pub(super) link: Option<DaemonLink>,
-    pub(super) input: DaemonInputChannels,
+    pub(super) input: Arc<DaemonInputChannels>,
     state: StdMutex<NativeState>,
     fences: Fences,
     block_sensitive_apps: AtomicBool,
@@ -110,7 +114,7 @@ impl NativeRustIosBackend {
             direct_ios_driver,
             uds,
             link,
-            input: DaemonInputChannels::default(),
+            input: Arc::new(DaemonInputChannels::default()),
             state: StdMutex::new(NativeState::default()),
             fences: Fences::default(),
             block_sensitive_apps: AtomicBool::new(false),
@@ -704,19 +708,57 @@ impl PhysicalIosBackend for NativeRustIosBackend {
             PhysicalInputCommand::Tap { x, y } => {
                 transform_hid_point(x, y, Orientation::Portrait)?;
                 let (lx, ly) = (x * w, y * h);
+                let ep = self.ws_endpoint().await?;
                 let begin = LiveInputEvent::TouchBegin {
-                    contact_id: 0,
+                    contact_id: 1,
                     x: lx,
                     y: ly,
                     edge: DigitizerEdge::None,
                 };
+                if self.adapter.privacy_curtain().is_active(&dev_id) {
+                    return Err(PhysicalIosError::ControlDisabled);
+                }
+                match ep.as_ref() {
+                    Some(ep) => {
+                        map_live_effect(self.input.send(ep, &dev_id, adapter_epoch, &begin).await)
+                    }
+                    None => map_live_effect(
+                        self.adapter
+                            .send_live_input(&dev_id, adapter_epoch, begin)
+                            .await,
+                    ),
+                }?;
+                // TouchBegin already landed on the wire. Hold, then lift, in a spawned task so
+                // cancelling the caller during the dwell still lifts the touch instead of leaving
+                // it down on the device while holding the service lease alive until lift completes.
+                let adapter = Arc::clone(&self.adapter);
+                let input_channels = Arc::clone(&self.input);
+                let lift_dev_id = dev_id.clone();
                 let end = LiveInputEvent::TouchEnd {
-                    contact_id: 0,
+                    contact_id: 1,
                     x: lx,
                     y: ly,
                 };
-                self.send_live(&dev_id, adapter_epoch, begin).await?;
-                self.send_live(&dev_id, adapter_epoch, end).await
+                tokio::spawn(async move {
+                    let _keep_lease = _input;
+                    tokio::time::sleep(PHYSICAL_TAP_DWELL).await;
+                    match ep {
+                        Some(ep) => map_live_effect(
+                            input_channels
+                                .send(&ep, &lift_dev_id, adapter_epoch, &end)
+                                .await,
+                        ),
+                        None => map_live_effect(
+                            adapter
+                                .send_live_input(&lift_dev_id, adapter_epoch, end)
+                                .await,
+                        ),
+                    }
+                })
+                .await
+                .map_err(|_| {
+                    PhysicalIosError::UpstreamError("tap release task terminated".into())
+                })?
             }
             PhysicalInputCommand::TapRef { ref_id } => {
                 let cmd = PhoneCommand::Tap {

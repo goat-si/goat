@@ -2839,3 +2839,78 @@ async fn keep_awake_without_a_lease_asks_for_read_only() {
     assert_eq!(sent[1]["controlEpoch"], lease.control_epoch);
     assert!(sent[1].get("readOnly").is_none());
 }
+
+/// P0 parity with agent-iphone alpha.9: when `screenshot` reports `banners: ["lock_state_unknown",
+/// "privacy_curtain_active"]` with `locked: null` and `privacyCurtainActive: true` (observation
+/// curtain raised by daemon on unknown lock state), return retryable `LockStateUnknown` before PNG
+/// decode rather than `ControlDisabled` or `UpstreamError`.
+#[tokio::test]
+async fn screenshot_lock_state_unknown_banner_with_observation_curtain_returns_lock_state_unknown()
+{
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_path = tmp.path().join("shot-lock-unknown.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let resp = match method {
+                "screenshot" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "deviceId": NATIVE_UDID,
+                        "imageIncluded": false,
+                        "locked": Value::Null,
+                        "secureScreenDetected": Value::Null,
+                        "privacyCurtainActive": true,
+                        "banners": ["lock_state_unknown", "privacy_curtain_active"]
+                    }
+                }),
+                "lock_state" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": { "lockState": "unknown" }
+                }),
+                "open_app" => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": {
+                        "code": "launch_rejected",
+                        "message": "RAW_DAEMON_TEXT"
+                    }
+                }),
+                _ => json!({ "id": id, "ok": true, "result": {} }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let mut cfg = goat2_phone::Goat2PhoneConfig::default();
+    cfg.sidecar.socket_path = Some(sock_path.clone());
+    cfg.sidecar.attach_existing_socket = true;
+    let backend = NativeRustIosBackend::with_config(cfg);
+
+    assert_eq!(
+        backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::LockStateUnknown
+    );
+
+    server.abort();
+}

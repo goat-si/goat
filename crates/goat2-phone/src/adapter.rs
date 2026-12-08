@@ -1275,7 +1275,7 @@ impl Goat2PhoneAdapter {
                     &target.device_id,
                     active_epoch,
                     LiveInputEvent::TouchBegin {
-                        contact_id: 0,
+                        contact_id: 1,
                         x: request.start_x,
                         y: request.start_y,
                         edge: request.edge,
@@ -1362,7 +1362,7 @@ impl Goat2PhoneAdapter {
                             .send_live_input(
                                 &target.device_id,
                                 active_epoch,
-                                LiveInputEvent::TouchCancel { contact_id: 0 },
+                                LiveInputEvent::TouchCancel { contact_id: 1 },
                             )
                             .await;
                         self.mark_adapter_tainted(&target.device_id);

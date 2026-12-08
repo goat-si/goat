@@ -492,7 +492,7 @@ impl Goat2PhoneEngine {
                     &binding.device_id,
                     epoch,
                     LiveInputEvent::TouchBegin {
-                        contact_id: 0,
+                        contact_id: 1,
                         x,
                         y,
                         edge: DigitizerEdge::None,
@@ -523,7 +523,7 @@ impl Goat2PhoneEngine {
                         &device_id,
                         epoch,
                         LiveInputEvent::TouchEnd {
-                            contact_id: 0,
+                            contact_id: 1,
                             x,
                             y,
                         },
@@ -1267,6 +1267,11 @@ fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str, &'static 
             "Invalid phone command argument.",
             "Check argument types and ranges.",
         ),
+        "launch_rejected" => (
+            "launch_rejected",
+            "The requested application could not be launched on this phone; nothing was sent.",
+            "Verify the app bundle or package identifier is installed and launchable, then retry.",
+        ),
         "policy_denied" => (
             "policy_denied",
             "Phone action denied by policy guard.",
@@ -1489,6 +1494,7 @@ fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> PhoneError {
         AdapterError::ControlLocked(_) => "control_locked",
         AdapterError::TaintedSession { .. } => "tainted_session",
         AdapterError::StaleSnapshot { .. } => "stale_snapshot",
+        AdapterError::PolicyDenied { code, .. } if code == "launch_rejected" => "launch_rejected",
         AdapterError::PolicyDenied { .. } => "policy_denied",
         AdapterError::DeviceNotFound(_) => "device_not_found",
         AdapterError::InvalidArgument(_) => "invalid_argument",
