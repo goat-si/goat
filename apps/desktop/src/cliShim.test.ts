@@ -1,10 +1,22 @@
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 
 import {
+  CLI_SHIM_LOCK_NAME,
   cliShimTargetChannel,
   inspectCliShims,
   parseCliVersionOutput,
@@ -329,5 +341,84 @@ describe("cliShim startup sync", () => {
     const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
     assert.match(main, /syncCliShimsAtStartup\(\{\s*packaged: app\.isPackaged,\s*platform: process\.platform,\s*channel: CHANNEL\.channel,/);
     assert.match(main, /if \(hostReady\(state\)\) syncCliShimsOnce\(state\);/);
+  });
+});
+
+describe("cliShim sync under concurrent starts", () => {
+  it("a second app starting while one syncs changes nothing, and the first one's links stand", () => {
+    const env = makeChannelEnv();
+    try {
+      let releaseDuringDev: ReturnType<typeof syncCliShims> | null = null;
+      const dev = syncCliShims({
+        bundledBinDir: env.bin(DEV),
+        localBinDir: env.localBin,
+        platform: "darwin",
+        channel: "dev",
+        beforeWrite: () => {
+          releaseDuringDev ??= syncCliShims({ bundledBinDir: env.bin(RELEASE), localBinDir: env.localBin, platform: "darwin", channel: "stable" });
+        },
+      });
+      assert.equal(releaseDuringDev!.busy, true);
+      assert.deepEqual(releaseDuringDev!.results, []);
+      assert.ok(releaseDuringDev!.diagnostics.some((d) => d.includes("Another GOAT 2 app is updating the CLI links")));
+      assert.ok(dev.results.every((r) => r.action === "linked"));
+      // The lock is released: the later Release start takes the Dev links over.
+      assert.throws(() => lstatSync(join(env.localBin, CLI_SHIM_LOCK_NAME)));
+      const release = syncCliShims({ bundledBinDir: env.bin(RELEASE), localBinDir: env.localBin, platform: "darwin", channel: "stable" });
+      assert.equal(release.busy, undefined);
+      assert.ok(release.results.every((r) => r.action === "updated_symlink"));
+      assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(RELEASE), "goat2"));
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("keeps a file or link that appears after inspection", () => {
+    const env = makeChannelEnv();
+    try {
+      symlinkSync(join(env.bin(DEV), "goat2-host"), join(env.localBin, "goat2-host"));
+      const sync = syncCliShims({
+        bundledBinDir: env.bin(NIGHTLY),
+        localBinDir: env.localBin,
+        platform: "darwin",
+        channel: "nightly",
+        beforeWrite: (entry) => {
+          // A person installs their own goat2 meanwhile; another installer swaps goat2-host to the Release app.
+          if (entry.name === "goat2") writeFileSync(entry.shimPath, "user goat2", { mode: 0o755 });
+          if (entry.name === "goat2-host") {
+            rmSync(entry.shimPath);
+            symlinkSync(join(env.bin(RELEASE), "goat2-host"), entry.shimPath);
+          }
+        },
+      });
+      assert.equal(sync.results.find((r) => r.name === "goat2")?.action, "skipped_changed");
+      assert.equal(sync.results.find((r) => r.name === "goat2-host")?.action, "skipped_changed");
+      assert.equal(sync.results.find((r) => r.name === "goat2-pen")?.action, "linked");
+      assert.equal(readFileSync(join(env.localBin, "goat2"), "utf8"), "user goat2");
+      assert.equal(readlinkSync(join(env.localBin, "goat2-host")), join(env.bin(RELEASE), "goat2-host"));
+      assert.ok(sync.diagnostics.some((d) => d.includes("changed while GOAT 2 was updating it")));
+      assert.deepEqual(readdirSync(env.localBin).filter((name) => name.includes(".goat2-tmp-")), []);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("takes over a lock left by a crashed app once it is stale, and only then", () => {
+    const env = makeChannelEnv();
+    try {
+      const lockPath = join(env.localBin, CLI_SHIM_LOCK_NAME);
+      writeFileSync(lockPath, "");
+      const fresh = syncCliShims({ bundledBinDir: env.bin(NIGHTLY), localBinDir: env.localBin, platform: "darwin", channel: "nightly" });
+      assert.equal(fresh.busy, true);
+      assert.throws(() => lstatSync(join(env.localBin, "goat2")));
+      const old = new Date(Date.now() - 10 * 60_000);
+      utimesSync(lockPath, old, old);
+      const stale = syncCliShims({ bundledBinDir: env.bin(NIGHTLY), localBinDir: env.localBin, platform: "darwin", channel: "nightly" });
+      assert.equal(stale.busy, undefined);
+      assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(NIGHTLY), "goat2"));
+      assert.throws(() => lstatSync(lockPath));
+    } finally {
+      env.cleanup();
+    }
   });
 });

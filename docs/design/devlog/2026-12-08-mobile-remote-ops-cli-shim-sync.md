@@ -31,6 +31,10 @@ so after moving from GOAT 2 (Dev) to GOAT 2 (Nightly) the CLI kept running the D
   app of the same or a lower channel (an older path of the same channel included). A live link into a higher channel's
   app, or outside any GOAT 2 app (a hand build, another install), is kept with a log line. Regular files and a running
   service host stay untouched (unchanged guards).
+- Review round 1 (P1): inspecting every link and then renaming over it let two apps starting together (or a file
+  installed meanwhile) be overwritten. Each sync now holds a lock file in the bin folder (exclusive create, taken over
+  after 2 minutes) from inspection to its last write. A missing link is created without replacing anything that
+  appeared since, and a stale link is replaced only while it still has the text inspection read.
 - The startup sync runs once per run on host ready, only for a packaged macOS app outside App Translocation. Linux
   only logs; Windows and unpackaged runs do nothing. Dev bundles no goat2-pen, so it never links that one.
 
@@ -43,7 +47,8 @@ so after moving from GOAT 2 (Dev) to GOAT 2 (Nightly) the CLI kept running the D
 On the branch head (2026-12-08):
 - New client-runtime tests (`commandMethod.test.ts`, "remote ops behind ...") failed 6/6 before the change and pass after.
 - New mobile test (`threadForkChoices.test.ts`) failed 3/3 without `remoteThreadForkAllowed` and passes after.
-- New desktop tests (`cliShim.test.ts`) fail against the old `cliShim.ts` and pass 13/13 after.
+- Round 1 fix: the three concurrency tests in `cliShim.test.ts` fail 3/3 on the round 1 code and pass after.
+- New desktop tests (`cliShim.test.ts`) fail against the old `cliShim.ts` and pass 16/16 after (with the concurrency tests).
 - `pnpm exec vp test run src/features/threads/threadForkChoices.test.ts src/colorClassCoverage.test.ts src/reactCompilerCoverage.test.ts` (apps/mobile): 3 files, 1675 tests passed.
 - `tsc --noEmit` in apps/mobile and packages/v1/client-runtime, `tsc -p tsconfig.json` in apps/desktop: exit 0.
 - NOT RUN: a live phone against a host with the new flags, and a packaged Nightly launch on macOS (lane VM is Linux).
