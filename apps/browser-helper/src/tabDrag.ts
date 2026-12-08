@@ -45,7 +45,7 @@ export async function detectHtml5DragSource(
   if (typeof page.sendCdp !== "function") return null;
   const rx = Math.round(point.x);
   const ry = Math.round(point.y);
-  const expression = `(function(){const e=document.elementFromPoint(${rx},${ry});const d=e&&typeof e.closest==="function"?e.closest('[draggable="true"]'):null;if(!d)return{draggable:false,text:""};const sensitive=!!(d.querySelector&&d.querySelector('input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]'));return{draggable:true,text:sensitive?"":String(d.textContent||"").trim().slice(0,${MAX_DRAG_TEXT_CHARS})};})()`;
+  const expression = `(function(){const e=document.elementFromPoint(${rx},${ry});const d=e&&typeof e.closest==="function"?e.closest('[draggable="true"]'):null;if(!d)return{draggable:false,text:""};const sel='input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]';const sensitive=!!((d.matches&&d.matches(sel))||(d.querySelector&&d.querySelector(sel)));return{draggable:true,text:sensitive?"":String(d.textContent||"").trim().slice(0,${MAX_DRAG_TEXT_CHARS})};})()`;
   try {
     const res = (await page.sendCdp("Runtime.evaluate", {
       expression,
@@ -64,7 +64,11 @@ export async function detectHtml5DragSource(
   }
 }
 
-/** Dispatches allowlisted text/plain HTML5 dragEnter -> dragOver -> drop CDP events. */
+/**
+ * Dispatches a single page-side synthetic HTML5 drag sequence (`dragstart -> dragenter -> dragover
+ * -> drop -> dragend`) using a bounded text-only DataTransfer (no files, no text/uri-list, no
+ * `.value`/`.innerHTML` reads, self-node + descendant sensitive-field blanking).
+ */
 export async function dispatchHtml5DragEvents(
   page: PageLike,
   first: DragPoint,
@@ -72,11 +76,83 @@ export async function dispatchHtml5DragEvents(
   info: Html5DragInfo,
 ): Promise<void> {
   if (typeof page.sendCdp !== "function") return;
-  const data = {
-    items: [{ mimeType: "text/plain", data: info.text, title: "" }],
-    dragOperationsMask: 1,
-  };
-  await page.sendCdp("Input.dispatchDragEvent", { type: "dragEnter", x: first.x, y: first.y, data });
-  await page.sendCdp("Input.dispatchDragEvent", { type: "dragOver", x: last.x, y: last.y, data });
-  await page.sendCdp("Input.dispatchDragEvent", { type: "drop", x: last.x, y: last.y, data });
+  const payload = JSON.stringify({
+    fx: Math.round(first.x),
+    fy: Math.round(first.y),
+    tx: Math.round(last.x),
+    ty: Math.round(last.y),
+    text: info.text.slice(0, MAX_DRAG_TEXT_CHARS),
+  });
+  const expression = `(function(cfg){
+    var elFrom = document.elementFromPoint(cfg.fx, cfg.fy);
+    var src = (elFrom && typeof elFrom.closest === "function" ? elFrom.closest('[draggable="true"]') : null) || elFrom;
+    var dst = document.elementFromPoint(cfg.tx, cfg.ty);
+    if (!src || !dst) return { ok: false };
+    var sel = 'input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]';
+    var isSensitive = function(n){ return !!(n && ((n.matches && n.matches(sel)) || (n.querySelector && n.querySelector(sel)))); };
+    var safeText = isSensitive(src) ? "" : String(cfg.text || "").slice(0, 256);
+    var store = Object.create(null);
+    var types = [];
+    var put = function(k, v){
+      var key = String(k || "").trim().toLowerCase();
+      if (!key || key === "files" || key === "text/uri-list") return;
+      if (key === "text") key = "text/plain";
+      if (!Object.prototype.hasOwnProperty.call(store, key)) {
+        if (types.length >= 16) return;
+        types.push(key);
+      }
+      store[key] = String(v == null ? "" : v).slice(0, 4096);
+    };
+    if (safeText) put("text/plain", safeText);
+    var emptyFiles = Object.freeze([]);
+    var dt = {
+      dropEffect: "move",
+      effectAllowed: "all",
+      files: emptyFiles,
+      items: emptyFiles,
+      get types(){ return types.slice(); },
+      setData: function(format, data){ put(format, data); },
+      getData: function(format){
+        var key = String(format || "").trim().toLowerCase();
+        if (key === "text") key = "text/plain";
+        if (key === "files" || key === "text/uri-list") return "";
+        return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : "";
+      },
+      clearData: function(format){
+        if (format === undefined) { store = Object.create(null); types = []; return; }
+        var key = String(format || "").trim().toLowerCase();
+        if (key === "text") key = "text/plain";
+        if (Object.prototype.hasOwnProperty.call(store, key)) {
+          delete store[key];
+          types = types.filter(function(t){ return t !== key; });
+        }
+      },
+      setDragImage: function(){}
+    };
+    var mk = function(type, x, y, cancelable){
+      var ev;
+      try {
+        ev = new DragEvent(type, { bubbles: true, cancelable: cancelable, composed: true, clientX: x, clientY: y });
+      } catch (_) {
+        ev = new Event(type, { bubbles: true, cancelable: cancelable, composed: true });
+      }
+      try { Object.defineProperty(ev, "dataTransfer", { value: dt, configurable: true }); } catch (_) {}
+      return ev;
+    };
+    var startEv = mk("dragstart", cfg.fx, cfg.fy, true);
+    var proceed = src.dispatchEvent(startEv);
+    if (!proceed) return { ok: true, canceled: true };
+    dst.dispatchEvent(mk("dragenter", cfg.tx, cfg.ty, true));
+    dst.dispatchEvent(mk("dragover", cfg.tx, cfg.ty, true));
+    dst.dispatchEvent(mk("drop", cfg.tx, cfg.ty, true));
+    src.dispatchEvent(mk("dragend", cfg.tx, cfg.ty, false));
+    return { ok: true };
+  })(${payload})`;
+  await page.sendCdp("Runtime.evaluate", {
+    expression,
+    awaitPromise: false,
+    returnByValue: true,
+    silent: true,
+    userGesture: true,
+  });
 }

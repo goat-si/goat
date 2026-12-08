@@ -454,3 +454,54 @@ test("BD-216: non-typed inputs (checkbox/radio) and low-entropy boolean/short va
   const textRun = observation.elements.find((each) => each.role === "text")?.text;
   assert.equal(textRun, "Documentation: Toggle strong style. Like this one!");
 });
+
+test("NEW-P2-INLINE-PDF-READ-EMPTY: detects extensionless PDFs via frameTree mimeType, chrome-pdf embed, or Chromium PDF viewer child frame", () => {
+  const emptyDoc = snapshot([
+    {
+      url: "https://docs.example.test/download?id=99",
+      frameId: "F0",
+      nodes: [
+        { type: 1, name: "HTML", parent: -1 },
+        { type: 1, name: "BODY", parent: 0 },
+      ],
+    },
+  ]);
+
+  // 1. Extensionless URL with Page.getFrameTree frame.mimeType = "application/pdf"
+  const fromMime = build(emptyDoc, [], {
+    frame: { id: "F0", url: "https://docs.example.test/download?id=99", mimeType: "application/pdf" },
+  });
+  assert.equal(fromMime.draft.contentType, "application/pdf");
+
+  // 2. Chromium built-in PDF viewer child frame (chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/)
+  const fromViewerFrame = build(emptyDoc, [], {
+    frame: { id: "F0", url: "https://docs.example.test/download?id=100" },
+    childFrames: [
+      {
+        frame: {
+          id: "F_PDF",
+          parentId: "F0",
+          url: "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html",
+        },
+      },
+    ],
+  });
+  assert.equal(fromViewerFrame.draft.contentType, "application/pdf");
+
+  // 3. <embed type="application/x-google-chrome-pdf"> on an extensionless URL
+  const chromePdfEmbed = snapshot([
+    {
+      url: "https://docs.example.test/download?id=101",
+      frameId: "F0",
+      nodes: [
+        { type: 1, name: "HTML", parent: -1 },
+        { type: 1, name: "BODY", parent: 0 },
+        { type: 1, name: "EMBED", parent: 1, attrs: { type: "application/x-google-chrome-pdf" } },
+      ],
+    },
+  ]);
+  const fromEmbed = build(chromePdfEmbed, [], {
+    frame: { id: "F0", url: "https://docs.example.test/download?id=101" },
+  });
+  assert.equal(fromEmbed.draft.contentType, "application/pdf");
+});

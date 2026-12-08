@@ -474,7 +474,9 @@ test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback
   const release = cdpCalls.find((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mouseReleased");
   assert.deepEqual([release?.params["x"], release?.params["y"]], [140, 40]);
 
-  // 6. HTML5 draggable drag dispatches Input.dispatchDragEvent (dragEnter -> dragOver -> drop) alongside pointer moves.
+  // 6. HTML5 draggable drag (when Input.dragIntercepted does not fire) sends buttons: 1 on mousePressed
+  // and dispatches ONE single page-side synthetic HTML5 drag script (dragstart -> dragenter -> dragover
+  // -> drop -> dragend) with ZERO double-drop Input.dispatchDragEvent calls.
   cdpCalls.length = 0;
   const html5Drag = await serveExtendedTabOp({
     port,
@@ -494,10 +496,26 @@ test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback
     maxReplyBytes: 65_536,
   });
   assert.equal(html5Drag.kind, "ok");
-  const dragTypes = cdpCalls
-    .filter((c) => c.method === "Input.dispatchDragEvent")
-    .map((c) => c.params["type"]);
-  assert.deepEqual(dragTypes, ["dragEnter", "dragOver", "drop"]);
+  const pressedCall = cdpCalls.find(
+    (c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mousePressed",
+  );
+  assert.equal(pressedCall?.params["buttons"], 1, "mousePressed must include buttons: 1 for Chromium drag interception");
+  assert.equal(
+    cdpCalls.filter((c) => c.method === "Input.dispatchDragEvent").length,
+    0,
+    "synthetic HTML5 drag fallback must replace Input.dispatchDragEvent with zero double-drop",
+  );
+  const evalDragCalls = cdpCalls.filter((c) => c.method === "Runtime.evaluate");
+  assert.equal(evalDragCalls.length, 1, "expected exactly one page-side synthetic HTML5 drag script");
+  const dragExpr = String(evalDragCalls[0]?.params["expression"] ?? "");
+  assert.match(dragExpr, /dragstart/);
+  assert.match(dragExpr, /dragenter/);
+  assert.match(dragExpr, /dragover/);
+  assert.match(dragExpr, /drop/);
+  assert.match(dragExpr, /dragend/);
+  assert.match(dragExpr, /text\/uri-list/);
+  assert.match(dragExpr, /n\.matches/);
+  assert.ok(!dragExpr.includes("innerHTML"), "synthetic drag script must never read innerHTML");
 
   ports.destroy();
 });
@@ -542,7 +560,7 @@ test("HTML5 drag: slow/failing probeDraggable never poisons unknown-effect latch
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method) => {
-          if (method === "Input.dispatchDragEvent" && failDragEvent) {
+          if ((method === "Input.dispatchDragEvent" || method === "Runtime.evaluate") && failDragEvent) {
             throw new Error("drag dispatch lost channel");
           }
           return {};

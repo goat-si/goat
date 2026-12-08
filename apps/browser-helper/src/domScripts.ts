@@ -302,8 +302,8 @@ ${REGISTRY_PRELUDE}
   var frames = [{ frameId: currentFrameId, parentFrameId: null, url: location.href }];
   var frameIndex = 1;
   var isPdf =
-    (typeof document.contentType === "string" && /^application\\/pdf(?:\\s*;|$)/i.test(document.contentType.trim())) ||
-    Boolean(document.querySelector('embed[type^="application/pdf" i], object[type^="application/pdf" i]'));
+    (typeof document.contentType === "string" && /^application\\/(?:pdf|x-google-chrome-pdf)(?:\\s*;|$)/i.test(document.contentType.trim())) ||
+    Boolean(document.querySelector('embed[type^="application/pdf" i], object[type^="application/pdf" i], embed[type^="application/x-google-chrome-pdf" i], object[type^="application/x-google-chrome-pdf" i]'));
 
   var root = document.body || document.documentElement;
   if (root) {
