@@ -113,3 +113,7 @@ on the rebased code. Full host-core and host-mesh suites remain NOT RUN for the 
 Rebased onto integration `183d04a2d7`; the upstream involvement capability and template
 capability were both preserved. The combined generated contract was regenerated and its six-test
 gate passed. The complete checks recorded above were on `ac7deec638`; post-rebase checks are queued.
+On integration `183d04a2d7`, workspace typecheck, ratchets, v1-lift, formatting, all-target
+clippy, the host-core/host test-target check, all 419 forge tests, all 71 host wiring tests,
+the peer handshake, 52 fake-host/port unit tests, and 14 picker browser tests passed. The
+full host-core and host-mesh suites remain NOT RUN for the previously recorded reasons.
