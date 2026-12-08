@@ -642,13 +642,17 @@ export function connectAppearanceHost(client: HostClient): () => void {
   //    never applied. When the last pending write settles, the held push is applied if it equals the host's answer
   //    to that write (the echo of this window's own change); otherwise the window reads the host again and the
   //    host's latest value wins. The UI never flips back to a value older than a local change.
-  // 2. Otherwise a push that lands while a read is in flight is no newer than that read's answer and is dropped
-  //    (this also drops the client's replay of an earlier connection's last value on subscribe).
+  // 2. Otherwise a push that lands while a read is in flight is not applied: the host answers a read inline while a
+  //    separate task sends pushes, so such a push may be newer or older than the read's answer. The window keeps the
+  //    last one, and when the answer differs from it, reads the host once more after the answer; that read is sent
+  //    after the push arrived, so its answer is at least as new. An equal push (the client's replay of an earlier
+  //    connection's last value, or the same change) costs nothing.
   // 3. Any other push goes through applyHostAppearanceSnapshot, which ignores values equal to the current state.
   // Pushed and read values are never written back with update_appearance.
   let stopPushes: (() => void) | null = null;
   let pendingSaves = 0;
   let heldPush: ClientAppearanceSettings | null = null;
+  let pushDuringRead: ClientAppearanceSettings | null = null;
   let refreshQueued = false;
 
   const hostReachable = () =>
@@ -658,8 +662,16 @@ export function connectAppearanceHost(client: HostClient): () => void {
     const stop = stopPushes;
     stopPushes = null;
     heldPush = null;
+    pushDuringRead = null;
     refreshQueued = false;
     stop?.();
+  };
+
+  /** Rule 2: after a read's answer, read again when a push that landed during the read differs from it. */
+  const recheckPushDuringRead = (answered: ClientAppearanceSettings) => {
+    const pushed = pushDuringRead;
+    pushDuringRead = null;
+    if (pushed && !sameHostAppearance(pushed, answered)) refreshQueued = true;
   };
 
   const runQueuedRefresh = () => {
@@ -674,12 +686,14 @@ export function connectAppearanceHost(client: HostClient): () => void {
     }
     refreshQueued = false;
     readInFlight = true;
+    pushDuringRead = null;
     const seqAtReadStart = localMutationSeq;
     void client.readAppearance().then(
       (answer) => {
         readInFlight = false;
         if (!hostReachable()) return;
         if (answer.ok) {
+          recheckPushDuringRead(answer.value);
           if (localMutationSeq === seqAtReadStart && pendingSaves === 0) {
             applyHostAppearanceSnapshot(answer.value);
           } else {
@@ -720,7 +734,10 @@ export function connectAppearanceHost(client: HostClient): () => void {
       heldPush = remote;
       return;
     }
-    if (readInFlight) return;
+    if (readInFlight) {
+      pushDuringRead = remote;
+      return;
+    }
     applyHostAppearanceSnapshot(remote);
   };
 
@@ -786,7 +803,8 @@ export function connectAppearanceHost(client: HostClient): () => void {
     }
     readInFlight = true;
     hostUnsupported = false;
-    // Listen before the answer arrives so no change made after this read is missed (rule 2 drops older pushes).
+    pushDuringRead = null;
+    // Listen before the answer arrives so no change made during or after this read is missed (rule 2).
     startListening();
     const seqAtReadStart = localMutationSeq;
     if (state.hostSyncStatus !== "syncing") {
@@ -798,6 +816,7 @@ export function connectAppearanceHost(client: HostClient): () => void {
         if (disposed || activePort !== port) return;
         if (answer.ok) {
           reconcileInitialHostRead(answer.value, port, seqAtReadStart);
+          recheckPushDuringRead(answer.value);
           runQueuedRefresh();
         } else if (answer.unsupported) {
           hostUnsupported = true;

@@ -2,7 +2,7 @@
 // Live host appearance pushes (appearance_updated) reach the appearance store without echo writes or stale flips.
 import type { ClientAppearanceSettings, EnvironmentThemeRecord } from "@goat2/contracts-rs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "../../../host/client.ts";
+import { HostClient, type AppearanceReadAnswer } from "../../../host/client.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
@@ -232,5 +232,62 @@ describe("appearance host sync, live pushes", () => {
     expect(watch).not.toHaveBeenCalled();
     expect(appearanceFrames(fake, "read_appearance")).toHaveLength(0);
     expect(getAppearancePaletteState().hostSyncStatus).toBe("unsupported");
+  });
+
+  describe("a push that lands while a read is in flight", () => {
+    const DUSK: EnvironmentThemeRecord = {
+      id: "custom-dusk",
+      label: "Dusk",
+      appearance: "dark",
+      colors: { canvas: "#101014", text: "#f5f5f5" },
+      updatedAt: "2026-12-08T00:00:00Z",
+    };
+
+    /** Connects with the first read held open; returns a function that answers it with `value`. */
+    async function connectedWithHeldRead() {
+      const fake = new FakeHost(demoWorld(), { connect: "open" });
+      fake.setAppearance(BASE);
+      const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+      let answerRead: ((answer: AppearanceReadAnswer) => void) | null = null;
+      const read = vi.spyOn(client, "readAppearance").mockImplementationOnce(
+        () => new Promise<AppearanceReadAnswer>((resolve) => { answerRead = resolve; }),
+      );
+      open.push({ stop: connectAppearanceHost(client), client });
+      await vi.waitFor(() => expect(answerRead).not.toBeNull());
+      return { fake, read, answer: (value: ClientAppearanceSettings) => answerRead!({ ok: true, value }) };
+    }
+
+    it("ends on the host's newer value when that push arrives before an older read answer", async () => {
+      const { fake, read, answer } = await connectedWithHeldRead();
+      // Another window adds a theme and picks it after the host took the snapshot for this read but before
+      // this window received the answer: the push overtakes the older answer.
+      const newer: ClientAppearanceSettings = { ...BASE, themeId: "custom-dusk", customThemes: [DUSK] };
+      fake.pushAppearance(newer);
+      await settle();
+      answer(BASE);
+
+      await vi.waitFor(() => expect(getAppearancePaletteState().activePaletteId).toBe("custom-dusk"));
+      expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-dusk"]);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(appearanceFrames(fake, "update_appearance")).toHaveLength(0);
+
+      // A later local choice keeps the other window's theme on the host.
+      expect(setActiveThemePalette("ember")).toBe(true);
+      await settle();
+      expect(fake.getAppearance().themeId).toBe("ember");
+      expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toEqual(["custom-dusk"]);
+    });
+
+    it("reads nothing more when the push equals the read answer", async () => {
+      const { fake, read, answer } = await connectedWithHeldRead();
+      fake.pushAppearance(BASE);
+      await settle();
+      answer(BASE);
+      await vi.waitFor(() => expect(getAppearancePaletteState().hostSyncStatus).toBe("synced"));
+      await settle();
+
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(getAppearancePaletteState().activePaletteId).toBe("ocean");
+    });
   });
 });
