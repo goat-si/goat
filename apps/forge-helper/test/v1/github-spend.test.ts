@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { Kind, parse, print, visit, type OperationDefinitionNode } from "graphql";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,7 +9,7 @@ import * as Redacted from "effect/Redacted";
 import * as GitHubCredentials from "../../v1/packages/source-control-github/src/server/GitHubCredentials.ts";
 import * as GitHubQuota from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import * as GitHubRequestPolicy from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
-import { withRateLimitCost } from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
+import { takeRateLimitCost, withRateLimitCost } from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
 import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { makeGitHubAdapter } from "../../src/drivers/github.ts";
 import { credential, harness, key, response, signal } from "./github-harness.ts";
@@ -157,6 +159,94 @@ test("rateLimit{cost} is added to query operations only", () => {
   assert.equal(withRateLimitCost('query B($q:String="a{b"){search(query:$q){issueCount}}'), 'query B($q:String="a{b"){goatRateLimit:rateLimit{cost} search(query:$q){issueCount}}');
   assert.equal(withRateLimitCost("mutation M{addComment(input:{}){clientMutationId}}"), undefined);
   assert.equal(withRateLimitCost("query C{goatRateLimit:rateLimit{cost}}"), undefined);
+});
+
+/** The alias is the first root field of the selected operation, and removing it gives back the original document. */
+function assertInstrumented(original: string, operationName?: string): void {
+  const costed = withRateLimitCost(original, operationName);
+  assert.ok(costed !== undefined, original);
+  const document = parse(costed);
+  const operations = document.definitions.filter((definition): definition is OperationDefinitionNode => definition.kind === Kind.OPERATION_DEFINITION);
+  const selected = operationName ? operations.find((operation) => operation.name?.value === operationName) : operations[0];
+  const first = selected?.selectionSet.selections[0];
+  assert.ok(first?.kind === Kind.FIELD && first.alias?.value === "goatRateLimit" && first.name.value === "rateLimit", costed);
+  const stripped = visit(document, { Field: (node) => (node.alias?.value === "goatRateLimit" ? null : undefined) });
+  assert.equal(print(stripped), print(parse(original)), "exactly one field was added");
+}
+
+test("rateLimit{cost} skips comments, strings and other definitions to find the selected query", () => {
+  // A brace or parenthesis in a comment is not syntax.
+  assertInstrumented("query Q # {\n {viewer{login}}");
+  assertInstrumented("query Q # (\n {viewer{login}}");
+  assertInstrumented("# leading } ) comment\nquery Q($a: Int # )\n) { viewer { login } }");
+  assertInstrumented('query S($q: String = """ { ( # " """) { search(query: $q, type: ISSUE, first: 1) { issueCount } }');
+  assertInstrumented('query T($q: String = "\\" {") { search(query: $q, type: ISSUE, first: 1) { issueCount } }');
+  // Object values in arguments and directives on the operation.
+  assertInstrumented("query D($x: Boolean = true) @live(if: {a: [1, {b: 2}]}) { viewer { login } }");
+  // A fragment before the operation.
+  assertInstrumented("fragment F on Repository { id name }\nquery Q { repository(owner: \"a\", name: \"b\") { ...F } }");
+  // Several operations: only the one operationName selects.
+  const two = "query A { viewer { login } }\nquery B { viewer { id } }";
+  assertInstrumented(two, "B");
+  assertInstrumented(two, "A");
+  assert.ok(!withRateLimitCost(two, "B")!.startsWith("query A { goatRateLimit"));
+  assert.equal(withRateLimitCost(two), undefined, "two operations and no operationName: GitHub would refuse it, leave it alone");
+  assert.equal(withRateLimitCost(two, "C"), undefined);
+  // A selected mutation is left alone: GitHub's Mutation type has no rateLimit field.
+  assert.equal(withRateLimitCost("query A { viewer { login } }\nmutation B { addStar(input: {starrableId: \"x\"}) { clientMutationId } }", "B"), undefined);
+  assert.equal(withRateLimitCost("subscription S { x }"), undefined);
+  // Anything the tokenizer cannot read is sent unchanged (and counted as an estimate).
+  for (const broken of ['query Q($a: String = "unterminated) { viewer { login } }', "query Q { viewer { login }", "query Q", "query Q } {", "query Q { viewer { login } } }", "query Q { a } ~", 'query Q($q: String = """open) { a }', "type Query { a: Int }"]) {
+    assert.equal(withRateLimitCost(broken), undefined, broken);
+  }
+  // The alias anywhere already (even as an ordinary field) means the caller asked for it.
+  assert.equal(withRateLimitCost("query Q { viewer { goatRateLimit: login } }"), undefined);
+  // A name inside a comment or a string is not the alias.
+  assertInstrumented('query Q($q: String = "goatRateLimit") { # goatRateLimit\n viewer { login } }');
+});
+
+test("every GraphQL document the helper sends is instrumented when it is a query and left alone otherwise", async () => {
+  const roots = [new URL("../../v1/packages/source-control-github/src/server/", import.meta.url), new URL("../../src/drivers/", import.meta.url)];
+  const seen = new Map<string, { kind: string; name: string; document: string }>();
+  for (const root of roots) {
+    for (const file of readdirSync(root)) {
+      if (!/\.ts$/u.test(file) || /\.(?:test|testkit)\.ts$/u.test(file)) continue;
+      const source = readFileSync(new URL(file, root), "utf8");
+      if (!source.includes("GraphQL.query(") && !source.includes("GraphQL.mutation(")) continue;
+      const module = await import(new URL(file, root).href) as Record<string, unknown>;
+      for (const value of Object.values(module)) {
+        const candidate = value as { kind?: unknown; name?: unknown; document?: unknown } | null;
+        if (typeof candidate === "object" && candidate !== null && typeof candidate.document === "string" && typeof candidate.name === "string" && (candidate.kind === "query" || candidate.kind === "mutation")) {
+          seen.set(candidate.document, { kind: candidate.kind, name: candidate.name, document: candidate.document });
+        }
+      }
+    }
+  }
+  const all = [...seen.values()];
+  assert.ok(all.filter((operation) => operation.kind === "query").length >= 20, String(all.length));
+  assert.ok(all.some((operation) => operation.kind === "mutation"));
+  for (const operation of all) {
+    if (operation.kind === "query") assertInstrumented(operation.document, operation.name);
+    else assert.equal(withRateLimitCost(operation.document, operation.name), undefined, operation.name);
+  }
+});
+
+test("the answer without the cost field is byte for byte the answer to the original query", async () => {
+  const data = { p0: { nameWithOwner: "acme/web", pullRequest: pr }, viewer: { login: "x", goatRateLimitNot: 1 } };
+  const costedAnswer = JSON.stringify({ data: { goatRateLimit: { cost: 4 }, ...data } });
+  const taken = takeRateLimitCost((JSON.parse(costedAnswer) as { data: unknown }).data);
+  assert.equal(taken.cost, 4);
+  assert.equal(JSON.stringify(taken.data), JSON.stringify(data));
+  // Through the adapter: the decoded watch result is the same whether GitHub named a cost or not.
+  const results: string[] = [];
+  for (const withCost of [true, false]) {
+    const h = harness(() => ({ body: { data: withCost ? { goatRateLimit: { cost: 1 }, p0: { nameWithOwner: "acme/web", pullRequest: pr } } : { p0: { nameWithOwner: "acme/web", pullRequest: pr } } } }));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      results.push(JSON.stringify(await adapter.writePullRequest!("pr.watch_fingerprints", key, { items }, credential("synthetic-identical"), signal())));
+    } finally { await h.runtime.dispose(); }
+  }
+  assert.equal(results[0], results[1]);
 });
 
 test("REST routes are templates from a fixed vocabulary", () => {

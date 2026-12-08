@@ -1,22 +1,27 @@
 # GitHub API spend: GOAT against T3 Code (RL-C1)
 
 Owner goal: for the same workload GOAT must spend fewer GitHub API points than T3 Code. This page
-measures where GOAT's points go today, with the spend meter this slice adds, and estimates T3 Code's
-spend for the same hour. Base: `origin/goat2` `025fedd378`. T3 Code: `e4cf750abd` (read-only
+models where GOAT's points go today and estimates T3 Code's spend for the same hour. The spend meter
+this slice adds counts GOAT's real helper calls; the points each GraphQL call costs are modelled
+from GitHub's documented cost formula (`apps/forge-helper/test/v1/github-cost.ts`), because no
+real GitHub hour was run. Every point figure below is therefore modelled or estimated, none is
+measured from GitHub. Base: `origin/goat2` `025fedd378`. T3 Code: `e4cf750abd` (read-only
 checkout). RL-C2: `goat2_forge_rlc2_chip_reads` `026a140b4b`.
 
 ## Result
 
-| GraphQL points per hour | Points | Source |
+| GraphQL points per hour (MODELLED) | Points | Source |
 |---|---|---|
-| GOAT at goat2 | **615** (604 metered + ~11 `gh` discovery) | measured per call, schedule derived |
-| GOAT with RL-C2 as written (`026a140b4b`) | **609** | same |
-| GOAT with chips reading nothing periodically (RL-C2 as briefed) | **309** | same |
-| T3 Code | **~281** | ESTIMATE from code, not executed |
+| GOAT at goat2 | **~615** (~604 for metered calls + ~11 `gh` discovery) | calls counted by the meter through GOAT's real request code; points modelled from GitHub's formula; schedule derived |
+| GOAT with RL-C2 as written (`026a140b4b`) | **~609** | same |
+| GOAT with chips reading nothing periodically (RL-C2 as briefed) | **~309** | same |
+| T3 Code | **~281** | ESTIMATE from code, not executed; points modelled with the same formula |
 
-GOAT spends about 2.2 times T3 Code's points in this hour. Almost all of the gap is one consumer:
+In this modelled hour GOAT spends about 2.2 times T3 Code's estimated points. Both sides use the
+same cost model, so the comparison holds as long as the model ranks queries the way GitHub does;
+the absolute numbers are not GitHub's. Almost all of the gap is one consumer:
 the desktop thread chip keeps a `subscribe_pull_request` open, and the host re-reads the full PR
-detail every 60 seconds for it (300 points/hour, 49% of GOAT's spend). T3 Code paints its chip from
+detail every 60 seconds for it (about 300 modelled points/hour, 49% of GOAT's spend). T3 Code paints its chip from
 the thread's stored link snapshot and reads nothing for it. RL-C2 at `026a140b4b` removes the
 chip's mount-time `thread_pull_request` read but keeps the subscription
 (`apps/web/src/v1/seam/goat2/forge/V1ThreadPrChip.tsx:219` on that branch), so it saves only
@@ -52,13 +57,22 @@ call in the schedule is then made for real, in sequence, through the helper's Gi
 request with `rateLimit.cost` computed from the request's own query text and variables
 (`apps/forge-helper/test/v1/github-cost.ts`), answers REST reads with an ETag and a repeat with a
 304, and uses recorded GitHub answers for activity and review threads. The points in the tables are
-what the meter counted (`quota.spend`); every GraphQL answer named a cost, so none is estimated.
-Run it with `SPEND_SCENARIO_OUT=<file>` to get the per-flow JSON. No real GitHub call is made.
+what the meter counted (`quota.spend`), so they are modelled: the meter recorded the
+`rateLimit.cost` in each answer, and the fake computed that number from GitHub's documented
+formula. In the meter's own terms none is an "estimated" call (every answer named a cost), but no
+cost came from GitHub. Run it with `SPEND_SCENARIO_OUT=<file>` to get the per-flow JSON. No real GitHub call is made.
 
-Measured: points and REST calls per helper call, through GOAT's real request code. Derived: how many
+Counted: which GraphQL and REST requests each helper call makes, through GOAT's real request code
+and the meter. Modelled: the points of each GraphQL request (`github-cost.ts`). Derived: how many
 calls the host and clients make per hour (constants with file:line). Estimated: `gh pr list`
 discovery (the `gh` CLI's own GraphQL request, outside the helper and its meter, counted as one
 point each) and all of T3 Code.
+
+What would make it measured: one budgeted hour of this workload against real GitHub, with the
+host reading GitHub's own `rateLimit.cost` per request (the helper already asks for it and the
+meter records it; `host.diagnostics` `forgeQuota[].spend` and the hourly `forge_spend` log line
+show it). That hour replaces the modelled GOAT column with GitHub's numbers and checks the model.
+It was not run: the account's quota was exhausted when this page was written.
 
 ### GitHub's GraphQL cost formula
 
@@ -69,9 +83,11 @@ node, so its requests are the product of its ancestors' limits); divide by 100, 
 nearest whole number, minimum 1. The fake treats a field with `first`/`last`, or one that selects
 `nodes`, `edges`, `totalCount`, `filteredCount` or `pageInfo`, as a connection, and honours
 `@include`/`@skip`. GitHub's answer is authoritative in production: the helper now adds
-`goatRateLimit:rateLimit{cost}` to every query it sends and records what GitHub says.
+`goatRateLimit:rateLimit{cost}` to the query operation each request runs and records what GitHub
+says. Mutations are left unchanged (GitHub's `Mutation` type has no `rateLimit` field) and count
+as one-point estimates.
 
-| Query (GOAT operation) | Connection requests | Points |
+| Query (GOAT operation) | Connection requests | Points (modelled) |
 |---|---|---|
 | `PullRequestWatchBatch` (1 or 5 PRs) | 6 per PR | 1 |
 | `PullRequestCore` (`getPullRequestDetail`) | 5 | 1 |
@@ -97,7 +113,7 @@ watch activity read is 17 points (`ReviewThreads` alone is 14) plus a detail cor
 | Phone chip | 0 | `apps/mobile/src` never subscribes or calls `thread_pull_request`; it shows the card |
 | PR list (10 min) | 3 x `pr.list` | All + authored + reviewing on open (`apps/web/src/v1/seam/goat2/forge/V1PullRequestsScreen.tsx:434-439`); no timer |
 
-### GOAT points per hour by flow (measured per call)
+### GOAT points per hour by flow (calls counted, points modelled)
 
 | Flow | GOAT goat2 | RL-C2 as written | RL-C2 as briefed |
 |---|---|---|---|
@@ -111,7 +127,7 @@ watch activity read is 17 points (`ReviewThreads` alone is 14) plus a detail cor
 | Chip mount detail + discovery | 6 | 0 | 0 |
 | **Total** | **615** | **609** | **309** |
 
-Ranked by operation label (metered, the hour): `listReviewThreadComments` 140,
+Ranked by operation label (metered calls, modelled points, the hour): `listReviewThreadComments` 140,
 `getPullRequestDetail` 81, `watchFingerprintBatch` 70, `assigneeCandidates` 71,
 `mergeQueueState` 71, `requiredCheckContexts` 71, `getPullRequestClosingIssues` 71,
 `getPullRequestActivity` 20, `listPullRequests` 6, `listPullRequestStackMemberships` 3. A detail
@@ -124,7 +140,7 @@ read's four enrichment queries together cost four times its core query.
 | Linked sync | 12 | quiet open PRs read every 5 min (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:52`, `isDue` `:520-545`, sweep every minute `:1035`); due reads share one summary batch (`:795-799`, `:836`); a 10-PR `PullRequestSummary` batch is 20 connection requests, 1 point (same query as GOAT's, `packages/source-control-github/src/server/pullRequestBatches.graphql.ts:165`) |
 | No-PR discovery | 10 | same capped 30 min-24 h idle rechecks (GOAT lifted T3 `2a468acfed`) |
 | Watch fingerprints | 30 | sweep every 2 min (`PullRequestWatchReactor.ts:58`, `:1004`), all fingerprints asked at once for batching (`:844`); same query (`pullRequestBatches.graphql.ts:412`) |
-| Watch reconciliation | 220 | 30 min re-read with detail and activity (`PullRequestWatchReactor.ts:65`); costs taken equal to GOAT's measured reads (shared v1 lineage) |
+| Watch reconciliation | 220 | 30 min re-read with detail and activity (`PullRequestWatchReactor.ts:65`); costs taken equal to GOAT's modelled reads (shared v1 lineage) |
 | Thread chip | 0 | chip status comes from the stored link snapshot; the detail atom is only a fallback when there is no link (`apps/web/src/components/ThreadStatusIndicators.tsx:105-127`) |
 | PR list | 9 | same three list reads assumed |
 | **Total** | **~281** | |
@@ -152,7 +168,8 @@ watch reconciliation may cost less than 220 and the gap may be somewhat larger.
   detail polls) and failures all add reads.
 - GOAT's ForgeService shares the 60-second detail cache between the watch and the subscription when
   they read the same PR at nearly the same moment; this hour counts both.
-- `gh` discovery and all of T3 Code are estimates. The meter now reports GOAT's real spend per
-  operation in `host.diagnostics` (`forgeQuota[].spend`) and once an hour in the host log
-  (`forge_spend`), so a real hour can replace the derived schedule.
+- Every point is modelled from GitHub's formula, `gh` discovery and all of T3 Code are estimates.
+  The meter now reports GOAT's real spend per operation, with GitHub's own `rateLimit.cost`, in
+  `host.diagnostics` (`forgeQuota[].spend`) and once an hour in the host log (`forge_spend`), so
+  one budgeted real hour can replace both the modelled costs and the derived schedule.
 

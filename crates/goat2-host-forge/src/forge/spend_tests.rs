@@ -147,3 +147,95 @@ async fn another_credential_never_asks_for_this_ones_spend() {
     assert_eq!(spend, Some(ForgeSpend::Unavailable));
     assert!(asked.is_empty());
 }
+
+/// A helper that never answers: the whole read ends at one deadline however many credentials
+/// there are (it used to wait one deadline per credential, one after another).
+#[derive(Clone)]
+struct StalledForge {
+    identities: Vec<CredentialIdentity>,
+    asked: Arc<Mutex<Vec<CredentialIdentity>>>,
+}
+impl ScopedForgeBackend for StalledForge {
+    fn dispatch(
+        &self,
+        _: &PullRequestRef,
+        _: &ExecutionContext,
+        _: &CredentialIdentity,
+        _: &SecretValue,
+    ) -> Result<BoxFuture<'static, Result<PullRequestSummary, ForgeBackendError>>, ForgeBackendError>
+    {
+        Err(Box::new(ForgeError::Unavailable))
+    }
+    fn quota_report(&self) -> Vec<QuotaReport> {
+        self.identities
+            .iter()
+            .map(|identity| QuotaReport {
+                identity: identity.clone(),
+                quota: None,
+                pauses: Vec::new(),
+                refusals: Vec::new(),
+            })
+            .collect()
+    }
+    fn dispatch_quota_spend(
+        &self,
+        identity: &CredentialIdentity,
+        _: Option<&SecretValue>,
+        _: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
+        self.asked.lock().unwrap().push(identity.clone());
+        Ok(futures_util::future::pending().boxed())
+    }
+}
+
+/// Hands out the credentials in turn, so each report's credential is the one the host would use.
+struct InTurn(Mutex<std::collections::VecDeque<CredentialSnapshot>>);
+#[async_trait::async_trait]
+impl CredentialSource for InTurn {
+    async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError> {
+        let mut queue = self.0.lock().unwrap();
+        let next = queue.pop_front().unwrap();
+        queue.push_back(next.clone());
+        Ok(next)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_helper_holds_diagnostics_up_for_one_deadline_whatever_the_credential_count() {
+    let dir = scratch();
+    let snapshots: Vec<_> = ["one", "two", "three", "four", "five", "six"]
+        .into_iter()
+        .map(snapshot)
+        .collect();
+    let backend = StalledForge {
+        identities: snapshots.iter().map(|s| s.identity().clone()).collect(),
+        asked: Arc::default(),
+    };
+    let forge = ForgeHost::open(
+        dir.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(Arc::new(backend.clone()))),
+            credential_source: Some(Arc::new(InTurn(Mutex::new(snapshots.into())))),
+            ..Default::default()
+        }),
+        None,
+    );
+    let started = tokio::time::Instant::now();
+    let entries = forge.forge_quota_with_spend().await;
+    let elapsed = started.elapsed();
+    assert_eq!(
+        backend.asked.lock().unwrap().clone(),
+        backend.identities,
+        "every credential reached the stalled helper"
+    );
+    assert_eq!(entries.len(), 6);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.spend == Some(ForgeSpend::Unavailable))
+    );
+    assert!(
+        elapsed <= std::time::Duration::from_secs(5),
+        "one deadline for the whole read, took {elapsed:?}"
+    );
+}

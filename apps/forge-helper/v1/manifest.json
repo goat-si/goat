@@ -1395,9 +1395,9 @@
       "path": "packages/source-control-github/src/server/gitHubGraphQlClient.ts",
       "upstream": "packages/source-control-github/src/server/gitHubGraphQlClient.ts",
       "upstreamSha256": "7c8f6ae1cb92a2319f873a9f0f83dd4285a00dd4ce33afa08a6985d046317096",
-      "sha256": "aded27cefa6152ee7f0a37565ae90a268d26db4bc60ff58dfecfa16d5d33045c",
+      "sha256": "b825fa7367d78594b283be0da7b9261ed53fe66668e755a162f30e2f646a5388",
       "kind": "adapted",
-      "adaptation": "RL-A: classify primary versus secondary GraphQL refusals. RL-C1: add rateLimit{cost} to query operations and report it to the spend meter."
+      "adaptation": "RL-A: classify primary versus secondary GraphQL refusals. RL-C1: add rateLimit{cost} to the selected query operation (comment- and string-aware tokenizer) and report it to the spend meter."
     },
     {
       "path": "packages/source-control-github/src/server/gitHubGraphQlClientError.ts",

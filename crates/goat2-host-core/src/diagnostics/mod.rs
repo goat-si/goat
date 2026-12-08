@@ -137,8 +137,35 @@ fn spend_diagnostics(
     }
 }
 
+/// A short tag that tells one credential's log lines apart within this host run without naming
+/// it: the first 8 hex digits of an HMAC-SHA256 over the credential's provider, origin, account
+/// and source, keyed by a random key made once per process and never stored or logged. The same
+/// credential gets the same tag for as long as the host runs; nobody can recover the host or the
+/// account from it, nor match it across restarts or machines.
+fn credential_log_tag(entry: &ForgeQuotaDiagnostics) -> String {
+    use hmac::{Hmac, Mac};
+    static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    let key = KEY.get_or_init(rand::random);
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC takes any key length");
+    for part in [
+        entry.provider.as_str(),
+        entry.origin.as_str(),
+        entry.account.as_deref().unwrap_or(""),
+        entry.source.as_str(),
+    ] {
+        mac.update(&(part.len() as u64).to_le_bytes());
+        mac.update(part.as_bytes());
+    }
+    mac.finalize().into_bytes()[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// Fields of the hourly `forge_spend` host log line for one credential: the newest complete hour
-/// (else the current one) with its five highest spenders. No token, URL, id or path.
+/// (else the current one) with its five highest spenders. The shared host log gets no origin,
+/// host, account, URL, token, id or path: the credential is `forge`, `instance` (`github.com` or
+/// `enterprise`), its `source` kind and a [credential_log_tag].
 pub(crate) fn forge_spend_log_fields(entry: &ForgeQuotaDiagnostics) -> Option<serde_json::Value> {
     let spend = entry
         .spend
@@ -164,9 +191,13 @@ pub(crate) fn forge_spend_log_fields(entry: &ForgeQuotaDiagnostics) -> Option<se
         })
         .collect();
     Some(serde_json::json!({
-        "provider": entry.provider,
-        "origin": entry.origin,
-        "account": entry.account,
+        "forge": entry.provider,
+        "instance": if entry.origin.eq_ignore_ascii_case("https://github.com") {
+            "github.com"
+        } else {
+            "enterprise"
+        },
+        "credential": credential_log_tag(entry),
         "source": entry.source,
         "windowStart": window.start,
         "windowEnd": window.end,
@@ -311,6 +342,126 @@ mod tests {
                 .all(|key| !key.contains("token") && !key.contains("Fingerprint")),
             "{keys:?}"
         );
+    }
+
+    /// The hourly forge_spend line is an info line in the shared host log: for a GitHub Enterprise
+    /// credential no value in it names the host, its port, the account, a URL, a repository, an
+    /// id, a fingerprint or a token; a short tag tells credentials apart.
+    #[test]
+    fn forge_spend_log_line_names_no_host_account_or_url_for_an_enterprise_credential() {
+        use crate::forge::helper::{SpendOperation, SpendReport, SpendRoute, SpendWindow};
+        use crate::forge::host::ForgeSpend;
+        let start = 1_796_734_800_000;
+        let report = |points| SpendReport {
+            windows: vec![SpendWindow {
+                start_ms: start,
+                operations: vec![SpendOperation {
+                    operation: "readWorkflowRuns".into(),
+                    calls: 3,
+                    graphql_calls: 1,
+                    graphql_points: points,
+                    estimated_calls: 1,
+                    estimated_points: 1,
+                    rest_calls: 1,
+                    not_modified: 0,
+                    refused: 0,
+                    held: 0,
+                    unanswered: 0,
+                    routes: vec![SpendRoute {
+                        route: "GET /repos/{owner}/{repo}/actions/runs".into(),
+                        calls: 1,
+                        not_modified: 0,
+                    }],
+                }],
+            }],
+        };
+        let entry = |account: &str, points| crate::forge::host::ForgeQuotaEntry {
+            provider: "github".into(),
+            origin: "https://ghe.acme-corp.example:8443".into(),
+            account: Some(account.into()),
+            source: "settings",
+            buckets: vec![],
+            observed_at_ms: None,
+            pauses: vec![],
+            refusals: vec![],
+            spend: Some(ForgeSpend::Available(report(points))),
+        };
+        let diagnostics =
+            forge_quota_diagnostics(&[entry("alice-enterprise", 9), entry("bob-enterprise", 4)]);
+        let line = forge_spend_log_fields(&diagnostics[0]).unwrap();
+        fn strings(value: &serde_json::Value, out: &mut Vec<String>) {
+            match value {
+                serde_json::Value::String(text) => out.push(text.clone()),
+                serde_json::Value::Number(number) => out.push(number.to_string()),
+                serde_json::Value::Array(items) => items.iter().for_each(|item| strings(item, out)),
+                serde_json::Value::Object(map) => map.iter().for_each(|(key, item)| {
+                    out.push(key.clone());
+                    strings(item, out);
+                }),
+                _ => {}
+            }
+        }
+        let mut values = Vec::new();
+        strings(&line, &mut values);
+        for value in &values {
+            for leak in [
+                "ghe",
+                "acme",
+                "corp",
+                "example",
+                "8443",
+                "alice",
+                "bob",
+                "://",
+                "http",
+                "repos",
+                "owner",
+                "Fingerprint",
+                "token",
+                "CANARY",
+            ] {
+                assert!(
+                    !value
+                        .to_ascii_lowercase()
+                        .contains(&leak.to_ascii_lowercase()),
+                    "{leak} in {value:?} of {line}"
+                );
+            }
+        }
+        assert_eq!(line["forge"], "github");
+        assert_eq!(line["instance"], "enterprise");
+        assert_eq!(line["graphqlPoints"], 9);
+        let tag = line["credential"].as_str().unwrap();
+        assert!(
+            tag.len() == 8 && tag.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{tag}"
+        );
+        assert_eq!(
+            forge_spend_log_fields(&diagnostics[0]).unwrap()["credential"],
+            tag,
+            "stable for one credential"
+        );
+        assert_ne!(
+            forge_spend_log_fields(&diagnostics[1]).unwrap()["credential"],
+            tag,
+            "two credentials on one host are told apart"
+        );
+        let mut public = diagnostics[0].clone();
+        public.origin = "https://github.com".into();
+        assert_eq!(
+            forge_spend_log_fields(&public).unwrap()["instance"],
+            "github.com"
+        );
+        // host.diagnostics itself is the owner's local view and keeps forgeQuota's conventions:
+        // origin and account as before, never a fingerprint or a token, and spend adds only
+        // operation names and route templates.
+        let json = serde_json::to_value(&diagnostics).unwrap();
+        assert_eq!(json[0]["origin"], "https://ghe.acme-corp.example:8443");
+        let spend = json[0]["spend"].to_string();
+        for leak in ["ghe", "acme", "alice", "8443", "ourceFingerprint", "token"] {
+            assert!(!spend.contains(leak), "{leak} in {spend}");
+        }
+        assert!(!json.to_string().contains("sourceFingerprint"));
     }
 
     #[tokio::test]

@@ -104,3 +104,47 @@ fn a_stopped_helper_is_never_started_for_spend() {
         Machine::Stopped
     ));
 }
+
+/// The spend request belongs to the helper generation it checked: a helper that stopped or was
+/// replaced before the request is sent makes it unavailable, the replacement never sees it, and
+/// no helper is started for it.
+#[tokio::test]
+async fn spend_is_bound_to_the_ready_helper_it_checked() {
+    let snapshot = snapshot();
+    let unavailable = |error: ForgeBackendError| {
+        assert!(
+            matches!(
+                error.downcast_ref::<ForgeError>(),
+                Some(ForgeError::Unavailable)
+            ),
+            "{error:?}"
+        );
+    };
+    // Replaced: another generation became ready between the check and the send.
+    let (checked, _checked_receiver) = generation();
+    let (replacement, mut replacement_receiver) = generation();
+    let replaced = backend();
+    *replaced.inner.machine.lock().unwrap() = Machine::Ready(checked);
+    let call = replaced
+        .dispatch_quota_spend(snapshot.identity(), snapshot.value(), fence(&snapshot))
+        .unwrap();
+    *replaced.inner.machine.lock().unwrap() = Machine::Ready(replacement);
+    unavailable(call.await.unwrap_err());
+    assert!(
+        replacement_receiver.try_recv().is_err(),
+        "the replacement helper never receives the request"
+    );
+    // Stopped: the helper exited between the check and the send; nothing starts a new one.
+    let (checked, _checked_receiver) = generation();
+    let stopped = backend();
+    *stopped.inner.machine.lock().unwrap() = Machine::Ready(checked);
+    let call = stopped
+        .dispatch_quota_spend(snapshot.identity(), snapshot.value(), fence(&snapshot))
+        .unwrap();
+    *stopped.inner.machine.lock().unwrap() = Machine::Stopped;
+    unavailable(call.await.unwrap_err());
+    assert!(matches!(
+        *stopped.inner.machine.lock().unwrap(),
+        Machine::Stopped
+    ));
+}

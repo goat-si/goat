@@ -6,12 +6,18 @@
 
 use std::time::Duration;
 
+use futures_util::future::{BoxFuture, FutureExt};
+use futures_util::stream::{self, StreamExt};
+
 use super::{ForgeHost, ForgeQuotaEntry};
 use crate::forge::credentials::CredentialIdentity;
 use crate::forge::helper::{SpendReport, parse_spend};
 
-/// One read of every credential's spend must not hold diagnostics up for long.
-const SPEND_READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// One read of every credential's spend must not hold diagnostics up for long: this bounds the
+/// whole read, however many credentials there are.
+const SPEND_READ_DEADLINE: Duration = Duration::from_secs(5);
+/// Credentials asked at once within that deadline.
+const SPEND_READ_CONCURRENCY: usize = 4;
 
 /// What the helper said one credential spent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,25 +33,44 @@ impl ForgeHost {
         let Some(service) = self.service.as_ref() else {
             return Vec::new();
         };
-        let mut entries = Vec::new();
-        for report in service.quota_report() {
-            let spend = if report.identity.provider() == "github" {
-                Some(
-                    match tokio::time::timeout(SPEND_READ_TIMEOUT, self.spend_for(&report.identity))
-                        .await
-                    {
-                        Ok(Some(spend)) => ForgeSpend::Available(spend),
-                        _ => ForgeSpend::Unavailable,
-                    },
-                )
-            } else {
-                None
-            };
-            let mut entry = self.quota_entry(report);
-            entry.spend = spend;
-            entries.push(entry);
-        }
-        entries
+        let reports = service.quota_report();
+        let deadline = tokio::time::Instant::now() + SPEND_READ_DEADLINE;
+        // In report order, a few at a time, all against the one deadline: a credential still
+        // waiting for its turn when the deadline passes is shown unavailable at once. The reads are
+        // boxed into a Vec first: a stream over a borrowing closure trips rustc's higher-ranked
+        // Send check where the host spawns the hourly log loop.
+        let reads: Vec<BoxFuture<'_, Option<ForgeSpend>>> = reports
+            .iter()
+            .map(|report| {
+                async move {
+                    if report.identity.provider() != "github" {
+                        return None;
+                    }
+                    Some(
+                        match tokio::time::timeout_at(deadline, self.spend_for(&report.identity))
+                            .await
+                        {
+                            Ok(Some(spend)) => ForgeSpend::Available(spend),
+                            _ => ForgeSpend::Unavailable,
+                        },
+                    )
+                }
+                .boxed()
+            })
+            .collect();
+        let spends: Vec<Option<ForgeSpend>> = stream::iter(reads)
+            .buffered(SPEND_READ_CONCURRENCY)
+            .collect()
+            .await;
+        reports
+            .into_iter()
+            .zip(spends)
+            .map(|(report, spend)| {
+                let mut entry = self.quota_entry(report);
+                entry.spend = spend;
+                entry
+            })
+            .collect()
     }
 
     async fn spend_for(&self, identity: &CredentialIdentity) -> Option<SpendReport> {

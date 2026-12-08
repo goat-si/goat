@@ -59,6 +59,15 @@ impl Inner {
         }
         Ok(frame)
     }
+    /// The helper generation that is ready now, without starting or waiting for one.
+    pub(super) fn ready_generation(&self) -> Option<Arc<Generation>> {
+        match &*self.machine.lock().expect("forge supervisor poisoned") {
+            Machine::Ready(generation) if !generation.retired.load(Ordering::SeqCst) => {
+                Some(generation.clone())
+            }
+            _ => None,
+        }
+    }
     pub(super) async fn ready(
         self: &Arc<Self>,
         deadline: tokio::time::Instant,
