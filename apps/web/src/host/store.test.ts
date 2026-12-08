@@ -863,11 +863,21 @@ describe("Slice 6 adapter invariants (Web store & cardRevisions)", () => {
     expect(clientRevs.changedCardKeys(prev, next)).toEqual(["b"]);
     expect(clientRevs.isPublishedReplacement(next)).toBe(true);
 
-    // Compile-time + runtime check that Web's ToolOutput interface remains mutable.
+    // Compile-time + runtime check that Web's ToolOutput, appendStream, and keepTail return contracts remain mutable.
     const mutableOut: import("./store.ts").ToolOutput = { kind: "command_output", text: "a" };
     mutableOut.text = "b";
     mutableOut.rev = 2;
     expect(mutableOut.text).toBe("b");
+
+    const appended = storeMod.appendStream(null, { offset: 0, text: "hello" });
+    if (typeof appended === "object") {
+      appended.text = "mutated";
+      appended.base = 1;
+      const tailed = storeMod.keepTail(appended, 4);
+      tailed.text = "tail";
+      tailed.base = 2;
+      expect(tailed).toEqual({ base: 2, text: "tail" });
+    }
 
     // finishToolOutput no-op preserves outer HostState reference and >64 finished outputs prune FIFO.
     let s = withSub();

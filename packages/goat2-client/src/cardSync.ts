@@ -189,11 +189,14 @@ export function createPersistThrottle<Handle = unknown>(
   everyMs: number,
   timers: TimerPort<Handle>,
 ): PersistThrottle {
-  let cooling: Handle | null = null;
+  let active = false;
+  let cooling: Handle | undefined;
   let pending = false;
   const cool = () => {
+    active = true;
     cooling = timers.setTimeout(() => {
-      cooling = null;
+      active = false;
+      cooling = undefined;
       if (!pending) return;
       pending = false;
       write();
@@ -202,7 +205,7 @@ export function createPersistThrottle<Handle = unknown>(
   };
   return {
     request: () => {
-      if (cooling !== null) {
+      if (active) {
         pending = true;
         return;
       }
@@ -210,8 +213,12 @@ export function createPersistThrottle<Handle = unknown>(
       cool();
     },
     close: () => {
-      if (cooling !== null) timers.clearTimeout(cooling);
-      cooling = null;
+      if (active) {
+        active = false;
+        const handle = cooling as Handle;
+        cooling = undefined;
+        timers.clearTimeout(handle);
+      }
       if (!pending) return;
       pending = false;
       write();

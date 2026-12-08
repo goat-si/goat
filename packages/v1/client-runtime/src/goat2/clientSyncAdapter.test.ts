@@ -253,8 +253,22 @@ describe("client-runtime Slice 6 adapter parity", () => {
   });
 
   it("preserves readonly Goat2ToolOutput and StreamBuffer public type contracts", () => {
+    type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+    const assertReadonlyOut: Equal<
+      Pick<Goat2ToolOutput, "kind" | "text" | "base" | "rev" | "finishedRunId">,
+      {
+        readonly kind: Goat2ToolOutput["kind"];
+        readonly text: string;
+        readonly base?: number;
+        readonly rev?: number;
+        readonly finishedRunId?: string;
+      }
+    > = true;
+    const assertReadonlyBuf: Equal<StreamBuffer, { readonly base: number; readonly text: string }> = true;
     const out: Goat2ToolOutput = { kind: "command_output", text: "ok", base: 0, rev: 1 };
     const buf: StreamBuffer = { base: 0, text: "ok" };
+    expect(assertReadonlyOut).toBe(true);
+    expect(assertReadonlyBuf).toBe(true);
     expect(out.text).toBe(buf.text);
   });
 });

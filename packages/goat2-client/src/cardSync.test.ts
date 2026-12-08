@@ -232,6 +232,34 @@ describe("createPersistThrottle", () => {
     throttle.close();
     expect(writes).toBe(5);
   });
+
+  it("handles a TimerPort returning null handles without treating them as idle", () => {
+    let pendingCb: (() => void) | null = null;
+    let clearCount = 0;
+    const nullTimers: TimerPort<null> = {
+      setTimeout: (cb) => {
+        pendingCb = cb;
+        return null;
+      },
+      clearTimeout: () => {
+        clearCount += 1;
+        pendingCb = null;
+      },
+    };
+    let writes = 0;
+    const throttle = createPersistThrottle(() => {
+      writes += 1;
+    }, 100, nullTimers);
+
+    throttle.request();
+    throttle.request();
+    expect(writes).toBe(1);
+    expect(pendingCb).not.toBeNull();
+
+    throttle.close();
+    expect(clearCount).toBe(1);
+    expect(writes).toBe(2);
+  });
 });
 
 describe("launcher ownership & launcherChange", () => {

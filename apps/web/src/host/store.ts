@@ -7,7 +7,7 @@ import type {
 import { trimLiveLines } from "./liveLineWindow.ts";
 import { botResultWatermarkSeed, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
 import {
-  appendStream,
+  appendStream as sharedAppendStream,
   applyTextAppendUpdate,
   cardsSettled,
   finishToolOutputMap,
@@ -15,7 +15,7 @@ import {
   isEndedCardStatus,
   isStaleCardUpdate,
   isToolOutputKind,
-  keepTail,
+  keepTail as sharedKeepTail,
   mergeLines,
   newestRunId,
   outputPersisted,
@@ -184,15 +184,29 @@ export function finishToolOutput(state: HostState, threadId: string, runId: stri
   return { ...state, toolOutput: { ...state.toolOutput, [threadId]: next as Record<string, ToolOutput> } };
 }
 
+/** Preserves Web's mutable `{ base, text }` return signature over `@goat2/client`'s `appendStream`. */
+export function appendStream(
+  held: { base: number; text: string } | null,
+  frame: { offset: number; text: string; replace?: boolean | undefined },
+): { base: number; text: string } | "same" | "resync" {
+  return sharedAppendStream(held, frame);
+}
+
+/** Preserves Web's mutable `{ base, text }` return signature over `@goat2/client`'s `keepTail`. */
+export function keepTail(
+  stream: { base: number; text: string },
+  max: number,
+): { base: number; text: string } {
+  return sharedKeepTail(stream, max);
+}
+
 /** The units of a command's live output kept: the host's tail (contracts limits.ts, E2 48c281a2850; v1
  * TERMINAL_OUTPUT_TAIL_CHARS, packages/shared/src/terminalOutput.ts:42 @916b5ccc1b2). */
 export {
   COMMAND_OUTPUT_TAIL_UTF16,
-  appendStream,
   cardsSettled,
   isEndedCardStatus,
   isToolOutputKind,
-  keepTail,
   mergeLines,
   type ToolOutputKind,
 };
