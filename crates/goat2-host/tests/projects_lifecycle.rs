@@ -211,6 +211,20 @@ async fn wait_for_run_finished(host: &Host, thread_id: &ThreadId, timeout: Durat
     }
 }
 
+/// Polls `ready` until it holds, failing the test with `what` once `timeout` passed.
+#[cfg(unix)]
+async fn wait_until(timeout: Duration, what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while !ready() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait; the deadline fails the test
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn concurrent_create_projects_survive_host_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -1223,13 +1237,19 @@ async fn run_as_check_in_shared_checkout_runs_without_worktree_env_and_timeout_k
 
     // 3. An interrupted run does NOT trigger runAsCheck AND immediately reports pending: false
     // (never stuck pending: true for non-completed or unknown/restarted runs).
+    // Each stop is sent only once the engine reached a known point: a stop sent as soon as
+    // run.started is on disk lands in the pre-run checkpoint (the host answers Stop there since
+    // #4525) and ends the run before the engine sees it, so the input stays queued (case 3b).
     let dir3 = tempfile::tempdir().unwrap();
     let repo3 = dir3.path().join("repo");
     let wt3 = dir3.path().join("wt-interrupted-run");
+    let wt3b = dir3.path().join("wt-stopped-before-start");
     std::fs::create_dir_all(&wt3).unwrap();
+    std::fs::create_dir_all(&wt3b).unwrap();
     let should_not_exist = dir3.path().join("should-not-run.txt");
     let t_interrupted = ThreadId::new("t-interrupted-run");
-    let host3 = setup_script_host(
+    let t_unstarted = ThreadId::new("t-stopped-before-start");
+    let (host3, fake3) = setup_script_host_with_engine(
         dir3.path(),
         &repo3,
         vec![mk_script(
@@ -1239,12 +1259,20 @@ async fn run_as_check_in_shared_checkout_runs_without_worktree_env_and_timeout_k
             Some(true),
             None,
         )],
-        vec![(
-            t_interrupted.clone(),
-            Some(wt3.clone()),
-            None,
-            ThreadKind::User,
-        )],
+        vec![
+            (
+                t_interrupted.clone(),
+                Some(wt3.clone()),
+                None,
+                ThreadKind::User,
+            ),
+            (
+                t_unstarted.clone(),
+                Some(wt3b.clone()),
+                None,
+                ThreadKind::User,
+            ),
+        ],
         None,
         FakeScript {
             auto_finish: false,
@@ -1252,6 +1280,8 @@ async fn run_as_check_in_shared_checkout_runs_without_worktree_env_and_timeout_k
         },
     );
     host3.start(&[]).await.unwrap();
+    // 3a. Stopped after the engine took the turn: the run is interrupted, its input is delivered
+    // and the thread is Idle again.
     host3
         .command(
             serde_json::from_value(json!({
@@ -1266,21 +1296,12 @@ async fn run_as_check_in_shared_checkout_runs_without_worktree_env_and_timeout_k
         )
         .await
         .unwrap();
-    // Wait for the run to actually start, then stop it so it finishes with RunOutcome::Interrupted.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if host3
-            .store()
-            .latest_run_started(&t_interrupted)
-            .ok()
-            .flatten()
-            .is_some()
-        {
-            break;
-        }
-        assert!(tokio::time::Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_until(
+        Duration::from_secs(10),
+        "the engine to take the turn",
+        || fake3.active_turn(&t_interrupted).is_some(),
+    )
+    .await;
     host3
         .command(
             serde_json::from_value(json!({
@@ -1294,9 +1315,85 @@ async fn run_as_check_in_shared_checkout_runs_without_worktree_env_and_timeout_k
         .await
         .unwrap();
     let r3 = wait_for_run_finished(&host3, &t_interrupted, Duration::from_secs(10)).await;
+    assert_eq!(
+        host3
+            .store()
+            .card(&t_interrupted)
+            .unwrap()
+            .latest_run_outcome,
+        Some(goat2_contracts::LatestRunOutcome::StoppedByPerson)
+    );
     let state3 = host3.observed_check(&t_interrupted, &r3);
     assert!(!state3.pending, "interrupted run must not report pending");
     assert!(state3.check.is_none());
+
+    // 3b. Stopped while the turn start is still inside the engine: the empty interrupt cancels
+    // the held start, the run ends as stopped before it started and its input stays queued under
+    // the hold (the card reads Queued, never Idle).
+    let start_hold = fake3.hold_all_turn_starts();
+    fake3.empty_interrupts_cancel_held_starts(true);
+    host3
+        .command(
+            serde_json::from_value(json!({
+                "type": "send_input",
+                "reqId": "r5",
+                "clientRequestId": "k5",
+                "threadId": t_unstarted,
+                "text": "go",
+                "mode": "followup"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        "the turn start to wait in the engine",
+        || fake3.turn_starts_held_by_all() > 0,
+    )
+    .await;
+    host3
+        .command(
+            serde_json::from_value(json!({
+                "type": "stop_thread",
+                "reqId": "r6",
+                "clientRequestId": "k6",
+                "threadId": t_unstarted
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        "the stopped start to finish",
+        || {
+            host3
+                .store()
+                .card(&t_unstarted)
+                .is_some_and(|card| card.latest_run_completed_at.is_some())
+        },
+    )
+    .await;
+    let card3b = host3.store().card(&t_unstarted).unwrap();
+    drop(start_hold);
+    assert_eq!(
+        card3b.latest_run_outcome,
+        Some(goat2_contracts::LatestRunOutcome::StoppedByPerson)
+    );
+    assert_eq!(card3b.status, goat2_contracts::ThreadStatus::Queued);
+    assert_eq!(fake3.starts_cancelled_by_empty_interrupts(), 1);
+    let r3b = host3
+        .store()
+        .latest_run_started(&t_unstarted)
+        .unwrap()
+        .expect("stopped start wrote run.started");
+    let state3b = host3.observed_check(&t_unstarted, &r3b);
+    assert!(
+        !state3b.pending,
+        "a run stopped before it started must not report pending"
+    );
+    assert!(state3b.check.is_none());
     assert!(
         !should_not_exist.exists(),
         "interrupted run must not trigger runAsCheck"
