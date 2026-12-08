@@ -20,12 +20,9 @@
       ]
     },
     "builtin-skill-core-wiring": {
-      "count": 2,
+      "count": 0,
       "description": "Built-in skill cores (goat2-host-skills *_SKILL_CORE) missing from the skill registry, skill.set_enabled or the session instructions",
-      "items": [
-        "set_enabled:code-mode",
-        "set_enabled:phone-use"
-      ]
+      "items": []
     },
     "device-action-and-frame-parity": {
       "count": 10,

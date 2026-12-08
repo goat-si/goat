@@ -218,11 +218,28 @@ function rustItemText(text: string, itemName: string): string | undefined {
 const KEBAB_LITERAL = /"([a-z][a-z0-9]*(?:-[a-z0-9]+)*)"/gu;
 const kebabLiterals = (body: string): string[] => [...body.matchAll(KEBAB_LITERAL)].map((m) => m[1] ?? "");
 
-/** Skill slugs a function accepts: its own kebab literals plus those of the registry functions it calls. */
+/** The slugs of the built-in skill registry const (`slug: "<kebab>"` entries), when a body names it. */
+const REGISTRY_CONST = "BUILT_IN_SKILL_REGISTRY";
+function registrySlugs(builtin: string): string[] {
+  const registry = rustItemText(builtin, REGISTRY_CONST);
+  if (registry === undefined) return [];
+  return [...registry.matchAll(/\bslug\s*:\s*"([a-z][a-z0-9]*(?:-[a-z0-9]+)*)"/gu)].map((m) => m[1] ?? "");
+}
+
+/**
+ * Skill slugs a function accepts: its own kebab literals, the registry const's slugs when it reads the registry, plus
+ * those of the registry functions it calls.
+ */
 function acceptedSlugs(body: string | undefined, builtin: string, seen = new Set<string>()): Set<string> {
   const out = new Set<string>(body === undefined ? [] : kebabLiterals(body));
   if (body === undefined) return out;
-  for (const callee of ["parse_built_in_skill", "is_registered_built_in_skill_name"]) {
+  if (new RegExp("\\b" + REGISTRY_CONST + "\\b", "u").test(body)) for (const slug of registrySlugs(builtin)) out.add(slug);
+  for (const callee of [
+    "parse_built_in_skill",
+    "is_registered_built_in_skill_name",
+    "canonical_built_in_skill_name",
+    "built_in_skill_entry",
+  ]) {
     if (seen.has(callee) || !new RegExp("\\b" + callee + "\\s*\\(", "u").test(body)) continue;
     seen.add(callee);
     for (const slug of acceptedSlugs(rustFnBody(builtin, callee), builtin, seen)) out.add(slug);
