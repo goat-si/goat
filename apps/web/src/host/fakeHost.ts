@@ -697,19 +697,26 @@ export class FakeHost implements Transport {
   /** Connections on this network as goat2-host reports them (host_status.lanConnections, docs/design/pen-lan-off.md):
    * the person's setting from update_settings, Add a machine leases from lan_lease, Windows relay only, and the
    * relayless reason while the setting is on. Off until serveLanConnections(). */
-  private lanScene: { readonly relayOnly: boolean; readonly relayless: boolean; readonly bindError: string | null; readonly leases: Set<string> } | null = null;
+  private lanScene: { readonly relayOnly: boolean; readonly relayless: boolean; readonly bindError: string | null; holdListener: boolean; readonly leases: Set<string> } | null = null;
   readonly lanLeaseCalls: Array<{ readonly leaseId: string; readonly release: boolean }> = [];
-  /** bindError: Pen's listener fails to open (a taken port) whenever the switch wants it on. */
-  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean; readonly bindError?: string } = {}) {
-    this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, bindError: opts.bindError ?? null, leases: new Set() };
+  /** bindError: Pen's listener fails to open (a taken port) whenever the switch wants it on. holdListener: Pen has not
+   * applied the switch yet (direct stays "off") until openLanListener(). */
+  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean; readonly bindError?: string; readonly holdListener?: boolean } = {}) {
+    this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, bindError: opts.bindError ?? null, holdListener: opts.holdListener === true, leases: new Set() };
     if (opts.setting !== undefined) this.settings = { ...this.settings, lanConnections: opts.setting };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** Pen applies the switch (direct.set answered): its listener follows the setting and leases from now on. */
+  openLanListener() {
+    if (this.lanScene === null) return;
+    this.lanScene.holdListener = false;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   private lanStatus() {
     const scene = this.lanScene!;
     const setting = scene.relayOnly ? false : this.settings.lanConnections;
     const leased = !scene.relayOnly && scene.leases.size > 0;
-    const wanted = !scene.relayOnly && (leased || setting !== false);
+    const wanted = !scene.relayOnly && (leased || setting !== false) && !scene.holdListener;
     return {
       enabled: !scene.relayOnly && (leased || (setting ?? true)),
       ...(setting !== undefined ? { setting } : {}),

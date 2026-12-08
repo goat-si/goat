@@ -86,4 +86,3 @@ describe("looksLikeGoat2Pairing", () => {
     expect(looksLikeGoat2Pairing("hub.example.com:470210", "")).toBe(false);
   });
 });
-

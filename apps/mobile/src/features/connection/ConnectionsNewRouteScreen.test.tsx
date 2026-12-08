@@ -928,4 +928,3 @@ it("tells a GOAT 2 computer's six-digit code or Pen address apart from a hub pai
   await screen.submit();
   expect(harness.connect).toHaveBeenCalledTimes(1);
 });
-

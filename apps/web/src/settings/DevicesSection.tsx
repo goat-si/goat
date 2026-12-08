@@ -95,12 +95,20 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   const feed = usePhonesFeed();
   // Without a GOAT account (PRD part10 done condition 3) the phone dials this machine over Tailscale and nothing pushes
   // to it: the QR says both. Unknown until the host answered identity_read, and then nothing is said.
-  const anonymous = isAnonymousIdentity(useMachineIdentity().state) === true;
+  const accountless = isAnonymousIdentity(useMachineIdentity().state);
+  const anonymous = accountless === true;
   // Without an account this machine has no relay, so a phone reaches it only over Pen's direct listener on Tailscale
   // or this network, which stays closed until the person turns connections on (docs/design/pen-lan-off.md rule 1;
   // never on Windows, rule 3). Pairing then offers that choice instead of failing with the host's no-path refusal.
   const lan = useLanConnections(client);
   const [offer, setOffer] = useState<"lan" | "windows" | null>(null);
+  // The wait for Pen's listener after "Turn on and pair": Cancel and leaving the page abort it, so no invite follows.
+  const offerWait = useRef<AbortController | null>(null);
+  const abortOfferWait = useCallback(() => {
+    offerWait.current?.abort();
+    offerWait.current = null;
+  }, []);
+  useEffect(() => abortOfferWait, [abortOfferWait]);
   const [invite, setInvite] = useState<PhoneInvite | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [note, setNote] = useState<string | null>(null);
@@ -151,9 +159,11 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   };
   const pair = () => {
     setNote(null);
-    if (anonymous && lan !== null) {
-      // The saved setting decides, not a live Add a machine lease: a lease ends and would cut the phone off later.
-      const blocked = lan.relayOnly ? "windows" : (lan.setting ?? lan.enabled) ? null : "lan";
+    // An identity not read yet counts as no account: asking costs a click, guessing wrong loses the phone later.
+    if (accountless !== false && lan !== null) {
+      // Only a saved "on" counts: a live Add a machine lease ends within 10 minutes and an undecided setting (a node
+      // migrating) may be stored off, either of which would cut the phone off after pairing.
+      const blocked = lan.relayOnly ? (anonymous ? "windows" : null) : lan.setting === true ? null : "lan";
       if (blocked !== null) {
         setOffer(blocked);
         return;
@@ -165,15 +175,29 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   // The person's choice, saved as the same setting as Settings › Machines, so it outlives the pairing and the phone
   // keeps reaching this machine. The invite waits for Pen's listener: one made before names no address.
   const turnOnAndPair = () => void run("lan", async () => {
+    abortOfferWait();
+    const wait = new AbortController();
+    offerWait.current = wait;
     const saved = await client.updateSettings({ lanConnections: true });
-    if (!saved.ok) return saved;
-    const listener = await waitForLanListener(client);
+    if (!saved.ok || wait.signal.aborted) return saved;
+    const listener = await waitForLanListener(client, undefined, wait.signal);
+    if (listener.kind === "aborted") return saved;
     if (listener.kind !== "listening") {
+      if (offerWait.current === wait) offerWait.current = null;
       setNote(listener.kind === "failed" ? webT("settings.devices.lanFailed", { message: listener.message }) : webT("settings.devices.lanTimeout"));
       return saved;
     }
     setOffer(null);
-    return createInvite();
+    const result = await client.command({ type: "create_phone_invite" });
+    const made = result.ok ? result.value?.phoneInvite : undefined;
+    // The page went away while the invite was being made: nothing shows its QR, so it is cancelled on the host.
+    if (wait.signal.aborted) {
+      if (made) void client.command({ type: "cancel_phone_invite", inviteId: made.inviteId });
+      return result;
+    }
+    if (offerWait.current === wait) offerWait.current = null;
+    if (made) setInvite(made);
+    return result;
   });
   const remove = (targets: readonly PhoneRow[], question: string) => {
     void confirmDialog(question, { variant: "destructive" }).then((confirmed) => {
@@ -207,7 +231,7 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
               <button type="button" data-phone-lan-offer-accept="" disabled={busy.has("lan")} onClick={turnOnAndPair}
                 style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy.has("lan") ? 0.5 : 1 }}>{webT("settings.devices.lanOfferAction")}</button>
-              <button type="button" data-phone-lan-offer-cancel="" onClick={() => { setOffer(null); setNote(null); }}
+              <button type="button" data-phone-lan-offer-cancel="" onClick={() => { abortOfferWait(); setOffer(null); setNote(null); }}
                 style={{ ...BUTTON, ...t(13, 16, MUTED) }}>{webT("settings.devices.cancel")}</button>
             </div>
           </div>

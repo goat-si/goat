@@ -30,36 +30,45 @@ export function useLanConnections(client: HostClient | null): LanConnectionsStat
   return useSyncExternalStore(store.subscribe, store.get, store.get);
 }
 
-/** How waiting for Pen's direct listener ended: listening, a failed open (with Pen's error), or no answer in time. */
+/** How waiting for Pen's direct listener ended: listening, a failed open (with Pen's error), no answer in time, or the
+ * person left (aborted). */
 export type ListenerWait =
   | { readonly kind: "listening" }
   | { readonly kind: "failed"; readonly message: string }
-  | { readonly kind: "timeout" };
+  | { readonly kind: "timeout" }
+  | { readonly kind: "aborted" };
 
-/** Pen reports its listener as "off", "failed" or the address it listens on; a Pen older than v1.12 reports nothing. */
+/** Pen reports its listener as "off", "failed" or the address it listens on. Only an address counts: no report yet (or
+ * a Pen older than v1.12, which never reports) is not a listener, so an invite made then would name no address. */
 function listenerState(lan: LanConnectionsStatus | null): ListenerWait | null {
   if (lan === null || lan.relayOnly === true || !lan.enabled) return null;
   if (lan.direct === "failed") return { kind: "failed", message: lan.directError ?? "" };
-  if (lan.direct === "off") return null;
-  return { kind: "listening" };
+  return typeof lan.direct === "string" && lan.direct !== "off" && lan.direct.trim() !== "" ? { kind: "listening" } : null;
 }
 
 /**
  * Waits until Pen listens after the switch was turned on: the host applies the setting with op direct.set a moment
  * later (crates/goat2-host/src/pen_lan.rs reconcile), and an invite made before that names no address.
  */
-export function waitForLanListener(client: HostClient, timeoutMs = 15_000): Promise<ListenerWait> {
+export function waitForLanListener(client: HostClient, timeoutMs = 15_000, signal?: AbortSignal): Promise<ListenerWait> {
   return new Promise((resolve) => {
     let done = false;
     let stop: (() => void) | null = null;
+    const onAbort = () => finish({ kind: "aborted" });
     const finish = (result: ListenerWait) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       stop?.();
       resolve(result);
     };
     const timer = setTimeout(() => finish({ kind: "timeout" }), timeoutMs);
+    if (signal?.aborted) {
+      finish({ kind: "aborted" });
+      return;
+    }
+    signal?.addEventListener("abort", onAbort);
     // The feed replays its latest frame at once, possibly before stop is assigned: stop it right after.
     stop = client.watchLanConnections((lan) => {
       const state = listenerState(lan);

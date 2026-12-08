@@ -43,9 +43,9 @@ async function settle() {
   }
 }
 
-async function mount(identity: MachineIdentity, setup: (fake: FakeHost) => void) {
+async function mount(identity: MachineIdentity | null, setup: (fake: FakeHost) => void) {
   const fake = new FakeHost(demoWorld(), { now: () => NOW });
-  fake.serveMachineIdentity(identity);
+  if (identity !== null) fake.serveMachineIdentity(identity);
   setup(fake);
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
   const container = document.createElement("div");
@@ -176,3 +176,58 @@ describe("pairing a phone without an account while connections on this network a
   });
 });
 
+describe("pairing never rides a temporary opening or an unanswered state (review r1)", () => {
+  it("asks before pairing while only an Add a machine lease keeps Pen listening, even before the identity is known", async () => {
+    const { fake, client, container } = await mount(null, (f) => {
+      f.servePhones({ relay: false });
+      f.serveLanConnections({ setting: false });
+    });
+    await client.lanLease("add-machine-dialog", false);
+    await settle();
+    await click(container, "Pair a device");
+    expect(offer(container), "a lease ends within 10 minutes and the phone would lose this machine").not.toBeNull();
+    expect(fake.phoneInviteCalls).toBe(0);
+  });
+
+  it("asks while the setting is still undecided (an existing node migrating)", async () => {
+    const { fake, container } = await mount(noAccount, (f) => {
+      f.servePhones({ relay: false });
+      f.serveLanConnections({});
+    });
+    await click(container, "Pair a device");
+    expect(offer(container)).not.toBeNull();
+    expect(fake.phoneInviteCalls).toBe(0);
+  });
+
+  it("makes no invite when the person cancels while Pen is still opening its listener", async () => {
+    const { fake, container } = await mount(noAccount, (f) => {
+      f.servePhones({ relay: false });
+      f.serveLanConnections({ setting: false, holdListener: true });
+    });
+    await click(container, "Pair a device");
+    await click(container, TURN_ON);
+    expect(qr(container), "no QR before Pen listens").toBeNull();
+    expect(fake.phoneInviteCalls).toBe(0);
+    const cancel = offer(container)?.querySelector<HTMLButtonElement>("[data-phone-lan-offer-cancel]");
+    act(() => cancel!.click());
+    await settle();
+    act(() => fake.openLanListener());
+    await settle();
+    expect(fake.phoneInviteCalls, "a cancelled offer never makes an invite").toBe(0);
+    expect(qr(container)).toBeNull();
+  });
+
+  it("makes the invite only once Pen reports its listener address", async () => {
+    const { fake, container } = await mount(noAccount, (f) => {
+      f.servePhones({ relay: false });
+      f.serveLanConnections({ setting: false, holdListener: true });
+    });
+    await click(container, "Pair a device");
+    await click(container, TURN_ON);
+    expect(fake.phoneInviteCalls).toBe(0);
+    act(() => fake.openLanListener());
+    await settle();
+    expect(fake.phoneInviteCalls).toBe(1);
+    expect(qr(container)).not.toBeNull();
+  });
+});

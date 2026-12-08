@@ -913,4 +913,3 @@ describe("CloudAuthGate on a phone or plain browser (popup blockers)", () => {
     expect(opened, "the link goes through the desktop opener too").toEqual([DEVICE_URL, DEVICE_URL]);
   });
 });
-
