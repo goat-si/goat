@@ -35,7 +35,11 @@ export function ComposerPopoverAnchor(props: { readonly children: ReactNode }) {
         <View
           pointerEvents="box-none"
           className="absolute top-0 justify-end"
-          style={{ left: frame.x, width: frame.width, height: frame.y - COMPOSER_GAP }}
+          style={{
+            left: frame.x,
+            width: frame.width,
+            height: Math.max(0, frame.y - COMPOSER_GAP),
+          }}
         >
           <View
             onLayout={(event) => {

@@ -73,21 +73,57 @@ export interface SelectableSourceHtmlStyle {
   readonly fontSize: number;
   readonly rowHeight: number;
   readonly wordBreak: boolean;
+  readonly colorScheme?: "light" | "dark";
+  readonly tokens?: ReadonlyArray<ReadonlyArray<HighlightedToken>> | null;
+}
+
+const SAFE_HEX_COLOR = /^#(?:[\da-f]{3}|[\da-f]{6}|[\da-f]{8})$/i;
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>]/g, (char) =>
+    char === "&" ? "&amp;" : char === "<" ? "&lt;" : "&gt;",
+  );
+}
+
+function renderSelectableLine(
+  line: string,
+  lineTokens: ReadonlyArray<HighlightedToken> | undefined,
+): string {
+  if (!lineTokens || lineTokens.length === 0) {
+    return escapeHtml(line);
+  }
+  return lineTokens
+    .map((token) => {
+      const content = escapeHtml(token.content);
+      const styles: string[] = [];
+      if (token.color && SAFE_HEX_COLOR.test(token.color)) {
+        styles.push(`color:${token.color}`);
+      }
+      if (token.fontStyle !== null && (token.fontStyle & 2) === 2) {
+        styles.push("font-weight:700");
+      }
+      if (token.fontStyle !== null && (token.fontStyle & 1) === 1) {
+        styles.push("font-style:italic");
+      }
+      return styles.length > 0 ? `<span style="${styles.join(";")}">${content}</span>` : content;
+    })
+    .join("");
 }
 
 // A <pre> would drop a leading newline, so whitespace is preserved on a plain <div>.
 export function selectableSourceHtml(contents: string, style: SelectableSourceHtmlStyle): string {
+  const colorSchemeMeta = style.colorScheme
+    ? `<meta name="color-scheme" content="${style.colorScheme}">`
+    : "";
   const text = contents
     .split("\n")
     .map(
       (line, index) =>
-        `<span id="L${index + 1}">${line.replace(/[&<>]/g, (char) =>
-          char === "&" ? "&amp;" : char === "<" ? "&lt;" : "&gt;",
-        )}</span>`,
+        `<span id="L${index + 1}">${renderSelectableLine(line, style.tokens?.[index])}</span>`,
     )
     .join("\n");
   const wrap = style.wordBreak
     ? "white-space:pre-wrap;overflow-wrap:anywhere"
     : "white-space:pre;width:max-content";
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><style>html,body{margin:0;background:transparent}div{box-sizing:border-box;padding:8px 12px ${style.rowHeight}px;color:${style.foreground};font-family:monospace;font-size:${style.fontSize}px;line-height:${style.rowHeight / style.fontSize};${wrap}}::selection{background:color-mix(in srgb,${style.selection} 32%,transparent)}</style></head><body><div>${text}</div></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${colorSchemeMeta}<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><style>html,body{margin:0;background:transparent}div{box-sizing:border-box;padding:8px 12px ${style.rowHeight}px;color:${style.foreground};font-family:monospace;font-size:${style.fontSize}px;line-height:${style.rowHeight / style.fontSize};${wrap}}::selection{background:color-mix(in srgb,${style.selection} 32%,transparent)}</style></head><body><div>${text}</div></body></html>`;
 }

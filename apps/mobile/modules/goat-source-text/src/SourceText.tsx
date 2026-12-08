@@ -13,21 +13,28 @@ export type SourceTextProps = Omit<TextProps, "onTextLayout" | "onPress" | "onLo
   }) => void;
 };
 
-export function SourceText({ style, children, nativeTextRef, ...props }: SourceTextProps) {
+const FallbackAncestorContext = React.createContext(false);
+
+function FallbackSourceText({ style, children, nativeTextRef, ...props }: SourceTextProps) {
+  const isAncestor = React.useContext(FallbackAncestorContext);
+  const { onSelectionChange: _onSelectionChange, selectable, ...textProps } = props;
+  const resolvedSelectable = selectable ?? (isAncestor ? undefined : true);
+  return (
+    <FallbackAncestorContext.Provider value={true}>
+      <Text ref={nativeTextRef} style={style} selectable={resolvedSelectable} {...textProps}>
+        {children}
+      </Text>
+    </FallbackAncestorContext.Provider>
+  );
+}
+
+function IosSourceText({ style, children, nativeTextRef: _nativeTextRef, ...props }: SourceTextProps) {
   const [isAncestor, rootStyle] = React.useContext(TextAncestorContext);
   const flattenedStyle = React.useMemo(() => flattenStyles(rootStyle, style), [rootStyle, style]);
   const contextValue = React.useMemo<[boolean, TextStyle]>(
     () => [true, StyleSheet.flatten([rootStyle, style]) ?? {}],
     [rootStyle, style],
   );
-  if (Platform.OS !== "ios") {
-    const { onSelectionChange: _onSelectionChange, ...textProps } = props;
-    return (
-      <Text ref={nativeTextRef} style={style} {...textProps}>
-        {children}
-      </Text>
-    );
-  }
   const runs = React.Children.toArray(children).map(
     (
       child,
@@ -55,4 +62,11 @@ export function SourceText({ style, children, nativeTextRef, ...props }: SourceT
       </GoatSourceTextNativeComponent>
     </TextAncestorContext.Provider>
   );
+}
+
+export function SourceText(props: SourceTextProps) {
+  if (Platform.OS !== "ios") {
+    return <FallbackSourceText {...props} />;
+  }
+  return <IosSourceText {...props} />;
 }
