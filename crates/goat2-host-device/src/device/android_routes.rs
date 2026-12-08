@@ -901,4 +901,58 @@ mod tests {
         server.abort();
         svc.shutdown_all().await;
     }
+
+    #[tokio::test]
+    async fn a_reconnect_during_a_pending_grant_starts_read_only() {
+        use crate::device::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+        let phone = || FakeHubDevice::android("R5CT1", "Pixel").booted().physical();
+        let fake = FakeDeviceHost::with_android(vec![phone()]);
+        let tmp = tempfile::tempdir().unwrap();
+        let svc =
+            DeviceService::with_host(tmp.path().to_path_buf(), "test-token".into(), fake.clone());
+        enable_device_support(&svc, true).await;
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut state = proxy_state(
+            &svc,
+            &MediaTicketStore::default(),
+            &WebRtcPeerRegistry::new(),
+        );
+        state.android_identity = AndroidIdentityLookup::gated(started.clone(), release.clone());
+        let (addr, server) = spawn_router(router_with_state(state)).await;
+        let url = format!("http://{addr}/api/device/android/control-mode");
+        let pending = tokio::spawn(async move {
+            reqwest::Client::new()
+                .post(&url)
+                .bearer_auth("test-token")
+                .body(r#"{"serial":"R5CT1","allowControl":true}"#)
+                .send()
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(Duration::from_secs(10), started.notified())
+            .await
+            .expect("grant reached the identity lookup");
+        // The phone drops out of adb and comes back while the grant waits.
+        assert!(fake.hub().remove_device("R5CT1"));
+        svc.list(false, None).await.unwrap();
+        fake.hub().add_device(phone());
+        svc.list(false, None).await.unwrap();
+        release.notify_one();
+        let late = tokio::time::timeout(Duration::from_secs(10), pending)
+            .await
+            .expect("pending grant answered")
+            .unwrap();
+        assert_eq!(late.status(), StatusCode::CONFLICT);
+        let row = svc
+            .state()
+            .await
+            .devices
+            .into_iter()
+            .find(|d| d.id == "R5CT1")
+            .unwrap();
+        assert_eq!(row.allow_control, Some(false));
+        server.abort();
+        svc.shutdown_all().await;
+    }
 }

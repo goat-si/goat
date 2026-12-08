@@ -38,7 +38,8 @@ phone always answered `control_disabled`, and nothing in the product could chang
 - **No stale grant after a revoke**: every revoke (operator, adb disconnect, device support off, shutdown) bumps a
   host-wide generation. The route reads it before the adb identity lookup and the grant is refused with 409
   `control_changed` if a revoke landed meanwhile (round 2 review P1). Red first: without the check both race
-  tests fail.
+  tests fail. Discovery also bumps it when a physical Android row disappears, so a grant waiting on adb cannot land on
+  a phone that dropped out and reconnected (round 3 P1, `a_reconnect_during_a_pending_grant_starts_read_only`).
 - **Route**: `POST /api/device/android/control-mode {serial, allowControl, hostId?}` with the same UI-bearer and origin
   checks as `/api/device/android/resume` (agent tokens refused), `deny_unknown_fields`, 4096 B body cap. Unknown
   serial 404, emulator or bad serial 400, other host 503, device support off 403 `device_support_disabled`.
