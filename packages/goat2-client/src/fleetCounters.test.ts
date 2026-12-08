@@ -260,6 +260,26 @@ describe("createMachineCounterStore", () => {
     expect(store.apply("a", fresh)).toBe(fresh);
   });
 
+  // Review round 1 P2: a legacy or malformed frame in between must not erase the sequence the store already reached.
+  it("rejects a delayed lower counterSeq of the same epoch after a legacy update in between", () => {
+    const store = createMachineCounterStore();
+    const running = (counts: MachineThreadCounts) => store.apply("a", entry(counts)).counts.running;
+    expect(running({ running: 1, attention: 0, storeEpoch: "e1", counterSeq: 10 })).toBe(1);
+    expect(running({ running: 5, attention: 0 })).toBe(5);
+    expect(running({ running: 7, attention: 0, storeEpoch: "e1", counterSeq: 9 })).toBe(5);
+    expect(running({ running: 2, attention: 0, storeEpoch: "e1", counterSeq: 11 })).toBe(2);
+    expect(running({ running: 3, attention: 0, storeEpoch: "e2", counterSeq: 1 })).toBe(3);
+  });
+
+  it("forgets a deleted key's sequence", () => {
+    const store = createMachineCounterStore();
+    store.apply("a", entry({ running: 1, attention: 0, storeEpoch: "e1", counterSeq: 10 }));
+    store.delete("a");
+    store.apply("a", entry({ running: 0, attention: 0 }));
+    const lower = entry({ running: 4, attention: 0, storeEpoch: "e1", counterSeq: 3 });
+    expect(store.apply("a", lower)).toBe(lower);
+  });
+
   it("keeps following an epoch after a legacy update in between", () => {
     const store = createMachineCounterStore();
     const running = (counts: MachineThreadCounts) => store.apply("a", entry(counts)).counts.running;
@@ -271,6 +291,19 @@ describe("createMachineCounterStore", () => {
 });
 
 describe("orderFleetMachines", () => {
+  it("keeps the counter order through a frame with malformed counters", () => {
+    const store = createMachineCounterStore();
+    const frame = (counters: Record<string, unknown>, running: number) =>
+      [{ status: { machine: { nodeId: "a", name: "a" }, state: "online" }, work: { running, attention: 0, agents: [], counters } }] as unknown as FleetMachine[];
+    const tally = (counterSeq: number, running: number) => ({ storeEpoch: "e1", counterSeq, running, attention: 0, completed: 0, completedUnread: 0, failed: 0, total: 9 });
+    orderFleetMachines(store, frame(tally(10, 1), 1), 0);
+    orderFleetMachines(store, frame({ ...tally(11, 2), completed: -1 }, 2), 1);
+    const late = orderFleetMachines(store, frame(tally(9, 6), 6), 2);
+    expect(late[0]?.work?.running).toBe(2);
+    expect(late[0]?.work?.counters).toBeUndefined();
+  });
+
+
   const machine = (nodeId: string, work?: Record<string, unknown>) =>
     ({
       status: { machine: { nodeId, name: nodeId }, state: "online" },
