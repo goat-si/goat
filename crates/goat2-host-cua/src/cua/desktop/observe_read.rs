@@ -55,6 +55,9 @@ pub struct DesktopPages {
     /// Frames the read could not place in its window.
     pub dropped: usize,
     pub screen: ScreenPlacement,
+    /// The window title the read these pages continue was taken under, so a page is admitted
+    /// on the same title as the rows it serves.
+    pub window_title: Option<String>,
 }
 
 /// A full read too large to carry walks fewer elements, in this order, before it gives up.

@@ -165,6 +165,10 @@ impl CuaAppEngine {
         let prev = self
             .driver_secure_input_active
             .swap(active, std::sync::atomic::Ordering::SeqCst);
+        if active && !prev {
+            self.secure_input_rises
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         if prev != active {
             if active {
                 self.suppress_overlay_for_privacy("secure_input");
@@ -208,20 +212,27 @@ impl CuaAppEngine {
 
     pub(super) fn start_secure_watch(&self) -> SecureWatch {
         let driver_flag = self.driver_secure_input_active.clone();
+        let rises = Some(self.secure_input_rises.clone());
         #[cfg(test)]
         {
             let flag = self.secure_input_override.clone();
-            SecureWatch::start_with(move || {
-                flag.load(std::sync::atomic::Ordering::Acquire)
-                    || driver_flag.load(std::sync::atomic::Ordering::Acquire)
-                    || secure_input_active()
-            })
+            SecureWatch::start_latched(
+                move || {
+                    flag.load(std::sync::atomic::Ordering::Acquire)
+                        || driver_flag.load(std::sync::atomic::Ordering::Acquire)
+                        || secure_input_active()
+                },
+                rises,
+            )
         }
         #[cfg(not(test))]
         {
-            SecureWatch::start_with(move || {
-                driver_flag.load(std::sync::atomic::Ordering::Acquire) || secure_input_active()
-            })
+            SecureWatch::start_latched(
+                move || {
+                    driver_flag.load(std::sync::atomic::Ordering::Acquire) || secure_input_active()
+                },
+                rises,
+            )
         }
     }
 

@@ -410,6 +410,51 @@ impl CuaAppEngine {
                         .and_then(Value::as_str)
                         .map(str::to_owned)
                 });
+                if !capture {
+                    // The tree is back: judge it before any of it leaves or is kept. Refuse when
+                    // secure input was on at any point of the read, or the window it came from is
+                    // private/excluded by the title it was read under.
+                    let saw_secure = watch
+                        .take()
+                        .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
+                    let tree_title = observed_title.as_deref().or(known_title.as_deref());
+                    if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(
+                        &mask_policy,
+                        overlay_pid,
+                        bound_bundle_id.as_deref(),
+                        tree_title,
+                        saw_secure,
+                    )) {
+                        // Nothing the refused read produced stays to be paged, searched or
+                        // acted on later: its observation, pages, kept tree and tokens go.
+                        let read_window_id = inner.bound.get(&key).map(|b| b.window_id);
+                        if let Some(b) = inner.bound.get_mut(&key) {
+                            forget_reads(
+                                b,
+                                inner.observations.entry(ctx.thread.clone()).or_default(),
+                            );
+                        }
+                        // A window refused for what it is (private or excluded, apart from
+                        // secure input) leaves live view too: its title is never recorded, and
+                        // no stale title can admit its frames.
+                        let window_refused = evaluate_capture_privacy(
+                            &mask_policy,
+                            overlay_pid,
+                            bound_bundle_id.as_deref(),
+                            tree_title,
+                            false,
+                        ) != CapturePrivacyVerdict::Allowed;
+                        if window_refused && let Ok(pid32) = u32::try_from(overlay_pid) {
+                            self.remove_live_target(
+                                &ctx.thread,
+                                pid32,
+                                read_window_id.unwrap_or(overlay_window_id),
+                            );
+                        }
+                        self.suppress_overlay_for_privacy(reason);
+                        return Err(error);
+                    }
+                }
                 let active_window_id = inner
                     .bound
                     .get(&key)
@@ -508,21 +553,6 @@ impl CuaAppEngine {
                     map.insert("redactRects".into(), json!(redact_rects));
                 }
                 if !capture {
-                    // The tree is back: refuse it, before any of it leaves, when secure input was
-                    // on at any point of the read or the window it came from is private/excluded.
-                    let saw_secure = watch
-                        .take()
-                        .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
-                    if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(
-                        &mask_policy,
-                        overlay_pid,
-                        bound_bundle_id.as_deref(),
-                        observed_title.as_deref().or(known_title.as_deref()),
-                        saw_secure,
-                    )) {
-                        self.suppress_overlay_for_privacy(reason);
-                        return Err(error);
-                    }
                     return Ok(AppReply {
                         value,
                         effect: Effect::NotSent,

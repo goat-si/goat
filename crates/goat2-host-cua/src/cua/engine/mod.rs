@@ -59,7 +59,7 @@ use super::desktop::input_plan::{
     requests_foreground_delivery, validate_menu_input, without_window_watch,
 };
 use super::desktop::observations::ScreenObservations;
-use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, run_observe};
+use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, forget_reads, run_observe};
 use super::desktop::settle::{SettleProbe, WindowSettleOptions, wait_for_window_settle};
 use super::desktop::stale_targets::StaleTargets;
 use super::desktop::target_points::apply_desktop_pointer_args;
@@ -1014,6 +1014,9 @@ pub struct CuaAppEngine {
     /// Cross-OS secure-input signal updated by helpers/drivers (essential on Windows/Linux where
     /// macOS `IsSecureEventInputEnabled()` is unavailable, and additive on macOS).
     driver_secure_input_active: Arc<std::sync::atomic::AtomicBool>,
+    /// Counts helper/driver reports that turned secure input on, so a watch that spans a call
+    /// sees secure input that came and went between its samples.
+    secure_input_rises: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
     secure_input_override: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
@@ -1576,12 +1579,16 @@ fn collect_bound_window_secure_state(
     (rects, focused_secure, basis_unknown_with_secure)
 }
 
-/// Watches secure input for the whole length of a capture: a thread polls it every 5 ms from
-/// before the driver is asked until the watch is read (or dropped with a cancelled call), so a
-/// secure field focused for a moment between the checks before and after still drops the frame.
+/// Watches secure input for the whole length of a capture or tree read: a thread polls it every
+/// 5 ms from before the driver is asked until the watch is read (or dropped with a cancelled
+/// call), so a secure field focused for a moment between the checks before and after still drops
+/// the result. Reported turn-ons are also latched by count, so one that came and went between two
+/// samples is never missed; the macOS system flag has no such report and is only polled.
 struct SecureWatch {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     seen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The turn-on counter and its value when the watch started.
+    rises: Option<(Arc<std::sync::atomic::AtomicU64>, u64)>,
 }
 
 impl SecureWatch {
@@ -1589,11 +1596,18 @@ impl SecureWatch {
 
     #[cfg(test)]
     fn start(probe: fn() -> bool) -> Self {
-        Self::start_with(probe)
+        Self::start_latched(probe, None)
     }
 
-    fn start_with(probe: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+    fn start_latched(
+        probe: impl Fn() -> bool + Send + Sync + 'static,
+        rises: Option<Arc<std::sync::atomic::AtomicU64>>,
+    ) -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
+        let rises = rises.map(|counter| {
+            let at = counter.load(Ordering::SeqCst);
+            (counter, at)
+        });
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let seen = std::sync::Arc::new(AtomicBool::new(probe()));
         let (thread_stop, thread_seen) = (stop.clone(), seen.clone());
@@ -1611,14 +1625,19 @@ impl SecureWatch {
             // No watcher means no proof: the frame is refused.
             seen.store(true, Ordering::Release);
         }
-        Self { stop, seen }
+        Self { stop, seen, rises }
     }
 
-    /// Stops the watch; true when secure input was on at any sample, including a last one now.
+    /// Stops the watch; true when secure input was on at any sample, including a last one now,
+    /// or was reported on at any moment since the watch started.
     fn finish(self, probe: impl FnOnce() -> bool) -> bool {
         use std::sync::atomic::Ordering;
         self.stop.store(true, Ordering::Release);
-        self.seen.load(Ordering::Acquire) || probe()
+        let reported_on = self
+            .rises
+            .as_ref()
+            .is_some_and(|(counter, at)| counter.load(Ordering::SeqCst) != *at);
+        self.seen.load(Ordering::Acquire) || reported_on || probe()
     }
 }
 
