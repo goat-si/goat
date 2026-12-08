@@ -114,7 +114,10 @@ pub fn status() -> LimitStatus {
 struct Shared {
     /// The child, and its start time (Linux clock ticks after boot) read at once after its spawn,
     /// while it cannot have been reaped: placing checks it is still that process (no pid reuse).
+    /// Only the Linux placement reads them.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pid: u32,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     start_time: Option<u64>,
     /// None while the child is being placed; then the scope it is in, if any.
     result: tokio::sync::watch::Sender<Option<Option<AgentScope>>>,
