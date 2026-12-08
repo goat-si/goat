@@ -25,3 +25,5 @@ On integration `569536851eda9143d253978101d903620e32a195`, contract generation p
 On `6cc02e8920c108443ab5bbd30c778e831b42fa05`, the full host `forge_wiring` suite passed all 70; the old-peer refusal and thread-scoped peer frame tests passed; and the repeatedly timed-out `subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions` passed in isolation.
 
 After integration through `dde1e28818b55b7280d891e43b831cc1713589d8`, `pnpm -r typecheck`, `pnpm check:ratchets`, `cargo fmt --check`, host-forge clippy, and `cargo check -p goat2-host-core -p goat2-host --tests` passed; the full `RUST_TEST_THREADS=4 cargo test -p goat2-host-forge` rerun passed all 416.
+
+Review follow-up: deployment reads can be refreshed from the loaded panel or retried after an error, and reopening a panel with a failed refresh retries automatically. Two browser regressions failed first on the missing reopen recovery and retry control; after the fix all nine deployment browser tests passed.

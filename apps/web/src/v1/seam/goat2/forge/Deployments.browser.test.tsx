@@ -8,6 +8,36 @@ let root: ReturnType<typeof createRoot> | undefined;
 let container: HTMLDivElement | undefined;
 afterEach(() => { root?.unmount(); container?.remove(); });
 
+it("retries a failed post-review refresh when reopened and can refresh loaded deployments", async () => {
+  const before = { deployments: [], pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }], canApprove: true }], truncated: false };
+  const after = { deployments: [{ id: 2, environment: "production", state: "success", environmentUrl: null }], pendingReviews: [], truncated: false };
+  const load = vi.fn().mockResolvedValueOnce(before).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(after);
+  const review = vi.fn(async () => true);
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<Deployments load={load} review={review} />);
+  await page.getByText("Deployments", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve" }).click();
+  (page.getByRole("button", { name: "Confirm approval" }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("alert")).toHaveTextContent("Could not load deployments.");
+  await page.getByText("Deployments", { exact: true }).click();
+  await page.getByText("Deployments", { exact: true }).click();
+  await expect.element(page.getByText("production · Succeeded")).toBeVisible();
+  expect(load).toHaveBeenCalledTimes(3);
+  await page.getByRole("button", { name: "Refresh deployments" }).click();
+  await expect.poll(() => load.mock.calls.length).toBe(4);
+});
+
+it("retries a failed deployment read without closing the panel", async () => {
+  const load = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ deployments: [], pendingReviews: [], truncated: false });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<Deployments load={load} />);
+  await page.getByText("Deployments", { exact: true }).click();
+  await expect.element(page.getByRole("alert")).toHaveTextContent("Could not load deployments.");
+  await page.getByRole("button", { name: "Retry deployments" }).click();
+  await expect.element(page.getByText("No deployments or pending reviews.")).toBeVisible();
+});
+
 it("shows the head deployments and confirms a review with an optional comment", async () => {
   const review = vi.fn(async () => true);
   const load = async () => ({ deployments: [{ id: 1, environment: "production", state: "success", environmentUrl: "https://example.test/" }], pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }], canApprove: true }], truncated: false });

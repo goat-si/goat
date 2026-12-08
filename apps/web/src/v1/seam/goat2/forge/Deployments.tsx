@@ -53,9 +53,10 @@ export function Deployments({ load, review, disabled = false, uncertain, message
     setSelected({ runId, environmentId: environment.id, name: environment.name, state });
   };
   return <>
-    <details className="space-y-2 text-xs" onToggle={(event) => { if (event.currentTarget.open && !data && !loading) refresh(); }}>
+    <details className="space-y-2 text-xs" onToggle={(event) => { if (event.currentTarget.open && (!data || error) && !loading) refresh(); }}>
       <summary className="cursor-pointer font-medium">{t("pullRequestPanel.deploymentsTitle")}</summary>
-      {loading ? <p>{t("pullRequestPanel.deploymentsLoading")}</p> : error ? <p role="alert">{t("pullRequestPanel.deploymentsError")}</p> : data ? <div className="space-y-2">
+      {loading ? <p>{t("pullRequestPanel.deploymentsLoading")}</p> : error ? <div className="space-y-2"><p role="alert">{t("pullRequestPanel.deploymentsError")}</p><Button size="xs" variant="outline" onClick={refresh}>{t("pullRequestPanel.deploymentsRetry")}</Button></div> : data ? <div className="space-y-2">
+        <Button size="xs" variant="outline" onClick={refresh}>{t("pullRequestPanel.deploymentsRefresh")}</Button>
         {data.truncated ? <p>{t("pullRequestPanel.deploymentsTruncated")}</p> : null}
         {!data.truncated && data.deployments.length === 0 && data.pendingReviews.length === 0 ? <p>{t("pullRequestPanel.deploymentsEmpty")}</p> : null}
         {data.deployments.map((deployment) => {
