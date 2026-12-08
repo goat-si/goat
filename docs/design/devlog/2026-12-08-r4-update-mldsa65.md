@@ -95,6 +95,13 @@ Terra code review round 1 on `fdbe479bb`: REQUEST_CHANGES. Disposition:
 Mutation proof: making `pq::check` skip a present signature under prefer fails 3 tests (`check_applies_the_two_phase_table`,
 `a_corrupt_oversized_or_foreign_ml_dsa_signature_is_refused`, `a_pq_host_downloads_the_ml_dsa_signature_under_both_policies`); restored.
 
+Terra code review round 2 on `b7db3b518`: REQUEST_CHANGES. Disposition (fixed without a third round, per the two-round rule):
+
+| Finding | Change |
+|---|---|
+| P1 the signed manifest pipeline (`goat2-host update --manifest --candidate --target`, `crates/goat2-host-service/src/service/updater.rs`) applied Ed25519-only binaries on stable and under require | `signed_manifest_mldsa_gate` at the top of both `run_signed_cli_update*`: prefer only; `--mldsa65-policy` / the variable parsed into `SignedUpdateCliOptions`; tests through the real entry point (require refuses, target untouched; bad value refused) and the stable/nightly matrix. This was open since R4-PQ-1 (its stable refusal covered only the archive path) |
+| P2 the `goat2 update apply` test calls `execute_apply_with_policy`, so it does not prove the variable is read | fix forward: a test of the real entry needs process environment changes (`unsafe set_var` under edition 2024) or a subprocess harness |
+
 ## Tests (red -> green)
 
 - `pq_tests.rs`: policy resolution matrix (defaults, opt-in, stable downgrade refused, unknown value), `check` matrix
