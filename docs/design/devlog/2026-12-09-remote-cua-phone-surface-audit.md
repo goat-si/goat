@@ -32,17 +32,28 @@ remote thread's `screen.app()` targets become desktop cards whose `threadId` is 
 `HostClient.subscribePreviewFrames`, `liveViewTakeControl`, `handoff_take_over` route to that machine) and which
 carry `machine`. Remote browser tabs and the unresolved placeholder stay out (browser lane). The hook subscribes only
 local threads (`ids`); a remote card appears once the open thread loaded its view. Card Stop, Take over, Esc and
-the header Stop all (which in a remote thread no longer stops this host) send `stop_computer_use` with `machine` (the frame `thread-mode/computerUse.ts` already uses);
+the header Stop all (which in a remote thread no longer stops this host's desktop, browser cards or devices) send `stop_computer_use` with `machine` (the frame `thread-mode/computerUse.ts` already uses);
 this host's emergency stop no longer pauses or blanks another machine's card; the info button names the machine with
 the remote dot.
 
-Red first: 8 new tests (2 added after review round 1 P1s: Stop all in a remote thread with this host's desktop active; Esc on a remote card with this host's desktop active) failed on `d4036f5e68` (3 in `useComputerUseSessions.test.tsx`, 3 in
-`PreviewSessionStack.test.tsx`, 2 in `AgentScreenCardsToggle.test.tsx`, the last one showing Stop all called this
+Red first: 9 new tests (2 added after review round 1 P1s: Stop all in a remote thread with this host's desktop active; Esc on a remote card with this host's desktop active; 1 after round 2: Stop all in a remote thread with this host's browser card and device session active) failed on `d4036f5e68` (3 in `useComputerUseSessions.test.tsx`, 3 in
+`PreviewSessionStack.test.tsx`, 3 in `AgentScreenCardsToggle.test.tsx`, the last one showing Stop all called this
 host's `stopComputerUse` for a remote card). One old assertion that pinned remote cards out of the projection was
 updated to the new contract.
 
-Checks run: `vitest run src/v1/seam/goat2/preview-sessions/` (plus `src/threads/ThreadMode.cua.test.ts`) 23 files / 156 tests pass; `pnpm typecheck` (apps/web) passes for this diff, its only
+Checks run: `vitest run src/v1/seam/goat2/preview-sessions/` (plus `src/threads/ThreadMode.cua.test.ts`) 23 files / 157 tests pass; `pnpm typecheck` (apps/web) passes for this diff, its only
 errors are 4 in `src/app/Workspace.tsx` already red on base `324369849a` (#4568); `pnpm check:ratchets` pass.
 
 NOT RUN: two-host live check (remote `screen.app()` on a second Mac with this web build); Electron dev app; mobile
 remote CUA/browser on a simulator (no mobile code changed); browser project tests (`*.browser.test.tsx`).
+
+## Review (Codex gpt-6.1-terra xhigh, 2 rounds, cap reached)
+
+- Round 1 FAIL, 2 P1: remote-thread Stop all also stopped this host's active desktop; Esc on a remote card with this
+  host's desktop active skipped the remote stop. Both fixed with tests (\`865f4b4054\`).
+- Round 2 FAIL, 2 P1. Fixed: remote-thread Stop all still stopped this host's browser cards and paused its device
+  sessions (now scoped to the remote machine, test added). Kept by decision: Esc on a remote card also triggers the
+  capture-phase global Esc, which stops this host's desktop when it is active. That listener is the emergency stop for
+  an agent moving this person's own mouse; making a focused remote card suppress it trades a local safety stop for a
+  narrower key scope, so it stays, and the card's own Esc additionally stops the remote machine. Esc on an expanded card
+  collapses it first (existing behavior for every card kind); Stop stays one click away.

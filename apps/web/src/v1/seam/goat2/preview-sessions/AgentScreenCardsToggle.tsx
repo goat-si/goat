@@ -35,8 +35,8 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   const allDeviceSessions = devices.hostStatus === "disabled" ? [] : devices.sessions;
   const deviceSessions = allDeviceSessions.filter((session) => session.threadId === threadId);
   const hasDevice = deviceSessions.length > 0;
-  // This host's desktop: its own cards only, and never from a thread of another machine, whose Stop all stops that
-  // machine (below). The global Esc still stops this host's desktop from anywhere.
+  // This host's desktop, browser cards and devices: never from a thread of another machine, whose Stop all stops only
+  // that machine's desktop (below). The global Esc still stops this host's desktop from anywhere.
   const remoteView = threadKeyParts(threadId) !== null;
   const localCards = cards.filter((card) => !card.machine);
   const hasDesktopActive =
@@ -48,7 +48,7 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   for (const card of own) {
     if (card.kind === "desktop" && card.machine && card.status !== "stopped") remoteDesktopMachines.set(card.machine.nodeId, card.machine);
   }
-  const activeBrowserCards = cards.filter((card) => {
+  const activeBrowserCards = remoteView ? [] : cards.filter((card) => {
     if (card.kind !== "browser") return false;
     if (card.status === "stopped" && !(card.keepLive === true && !!card.runId)) return false;
     return !isBrowserCardTakenOver(card, explicitTakeovers);
@@ -57,7 +57,7 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
     string,
     { readonly hostId: string; readonly deviceId: string; readonly platform: "ios" | "android"; readonly physical?: boolean }
   >();
-  for (const session of allDeviceSessions) {
+  for (const session of remoteView ? [] : allDeviceSessions) {
     const key = `${session.hostId}:${session.deviceId}`;
     if (activeDeviceTargets.has(key)) continue;
     const device = devices.devices.find((item) => item.hostId === session.hostId && item.id === session.deviceId);
