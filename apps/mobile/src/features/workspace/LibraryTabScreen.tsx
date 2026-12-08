@@ -2,7 +2,7 @@ import { useNavigation } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat/contracts";
 import { useEffect, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -227,7 +227,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
     : (chosenMachineLabel ?? gt("No machine"));
   const pathLabel =
     segment === "memory"
-      ? `${demoEnabled || supportsBotNotes ? "~/.goat/memory" : "~/.goat2/memory"} · ${machineLabel}`
+      ? `~/.goat2/memory · ${machineLabel}`
       : demoEnabled
         ? `~/Developer/goat2 · ${machineLabel}`
         : environmentProjects[0]
@@ -329,7 +329,10 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
       ) : null}
 
       {/* Files | Memory Segmented Control */}
-      <View className="mx-4 mb-3 flex-row rounded-xl bg-grouped-card p-1">
+      <View
+        accessibilityRole={Platform.OS === "ios" ? "tabbar" : "tablist"}
+        className="mx-4 mb-3 flex-row rounded-xl bg-grouped-card p-1"
+      >
         {(
           [
             ["files", gt("Files")],
@@ -340,7 +343,9 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
           return (
             <Pressable
               key={key}
-              accessibilityRole="tab"
+              testID={`library-segment-${key}`}
+              accessibilityRole={Platform.OS === "ios" ? "button" : "tab"}
+              accessibilityLabel={label}
               accessibilityState={{ selected: active }}
               onPress={() => setLocalSegment(key)}
               className={

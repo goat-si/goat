@@ -1,0 +1,102 @@
+import { describe, expect, it, vi } from "vite-plus/test";
+import {
+  isMissingKeychainEntitlementError,
+  withSimulatorKeychainFallback,
+  type AsyncKeyValueStore,
+} from "./simulator-keychain-fallback";
+
+const SIMULATOR_ENTITLEMENT_ERROR = new Error(
+  "Calling the 'getValueWithKeyAsync' function has failed -> Caused by: Keychain access failed: A required entitlement is not present (-34018)",
+);
+
+function failingStore(error: unknown): AsyncKeyValueStore {
+  return {
+    getItem: vi.fn(async () => {
+      throw error;
+    }),
+    setItem: vi.fn(async () => {
+      throw error;
+    }),
+    removeItem: vi.fn(async () => {
+      throw error;
+    }),
+  };
+}
+
+describe("simulator keychain entitlement fallback (GMOB-01)", () => {
+  it("detects -34018 and missing-entitlement errors across error shapes and cause chains", () => {
+    expect(isMissingKeychainEntitlementError(SIMULATOR_ENTITLEMENT_ERROR)).toBe(true);
+    expect(
+      isMissingKeychainEntitlementError(new Error("A required entitlement is not present")),
+    ).toBe(true);
+    expect(isMissingKeychainEntitlementError({ code: "-34018", message: "Keychain failure" })).toBe(
+      true,
+    );
+    expect(isMissingKeychainEntitlementError({ code: -34018, message: "Keychain failure" })).toBe(
+      true,
+    );
+    expect(
+      isMissingKeychainEntitlementError(
+        new Error("Wrapper", { cause: new Error("errSecMissingEntitlement") }),
+      ),
+    ).toBe(true);
+
+    // Non-entitlement errors must never match.
+    expect(isMissingKeychainEntitlementError(new Error("Secure storage unavailable"))).toBe(false);
+    expect(isMissingKeychainEntitlementError(new Error("User canceled authentication"))).toBe(
+      false,
+    );
+    expect(isMissingKeychainEntitlementError(null)).toBe(false);
+  });
+
+  it("falls back to in-memory storage on iOS Simulator when Keychain returns -34018", async () => {
+    const nativeStore = failingStore(SIMULATOR_ENTITLEMENT_ERROR);
+    const onFallback = vi.fn();
+    const store = withSimulatorKeychainFallback(nativeStore, {
+      isIosSimulator: async () => true,
+      onFallback,
+    });
+
+    await expect(store.getItem("goat.preferences.fallback")).resolves.toBeNull();
+    await expect(store.setItem("goat.preferences.fallback", '{"theme":"light"}')).resolves.toBeUndefined();
+    await expect(store.getItem("goat.preferences.fallback")).resolves.toBe('{"theme":"light"}');
+    await expect(store.removeItem("goat.preferences.fallback")).resolves.toBeUndefined();
+    await expect(store.getItem("goat.preferences.fallback")).resolves.toBeNull();
+
+    // Only warns once and stops hitting the broken native bridge for the rest of the simulator launch.
+    expect(onFallback).toHaveBeenCalledTimes(1);
+    expect(nativeStore.getItem).toHaveBeenCalledTimes(1);
+    expect(nativeStore.setItem).not.toHaveBeenCalled();
+    expect(nativeStore.removeItem).not.toHaveBeenCalled();
+  });
+
+  it("never falls back on physical hardware even if an entitlement error occurs", async () => {
+    const nativeStore = failingStore(SIMULATOR_ENTITLEMENT_ERROR);
+    const onFallback = vi.fn();
+    const store = withSimulatorKeychainFallback(nativeStore, {
+      isIosSimulator: async () => false,
+      onFallback,
+    });
+
+    await expect(store.getItem("goat.preferences.fallback")).rejects.toThrow(
+      "A required entitlement is not present",
+    );
+    await expect(store.setItem("goat.preferences.fallback", "v")).rejects.toThrow(
+      "A required entitlement is not present",
+    );
+    await expect(store.removeItem("goat.preferences.fallback")).rejects.toThrow(
+      "A required entitlement is not present",
+    );
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it("rethrows non-entitlement Keychain errors even on iOS Simulator", async () => {
+    const genericError = new Error("Keychain item could not be read: device locked");
+    const nativeStore = failingStore(genericError);
+    const isIosSimulator = vi.fn(async () => true);
+    const store = withSimulatorKeychainFallback(nativeStore, { isIosSimulator });
+
+    await expect(store.getItem("memory-undo-queue")).rejects.toThrow(genericError);
+    expect(isIosSimulator).not.toHaveBeenCalled();
+  });
+});

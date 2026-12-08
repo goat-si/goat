@@ -64,8 +64,10 @@ vi.mock("react-native", () => ({
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>
     props.visible ? <div data-testid="fleet-modal">{props.children}</div> : null,
   ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
-  View: (props: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={props.testID}>{props.children}</div>
+  View: (props: { children?: ReactNode; testID?: string; accessibilityRole?: string }) => (
+    <div data-testid={props.testID} role={props.accessibilityRole}>
+      {props.children}
+    </div>
   ),
   Pressable: (props: {
     children?: ReactNode;
@@ -241,15 +243,18 @@ describe("WorkspaceMuseDock", () => {
     expect(host.querySelectorAll('[data-testid="inbox-needs-you-dot"]').length).toBe(1);
     // No sparkles slop icon anywhere in the dock
     expect(host.querySelector('[data-symbol="sparkles"]')).toBeNull();
-    // All 4 bottom tabs render visible labels
-    expect(host.querySelector('[data-testid="muse-tab-bots"]')?.textContent).toContain("Bots");
-    expect(host.querySelector('[data-testid="muse-tab-threads"]')?.textContent).toContain(
-      "Threads",
-    );
-    expect(host.querySelector('[data-testid="muse-tab-inbox"]')?.textContent).toContain("Inbox");
-    expect(host.querySelector('[data-testid="muse-tab-library"]')?.textContent).toContain(
-      "Library",
-    );
+    // All 4 bottom tabs render visible labels and explicit iOS AX roles (GMOB-06)
+    expect(host.querySelector('[role="tabbar"]')).not.toBeNull();
+    for (const [tab, label] of [
+      ["bots", "Bots"],
+      ["threads", "Threads"],
+      ["inbox", "Inbox"],
+      ["library", "Library"],
+    ] as const) {
+      const el = host.querySelector(`[data-testid="muse-tab-${tab}"]`);
+      expect(el?.textContent).toContain(label);
+      expect(el?.getAttribute("role")).toBe("button");
+    }
     expect(host.querySelector('[data-testid="dock-machine-pill"]')).toBeNull();
     expect(host.querySelector('[data-testid="fleet-switcher-sheet"]')).toBeNull();
 

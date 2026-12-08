@@ -9,6 +9,7 @@ import { useWorkspaceTabs } from "../../workspace/WorkspaceTabsContext";
 import { useWorkspaceSurface } from "../../workspace/useWorkspaceSurface";
 import { useDeviceType } from "../../../native/native-layout-metrics";
 import { useCompactWorkspaceTabs } from "../../workspace/useSystemWorkspaceTabBar";
+import { museDockBottomClearance } from "../../workspace/workspace-tabs-state";
 import {
   ScreenScrollViewBottomInset,
   ScreenScrollViewSurface,
@@ -50,7 +51,15 @@ export function SettingsScreen(
         onBack={workspaceRoot ? undefined : () => navigation.goBack()}
         hideBottomBorder={!props.formSheet}
       />
-      <ScreenScrollViewBottomInset value={deviceType === "pad" || compactTabs ? 80 : 0}>
+      <ScreenScrollViewBottomInset
+        value={
+          deviceType === "pad"
+            ? 80
+            : workspaceRoot && compactTabs
+              ? museDockBottomClearance({ bottomInset: 0, showsComposer: false })
+              : 0
+        }
+      >
         <ScreenScrollViewSurface value={surfaceClassName}>
           {props.formSheet ? (
             props.children

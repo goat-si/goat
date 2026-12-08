@@ -28,6 +28,7 @@ import { Linking, Platform, View } from "react-native";
 import { useWorkspaceSurface } from "../workspace/useWorkspaceSurface";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { useCompactWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
+import { museDockBottomClearance } from "../workspace/workspace-tabs-state";
 import { deriveProjectGroupLabel } from "@goat/client-runtime/state/project-grouping";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -87,11 +88,15 @@ export function SettingsRouteScreen() {
   );
   const content = <LocalSettingsRouteScreen visibility={visibility} />;
 
+  const compactDockInset = compactTabs
+    ? museDockBottomClearance({ bottomInset: 0, showsComposer: false })
+    : 0;
+
   return (
     <SettingsSidebarContext value={sidebar}>
       <View className={`flex-1 ${inSidebar ? surface.className : "bg-screen"}`}>
         <SettingsEnvironmentFilterHeader />
-        <ScreenScrollViewBottomInset value={deviceType === "pad" || compactTabs ? 80 : 0}>
+        <ScreenScrollViewBottomInset value={deviceType === "pad" ? 80 : compactDockInset}>
           {Platform.OS === "android" ? (
             <SettingsScreen
               title={gt("Settings")}
@@ -201,6 +206,7 @@ function SettingsList(props: {
   const listSurface = use(SettingsSidebarContext) ? "bg-drawer" : "bg-screen";
   const insets = useSafeAreaInsets();
   const workspace = useWorkspaceTabs();
+  const compactTabs = useCompactWorkspaceTabs();
   const query = workspace?.state.tabs.settings.query ?? "";
   const overflowRows = useOverflowRows();
   const indexSections = useSettingsIndexSections(props.visibility);
@@ -222,11 +228,12 @@ function SettingsList(props: {
         className={`flex-1 ${listSurface}`}
         contentContainerClassName="gap-4 px-5 pt-4"
         contentContainerStyle={{
-          // The workspace's clearance keeps the last row above its search field and keyboard.
-          paddingBottom: Math.max(
-            Math.max(insets.bottom, 18) + 18,
-            workspace?.bottomClearance ?? 0,
-          ),
+          // On compact iOS phones ScreenScrollViewBottomInset already reserves the floating Muse dock
+          // above the automatic safe area; keep modest trailing padding so the bottom "App" section
+          // clears the dock cleanly without double-counting.
+          paddingBottom: compactTabs
+            ? 24
+            : Math.max(Math.max(insets.bottom, 18) + 18, workspace?.bottomClearance ?? 0),
         }}
       >
         {sections.length ? (

@@ -25,6 +25,68 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
 const CLOUD_ONLY_LINK_PATH =
   /^[a-z][\w+.-]*:\/*(?:[^/]*\/--\/)?(?:connect-onboarding|settings\/(?:auth|waitlist))\/*$/i;
 
+export const WORKSPACE_TAB_LINK_PATHS = ["bots", "threads", "inbox", "library"] as const;
+export type WorkspaceTabLinkTarget = (typeof WORKSPACE_TAB_LINK_PATHS)[number];
+
+export function parseWorkspaceTabLinkPath(path: string): WorkspaceTabLinkTarget | null {
+  const normalized = path
+    .split(/[?#]/)[0]
+    ?.replace(/^\/+|\/+$/g, "")
+    .toLowerCase();
+  if (
+    normalized === "bots" ||
+    normalized === "threads" ||
+    normalized === "inbox" ||
+    normalized === "library"
+  ) {
+    return normalized;
+  }
+  return null;
+}
+
+/**
+ * Map top-level tab deep links (`goat2://inbox`, `goat2-dev://threads`, `bots`, `library`)
+ * to `Home` with the requested workspace tab instead of falling through to `NotFound` (404)
+ * or matching `Thread` with empty optional params.
+ */
+export function restoreWorkspaceTabLinkState(
+  state: PartialState<NavigationState> | undefined,
+  path: string,
+): PartialState<NavigationState> | undefined {
+  const tab = parseWorkspaceTabLinkPath(path);
+  if (!tab) return state;
+  return {
+    index: 0,
+    routes: [{ name: "Home", params: { tab } }],
+  };
+}
+
+/**
+ * On warm links to a top-level workspace tab (`Home` with `params.tab`), reset to the existing
+ * root `Home` route (preserving its key so it doesn't remount) instead of letting `StackRouter`
+ * push a duplicate `Home` route on top of `Settings` or `Thread`.
+ */
+export function workspaceTabLinkAction(
+  link: LinkState | undefined,
+  current: NavigationState | undefined,
+) {
+  if (!current || !link || link.routes.length !== 1) return undefined;
+  const [target] = link.routes;
+  if (!target || target.name !== "Home" || target.state) return undefined;
+  const rawTab = (target.params as { readonly tab?: unknown } | undefined)?.tab;
+  const tab = typeof rawTab === "string" ? parseWorkspaceTabLinkPath(rawTab) : null;
+  if (!tab) return undefined;
+  const existingHome = current.routes.find((route) => route.name === "Home");
+  const homeRoute = existingHome
+    ? { ...existingHome, params: { ...(existingHome.params as object | undefined), tab } }
+    : { name: "Home", params: { tab } };
+  return {
+    type: "RESET" as const,
+    payload: { ...current, index: 0, routes: [homeRoute] },
+    target: current.key,
+  };
+}
+
 /** Keep the published draft URLs while using the root thread screen. */
 export function restoreDraftLinkState(
   state: PartialState<NavigationState> | undefined,

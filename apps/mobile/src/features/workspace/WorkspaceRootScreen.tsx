@@ -55,7 +55,9 @@ import {
   workspaceSearchBottomClearance,
   workspaceDockBottomClearance,
   workspaceToolbarHeight,
+  type WorkspaceTab,
 } from "./workspace-tabs-state";
+import { parseWorkspaceTabLinkPath } from "../../lib/appLinking";
 import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
 import {
   useCompactWorkspaceTabs,
@@ -89,7 +91,7 @@ function WorkspaceRootTitle(props: {
   );
 }
 
-function WorkspaceRootContent() {
+function WorkspaceRootContent(props: { readonly linkedTab?: WorkspaceTab }) {
   const gt = useSafeGT();
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
@@ -119,6 +121,16 @@ function WorkspaceRootContent() {
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
   const workspace = useWorkspaceTabs()!;
   const { state, dispatch } = workspace;
+
+  // Apply deep links targeting a top-level workspace tab (e.g. goat2-dev://inbox) and clear the
+  // route param so a later deep link to the same tab after switching away still takes effect.
+  useEffect(() => {
+    if (!props.linkedTab) return;
+    dispatch({ type: "select", tab: props.linkedTab });
+    (navigation as { setParams?: (params: { tab?: WorkspaceTab }) => void }).setParams?.({
+      tab: undefined,
+    });
+  }, [dispatch, navigation, props.linkedTab]);
 
   // Dev/showcase deep-link and file-trigger controller (goat2-dev://demo?... or Library/Caches/GoatShowcaseScene)
   useEffect(() => {
@@ -357,16 +369,21 @@ function WorkspaceRootContent() {
   );
 }
 
-export function WorkspaceRootScreen() {
+export function WorkspaceRootScreen(props: {
+  readonly route?: { readonly params?: { readonly tab?: WorkspaceTab } };
+}) {
   const { layout } = useAdaptiveWorkspaceLayout();
   const workspace = useWorkspaceTabs();
+  const rawTab = props.route?.params?.tab;
+  const linkedTab =
+    typeof rawTab === "string" ? (parseWorkspaceTabLinkPath(rawTab) ?? undefined) : undefined;
   return Platform.OS === "android" && layout.usesSplitView ? (
     <HomeRouteScreen />
   ) : workspace ? (
-    <WorkspaceRootContent />
+    <WorkspaceRootContent linkedTab={linkedTab} />
   ) : (
-    <WorkspaceTabsProvider>
-      <WorkspaceRootContent />
+    <WorkspaceTabsProvider initialTab={linkedTab}>
+      <WorkspaceRootContent linkedTab={linkedTab} />
     </WorkspaceTabsProvider>
   );
 }

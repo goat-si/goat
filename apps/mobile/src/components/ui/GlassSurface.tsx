@@ -50,9 +50,14 @@ export function GlassSurface({
   const isDarkMode = themeAppearance === "dark";
   const supportsGlass = Platform.OS === "ios" && isGlassEffectAPIAvailable();
   const hasShadow = chrome !== "none" && Platform.OS !== "android";
-  const surfaceStyle: ViewStyle = {
+  const baseSurfaceStyle: ViewStyle = {
     borderRadius: MOBILE_SHAPE.glass,
     overflow: "hidden",
+  };
+  // Native Liquid Glass (`ExpoGlassEffect.GlassView`) renders its own material shadow and cannot
+  // calculate a CALayer shadow without an opaque background; keep RN shadow styles on fallback only.
+  const fallbackSurfaceStyle: ViewStyle = {
+    ...baseSurfaceStyle,
     shadowColor: hasShadow ? "#000000" : "transparent",
     shadowOpacity: hasShadow ? (isDarkMode ? 0.22 : 0.08) : 0,
     shadowRadius: hasShadow ? 28 : 0,
@@ -77,7 +82,7 @@ export function GlassSurface({
           tintColorClassName ?? (tintColor === undefined ? "accent-glass-tint" : undefined)
         }
         colorScheme={isDarkMode ? "dark" : "light"}
-        style={[surfaceStyle, style]}
+        style={[baseSurfaceStyle, style]}
       >
         {children}
       </ThemedGlassView>
@@ -93,7 +98,7 @@ export function GlassSurface({
         fallbackClassName,
         className,
       )}
-      style={[surfaceStyle, style]}
+      style={[fallbackSurfaceStyle, style]}
     >
       <GlassBackdrop fallbackColor={fallbackColor} />
       {children}

@@ -134,7 +134,10 @@ export function WorkspaceMuseDock(props: {
               </View>
             ) : null}
 
-            <View className="flex-row items-center" accessibilityRole="tablist">
+            <View
+              className="flex-row items-center"
+              accessibilityRole={Platform.OS === "ios" ? "tabbar" : "tablist"}
+            >
               {NAVIGATION_TAB_ORDER.map((tab) => {
                 const selected = !settingsOpen && selectedTab === tab;
                 const showAttentionDot = tab === "inbox" && needsYouCount > 0;
@@ -143,7 +146,7 @@ export function WorkspaceMuseDock(props: {
                   <Pressable
                     key={tab}
                     testID={`muse-tab-${tab}`}
-                    accessibilityRole="tab"
+                    accessibilityRole={Platform.OS === "ios" ? "button" : "tab"}
                     accessibilityLabel={
                       showAttentionDot
                         ? gt("{label}, {count} waiting", {

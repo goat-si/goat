@@ -1,8 +1,9 @@
 // Must stay first: the render counter wraps the DevTools hook before any React commit.
 import "./src/features/development/render-counter-entry";
 import { registerRootComponent } from "expo";
+import * as Device from "expo-device";
 import "react-native-gesture-handler";
-import { LogBox } from "react-native";
+import { LogBox, Platform } from "react-native";
 import { featureFlags } from "react-native-screens";
 
 import App from "./src/App";
@@ -12,6 +13,12 @@ featureFlags.experiment.synchronousScreenUpdatesEnabled = true;
 
 if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
   LogBox.ignoreAllLogs();
+} else if (Platform.OS === "ios" && Device.isDevice === false) {
+  // Unsigned iOS Simulator builds lack Keychain entitlements (-34018); expo-notifications reads
+  // persisted server registration info at import time and logs console.error on startup.
+  LogBox.ignoreLogs([
+    /\[expo-notifications\] Error reading persisted server registration info:[\s\S]*(?:A required entitlement is not present|-34018|ERR_NOTIFICATIONS_KEYCHAIN_ACCESS)/i,
+  ]);
 }
 
 registerRootComponent(App);

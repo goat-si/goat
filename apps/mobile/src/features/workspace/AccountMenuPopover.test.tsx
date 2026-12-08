@@ -31,10 +31,20 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   Platform: mocks.platform,
+  StyleSheet: { absoluteFill: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 } },
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>
     props.visible ? <div data-testid="account-menu-modal">{props.children}</div> : null,
-  View: (props: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={props.testID}>{props.children}</div>
+  View: (props: {
+    children?: ReactNode;
+    testID?: string;
+    accessibilityViewIsModal?: boolean;
+  }) => (
+    <div
+      data-testid={props.testID}
+      data-accessibility-view-is-modal={props.accessibilityViewIsModal ? "true" : undefined}
+    >
+      {props.children}
+    </div>
   ),
   Pressable: (props: {
     children?: ReactNode;
@@ -45,12 +55,11 @@ vi.mock("react-native", () => ({
     disabled?: boolean;
     onPress?: (event: { stopPropagation: () => void }) => void;
   }) => {
-    const isContainer =
-      !props.accessibilityRole || props.accessibilityLabel === "Close account menu";
-    if (isContainer) {
+    if (!props.accessibilityRole) {
       return (
         <div
           data-testid={props.testID}
+          data-pressable-wrapper="true"
           aria-label={props.accessibilityLabel}
           onClick={(event) => {
             if (props.disabled) return;
@@ -322,6 +331,44 @@ describe("AccountMenuPopover", () => {
 
     expect(mocks.navigation.navigate).toHaveBeenCalledWith("Settings");
     expect(mocks.selectTab).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+
+  // Regression: GMOB-02 — iOS AX collapses children inside an accessible Pressable backdrop.
+  it("exposes all 5 menu buttons as accessible siblings outside the Close account menu backdrop", () => {
+    const onClose = vi.fn();
+    const { host, unmount } = renderPopover({ open: true, onClose });
+
+    const modalView = host.querySelector('[data-accessibility-view-is-modal="true"]');
+    expect(modalView).not.toBeNull();
+
+    const backdrop = findButtonByLabelPrefix(host, "Close account menu");
+    expect(backdrop).not.toBeNull();
+    expect(backdrop?.getAttribute("role")).toBe("button");
+
+    const itemLabels = [
+      "Machines & Pairing",
+      "Pull requests",
+      "Usage",
+      "Settings",
+      "Pair a machine",
+    ];
+    for (const label of itemLabels) {
+      const button = findButtonByLabelPrefix(host, label);
+      expect(button).not.toBeNull();
+      expect(button?.getAttribute("role")).toBe("button");
+      expect(button?.getAttribute("aria-label")).toBe(label);
+      expect(backdrop?.contains(button)).toBe(false);
+      // Must not sit inside any outer Pressable wrapper either, or iOS AX collapses it.
+      expect(button?.closest('[data-pressable-wrapper="true"]')).toBeNull();
+      expect(button?.parentElement?.closest("button")).toBeNull();
+    }
+
+    act(() => {
+      backdrop?.click();
+    });
     expect(onClose).toHaveBeenCalledTimes(1);
 
     unmount();

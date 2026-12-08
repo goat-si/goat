@@ -12,6 +12,8 @@ import {
 const mocks = vi.hoisted(() => ({
   state: undefined as WorkspaceTabsState | undefined,
   selected: [] as string[],
+  dispatched: [] as Array<{ readonly type: string; readonly tab?: string }>,
+  setParams: vi.fn(),
   backListeners: new Set<() => boolean>(),
 }));
 
@@ -24,7 +26,10 @@ vi.mock("react-native", () => ({
   },
   View: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
 }));
-vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
+  useNavigation: () => ({ setParams: mocks.setParams }),
+}));
 vi.mock("react-native-safe-area-context", async () => {
   const { createContext } = await import("react");
   return {
@@ -42,7 +47,12 @@ vi.mock("./WorkspaceTabsContext", async () => {
   const { createContext } = await import("react");
   return {
     WorkspaceTabsContext: createContext(null),
-    useWorkspaceTabs: () => ({ state: mocks.state, dispatch: () => undefined }),
+    useWorkspaceTabs: () => ({
+      state: mocks.state,
+      dispatch: (action: { readonly type: string; readonly tab?: string }) => {
+        mocks.dispatched.push(action);
+      },
+    }),
   };
 });
 vi.mock("./navigation-tabs", () => ({
@@ -72,13 +82,22 @@ function pressBack() {
   return [...mocks.backListeners].reverse().some((listener) => listener());
 }
 
-async function renderRoot(state: WorkspaceTabsState) {
+async function renderRoot(state: WorkspaceTabsState, tabParam?: WorkspaceTab) {
   mocks.state = state;
   mocks.selected = [];
+  mocks.dispatched = [];
+  mocks.setParams.mockReset();
   mocks.backListeners.clear();
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(document.createElement("div"));
-  await act(async () => root.render(createElement(WorkspaceRootScreen)));
+  await act(async () =>
+    root.render(
+      createElement(
+        WorkspaceRootScreen,
+        tabParam ? { route: { params: { tab: tabParam } } } : undefined,
+      ),
+    ),
+  );
   return { [Symbol.dispose]: () => act(() => root.unmount()) };
 }
 
@@ -99,4 +118,10 @@ it("leaves Back to Bots itself and to an open search", async () => {
   using _root = await renderRoot(selected("threads", true));
   expect(pressBack()).toBe(false);
   expect(mocks.selected).toEqual([]);
+});
+
+it("selects a deep-linked workspace tab and clears the route param", async () => {
+  using _root = await renderRoot(selected("bots"), "inbox");
+  expect(mocks.dispatched).toContainEqual({ type: "select", tab: "inbox" });
+  expect(mocks.setParams).toHaveBeenCalledWith({ tab: undefined });
 });
