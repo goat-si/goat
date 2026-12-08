@@ -716,6 +716,25 @@ impl PersistedState {
         self.unwatched_dispatches
             .retain(|correlation_id| dispatched.contains_key(correlation_id));
     }
+
+    /// A dispatch kept under a new correlation id (the peer answered with its own): its wait on
+    /// the result follows, replacing one already kept there.
+    fn rename_wait(&mut self, from: &str, to: &str) {
+        if let Some(wait) = self.awaited_results.remove(from) {
+            self.awaited_results.insert(to.to_owned(), wait);
+        }
+    }
+
+    /// An unwatched dispatch has no wait on its result: one it holds is settled at the waiting
+    /// thread's log position `seq`.
+    fn settle_unwatched_wait(&mut self, correlation_id: &str, seq: u64) {
+        if self.unwatched_dispatches.contains(correlation_id)
+            && let Some(wait) = self.awaited_results.get_mut(correlation_id)
+            && wait.settled_seq.is_none()
+        {
+            wait.settled_seq = Some(seq);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1213,8 +1232,10 @@ impl RemoteDispatchService {
     }
 
     /// The lock that orders unwatching against `launcher`'s completed run-end wakes: an unwatch
-    /// holds it across its write, and such a wake across its last check and its enqueue, so a
-    /// wake is either in the launcher's log before an unwatch answers or never sent.
+    /// holds it across its write, and such a wake across its last check and its send to the
+    /// launcher's mailbox (never across the actor's answer), so a completed wake is either in the
+    /// launcher's mailbox before an unwatch answers or never sent, and a busy launcher actor never
+    /// holds up an unwatch.
     pub(crate) fn wake_admission(&self, launcher: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self
             .wake_admission
@@ -3543,15 +3564,30 @@ async fn handle_deliver_origin_report(
         .remote_dispatch
         .pause_point(&format!("origin-report-enqueue:{correlation_id}"))
         .await;
-    match crate::mcp::agent_attachments::deliver(
-        host,
-        &dispatched.origin_thread_id,
-        wake,
-        files.attachments,
-        crate::mcp::agent_attachments::Delivery::Wake,
-    )
-    .await
-    {
+    // Only the decision and the send to the launcher's mailbox hold the admission lock: the
+    // actor's answer is awaited after it, so an unwatch never waits on a busy launcher actor. A
+    // run end GOAT observed carries no files; one that does keeps the lock through its delivery.
+    let delivered = if admitted.is_some() && files.attachments.is_empty() {
+        let sent = crate::core::commands::ask_send(host, &dispatched.origin_thread_id, |tx| {
+            Msg::Wake(wake, tx)
+        });
+        drop(admitted);
+        match sent {
+            Ok(reply) => reply.await,
+            Err(refusal) => Err(refusal),
+        }
+        .map_err(crate::mcp::agent_attachments::DeliverError::Refused)
+    } else {
+        crate::mcp::agent_attachments::deliver(
+            host,
+            &dispatched.origin_thread_id,
+            wake,
+            files.attachments,
+            crate::mcp::agent_attachments::Delivery::Wake,
+        )
+        .await
+    };
+    match delivered {
         Ok(InputAck { input_id, .. }) => {
             if let Some(grant) = &granted {
                 host.inner

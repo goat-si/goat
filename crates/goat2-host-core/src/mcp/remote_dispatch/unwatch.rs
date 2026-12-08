@@ -14,8 +14,10 @@
 //!
 //! An unwatch holds the launcher's wake admission lock ([RemoteDispatchService::wake_admission])
 //! and then its caller fence through its write: a completed run-end wake checks again under the
-//! same admission lock right before it is enqueued, so none follows an unwatch that answered, and
-//! the caller's run cannot end between the fence check and the write. The flag, the end of the
+//! same admission lock right before it is sent to the launcher's mailbox, so none is sent after
+//! an unwatch answered, and the caller's run cannot end between the fence check and the write. A
+//! wake sent before reaches the launcher when its actor takes it; the lock is never held while
+//! the actor answers, so a busy launcher actor does not hold up an unwatch. The flag, the end of the
 //! launcher's wait on the result and a held run end are saved in one write, so a restart never
 //! finds an unwatched launch its launcher still waits on; a repeat unwatch ends a wait an older
 //! state left behind.

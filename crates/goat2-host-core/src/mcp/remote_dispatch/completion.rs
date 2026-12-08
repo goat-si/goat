@@ -678,7 +678,15 @@ pub(super) async fn deliver_local_wake(
         .remote_dispatch
         .pause_point(&format!("local-complete-enqueue:{correlation_id}"))
         .await;
-    match ask(host, launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
+    // Only the decision and the send to the launcher's mailbox hold the admission lock: the
+    // actor's answer is awaited after it, so an unwatch never waits on a busy launcher actor.
+    let sent = crate::core::commands::ask_send(host, launcher_thread_id, |tx| Msg::Wake(wake, tx));
+    drop(admitted);
+    let answer = match sent {
+        Ok(reply) => reply.await,
+        Err(refusal) => Err(refusal),
+    };
+    match answer {
         Ok(_) => true,
         Err(refusal) => {
             let gone = host.inner.store.card(launcher_thread_id).is_none();
