@@ -694,6 +694,30 @@ struct PersistedState {
     artifact_puts: HashMap<String, artifact_transfer::PutReceipt>,
 }
 
+impl PersistedState {
+    /// Records `entry` in the dispatch ledger. A dispatch its launcher unwatched stays unwatched
+    /// when it is recorded again (a launch replayed under the same correlation).
+    fn record_dispatch(&mut self, mut entry: DispatchedThread) {
+        if self.unwatched_dispatches.contains(&entry.correlation_id) {
+            entry.notify_on_completion = false;
+        }
+        self.dispatched.insert(entry.correlation_id.clone(), entry);
+    }
+
+    /// Drops a dispatch from the ledger together with its unwatched mark.
+    fn forget_dispatch(&mut self, correlation_id: &str) {
+        self.dispatched.remove(correlation_id);
+        self.unwatched_dispatches.remove(correlation_id);
+    }
+
+    /// Drops unwatched marks whose dispatch the ledger no longer has.
+    fn prune_unwatched(&mut self) {
+        let dispatched = &self.dispatched;
+        self.unwatched_dispatches
+            .retain(|correlation_id| dispatched.contains_key(correlation_id));
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct UiLaunchReceipt {
     fingerprint: String,
@@ -867,6 +891,9 @@ pub struct RemoteDispatchService {
     /// snapshot can never replace a newer one (a view closing, a launch and the periodic reconcile
     /// may refresh at once).
     child_refresh: Mutex<()>,
+    /// Per launcher, the lock that orders `thread.unwatch` against its completed run-end wakes
+    /// ([Self::wake_admission]).
+    wake_admission: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// Tests only: named points where a test holds an unwatch or a wake ([Self::pause_at]).
     #[cfg(test)]
     pauses: Mutex<PausePoints>,
@@ -1137,7 +1164,7 @@ impl RemoteDispatchService {
         // An unparsable file is moved aside (state.json.unreadable-<unix secs>) so nothing is lost and the next
         // write starts clean; UI starts stay refused for this process only (their keyed receipts are gone, so a
         // replay could start a thread twice). A file that cannot be read or moved is never overwritten.
-        let (persisted, ui_receipt_store_unreadable, persist_blocked) =
+        let (mut persisted, ui_receipt_store_unreadable, persist_blocked) =
             match state_path.as_ref().map(|p| (p, std::fs::read(p))) {
                 Some((_, Ok(bytes))) => match serde_json::from_slice::<PersistedState>(&bytes) {
                     Ok(state) => (state, false, false),
@@ -1157,6 +1184,7 @@ impl RemoteDispatchService {
                 }
                 _ => (PersistedState::default(), false, false),
             };
+        persisted.prune_unwatched();
         Arc::new(Self {
             state_path,
             ui_receipt_store_unreadable,
@@ -1178,9 +1206,27 @@ impl RemoteDispatchService {
             artifacts: Default::default(),
             legacy_cancel_for_tests: std::sync::atomic::AtomicBool::new(false),
             child_refresh: Mutex::new(()),
+            wake_admission: Mutex::new(HashMap::new()),
             #[cfg(test)]
             pauses: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The lock that orders unwatching against `launcher`'s completed run-end wakes: an unwatch
+    /// holds it across its write, and such a wake across its last check and its enqueue, so a
+    /// wake is either in the launcher's log before an unwatch answers or never sent.
+    pub(crate) fn wake_admission(&self, launcher: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .wake_admission
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(lock) = locks.get(launcher).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(launcher.clone(), Arc::downgrade(&lock));
+        lock
     }
 
     /// Tests only: the next pass through `point` signals the returned receiver, then waits until
@@ -3383,26 +3429,6 @@ async fn handle_deliver_origin_report(
             "originThreadId": dispatched.origin_thread_id,
         }));
     }
-    // The launcher unwatched this thread (`thread.unwatch` with host): the other machine still
-    // sends its run ends, and a completed one no longer wakes the launcher.
-    if source == OriginReportSource::Runtime
-        && status == OriginReportStatus::Completed
-        && host
-            .inner
-            .remote_dispatch
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .persisted
-            .unwatched_dispatches
-            .contains(&correlation_id)
-    {
-        return SurfaceResult::ok(json!({
-            "delivered": false,
-            "suppressed": true,
-            "originThreadId": dispatched.origin_thread_id,
-        }));
-    }
     host.inner
         .remote_dispatch
         .pause_point(&format!("origin-report-admit:{correlation_id}"))
@@ -3480,6 +3506,38 @@ async fn handle_deliver_origin_report(
     };
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
+    }
+    // A completed run end is admitted under the launcher's wake admission lock and checked there,
+    // right before it is enqueued: the other machine still sends the run ends of a thread the
+    // launcher unwatched (`thread.unwatch` with host), and once that unwatch answered, a completed
+    // one never wakes the launcher.
+    let admission = (source == OriginReportSource::Runtime
+        && status == OriginReportStatus::Completed)
+        .then(|| {
+            host.inner
+                .remote_dispatch
+                .wake_admission(&dispatched.origin_thread_id)
+        });
+    let admitted = match &admission {
+        Some(lock) => Some(lock.lock().await),
+        None => None,
+    };
+    if admitted.is_some()
+        && host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .persisted
+            .unwatched_dispatches
+            .contains(&correlation_id)
+    {
+        return SurfaceResult::ok(json!({
+            "delivered": false,
+            "suppressed": true,
+            "originThreadId": dispatched.origin_thread_id,
+        }));
     }
     match crate::mcp::agent_attachments::deliver(
         host,

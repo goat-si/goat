@@ -660,6 +660,20 @@ pub(super) async fn deliver_local_wake(
         client_request_id,
         model_override: None,
     };
+    // A completed run end is admitted under the launcher's wake admission lock and checked there,
+    // right before it is enqueued: once `thread.unwatch` answered, none reaches the launcher.
+    let admission = (status == OriginReportStatus::Completed).then(|| {
+        host.inner
+            .remote_dispatch
+            .wake_admission(launcher_thread_id)
+    });
+    let admitted = match &admission {
+        Some(lock) => Some(lock.lock().await),
+        None => None,
+    };
+    if admitted.is_some() && host.inner.remote_dispatch.local_launch_unwatched(thread_id) {
+        return true;
+    }
     match ask(host, launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
         Ok(_) => true,
         Err(refusal) => {
