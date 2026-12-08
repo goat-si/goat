@@ -627,8 +627,36 @@ pub(crate) async fn watching(
 /// watch that fails to start leaves no link behind.
 pub(crate) struct NewLink {
     pub summary: goat2_contracts::PullRequestSummary,
-    /// Writes the link to the MCP link file; runs under `pr_watch_lock`.
-    pub persist: Box<dyn FnOnce() -> std::io::Result<()> + Send>,
+    /// Writes the link to the MCP link file and returns how to take that write back; runs under
+    /// `pr_watch_lock`.
+    pub persist: Box<dyn FnOnce() -> std::io::Result<Undo> + Send>,
+}
+
+/// Takes back one link write of a watch start that failed later.
+pub(crate) type Undo = Box<dyn FnOnce() -> std::io::Result<()> + Send>;
+
+/// Take back the link a failed watch start made: the MCP link file entry (when written) and the
+/// forge's linked pull request, put back as it was before. The returned message says when taking a
+/// write back failed too, so the error never claims a clean state it does not have.
+fn undo_link(
+    host: &Host,
+    thread: &ThreadId,
+    pr: &PullRequestRef,
+    prior: Option<crate::forge::host::LinkedPullRequest>,
+    file: Option<Undo>,
+    mut message: String,
+) -> String {
+    if let Some(file) = file
+        && let Err(err) = file()
+    {
+        message.push_str(&format!(
+            "; taking the link back out of pr-links.json also failed: {err}"
+        ));
+    }
+    if let Err(err) = host.forge().restore_thread_pr_link(thread, pr, prior) {
+        message.push_str(&format!("; taking the link back also failed: {err}"));
+    }
+    message
 }
 
 pub(crate) async fn register(
@@ -640,6 +668,8 @@ pub(crate) async fn register(
     url: String,
     link: Option<NewLink>,
 ) -> Result<bool, String> {
+    // A stored or thread folder from another machine polls through the host's own credentials.
+    let cwd = host.forge().credential_context_cwd(&cwd);
     let already_watching = {
         let _lock = host.inner.pr_watch_lock.lock().await;
         if !eligible(host.inner.store.card(&thread).as_ref()) {
@@ -713,12 +743,28 @@ pub(crate) async fn register(
             }
         }
     };
+    // The writes run link store, link file, watch file; the watch file is the commit point and a
+    // failure at any write takes the earlier ones back.
     let linked = link.is_some();
+    let mut undo = None;
     if let Some(link) = link {
+        let prior = host.forge().thread_pr_link_entry(&thread, &pr);
         host.forge()
             .try_link_thread_pr(thread.clone(), cwd.clone(), link.summary)
             .map_err(|e| format!("Failed to persist pull request link: {e}"))?;
-        (link.persist)().map_err(|e| format!("Failed to persist pull request link: {e}"))?;
+        match (link.persist)() {
+            Ok(file) => undo = Some((prior, file)),
+            Err(err) => {
+                return Err(undo_link(
+                    host,
+                    &thread,
+                    &pr,
+                    prior,
+                    None,
+                    format!("Failed to persist pull request link: {err}"),
+                ));
+            }
+        }
     }
     let Some((detail, cursor)) = prepared else {
         drop(_lock);
@@ -753,7 +799,13 @@ pub(crate) async fn register(
         checks_pending,
         retained_context: Vec::new(),
     });
-    save_and_sync(host, &watches).map_err(|e| e.to_string())?;
+    if let Err(err) = save_and_sync(host, &watches) {
+        let message = format!("Failed to save the pull request watch: {err}");
+        return Err(match undo {
+            Some((prior, file)) => undo_link(host, &thread, &pr, prior, Some(file), message),
+            None => message,
+        });
+    }
     host.forge()
         .update_linked_pr_summary(&thread, cwd.clone(), detail.summary);
     drop(_lock);
@@ -778,6 +830,8 @@ pub(crate) async fn register_ui(
     pr: PullRequestRef,
     url: Option<String>,
 ) -> Result<bool, Refused> {
+    // A thread folder from another machine (or none) watches through the host's own credentials.
+    let cwd = host.forge().credential_context_cwd(&cwd);
     {
         let _lock = host.inner.pr_watch_lock.lock().await;
         if !eligible(host.inner.store.card(&thread).as_ref()) {
@@ -828,6 +882,7 @@ pub(crate) async fn register_ui(
         }
         let mut watches =
             read(&path(host)).map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
+        let prior = host.forge().thread_pr_link_entry(&thread, &pr);
         host.forge()
             .try_link_thread_pr(thread.clone(), cwd.clone(), detail.summary.clone())
             .map_err(crate::forge::ws::map_forge_error)?;
@@ -859,8 +914,17 @@ pub(crate) async fn register_ui(
                 checks_pending,
                 retained_context: Vec::new(),
             });
-            save_and_sync(host, &watches)
-                .map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
+            if let Err(err) = save_and_sync(host, &watches) {
+                let message = undo_link(
+                    host,
+                    &thread,
+                    &pr,
+                    prior,
+                    None,
+                    format!("Failed to save the pull request watch: {err}"),
+                );
+                return Err(Refused::passing(Reason::Internal, message));
+            }
             false
         }
     };

@@ -184,10 +184,17 @@ pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
 
 /// One sweep at `now` (milliseconds since the epoch; tests pass their own clock).
 pub(crate) async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
-    let watches = {
+    let mut watches = {
         let _lock = host.inner.pr_watch_lock.lock().await;
         read(&path(host)).map_err(|e| e.to_string())?
     };
+    // A watch stored with a folder that is not on this host (written before watches checked
+    // their folder, or by another machine) reads through the host's own credentials, so it can
+    // never fail the reads of the other watches in its group. Updates re-read the file by
+    // generation, so this only changes where the reads run.
+    for watch in &mut watches {
+        watch.cwd = host.forge().credential_context_cwd(&watch.cwd);
+    }
     let mut present = HashSet::new();
     let mut keys: HashMap<(String, String, u32), usize> = HashMap::new();
     let mut groups: Vec<Vec<Watch>> = Vec::new();

@@ -1494,6 +1494,61 @@ impl ForgeHost {
         }
     }
 
+    /// The stored link entry for `pr` on `thread_id`, tombstoned or not, so a caller can put it
+    /// back with [Self::restore_thread_pr_link] if a step after its link fails.
+    pub fn thread_pr_link_entry(
+        &self,
+        thread_id: &ThreadId,
+        pr: &goat2_contracts::PullRequestRef,
+    ) -> Option<LinkedPullRequest> {
+        let key = pr_identity_key(&pr.host, &pr.repository, pr.number);
+        self.thread_prs
+            .lock()
+            .expect("thread prs")
+            .get(thread_id)?
+            .iter()
+            .find(|l| l.identity_key() == key)
+            .cloned()
+    }
+
+    /// Put back the link entry [Self::thread_pr_link_entry] returned (`None` removes the link),
+    /// persisting it before memory changes, and invalidate the pull request.
+    pub fn restore_thread_pr_link(
+        &self,
+        thread_id: &ThreadId,
+        pr: &goat2_contracts::PullRequestRef,
+        prior: Option<LinkedPullRequest>,
+    ) -> Result<(), ForgeHostError> {
+        let key = pr_identity_key(&pr.host, &pr.repository, pr.number);
+        let mut refs = Vec::new();
+        self.mutate_thread_prs(|map| {
+            let list = map.entry(thread_id.clone()).or_default();
+            let index = list.iter().position(|l| l.identity_key() == key);
+            if let Some(index) = index {
+                refs.push(list[index].pr_ref());
+            }
+            match (index, prior) {
+                (Some(index), Some(prior)) => list[index] = prior,
+                (Some(index), None) => {
+                    list.remove(index);
+                }
+                (None, Some(prior)) => list.push(prior),
+                (None, None) => {}
+            }
+            if list.is_empty() {
+                map.remove(thread_id);
+            }
+            (true, ())
+        })
+        .map_err(|err| {
+            ForgeHostError::Failed(format!("failed to restore linked pull request: {err}"))
+        })?;
+        for pr_ref in refs {
+            self.invalidate_pr(&pr_ref);
+        }
+        Ok(())
+    }
+
     /// Record an unlink tombstone for a matching linked PR on `thread_id`, persist it atomically
     /// before mutating in-memory state so reload cannot resurrect the link, and invalidate that PR.
     /// Returns `Ok(true)` if a visible link was unlinked (v1 `Orchestrator.ts:3335-3347`).

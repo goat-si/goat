@@ -159,20 +159,53 @@ pub(super) fn load_pr_links(
     }
 }
 
-pub(super) fn save_pr_link(data_dir: &Path, entry: PersistedPrLink) -> std::io::Result<()> {
+/// Write one link to pr-links.json and return the entry it replaced, for [restore_pr_link].
+pub(super) fn save_pr_link(
+    data_dir: &Path,
+    entry: PersistedPrLink,
+) -> std::io::Result<Option<PersistedPrLink>> {
     let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(test)]
     crate::core::pr_watch::write_faults::check(&data_dir.join(PR_LINKS_FILE))?;
     let mut map = load_pr_links(data_dir)?;
     let key = pr_identity_key(&entry.summary);
     let list = map.entry(entry.thread_id.to_string()).or_default();
-    if let Some(existing) = list
+    let prior = if let Some(existing) = list
         .iter_mut()
         .find(|item| pr_identity_key(&item.summary) == key)
     {
-        *existing = entry;
+        Some(std::mem::replace(existing, entry))
     } else {
         list.push(entry);
+        None
+    };
+    atomic_write_json(&data_dir.join(PR_LINKS_FILE), &map)?;
+    Ok(prior)
+}
+
+/// Put back the pr-links.json entry [save_pr_link] replaced (`None` removes the link).
+pub(super) fn restore_pr_link(
+    data_dir: &Path,
+    thread_id: &ThreadId,
+    key: &(String, String, u32),
+    prior: Option<PersistedPrLink>,
+) -> std::io::Result<()> {
+    let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = load_pr_links(data_dir)?;
+    let list = map.entry(thread_id.to_string()).or_default();
+    let index = list
+        .iter()
+        .position(|item| &pr_identity_key(&item.summary) == key);
+    match (index, prior) {
+        (Some(index), Some(prior)) => list[index] = prior,
+        (Some(index), None) => {
+            list.remove(index);
+        }
+        (None, Some(prior)) => list.push(prior),
+        (None, None) => {}
+    }
+    if list.is_empty() {
+        map.remove(thread_id.as_str());
     }
     atomic_write_json(&data_dir.join(PR_LINKS_FILE), &map)
 }
@@ -689,7 +722,14 @@ pub(super) async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -
         let data_dir = host.options().data_dir.clone();
         crate::core::pr_watch::NewLink {
             summary: summary.clone(),
-            persist: Box::new(move || save_pr_link(&data_dir, persisted)),
+            persist: Box::new(move || {
+                let thread_id = persisted.thread_id.clone();
+                let key = pr_identity_key(&persisted.summary);
+                let prior = save_pr_link(&data_dir, persisted)?;
+                let undo: crate::core::pr_watch::Undo =
+                    Box::new(move || restore_pr_link(&data_dir, &thread_id, &key, prior));
+                Ok(undo)
+            }),
         }
     });
     let was_watching = match crate::core::pr_watch::register(
