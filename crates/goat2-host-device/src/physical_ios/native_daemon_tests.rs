@@ -67,6 +67,8 @@ struct FakeState {
     lock_state_hangs: std::sync::atomic::AtomicBool,
     epoch: AtomicU64,
     granted: StdMutex<bool>,
+    /// Owner of the current lease (`control status` reports it, like the daemon).
+    owner: StdMutex<Option<String>>,
     paused: StdMutex<bool>,
     keep_awake_unsupported: std::sync::atomic::AtomicBool,
     screenshot_supported: std::sync::atomic::AtomicBool,
@@ -109,6 +111,7 @@ impl FakeDaemon {
             lock_state_hangs: std::sync::atomic::AtomicBool::new(false),
             epoch: AtomicU64::new(1),
             granted: StdMutex::new(false),
+            owner: StdMutex::new(None),
             paused: StdMutex::new(false),
             keep_awake_unsupported: std::sync::atomic::AtomicBool::new(false),
             screenshot_supported: std::sync::atomic::AtomicBool::new(false),
@@ -317,20 +320,60 @@ async fn handle_uds(
         ),
         "control" => match params["action"].as_str() {
             Some("grant") => {
+                if *state.paused.lock().unwrap() {
+                    return Err(("control_locked", "paused".into()));
+                }
                 *state.granted.lock().unwrap() = true;
+                *state.owner.lock().unwrap() = params["owner"].as_str().map(str::to_owned);
                 let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
                 Ok(
                     json!({"deviceId": NATIVE_UDID, "owner": params["owner"], "controlEpoch": epoch}),
                 )
             }
+            // Daemon `claim`: refused while another owner holds an unexpired lease.
+            Some("claim") => {
+                if *state.paused.lock().unwrap() {
+                    return Err(("control_paused", "paused".into()));
+                }
+                let owner = params["owner"].as_str().unwrap_or("uds-client").to_owned();
+                let mut held_by = state.owner.lock().unwrap();
+                if *state.granted.lock().unwrap() && held_by.as_deref() != Some(owner.as_str()) {
+                    return Err(("control_lock_denied", "already held".into()));
+                }
+                *state.granted.lock().unwrap() = true;
+                *held_by = Some(owner.clone());
+                let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(json!({"deviceId": NATIVE_UDID, "owner": owner, "controlEpoch": epoch}))
+            }
+            // Daemon `release`: owner and epoch, when given, must match the current lease.
+            Some("release") => {
+                if let Some(expected) = params["controlEpoch"].as_u64()
+                    && expected != state.epoch.load(Ordering::SeqCst)
+                {
+                    return Err(("stale_control_epoch", "stale".into()));
+                }
+                let mut held_by = state.owner.lock().unwrap();
+                if let Some(owner) = params["owner"].as_str()
+                    && *state.granted.lock().unwrap()
+                    && held_by.as_deref() != Some(owner)
+                {
+                    return Err(("control_lock_denied", "owner mismatch".into()));
+                }
+                *state.granted.lock().unwrap() = false;
+                *held_by = None;
+                let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(json!({"deviceId": NATIVE_UDID, "controlEpoch": epoch, "allowControl": false}))
+            }
             Some("revoke") => {
                 *state.granted.lock().unwrap() = false;
+                *state.owner.lock().unwrap() = None;
                 let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
                 Ok(json!({"deviceId": NATIVE_UDID, "controlEpoch": epoch}))
             }
             Some("pause") => {
                 *state.paused.lock().unwrap() = true;
                 *state.granted.lock().unwrap() = false;
+                *state.owner.lock().unwrap() = None;
                 let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
                 Ok(json!({"deviceId": NATIVE_UDID, "controlEpoch": epoch}))
             }
@@ -344,7 +387,7 @@ async fn handle_uds(
                 let paused = *state.paused.lock().unwrap();
                 Ok(
                     json!({"deviceId": NATIVE_UDID, "allowControl": granted, "paused": paused,
-                    "owner": if granted { json!("physical-ios-service") } else { Value::Null },
+                    "owner": if granted { json!(*state.owner.lock().unwrap()) } else { Value::Null },
                     "controlEpoch": state.epoch.load(Ordering::SeqCst)}),
                 )
             }
@@ -380,6 +423,8 @@ async fn handle_uds(
                 return Err(not_found());
             }
             match params["action"].as_str() {
+                // alpha.7 `uds.rs` keep_awake: `controlEpoch` of the active lease, or
+                // `readOnly: true` (refused while paused); neither is `missing_control_epoch`.
                 Some("start") => {
                     if let Some(epoch) = params.get("controlEpoch") {
                         if !*state.granted.lock().unwrap() {
@@ -388,6 +433,15 @@ async fn handle_uds(
                         if epoch.as_u64() != Some(state.epoch.load(Ordering::SeqCst)) {
                             return Err(("stale_control_epoch", "stale".into()));
                         }
+                    } else if params["readOnly"] == true {
+                        if *state.paused.lock().unwrap() {
+                            return Err(("control_locked", "device is paused".into()));
+                        }
+                    } else {
+                        return Err((
+                            "missing_control_epoch",
+                            "keep_awake start requires controlEpoch or readOnly: true".into(),
+                        ));
                     }
                     Ok(json!({"deviceId": NATIVE_UDID, "keepAwakeActive": true, "verified": true}))
                 }
@@ -2385,4 +2439,201 @@ async fn unconfirmed_lock_state_is_retryable_never_device_locked() {
     assert_eq!(body["code"], "lock_state_unknown");
     assert_eq!(body["retryable"], true);
     server.abort();
+}
+
+/// Polls `cond` every 20 ms for up to `limit` (no busy spin).
+async fn within(limit: Duration, cond: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if cond() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    cond()
+}
+
+fn lease_owner(fake: &FakeDaemon) -> Option<String> {
+    if *fake.state.granted.lock().unwrap() {
+        fake.state.owner.lock().unwrap().clone()
+    } else {
+        None
+    }
+}
+
+const AGENT_OWNER: &str = "screen-cell:thread-1";
+
+/// Red before: a sidebar tap took a preempting `physical-ios-service` lease and kept it until
+/// pause or control-mode off, so the agent's non-preempting `claim` got `control_lock_denied`
+/// for as long as the host ran. Now the service releases its own lease (scoped to its owner and
+/// epoch) once the person's input has been quiet, never while a finger is down, and never
+/// touches a lease the agent holds.
+#[tokio::test]
+async fn sidebar_input_does_not_leave_a_standing_service_lease() {
+    let fake = FakeDaemon::start().await;
+    let backend = fake.backend();
+    let tap = || PhysicalInputCommand::Tap { x: 0.5, y: 0.5 };
+    backend
+        .send_input(NATIVE_UDID, tap(), 0, Orientation::Portrait)
+        .await
+        .unwrap();
+    assert_eq!(lease_owner(&fake).as_deref(), Some("physical-ios-service"));
+    let service_epoch = fake.state.epoch.load(Ordering::SeqCst);
+
+    assert!(
+        within(Duration::from_secs(8), || lease_owner(&fake).is_none()).await,
+        "the service lease is released after the person's input goes quiet"
+    );
+    let releases: Vec<Value> = fake
+        .calls("control")
+        .into_iter()
+        .filter(|p| p["action"] == "release")
+        .collect();
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0]["owner"], "physical-ios-service");
+    assert_eq!(releases[0]["controlEpoch"], service_epoch);
+
+    // The agent's claim now succeeds, and no late service release drops the agent's lease.
+    let lease = backend
+        .adapter()
+        .claim_control(NATIVE_UDID, AGENT_OWNER)
+        .await
+        .expect("agent claim after a sidebar tap");
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(lease_owner(&fake).as_deref(), Some(AGENT_OWNER));
+    backend
+        .adapter()
+        .release_control(NATIVE_UDID, Some(AGENT_OWNER), Some(lease.control_epoch))
+        .await
+        .unwrap();
+
+    // A finger held down keeps the person's lease past the quiet delay; lifting it releases.
+    let begin = PhysicalLiveTouchEvent::TouchBegin {
+        contact_id: 0,
+        x: 0.5,
+        y: 0.5,
+        orientation: None,
+        edge: None,
+    };
+    backend
+        .send_live_touch(NATIVE_UDID, begin, 0, Orientation::Portrait)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(
+        lease_owner(&fake).as_deref(),
+        Some("physical-ios-service"),
+        "held while a contact is down"
+    );
+    let end = PhysicalLiveTouchEvent::TouchEnd {
+        contact_id: 0,
+        x: 0.5,
+        y: 0.5,
+        orientation: None,
+    };
+    backend
+        .send_live_touch(NATIVE_UDID, end, 0, Orientation::Portrait)
+        .await
+        .unwrap();
+    assert!(
+        within(Duration::from_secs(8), || lease_owner(&fake).is_none()).await,
+        "released after the gesture ends"
+    );
+    backend
+        .adapter()
+        .claim_control(NATIVE_UDID, AGENT_OWNER)
+        .await
+        .expect("agent claim after a sidebar gesture");
+}
+
+/// Red before: the cached fast path trusted any active lease (`allow_control`) and returned the
+/// daemon's current epoch, so after the agent took control (or the lease moved to another epoch)
+/// the person's next input went out on a lease the service did not hold. Now it is used only
+/// when the daemon reports the service as owner at the cached epoch; otherwise the service
+/// grants itself a fresh lease (the person's input still takes precedence).
+#[tokio::test]
+async fn cached_service_lease_is_used_only_when_the_daemon_still_reports_it() {
+    let fake = FakeDaemon::start().await;
+    let backend = fake.backend();
+    let tap = || PhysicalInputCommand::Tap { x: 0.5, y: 0.5 };
+    let grants = || {
+        fake.calls("control")
+            .into_iter()
+            .filter(|p| p["action"] == "grant")
+            .count()
+    };
+    let last_input_epoch = || {
+        fake.input_messages.lock().unwrap().last().unwrap()["controlEpoch"]
+            .as_u64()
+            .unwrap()
+    };
+    backend
+        .send_input(NATIVE_UDID, tap(), 0, Orientation::Portrait)
+        .await
+        .unwrap();
+    assert_eq!(grants(), 1);
+    // Unchanged lease: the fast path reuses it.
+    backend
+        .send_input(NATIVE_UDID, tap(), 0, Orientation::Portrait)
+        .await
+        .unwrap();
+    assert_eq!(grants(), 1, "same owner and epoch: no new grant");
+
+    // Another owner took the device: the service must not act on the agent's lease.
+    let agent = backend
+        .adapter()
+        .grant_control(NATIVE_UDID, AGENT_OWNER)
+        .await
+        .unwrap();
+    backend
+        .send_input(NATIVE_UDID, tap(), 0, Orientation::Portrait)
+        .await
+        .unwrap();
+    assert_eq!(grants(), 3, "owner changed: the service re-grants");
+    assert_eq!(lease_owner(&fake).as_deref(), Some("physical-ios-service"));
+    assert_ne!(last_input_epoch(), agent.control_epoch);
+    assert_eq!(last_input_epoch(), fake.state.epoch.load(Ordering::SeqCst));
+
+    // Same owner name but a different epoch (another client granted it): re-grant too.
+    let other = backend
+        .adapter()
+        .grant_control(NATIVE_UDID, "physical-ios-service")
+        .await
+        .unwrap();
+    backend
+        .send_input(NATIVE_UDID, tap(), 0, Orientation::Portrait)
+        .await
+        .unwrap();
+    assert_eq!(grants(), 5, "epoch changed: the service re-grants");
+    assert_ne!(last_input_epoch(), other.control_epoch);
+    assert_eq!(last_input_epoch(), fake.state.epoch.load(Ordering::SeqCst));
+}
+
+/// Red before: with no control lease the backend sent `keep_awake {action:start}` with neither
+/// `controlEpoch` nor `readOnly`, which the alpha.7 daemon refuses (`missing_control_epoch`),
+/// so a read-only viewer never kept the phone awake and the daemon logged the refusal on every
+/// renewal. Now it asks for read-only keep-awake, and attaches the epoch only under a lease.
+#[tokio::test]
+async fn keep_awake_without_a_lease_asks_for_read_only() {
+    let fake = FakeDaemon::start().await;
+    let backend = fake.backend();
+    assert!(backend.set_keep_awake(NATIVE_UDID, true).await.unwrap());
+    let sent = fake.calls("keep_awake");
+    assert_eq!(sent[0]["action"], "start");
+    assert_eq!(sent[0]["readOnly"], true);
+    assert!(sent[0].get("controlEpoch").is_none());
+    assert!(
+        !fake.calls("control").iter().any(|p| p["action"] == "grant"),
+        "read-only keep-awake never grants control"
+    );
+
+    let lease = backend
+        .adapter()
+        .grant_control(NATIVE_UDID, AGENT_OWNER)
+        .await
+        .unwrap();
+    assert!(backend.set_keep_awake(NATIVE_UDID, true).await.unwrap());
+    let sent = fake.calls("keep_awake");
+    assert_eq!(sent[1]["controlEpoch"], lease.control_epoch);
+    assert!(sent[1].get("readOnly").is_none());
 }

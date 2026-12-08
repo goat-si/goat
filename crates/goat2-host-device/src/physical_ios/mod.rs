@@ -20,6 +20,8 @@ mod native_input;
 pub mod phone_use;
 pub mod protocol;
 mod screenshot_flight;
+#[cfg(feature = "native-rust-ios")]
+mod service_lease;
 pub mod sidecar;
 pub mod stream_proxy;
 #[cfg(test)]

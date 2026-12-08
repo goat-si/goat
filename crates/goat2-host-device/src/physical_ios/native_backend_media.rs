@@ -245,8 +245,10 @@ impl NativeRustIosBackend {
     }
 
     /// Keep-awake through the daemon without ever minting a control lease on a read-only device.
-    /// Attaches `controlEpoch` only when an unpaused control lease already exists; tolerates
-    /// `method_not_found`/`unimplemented` gracefully for older sidecar releases.
+    /// Attaches `controlEpoch` when an unpaused control lease already exists and otherwise asks
+    /// for `readOnly` keep-awake (the daemon refuses a start with neither as
+    /// `missing_control_epoch`); tolerates `method_not_found`/`unimplemented` gracefully for
+    /// older sidecar releases.
     pub(crate) async fn daemon_keep_awake(
         &self,
         dev_id: &str,
@@ -261,7 +263,7 @@ impl NativeRustIosBackend {
                     "action": "start",
                     "controlEpoch": lock.control_epoch,
                 }),
-                _ => json!({ "deviceId": dev_id, "action": "start" }),
+                _ => json!({ "deviceId": dev_id, "action": "start", "readOnly": true }),
             }
         };
         let Some(v) = self

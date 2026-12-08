@@ -29,6 +29,7 @@ use super::native_backend_map::{
 };
 use super::native_daemon::{DaemonConfig, DaemonWsEndpoint, NativeDaemon};
 use super::native_input::DaemonInputChannels;
+use super::service_lease::{self, Fences, SERVICE_OWNER, ServiceInput, release_service_lease};
 use super::{
     DeviceClass, ForegroundState, InstalledAppInfo, ObserveOptions, ObserveResult, Orientation,
     PairWifiResult, PhysicalDeviceInfo, PhysicalInputCommand, PhysicalIosBackend, PhysicalIosError,
@@ -37,13 +38,6 @@ use super::{
     normalize_physical_button_name, normalize_physical_input_command, transform_hid_point,
     validate_bundle_id,
 };
-
-#[derive(Debug, Clone, Copy, Default)]
-struct EpochFence {
-    revoked_service_epoch: u64,
-    granted_service_epoch: Option<u64>,
-    adapter_epoch: u64,
-}
 
 #[cfg(test)]
 pub(crate) struct TestObserveCapture {
@@ -58,7 +52,6 @@ pub(super) type TestCaptureHook = Arc<dyn Fn(&str) -> TestObserveCapture + Send 
 #[derive(Default)]
 struct NativeState {
     udid_map: HashMap<String, String>,
-    epochs: HashMap<String, EpochFence>,
     viewports: HashMap<String, CachedViewport>,
     last_snapshots: HashMap<String, SnapshotId>,
     keep_awake: HashSet<String>,
@@ -91,6 +84,7 @@ pub struct NativeRustIosBackend {
     pub(super) link: Option<DaemonLink>,
     pub(super) input: DaemonInputChannels,
     state: StdMutex<NativeState>,
+    fences: Fences,
     block_sensitive_apps: AtomicBool,
     shutting_down: AtomicBool,
     obs_seq: AtomicU64,
@@ -118,6 +112,7 @@ impl NativeRustIosBackend {
             link,
             input: DaemonInputChannels::default(),
             state: StdMutex::new(NativeState::default()),
+            fences: Fences::default(),
             block_sensitive_apps: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             obs_seq: AtomicU64::new(0),
@@ -334,13 +329,16 @@ impl NativeRustIosBackend {
             .unwrap_or_else(|| CachedViewport::for_class(DeviceClass::Iphone, 3.0))
     }
 
+    /// The daemon lease for the person's input (see [`service_lease`]). The returned
+    /// [`ServiceInput`] must live until the input is done.
     async fn ensure_adapter_control(
         &self,
         udid: &str,
         service_epoch: u64,
-    ) -> Result<(String, u64), PhysicalIosError> {
+    ) -> Result<(String, u64, ServiceInput), PhysicalIosError> {
         self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
+        let input = ServiceInput::begin(self.adapter.clone(), self.fences.clone(), &dev_id);
         // After a live input with an unknown outcome every mutation waits for recovery (HID
         // released, fresh observation); the action that triggers it is itself refused.
         if self.auth_refuses_mutation(&dev_id) {
@@ -351,12 +349,7 @@ impl NativeRustIosBackend {
             self.input.clear_taint(&dev_id);
             return Err(PhysicalIosError::StaleScreen);
         }
-        let cached = self
-            .lock_state()
-            .epochs
-            .get(&dev_id)
-            .copied()
-            .unwrap_or_default();
+        let cached = input.fence();
         if service_epoch < cached.revoked_service_epoch {
             return Err(PhysicalIosError::DevicePaused);
         }
@@ -367,23 +360,25 @@ impl NativeRustIosBackend {
             if lock.paused {
                 return Err(PhysicalIosError::DevicePaused);
             }
-            if cached.granted_service_epoch == Some(service_epoch) && lock.allow_control {
-                return Ok((dev_id, lock.control_epoch));
+            // Reuse the cached lease only while the daemon still reports it as the service's.
+            if cached.granted_service_epoch == Some(service_epoch)
+                && lock.allow_control
+                && lock.owner.as_deref() == Some(SERVICE_OWNER)
+                && lock.control_epoch == cached.adapter_epoch
+            {
+                return Ok((dev_id, cached.adapter_epoch, input));
             }
         }
         let lease = self
             .adapter
-            .grant_control(&dev_id, "physical-ios-service")
+            .grant_control(&dev_id, SERVICE_OWNER)
             .await
             .map_err(map_phone_error)?;
-        let mut st = self.lock_state();
-        let entry = st.epochs.entry(dev_id.clone()).or_default();
-        if service_epoch < entry.revoked_service_epoch {
+        if !input.record_grant(service_epoch, lease.control_epoch) {
+            release_service_lease(&self.adapter, &dev_id, lease.control_epoch).await;
             return Err(PhysicalIosError::DevicePaused);
         }
-        entry.granted_service_epoch = Some(service_epoch);
-        entry.adapter_epoch = lease.control_epoch;
-        Ok((dev_id, lease.control_epoch))
+        Ok((dev_id, lease.control_epoch, input))
     }
 
     /// Curtain epoch to compare after a capture, or `None` when pixels must not be taken now
@@ -683,7 +678,8 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         control_epoch: u64,
         orientation: Orientation,
     ) -> Result<(), PhysicalIosError> {
-        let (dev_id, adapter_epoch) = self.ensure_adapter_control(udid, control_epoch).await?;
+        let (dev_id, adapter_epoch, _input) =
+            self.ensure_adapter_control(udid, control_epoch).await?;
         let (w, h) = self.viewport_for(&dev_id).oriented_points(orientation);
         let target = CommandTarget::with_epoch(&dev_id, adapter_epoch);
         let last_snap = self.lock_state().last_snapshots.get(&dev_id).cloned();
@@ -783,10 +779,14 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         orientation: Orientation,
     ) -> Result<(), PhysicalIosError> {
         event.validate()?;
-        let (dev_id, adapter_epoch) = self.ensure_adapter_control(udid, control_epoch).await?;
+        let (dev_id, adapter_epoch, input) =
+            self.ensure_adapter_control(udid, control_epoch).await?;
         let (w, h) = self.viewport_for(&dev_id).oriented_points(orientation);
-        let live_event = to_live_input_event(event, w, h)?;
-        self.send_live(&dev_id, adapter_epoch, live_event).await
+        let live_event = to_live_input_event(event.clone(), w, h)?;
+        input.before_touch(&event);
+        let sent = self.send_live(&dev_id, adapter_epoch, live_event).await;
+        input.after_touch(&event, sent.is_ok());
+        sent
     }
 
     async fn launch_app(
@@ -796,7 +796,8 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         control_epoch: u64,
     ) -> Result<(), PhysicalIosError> {
         let canonical = validate_bundle_id(bundle_id)?;
-        let (dev_id, adapter_epoch) = self.ensure_adapter_control(udid, control_epoch).await?;
+        let (dev_id, adapter_epoch, _input) =
+            self.ensure_adapter_control(udid, control_epoch).await?;
         let target = CommandTarget::with_epoch(&dev_id, adapter_epoch);
         let cmd = PhoneCommand::OpenApp {
             bundle_id: canonical,
@@ -806,12 +807,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
 
     async fn revoke_control(&self, udid: &str, epoch: u64) -> Result<(), PhysicalIosError> {
         let dev_id = self.resolve_device_id(udid).await;
-        {
-            let mut st = self.lock_state();
-            let entry = st.epochs.entry(dev_id.clone()).or_default();
-            entry.revoked_service_epoch = entry.revoked_service_epoch.max(epoch);
-            entry.granted_service_epoch = None;
-        }
+        service_lease::revoke(&self.fences, &dev_id, epoch);
         if !self.daemon_alive().await {
             return Ok(());
         }
@@ -835,6 +831,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
             return Ok(());
         }
         let dev_id = self.resolve_device_id(udid).await;
+        service_lease::clear_contacts(&self.fences, &dev_id);
         let receipt = self
             .adapter
             .act(CommandTarget::new(&dev_id), PhoneCommand::ReleaseHid)
