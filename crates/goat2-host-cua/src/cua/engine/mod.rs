@@ -2442,7 +2442,11 @@ impl AppEngine for CuaAppEngine {
             } else {
                 super::permissions::PlatformPreflightDiagnostics::default()
             };
-            let ready = evaluate_non_macos_readiness(exe.as_deref(), &preflight);
+            let ready = evaluate_non_macos_readiness(
+                exe.as_deref(),
+                &preflight,
+                self.driver_missing_cause(),
+            );
             if ready == AppReadiness::Ready {
                 let escape_avail = self
                     .escape_tap_available
@@ -2473,9 +2477,23 @@ impl AppEngine for CuaAppEngine {
         // for the gate below.
         let (probe, diagnostic) = self.resolve_probe().await;
         if probe.is_none() && self.launch.is_none() {
+            // #4147: say why for this platform and install kind, with a next step that works.
+            let cause = self.driver_missing_cause();
+            if let Some(reason) = diagnostic
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                tracing::warn!(
+                    target: "goat2_host::cua::engine",
+                    cause = cause.as_str(),
+                    diagnostic_reason = reason,
+                    "computer use driver resolution failed"
+                );
+            }
             return AppReadiness::NotReady {
-                code: "computer_use_driver_missing",
-                next_step: "Install a GOAT 2 build that includes computer use.",
+                code: crate::cua::driver_setup::DRIVER_MISSING_CODE,
+                next_step: cause.next_step(),
             };
         }
         // Linux: a session that cannot run computer use (no display as in SSH or a headless
@@ -2536,6 +2554,18 @@ impl AppEngine for CuaAppEngine {
                 AppReadiness::NotReady {
                     code: "computer_use_helper_unreachable",
                     next_step: "Helper did not answer. Quit and reopen GOAT 2, then check again.",
+                }
+            }
+            // A macOS host outside the GOAT 2 app (a server install, a launchd service) can never
+            // prove its grants: say so instead of sending the person to a terminal-free relaunch.
+            R::IdentityUnverified
+                if self.driver_missing_cause()
+                    == crate::cua::driver_setup::DriverMissingCause::MacOutsideApp =>
+            {
+                AppReadiness::NotReady {
+                    code: "computer_use_identity_unverified",
+                    next_step: crate::cua::driver_setup::DriverMissingCause::MacOutsideApp
+                        .next_step(),
                 }
             }
             R::IdentityUnverified => AppReadiness::NotReady {
