@@ -16,27 +16,27 @@ Baseline `origin/goat2` at `6198134b1d` (2026-12-08). The audit cited line numbe
 ## Decisions
 
 - One isolated implementation lane per defect, each with red-first test/fix commit pairs, integrated by cherry-pick onto one branch; independent per-slice reviews ran as each slice landed, then one full-head review.
-- CUA: tree reads share the screenshot privacy verdict before the driver call and again after the read; a refused read retires every cached page of the bound window and records no title; pages carry the title of the read that produced them; helper-reported secure-input turn-ons are latched by a counter. Residual accepted limit: the macOS system flag (`IsSecureEventInputEnabled`) has no notification and is polled every 5 ms, so a system-only flicker shorter than that can be missed (same as the screenshot path).
-- FORGE: a link or watch keeps a folder only when it is an absolute path of this host's OS, else the host's own credential context (the data folder); explicit-URL reads, watch sweeps (legacy stored folders included) and UI watches use the same rule. Watch starts are all-or-nothing across `thread-prs.json`, `pr-links.json` and `pr-watches.json`. GitLab reads from the credential context are bound to the URL's host and project and run glab in a private folder with `GIT_CEILING_DIRECTORIES`; any other folder still needs a matching checkout.
-- TASK-CANCEL: one host helper stops a start in flight out of band for `task.cancel`, `StopThread`, agent `thread.stop`, peer cancel/stop and the bot tools/capabilities stops: the engine interrupt runs detached, the deferred actor message keeps the Pool brain deadline (`with_call_deadline`), and `hold: false` is honored once the engine accepted the turn. `core/actor.rs` is untouched; `core/actor/begin_run.rs` reads the stop cause.
+- CUA: tree reads share the screenshot privacy verdict before the driver call and again after the read; any privacy refusal of the bound window, before or after the driver read, retires every cached page of that window and records no title; pages carry the title of the read that produced them; helper-reported secure-input turn-ons are latched by a counter. Residual accepted limit: the macOS system flag (`IsSecureEventInputEnabled`) has no notification and is polled every 5 ms, so a system-only flicker shorter than that can be missed (same as the screenshot path).
+- FORGE: a link or watch keeps a folder only when it is an absolute path of this host's OS that exists here as a directory (checked through the bounded folder probe), else the host's own credential context (the data folder); explicit-URL reads, watch sweeps (legacy stored folders included) and UI watches use the same rule. Watch starts are all-or-nothing across `thread-prs.json`, `pr-links.json` and `pr-watches.json`. GitLab reads from the credential context are bound to the URL's host and project and run glab in a private folder with `GIT_CEILING_DIRECTORIES`; any other folder still needs a matching checkout.
+- TASK-CANCEL: one host helper stops a start in flight out of band for `task.cancel`, `StopThread`, agent `thread.stop`, peer cancel/stop and the bot tools/capabilities stops. A stop that races a start not yet registered is recorded under the runtime lock that admits starts, so that start registers already stopped and never reaches the engine. The engine interrupt runs detached and holds a per-thread fence that the next dispatch waits out, so a late interrupt cannot hit a newer start. The deferred actor message keeps the Pool brain deadline (`with_call_deadline`), and `hold: false` is honored once the engine accepted the turn. `core/actor.rs` is untouched; `core/actor/begin_run.rs` and `core/actor/handle.rs` read and retire the stop requests.
 - UNWATCH: implemented, not removed. `thread.launch` already keeps a per-launcher completion subscription (`notify_on_completion`); `thread.unwatch` clears it for local launches and records the dispatch in `unwatched_dispatches` for remote ones, in one state write with the launcher's wait settlement, serialized with wake admission by a per-launcher lock. Only the launcher may unwatch; a `task.create` child keeps reporting to its parent.
 
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_wave_d_unwired_p1_fixes_v2` | coordinator | integration of all four slices (29 commits on `6198134b1d` before this entry) | `46f05a5dee` before this entry |
+| `goat2_wave_d_unwired_p1_fixes_v2` | coordinator | integration of all four slices on `6198134b1d` | see the pull request head |
 
 ## Verification Proofs
 
-Observed on the integration branch at `46f05a5dee` (macOS):
+Observed on the integration branch at `a7a142c51c`, the code head this entry describes (macOS):
 
 - Red-first: every slice's test commit failed on the unfixed code (failing assertions recorded by the lanes), and the fix commits turn them green.
 - `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` on goat2-host-core, goat2-host-cua, goat2-host-forge, goat2-host-engines, goat2-host-mcp-catalog, goat2-engine-api: clean.
-- `cargo test -p goat2-host-core --lib`: 1401 passed, 0 failed, 3 ignored.
-- `cargo test -p goat2-host-cua`: 648 passed, 7 ignored (ignored on base too). goat2-host-forge 437, goat2-host-mcp 182, goat2-host-mcp-catalog 8, goat2-engine-api 76 (+ its integration tests): all passed.
+- `cargo test -p goat2-host-core --lib`: 1404 passed, 0 failed, 3 ignored.
+- `cargo test -p goat2-host-cua`: 649 passed, 7 ignored (ignored on base too). goat2-host-forge 437, goat2-host-mcp 182, goat2-host-mcp-catalog 8, goat2-engine-api 76 (+ its integration tests): all passed.
 - `cargo test -p goat2-host` integration tests `run_stop_and_start_hold` 5, `pr_card_state` 5, `remote_dispatch_pen2` 105, `pen_links_two_hosts` 29; `--lib mcp::extra_dispatch` 2: all passed.
-- `apps/forge-helper`: `pnpm typecheck` exit 0; `pnpm test` 212 + 292 passed.
+- `apps/forge-helper` (TypeScript unchanged since the round that added it): `pnpm typecheck` exit 0; `pnpm test` 212 + 292 passed.
 - `python3 scripts/check-layers.py --manifests`: ok. `node scripts/check-discipline.ts 6198134b1d HEAD`: 0 findings. 0 `.dSYM` in `target/debug/deps`.
 - Pre-existing, unrelated: `cargo test -p goat2-host-engines --lib` fails 14 usage-ledger tests (123 passed) both here and in a checkout whose goat2-host-engines is byte-identical to `6198134b1d`.
 
