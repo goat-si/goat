@@ -281,7 +281,7 @@ async fn headless_host_screen_run_routes_tabs_through_fallback_helper() {
         out.frame
     );
 
-    // Verify HostOptions::browser_helper wires into Host::inner.tab_port & Host::screen_run.
+    // Verify HostOptions::browser_helper wires into Host::inner.screen.tab_port() & Host::screen_run.
     let host_dir = dir.path().join("host-data");
     fs::create_dir_all(&host_dir).unwrap();
     let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(&host_dir).unwrap().0);
@@ -295,9 +295,9 @@ async fn headless_host_screen_run_routes_tabs_through_fallback_helper() {
     let fake = Arc::new(FakeEngine::new(FakeScript::default()));
     let stall = StallRecorder::open(&host_dir).unwrap();
     let host = Host::open(opts, store, fake, stall).unwrap();
-    assert!(host.inner.tab_port.tabs_ready());
+    assert!(host.inner.screen.tab_port().tabs_ready());
     assert_eq!(
-        host.inner.tab_port.availability_json(),
+        host.inner.screen.tab_port().availability_json(),
         json!({"kind": "tab", "available": true})
     );
     let card = crate::core::commands::create_thread(
@@ -515,8 +515,8 @@ async fn disabled_browser_skill_refuses_tab_calls_and_leaves_other_surfaces_alon
 async fn live_capability_mask_counts_the_headless_helper_as_a_browser() {
     let dir = TempDir::new().unwrap();
     let (host, _caller, _client) = helper_only_host(&dir).await;
-    assert!(!host.inner.screen_relay.is_attached());
-    assert!(host.inner.tab_port.tabs_ready());
+    assert!(!host.inner.screen.screen_relay().is_attached());
+    assert!(host.inner.screen.tab_port().tabs_ready());
     let mut settings = host.inner.settings.get();
     let mask = |settings: &goat2_contracts::HostSettings| {
         crate::core::actor::compute_live_capability_mask(

@@ -488,10 +488,12 @@ impl Host {
             }
             if let LogEvent::RequestResolved(resolved) = &line.event {
                 self.inner
-                    .ephemeral_scripts
+                    .screen
+                    .ephemeral_scripts()
                     .purge_request(resolved.request_id.as_str());
                 self.inner
-                    .cell_journals
+                    .screen
+                    .cell_journals()
                     .unpin_for_request(resolved.request_id.as_str());
             }
         }

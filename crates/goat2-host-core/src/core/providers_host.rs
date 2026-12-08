@@ -33,7 +33,7 @@ impl ProvidersHost for Host {
     }
 
     fn sandbox_gate_reason(&self) -> Option<String> {
-        self.inner.sandbox_probe.gate_reason()
+        self.inner.screen.sandbox_probe().gate_reason()
     }
 
     fn plan_mode_enabled(&self) -> bool {

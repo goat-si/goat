@@ -83,7 +83,7 @@ impl Host {
 
     /// The ephemeral code-cell scripts served to the screen runner.
     pub fn ephemeral_script_store(&self) -> &Arc<crate::screen::journal::EphemeralScriptStore> {
-        &self.inner.ephemeral_scripts
+        self.inner.screen.ephemeral_scripts()
     }
 
     /// The provider instances registry.
@@ -103,12 +103,12 @@ impl Host {
 
     /// The browser tab relay.
     pub fn tab_relay(&self) -> &Arc<crate::screen::relay::TabRelay> {
-        &self.inner.screen_relay
+        self.inner.screen.screen_relay()
     }
 
     /// The current computer-use control state.
     pub fn computer_use_control_state(&self) -> goat2_contracts::ComputerUseControlState {
-        self.inner.computer_use_state.borrow().clone()
+        self.inner.screen.computer_use_state().borrow().clone()
     }
 
     /// The appearance store (environment theme, machine color).

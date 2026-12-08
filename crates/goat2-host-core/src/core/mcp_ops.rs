@@ -1780,7 +1780,7 @@ impl McpHost for Host {
         if grant.client.is_some() {
             return false;
         }
-        let gate_reason = self.inner.sandbox_probe.gate_reason();
+        let gate_reason = self.inner.screen.sandbox_probe().gate_reason();
         self.inner
             .code_mode_probes
             .resolve_exposed_with_sandbox(
@@ -1792,7 +1792,7 @@ impl McpHost for Host {
     }
 
     fn sandbox_gate_reason(&self) -> Option<String> {
-        self.inner.sandbox_probe.gate_reason()
+        self.inner.screen.sandbox_probe().gate_reason()
     }
 
     fn is_code_mode_disabled_live(&self, grant: &McpGrant) -> bool {
@@ -1846,17 +1846,17 @@ impl McpHost for Host {
     }
 
     fn screen_supervisor(&self) -> Option<std::sync::Arc<crate::screen::supervisor::Supervisor>> {
-        Some(self.inner.screen.clone())
+        Some(self.inner.screen.supervisor().clone())
     }
 
     fn cell_journals(&self) -> Option<std::sync::Arc<crate::screen::journal::CellJournalStore>> {
-        Some(self.inner.cell_journals.clone())
+        Some(self.inner.screen.cell_journals().clone())
     }
 
     fn ephemeral_scripts(
         &self,
     ) -> Option<std::sync::Arc<crate::screen::journal::EphemeralScriptStore>> {
-        Some(self.inner.ephemeral_scripts.clone())
+        Some(self.inner.screen.ephemeral_scripts().clone())
     }
 
     fn turn_code_task_count(

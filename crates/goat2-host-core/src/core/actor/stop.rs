@@ -14,7 +14,7 @@ impl Actor {
             return Err(refused);
         }
         self.host.runtime_update(&self.id, |rt| rt.stopping = true);
-        self.host.inner.screen.cancel(self.id.as_str());
+        self.host.inner.screen.supervisor().cancel(self.id.as_str());
         Ok(())
     }
 
@@ -153,7 +153,7 @@ impl Actor {
                 return Err(refused);
             }
             self.host.runtime_update(&self.id, |rt| rt.stopping = true);
-            self.host.inner.screen.cancel(self.id.as_str());
+            self.host.inner.screen.supervisor().cancel(self.id.as_str());
         }
         Ok(self
             .interrupt_after_screen(hold, reason, stopped_by, false)

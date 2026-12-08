@@ -317,7 +317,12 @@ pub(super) fn is_computer_use_emergency_stopped(host: &Host) -> bool {
         .app_engine
         .as_ref()
         .is_some_and(|e| e.control_state().emergency_stopped)
-        || host.inner.computer_use_state.borrow().emergency_stopped
+        || host
+            .inner
+            .screen
+            .computer_use_state()
+            .borrow()
+            .emergency_stopped
 }
 
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type (moved unchanged)

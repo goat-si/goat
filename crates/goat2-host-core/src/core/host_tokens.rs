@@ -79,7 +79,10 @@ impl Host {
             .expect("tokens")
             .retain(|_, g| &g.thread_id != id);
         self.inner.code_mode_probes.clear_thread(id);
-        self.inner.ephemeral_scripts.purge_thread(id.as_str());
+        self.inner
+            .screen
+            .ephemeral_scripts()
+            .purge_thread(id.as_str());
     }
 
     /// Persistent external MCP client token store (`<data_dir>/client-tokens.json`).
@@ -89,7 +92,7 @@ impl Host {
 
     /// Machine-level fail-closed OS sandbox probe state (`goat2-screen-cell`).
     pub fn sandbox_probe(&self) -> &Arc<crate::screen::win_sandbox::SandboxProbeState> {
-        &self.inner.sandbox_probe
+        self.inner.screen.sandbox_probe()
     }
 
     /// Build `CodeCellApprovalMeta` and bind the ephemeral redacted script + journal pin when an
@@ -100,7 +103,7 @@ impl Host {
         request_id: &RequestId,
         active: &crate::api::ActiveCodeCellCall,
     ) -> goat2_contracts::CodeCellApprovalMeta {
-        self.inner.cell_journals.pin_for_request(
+        self.inner.screen.cell_journals().pin_for_request(
             thread.as_str(),
             &active.lineage_id,
             request_id.as_str(),
@@ -108,10 +111,11 @@ impl Host {
         );
         let script_blob_id = self
             .inner
-            .ephemeral_scripts
+            .screen
+            .ephemeral_scripts()
             .blob_id_for_request(request_id.as_str())
             .unwrap_or_else(|| {
-                self.inner.ephemeral_scripts.insert(
+                self.inner.screen.ephemeral_scripts().insert(
                     thread.as_str(),
                     request_id.as_str(),
                     active.redacted_script.as_ref().clone(),

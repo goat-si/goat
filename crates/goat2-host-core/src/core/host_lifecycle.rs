@@ -59,7 +59,10 @@ impl Host {
         crate::bot::capabilities::install_vault_policy(self);
         self.install_screen_surface_policy();
         if let Some(secrets) = self.secret_requests() {
-            self.inner.screen.set_secret_requests(secrets.clone());
+            self.inner
+                .screen
+                .supervisor()
+                .set_secret_requests(secrets.clone());
         }
         self.spawn_secret_sweep();
         self.spawn_live_sweep();
@@ -269,8 +272,8 @@ impl Host {
         if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
             let _ = phone_engine.emergency_stop_all().await;
         }
-        self.inner.devices.shutdown_all().await;
-        self.inner.tab_port.shutdown().await;
+        self.inner.screen.devices().shutdown_all().await;
+        self.inner.screen.tab_port().shutdown().await;
         self.inner.remote_mcp.stop_tunnel();
         self.inner.remote_dispatch.shutdown();
         if let Some(links) = self.inner.remote_links.get() {

@@ -1785,7 +1785,12 @@ impl Host {
             .and_then(|c| c.workspace)
             .and_then(|w| w.worktree_path)
             .is_some();
-        if let Err(error) = self.inner.cell_journals.begin_thread_delete(id.as_str()) {
+        if let Err(error) = self
+            .inner
+            .screen
+            .cell_journals()
+            .begin_thread_delete(id.as_str())
+        {
             self.retire_actor(id, &actor);
             return Err(Refusal::new(
                 Reason::Internal,
@@ -1795,9 +1800,15 @@ impl Host {
         let (seq, result) = self.delete_published(id);
         self.retire_actor(id, &actor);
         let cleanup = if self.inner.store.card(id).is_some() {
-            self.inner.cell_journals.unfence_thread(id.as_str())
+            self.inner
+                .screen
+                .cell_journals()
+                .unfence_thread(id.as_str())
         } else {
-            self.inner.cell_journals.purge_fenced_thread(id.as_str())
+            self.inner
+                .screen
+                .cell_journals()
+                .purge_fenced_thread(id.as_str())
         };
         if seq.is_some() || result.is_ok() {
             self.inner.project_scripts.stop_all_for_thread(id).await;
@@ -1816,7 +1827,7 @@ impl Host {
                 }
             });
             self.track(&cleanup);
-            let devices = self.inner.devices.clone();
+            let devices = self.inner.screen.devices().clone();
             let device_thread_id = id.clone();
             let device_cleanup = tokio::spawn(async move {
                 devices.release_thread(device_thread_id.as_str()).await;
@@ -2025,7 +2036,12 @@ impl Host {
 
         // The deleted actor still holds the id (and refuses everything) through the store delete,
         // so a concurrent command never spawns a replacement for a card that still exists.
-        if let Err(error) = self.inner.cell_journals.begin_thread_delete(id.as_str()) {
+        if let Err(error) = self
+            .inner
+            .screen
+            .cell_journals()
+            .begin_thread_delete(id.as_str())
+        {
             self.retire_actor(id, &actor);
             let rollback_snapshot = receipt.snapshot_dir.clone();
             let _ = tokio::task::spawn_blocking(move || {
@@ -2053,9 +2069,15 @@ impl Host {
         let (seq, result) = self.delete_published(id);
         self.retire_actor(id, &actor);
         let cleanup = if self.inner.store.card(id).is_some() {
-            self.inner.cell_journals.unfence_thread(id.as_str())
+            self.inner
+                .screen
+                .cell_journals()
+                .unfence_thread(id.as_str())
         } else {
-            self.inner.cell_journals.purge_fenced_thread(id.as_str())
+            self.inner
+                .screen
+                .cell_journals()
+                .purge_fenced_thread(id.as_str())
         };
         // The host's other state for the thread goes only once its card is gone; after a failed
         // delete the thread is still there, and a fresh actor may already be using it.
@@ -2094,7 +2116,7 @@ impl Host {
                 }
             });
             self.track(&cleanup);
-            let devices = self.inner.devices.clone();
+            let devices = self.inner.screen.devices().clone();
             let device_thread_id = id.clone();
             let device_cleanup = tokio::spawn(async move {
                 devices.release_thread(device_thread_id.as_str()).await;
@@ -2163,7 +2185,7 @@ impl Host {
         reconcile_delete_receipts_locked(
             data_dir,
             self.inner.store.as_ref(),
-            &self.inner.cell_journals,
+            self.inner.screen.cell_journals(),
         )
         .map_err(|err| {
             Refusal::new(
@@ -2243,7 +2265,7 @@ impl Host {
         reconcile_delete_receipts_locked(
             data_dir,
             self.inner.store.as_ref(),
-            &self.inner.cell_journals,
+            self.inner.screen.cell_journals(),
         )
         .map_err(|err| {
             Refusal::new(
@@ -2446,7 +2468,8 @@ impl Host {
                 })?;
                 let _ = self
                     .inner
-                    .cell_journals
+                    .screen
+                    .cell_journals()
                     .unfence_thread(live_card.id.as_str());
                 return Ok(live_card);
             }
@@ -2479,7 +2502,8 @@ impl Host {
         }
 
         self.inner
-            .cell_journals
+            .screen
+            .cell_journals()
             .fence_thread(receipt.thread_id.as_str())
             .map_err(|e| {
                 Refusal::new(
@@ -2488,7 +2512,8 @@ impl Host {
                 )
             })?;
         self.inner
-            .cell_journals
+            .screen
+            .cell_journals()
             .purge_fenced_thread(receipt.thread_id.as_str())
             .map_err(|e| {
                 Refusal::new(
@@ -2674,7 +2699,8 @@ impl Host {
         if let Err(err) = write_delete_receipts(data_dir, &receipts) {
             let _ = self
                 .inner
-                .cell_journals
+                .screen
+                .cell_journals()
                 .unfence_thread(receipt.thread_id.as_str());
             return Err(Refusal::new(
                 Reason::Internal,
@@ -2683,7 +2709,8 @@ impl Host {
         }
 
         self.inner
-            .cell_journals
+            .screen
+            .cell_journals()
             .unfence_thread(receipt.thread_id.as_str())
             .map_err(|e| {
                 Refusal::new(

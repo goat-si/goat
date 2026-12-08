@@ -687,7 +687,7 @@ async fn dropped_screen_request_keeps_started_call_row_before_run_end() {
         .unwrap();
     task.abort();
     let _ = task.await;
-    host.inner.screen.cancel(thread.as_str());
+    host.inner.screen.supervisor().cancel(thread.as_str());
     app.release.notify_one();
     let guard = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -761,7 +761,7 @@ async fn cancelled_in_flight_call_reports_unknown_outcome() {
     tokio::time::timeout(std::time::Duration::from_secs(10), app.0.notified())
         .await
         .unwrap();
-    host.inner.screen.cancel(thread.as_str());
+    host.inner.screen.supervisor().cancel(thread.as_str());
     let result = tokio::time::timeout(std::time::Duration::from_secs(10), task)
         .await
         .unwrap()
@@ -833,7 +833,7 @@ async fn tabs_are_ready_only_while_a_desktop_is_attached() {
     assert!(!host.host_status().unwrap().screen_relay_ready);
     let mut status = host.watch_host_status().unwrap();
     status.borrow_and_update();
-    let relay = host.inner.screen_relay.clone();
+    let relay = host.inner.screen.screen_relay().clone();
     relay.serve_for_tests();
     relay.set_environment("env".into());
     let desktop = crate::screen::relay::fake::FakeDesktop::attach(&relay, |_| None);
@@ -1165,7 +1165,8 @@ async fn host_initializes_screen_relay_with_local_environment_id_immediately() {
     let (_dir, host, _thread, _caller) = test_host();
     let key = host
         .inner
-        .screen_relay
+        .screen
+        .screen_relay()
         .thread_key(&ThreadId::new("t1"))
         .expect("screen_relay must have goat2-local environment set at host creation");
     assert_eq!(key.as_str(), "goat2-local:t1");
@@ -1199,7 +1200,7 @@ async fn screen_cell_does_not_follow_finished_run() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             if matches!(
-                host.inner.screen.admit(thread.as_str()),
+                host.inner.screen.supervisor().admit(thread.as_str()),
                 Err(crate::screen::supervisor::SupervisorError::PendingLimit)
             ) {
                 break;
@@ -1210,7 +1211,7 @@ async fn screen_cell_does_not_follow_finished_run() {
     .await
     .unwrap();
     let guard = host.fence_lock(&thread).lock_owned().await;
-    host.inner.screen.cancel(thread.as_str());
+    host.inner.screen.supervisor().cancel(thread.as_str());
     host.runtime_update(&thread, |rt| rt.active_run = None);
     host.append(
         &thread,
@@ -1683,7 +1684,7 @@ async fn emergency_stop_cancels_inflight_browser_screen_cell_blocks_new_cells_an
     crate::screen::test_support::ensure_helper();
     let (_dir, host, thread_id, caller) = test_host();
 
-    let relay = host.inner.screen_relay.clone();
+    let relay = host.inner.screen.screen_relay().clone();
     relay.serve_for_tests();
     relay.set_environment("env".into());
 
@@ -1907,7 +1908,7 @@ async fn physical_esc_control_state_observer_cancels_inflight_browser_screen_cel
     let app = Arc::new(ObservableEscApp::new());
     let (_dir, host, _thread_id, caller) = test_host_with_app(Some(app.clone()));
 
-    let relay = host.inner.screen_relay.clone();
+    let relay = host.inner.screen.screen_relay().clone();
     relay.serve_for_tests();
     relay.set_environment("env".into());
 
@@ -2099,7 +2100,13 @@ async fn concurrent_resume_cannot_erase_newer_emergency_stop() {
     // stale control_state_observer(false) callback.
     app.trigger_esc();
     assert!(host.is_computer_use_emergency_stopped());
-    assert!(host.inner.computer_use_state.borrow().emergency_stopped);
+    assert!(
+        host.inner
+            .screen
+            .computer_use_state()
+            .borrow()
+            .emergency_stopped
+    );
 
     app.allow_resume_finish.notify_waiters();
     let resumed = tokio::time::timeout(Duration::from_secs(5), resume_task)
@@ -2115,7 +2122,11 @@ async fn concurrent_resume_cannot_erase_newer_emergency_stop() {
         "stale resume must never erase a newer emergency stop"
     );
     assert!(
-        host.inner.computer_use_state.borrow().emergency_stopped,
+        host.inner
+            .screen
+            .computer_use_state()
+            .borrow()
+            .emergency_stopped,
         "published computer_use_state must remain emergency_stopped=true after stale false callback"
     );
 
@@ -2125,7 +2136,11 @@ async fn concurrent_resume_cannot_erase_newer_emergency_stop() {
         obs(ComputerUseControlState::default());
     }
     assert!(
-        host.inner.computer_use_state.borrow().emergency_stopped,
+        host.inner
+            .screen
+            .computer_use_state()
+            .borrow()
+            .emergency_stopped,
         "stale observer(false) must never overwrite an active emergency stop"
     );
 

@@ -426,7 +426,7 @@ impl Actor {
                     let settings = host.inner.settings.get();
                     let browser_available = browser_skill_available(
                         has_goat_tools && screen_capable,
-                        host.inner.tab_port.tabs_ready(),
+                        host.inner.screen.tab_port().tabs_ready(),
                         &settings,
                     );
                     let computer_use_available = has_goat_tools
@@ -441,7 +441,7 @@ impl Actor {
                         .unwrap_or(goat2_contracts::ProviderCodeMode::Auto);
                     let code_mode_listed = has_goat_tools
                         && provider_code_mode != goat2_contracts::ProviderCodeMode::Off
-                        && host.inner.sandbox_probe.gate_reason().is_none()
+                        && host.inner.screen.sandbox_probe().gate_reason().is_none()
                         && crate::mcp::code_mode::static_native_code_mode(&driver) == Some(false)
                         // The code-mode built-in skill turned off in Settings keeps the
                         // <code_mode> block and the code-mode skill out of the session.
