@@ -1517,3 +1517,269 @@ async fn next_grid(events: &mut broadcast::Receiver<TerminalEvent>) -> (u16, u16
         }
     }
 }
+
+/// A fake `hc` for the older-core tests. It appends its arguments to `<dir>/calls`. On
+/// `server restart` it writes `next_version` to `<dir>/version` (the version the fake core's
+/// next `hello` reports, as a core restarted onto this `hc` would) and succeeds, or fails as hc does
+/// when `next_version` is None. Every other command fails.
+fn fake_restarting_hc(dir: &std::path::Path, next_version: Option<&str>) -> PathBuf {
+    let hc = dir.join("hc");
+    let calls = dir.join("calls");
+    let version = dir.join("version");
+    let restart = match next_version {
+        Some(v) => format!("printf '%s' '{v}' > '{}'\n  exit 0", version.display()),
+        None => {
+            "printf '%s' '{\"error\":{\"message\":\"restart refused\"}}' >&2\n  exit 1".to_owned()
+        }
+    };
+    write_test_script(
+        &hc,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1 $2\" = 'server restart' ]; then\n  {restart}\nfi\nexit 1\n",
+            calls.display()
+        ),
+    );
+    hc
+}
+
+fn hc_calls(dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn config_with_hc(core: &FakeCore, hc: PathBuf) -> TerminalConfig {
+    TerminalConfig {
+        hc_program: Some(hc),
+        ..config(core)
+    }
+}
+
+/// Waits (bounded) until the service saw its core connection end.
+async fn until_disconnected(terminals: &TerminalService) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while terminals.daemon_diagnostics().connected {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the core connection did not end"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// An app update leaves the machine's core on the previous release's `hc`. With no terminal
+/// running in it, the host moves the core to its own `hc` with `hc server restart` and talks to the
+/// new core; finished terminals stay readable.
+#[tokio::test]
+async fn an_older_core_with_no_running_terminals_moves_to_this_hosts_hc() {
+    let dir = tempfile::tempdir().unwrap();
+    let finished = fake_core::record(
+        "t1",
+        json!({LABEL_DATA: DATA, LABEL_THREAD: "thr_1"}),
+        "finished",
+    );
+    let core = FakeCore::start_with_version(vec![finished], Some("0.1.21".to_owned())).await;
+    core.set_version_file(dir.path().join("version"));
+    let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+    let terminals = TerminalService::new(config_with_hc(&core, hc));
+
+    let listed = terminals.list("thr_1").await.unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(!listed[0].live);
+    assert_eq!(hc_calls(dir.path()), vec!["server restart"]);
+    assert_eq!(
+        core.hellos(),
+        vec![
+            Some("0.1.21".to_owned()),
+            Some(HC_PINNED_VERSION.to_owned())
+        ]
+    );
+    let diag = terminals.daemon_diagnostics();
+    assert!(diag.connected);
+    assert!(!diag.stale, "{diag:?}");
+    assert_eq!(diag.running_version.as_deref(), Some(HC_PINNED_VERSION));
+    assert_eq!(diag.warning, None);
+}
+
+/// A terminal running in the older core (anyone's: here a person's own `hc` terminal) keeps the
+/// core as it is: the host only reports the drift, also after it reconnects.
+#[tokio::test]
+async fn an_older_core_with_a_running_terminal_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let theirs = fake_core::record("t1", json!({}), "live");
+    let core = FakeCore::start_with_version(vec![theirs], Some("0.1.21".to_owned())).await;
+    core.set_version_file(dir.path().join("version"));
+    let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+    let terminals = TerminalService::new(config_with_hc(&core, hc));
+
+    assert!(terminals.list("thr_1").await.unwrap().is_empty());
+    core.drop_clients();
+    until_disconnected(&terminals).await;
+    assert!(terminals.list("thr_1").await.unwrap().is_empty());
+
+    assert_eq!(hc_calls(dir.path()), Vec::<String>::new());
+    assert!(!core.log().iter().any(|l| l.starts_with("kill")));
+    assert_eq!(
+        core.hellos(),
+        vec![Some("0.1.21".to_owned()), Some("0.1.21".to_owned())]
+    );
+    let diag = terminals.daemon_diagnostics();
+    assert!(diag.stale, "{diag:?}");
+    assert_eq!(diag.running_version.as_deref(), Some("0.1.21"));
+}
+
+/// A core on this host's version or a newer one (another channel's newer app, a person's
+/// `hc update`), or one that does not say its version, is never restarted.
+#[tokio::test]
+async fn a_matching_newer_or_unversioned_core_is_kept() {
+    for running in [
+        Some(HC_PINNED_VERSION.to_owned()),
+        Some(format!("v{HC_PINNED_VERSION}")),
+        Some("0.2.0".to_owned()),
+        Some("1.0.0-rc.1".to_owned()),
+        None,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let core = FakeCore::start_with_version(vec![], running.clone()).await;
+        let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+        let terminals = TerminalService::new(config_with_hc(&core, hc));
+        terminals.list("thr_1").await.unwrap();
+        assert_eq!(hc_calls(dir.path()), Vec::<String>::new(), "{running:?}");
+        assert_eq!(core.hellos(), vec![running.clone()]);
+    }
+}
+
+/// A restart that fails, or that leaves an older core answering (another older `hc` won the
+/// start), is tried once per host start: later connections keep the core and report it.
+#[tokio::test]
+async fn a_failed_restart_is_tried_once_per_host_start() {
+    for next_version in [None, Some("0.1.21")] {
+        let dir = tempfile::tempdir().unwrap();
+        let core = FakeCore::start_with_version(vec![], Some("0.1.21".to_owned())).await;
+        core.set_version_file(dir.path().join("version"));
+        let hc = fake_restarting_hc(dir.path(), next_version);
+        let terminals = TerminalService::new(config_with_hc(&core, hc));
+
+        terminals.list("thr_1").await.unwrap();
+        for _ in 0..3 {
+            core.drop_clients();
+            until_disconnected(&terminals).await;
+            terminals.list("thr_1").await.unwrap();
+        }
+
+        assert_eq!(
+            hc_calls(dir.path()),
+            vec!["server restart"],
+            "{next_version:?}"
+        );
+        // The first connection, the one after the restart attempt, and three reconnects.
+        assert_eq!(core.hellos().len(), 5, "{next_version:?}");
+        let diag = terminals.daemon_diagnostics();
+        assert!(diag.connected);
+        assert!(diag.stale, "{next_version:?}: {diag:?}");
+    }
+}
+
+/// Real herdr-core, an app update: `GOAT2_HC_SMOKE_BIN=<this release's hc>
+/// GOAT2_HC_SMOKE_OLD_BIN=<an older release's hc> cargo test -p goat2-host-terminal --lib
+/// terminal::tests::real_hc_older -- --ignored`. An isolated core (private state, config and
+/// socket) started from the older `hc` is kept while a terminal runs in it and moves to this
+/// release's `hc` at the next host start once none does.
+#[tokio::test]
+#[ignore = "needs herdr-core binaries in GOAT2_HC_SMOKE_BIN and GOAT2_HC_SMOKE_OLD_BIN"]
+async fn real_hc_older_core_moves_to_this_hosts_hc_once_no_terminal_runs() {
+    let hc = PathBuf::from(std::env::var("GOAT2_HC_SMOKE_BIN").expect("GOAT2_HC_SMOKE_BIN"));
+    let old =
+        PathBuf::from(std::env::var("GOAT2_HC_SMOKE_OLD_BIN").expect("GOAT2_HC_SMOKE_OLD_BIN"));
+    let root = tempfile::Builder::new()
+        .prefix("hco")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = root.path().join("c.sock");
+    let session_env = format!(
+        "XDG_STATE_HOME='{}' XDG_CONFIG_HOME='{}' HC_SOCKET='{}' HC_SESSION=s",
+        root.path().join("state").display(),
+        root.path().join("config").display(),
+        socket.display()
+    );
+    // The host runs this `hc` in the isolated session.
+    let wrapper = root.path().join("hc");
+    write_test_script(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\nexec env {session_env} '{}' \"$@\"\n",
+            hc.display()
+        ),
+    );
+    let run = |program: &PathBuf, args: &[&str]| {
+        let out = std::process::Command::new(program)
+            .args(args)
+            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("XDG_CONFIG_HOME", root.path().join("config"))
+            .env("HC_SOCKET", &socket)
+            .env("HC_SESSION", "s")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let status = |program: &PathBuf| -> serde_json::Value {
+        serde_json::from_str(&run(program, &["server", "status", "--json"])).unwrap()
+    };
+    /// Stops the isolated core however the test ends (the core outlives a panicking test).
+    struct StopCore<'a>(&'a dyn Fn(&[&str]));
+    impl Drop for StopCore<'_> {
+        fn drop(&mut self) {
+            (self.0)(&["server", "stop"]);
+        }
+    }
+    let stop = |args: &[&str]| {
+        let _ = std::process::Command::new(&hc)
+            .args(args)
+            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("XDG_CONFIG_HOME", root.path().join("config"))
+            .env("HC_SOCKET", &socket)
+            .env("HC_SESSION", "s")
+            .output();
+    };
+    run(&old, &["server", "start"]);
+    let _stop = StopCore(&stop);
+    let old_version = status(&old)["version"].as_str().unwrap().to_owned();
+    assert_ne!(
+        old_version, HC_PINNED_VERSION,
+        "GOAT2_HC_SMOKE_OLD_BIN must be older"
+    );
+    let config = TerminalConfig {
+        data_dir: PathBuf::from(DATA),
+        socket: socket.clone(),
+        hc_program: Some(wrapper),
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    };
+
+    // A person's own terminal runs in the older core: the host keeps the core.
+    run(&old, &["run", "--bg", "--name", "jun-own", "sh"]);
+    let terminals = TerminalService::new(config.clone());
+    terminals.list("thr_1").await.unwrap();
+    assert!(terminals.daemon_diagnostics().stale);
+    assert_eq!(status(&old)["version"], old_version.as_str());
+    drop(terminals);
+
+    // Once it ended, the next host start moves the core to this release's hc.
+    run(&old, &["kill", "jun-own"]);
+    let terminals = TerminalService::new(config);
+    terminals.list("thr_1").await.unwrap();
+    let diag = terminals.daemon_diagnostics();
+    assert!(!diag.stale, "{diag:?}");
+    assert_eq!(diag.running_version.as_deref(), Some(HC_PINNED_VERSION));
+    let now = status(&hc);
+    assert_eq!(now["version"], HC_PINNED_VERSION, "{now}");
+    assert_eq!(now["live"], 0, "{now}");
+    drop(terminals);
+}

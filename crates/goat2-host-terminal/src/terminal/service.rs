@@ -686,6 +686,9 @@ pub struct TerminalService {
     /// The thread store's write gate for the TUI marker in a thread's folder (see
     /// [ThreadWriteGate]); unset in unit tests.
     thread_gate: std::sync::OnceLock<ThreadWriteGate>,
+    /// Set when this host tried to move an older core to its own `hc` ([Self::adopt_core]): at
+    /// most one restart per host start, whatever it led to.
+    older_core_restart_tried: AtomicBool,
 }
 
 /// The thread store's write gate (`Store::with_thread_write_gate`, goat2_win_store_write_gate
@@ -747,6 +750,7 @@ impl TerminalService {
             stable_hc,
             open_guard: std::sync::OnceLock::new(),
             thread_gate: std::sync::OnceLock::new(),
+            older_core_restart_tried: AtomicBool::new(false),
         }
     }
 
@@ -843,7 +847,7 @@ impl TerminalService {
             return Ok(Some(client.clone()));
         }
         let client = match HcClient::connect(&self.config.socket).await {
-            Ok((client, _)) => client,
+            Ok((client, _)) => self.adopt_core(client).await?,
             Err(HcError::Unavailable(first)) => {
                 if !spawn_if_missing {
                     return Ok(None);
@@ -884,6 +888,74 @@ impl TerminalService {
         ));
         *connection = Some(client.clone());
         Ok(Some(client))
+    }
+
+    /// A core that answered on the socket. When it runs an older `hc` than this host's (an app
+    /// update left the previous release's core running), no terminal runs in it, and this host has
+    /// not tried yet since it started, the core moves to this host's `hc` with `hc server restart`
+    /// and the new core's client is returned. Otherwise, or when the restart fails, the core is
+    /// kept and its version drift stays in [Self::daemon_diagnostics].
+    ///
+    /// `server restart` (hc 0.1.22, measured from a 0.1.21 core) keeps running programs in their
+    /// holder and finished terminals in the core, so a terminal opened by another client between
+    /// the count below and the restart keeps running; the count only narrows the restart to a
+    /// core nobody is using. `server.stop` would end such a terminal, so it is never used.
+    async fn adopt_core(&self, client: HcClient) -> Result<HcClient, HcError> {
+        let status = client.version_status().clone();
+        let Some(program) = self.config.hc_program.as_deref() else {
+            return Ok(client);
+        };
+        if !status.is_older() || self.older_core_restart_tried.load(Ordering::SeqCst) {
+            return Ok(client);
+        }
+        let running = status.running_version().unwrap_or("unknown").to_owned();
+        match running_terminals(&client).await {
+            Ok(0) => {}
+            Ok(running_terminals) => {
+                tracing::info!(
+                    running_version = %running,
+                    expected_version = super::HC_PINNED_VERSION,
+                    running_terminals,
+                    "keeping the older herdr-core (hc) while terminals run in it"
+                );
+                return Ok(client);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    running_version = %running,
+                    %error,
+                    "keeping the older herdr-core (hc): could not count its running terminals"
+                );
+                return Ok(client);
+            }
+        }
+        self.older_core_restart_tried.store(true, Ordering::SeqCst);
+        let program = self.program_to_start(program).await;
+        tracing::info!(
+            running_version = %running,
+            expected_version = super::HC_PINNED_VERSION,
+            program = %program.display(),
+            "restarting the older herdr-core (hc) on this host's hc: no terminal runs in it"
+        );
+        // The restart ends this connection; nothing is attached on it yet.
+        drop(client);
+        if let Err(error) = run_core_command(&program, "restart").await {
+            tracing::warn!(%error, "herdr-core (hc) restart failed; keeping the running core");
+        }
+        let client = match connect_after_start(&self.config.socket).await {
+            Ok(client) => client,
+            // The restart stopped the core and did not bring one up: start it as for a stopped core.
+            Err(HcError::Unavailable(error)) => {
+                tracing::warn!(%error, "no herdr-core (hc) answered after the restart; starting it");
+                start_core(&program).await?;
+                connect_after_start(&self.config.socket).await?
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(warning) = client.version_status().warning_message() {
+            tracing::warn!(%warning, "herdr-core (hc) is still not this host's version after one restart; keeping it");
+        }
+        Ok(client)
     }
 
     /// The `hc` that starts a stopped core: the data dir's stable copy when [Self::stable_hc]
@@ -2557,11 +2629,43 @@ async fn stable_program(program: &Path, _data_dir: &Path) -> PathBuf {
     program.to_path_buf()
 }
 
+/// How many terminals run in the core, anyone's: the larger of hc's `server.status` `live`
+/// count, the terminals its holders keep (programs a previous core handed over) and the live
+/// terminals `terminal.list` returns. An answer without a count is an error, never zero.
+async fn running_terminals(client: &HcClient) -> Result<u64, HcError> {
+    let status = client.call("server.status", json!({})).await?;
+    let live = status.get("live").and_then(Value::as_u64).ok_or_else(|| {
+        HcError::Protocol(format!("server.status without a live count: {status}"))
+    })?;
+    let held: u64 = status
+        .get("holders")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|holder| holder.get("terminals").and_then(Value::as_u64))
+        .sum();
+    let listed = client.call("terminal.list", json!({})).await?;
+    let listed = listed
+        .get("terminals")
+        .and_then(Value::as_array)
+        .ok_or_else(|| HcError::Protocol(format!("terminal.list without terminals: {listed}")))?
+        .iter()
+        .filter(|record| record.get("state").and_then(Value::as_str) != Some("finished"))
+        .count() as u64;
+    Ok(live.max(held).max(listed))
+}
+
 /// Starts this machine's core with `hc server start` (it loads the login environment itself).
 async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
+    run_core_command(program, "start").await
+}
+
+/// Runs `hc server <action>` (`start`, or `restart` to move a running core to `program`) and
+/// waits for it, bounded.
+async fn run_core_command(program: &std::path::Path, action: &str) -> Result<(), HcError> {
     let mut command = tokio::process::Command::new(program);
     command
-        .args(["server", "start"])
+        .args(["server", action])
         .stdin(std::process::Stdio::null())
         // Both piped, as tokio's `output()` set them before it spawned.
         .stdout(std::process::Stdio::piped())
@@ -2585,7 +2689,7 @@ async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
         .await
         .map_err(|_| {
             HcError::Unavailable(format!(
-                "{} server start did not finish in 20 s",
+                "{} server {action} did not finish in 20 s",
                 program.display()
             ))
         })?
@@ -2594,7 +2698,7 @@ async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = format_start_core_stderr(&stderr);
         return Err(HcError::Unavailable(format!(
-            "{} server start failed ({}): {detail}",
+            "{} server {action} failed ({}): {detail}",
             program.display(),
             output.status,
         )));

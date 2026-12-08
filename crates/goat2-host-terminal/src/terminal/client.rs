@@ -38,6 +38,18 @@ impl HcVersionStatus {
         matches!(self, Self::Stale { .. })
     }
 
+    /// The running `hc` is an older release than `expected` (numeric `major.minor.patch`, an
+    /// optional `v` prefix and pre-release or build suffix ignored). A newer, equal or unparsable
+    /// version is not older.
+    pub fn is_older(&self) -> bool {
+        match self {
+            Self::Stale { running, expected } => {
+                matches!((release_triple(running), release_triple(expected)), (Some(r), Some(e)) if r < e)
+            }
+            Self::Matched { .. } | Self::Unknown { .. } => false,
+        }
+    }
+
     pub fn running_version(&self) -> Option<&str> {
         match self {
             Self::Matched { version } => Some(version.as_str()),
@@ -74,6 +86,15 @@ fn normalize_semver_prefix(version: &str) -> &str {
         Some(rest) if rest.as_bytes().first().is_some_and(u8::is_ascii_digit) => rest,
         _ => version,
     }
+}
+
+/// `0.1.22`, `v0.1.22` or `0.1.22-rc.1+abc` as `(0, 1, 22)`; None when it is not three numbers.
+fn release_triple(version: &str) -> Option<(u64, u64, u64)> {
+    let core = normalize_semver_prefix(version.trim());
+    let core = core.split(['-', '+']).next().unwrap_or(core);
+    let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
+    let triple = (parts.next()??, parts.next()??, parts.next()??);
+    parts.next().is_none().then_some(triple)
 }
 
 /// Evaluates a `hello` `version` string against `expected` (normally [super::HC_PINNED_VERSION]).
@@ -1389,6 +1410,22 @@ mod writer_guard_tests {
 
     #[tokio::test]
     async fn hello_handshake_detects_stale_and_matching_hc_versions_without_dropping_connection() {
+        // Only an older release is older: numeric order, prefix and suffixes ignored.
+        let older =
+            |running: &str, expected: &str| evaluate_hc_version(Some(running), expected).is_older();
+        assert!(older("0.1.21", "0.1.22"));
+        assert!(older("v0.1.9", "0.1.22"), "numeric, not text order");
+        assert!(older("0.0.99", "0.1.0"));
+        assert!(older("0.1.21-rc.1", "0.1.22"));
+        assert!(!older("0.1.22", "0.1.22"));
+        assert!(!older("0.1.22-rc.1", "0.1.22"), "same release, not older");
+        assert!(!older("0.1.23", "0.1.22"));
+        assert!(!older("0.2.0", "0.1.22"));
+        assert!(!older("0.1", "0.1.22"), "unparsable is never older");
+        assert!(!older("nightly", "0.1.22"));
+        assert!(!older("0.1.21.4", "0.1.22"));
+        assert!(!evaluate_hc_version(None, "0.1.22").is_older());
+
         assert_eq!(
             evaluate_hc_version(
                 Some(super::super::HC_PINNED_VERSION),
