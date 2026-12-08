@@ -85,16 +85,17 @@ fn host_status_real_fan_out_shape_fits_the_tight_cap() {
     let id = |i: usize| format!("{i:08x}-d38d-412d-847f-fa77111a861f");
     let mut hosts = vec![
         json!({"host": null, "machine": {"nodeId": "local", "name": "Local"}, "reachability": "reachable",
-        "metrics": {"admission": {"running": 1, "waiting": 0, "maxRuns": 4}, "threads": {"running": 1}}}),
+        "metrics": {"admission": {"running": 1, "waiting": 0, "maxRuns": 4}, "threads": {"running": 1, "waiting": 0, "queued": 0}}}),
     ];
     for i in 0..32 {
         hosts.push(json!({"host": id(i), "machine": {"nodeId": id(i), "name": format!("Worker {i:03}")}, "reachability": "reachable",
             "serverVersion": "goat2-v0.1.0-nightly.20261204.8", "compatibility": "compatible",
-            "metrics": {"admission": {"running": i % 2, "waiting": 0, "maxRuns": 4}, "providers": [{"instanceId": "codex"}]}}));
+            "metrics": {"admission": {"running": i % 2, "waiting": 0, "maxRuns": 4},
+                "threads": {"running": i % 2, "waiting": 0, "queued": 0}, "providers": [{"instanceId": "codex"}]}}));
     }
     for i in 32..99 {
         hosts.push(json!({"host": id(i), "machine": {"nodeId": id(i), "name": format!("Worker {i:03}")}, "reachability": "not_queried",
-            "message": "not queried in this fan-out; call host.status with host to query it", "lastKnown": true, "running": 0, "waiting": 0}));
+            "message": "not queried in this fan-out; call host.status with host to query it", "lastKnown": true, "running": 0, "waiting": 0, "needsYou": 0}));
     }
     let eligible: Vec<Value> = (0..33)
         .map(|i| json!({"rank": i + 1, "host": id(i), "score": 0.5, "pressure": "ok", "loadPerCore": 0.3, "running": 0, "relayed": false}))
@@ -168,7 +169,7 @@ fn fleet_of_100() -> SurfaceResult {
     for i in 32..99 {
         hosts.push(json!({"host": id(i), "machine": {"nodeId": id(i), "name": format!("Worker {i:03}")}, "reachability": "not_queried",
             "message": "not queried in this fan-out; call host.status with host to query it", "lastKnown": true,
-            "running": 0, "waiting": 0, "serverVersion": "goat2-v0.1.0-nightly.20261204.8", "freeGb": 250.5, "loadPerCore": 0.1}));
+            "running": 0, "waiting": 0, "needsYou": 0, "serverVersion": "goat2-v0.1.0-nightly.20261204.8", "freeGb": 250.5, "loadPerCore": 0.1}));
     }
     let eligible: Vec<Value> = (0..32)
         .map(|i| json!({"rank": i + 1, "host": id(i), "score": 0.5, "pressure": "ok", "loadPerCore": 0.2, "running": 0, "relayed": false}))
@@ -312,7 +313,11 @@ fn needs_you_and_unknown_counts_never_collapse_to_a_bare_id() {
         "metrics": {"admission": {"running": 0, "waiting": 0, "maxRuns": 4},
             "threads": {"running": 0, "waiting": 2, "queued": 0, "subagentsRunning": 0}}});
     let unknown = json!({"host": id(2), "reachability": "reachable"});
-    let idle = json!({"host": id(3), "reachability": "reachable", "metrics": {"admission": {"running": 0, "waiting": 0}}});
+    let idle = json!({"host": id(3), "reachability": "reachable",
+        "metrics": {"admission": {"running": 0, "waiting": 0}, "threads": {"running": 0, "waiting": 0, "queued": 0}}});
+    let needs_you_unreported = json!({"host": id(5), "reachability": "reachable", "metrics": {"admission": {"running": 0, "waiting": 0}}});
+    let never_seen = json!({"host": id(6), "reachability": "not_queried", "lastKnown": false});
+    let unreachable = json!({"host": id(7), "reachability": "unreachable", "message": "timeout"});
     assert_eq!(
         render(&waiting_on_a_person, Tier::Id, false),
         json!({"host": id(1), "needsYou": 2})
@@ -325,7 +330,31 @@ fn needs_you_and_unknown_counts_never_collapse_to_a_bare_id() {
         render(&waiting_on_a_person, Tier::Summary, false)["needsYou"],
         2
     );
-    assert_eq!(render(&unknown, Tier::Id, false), json!({"host": id(2)}));
+    assert_eq!(
+        render(&unknown, Tier::Id, false),
+        json!({"host": id(2), "countsUnknown": true})
+    );
+    assert_eq!(
+        render(&needs_you_unreported, Tier::Id, false),
+        json!({"host": id(5), "countsUnknown": true}),
+        "running 0 without needsYou is not idle"
+    );
+    assert_eq!(
+        render(&never_seen, Tier::Id, true),
+        json!({"host": id(6), "reachability": "not_queried", "countsUnknown": true})
+    );
+    assert_eq!(
+        render(&unreachable, Tier::Id, false),
+        json!({"host": id(7), "reachability": "unreachable", "countsUnknown": true})
+    );
+    assert_eq!(
+        render(&never_seen, Tier::Minimal, true)["countsUnknown"],
+        true
+    );
+    assert_eq!(
+        render(&unreachable, Tier::Summary, false)["countsUnknown"],
+        true
+    );
     assert_eq!(render(&idle, Tier::Id, false), json!(id(3)));
     let listed = json!({"host": id(4), "reachability": "not_queried", "lastKnown": true, "running": 0, "waiting": 0, "needsYou": 0});
     assert_eq!(render(&listed, Tier::Id, true), json!(id(4)));

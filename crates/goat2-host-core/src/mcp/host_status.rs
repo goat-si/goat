@@ -685,8 +685,10 @@ fn listed_entry(host_id: &str, name: &str, cached: Option<&PeerHostStatus>) -> E
             .admission
             .as_ref()
             .map(|a| (a.running, a.waiting))
-            .unwrap_or((status.threads.running, status.threads.queued));
+            .unwrap_or((status.threads.running, status.threads.waiting));
         obj.insert("running".into(), json!(running));
+        // waiting keeps its meaning for existing readers (admission queue, or needs you on a host without
+        // admission); needsYou is always the threads waiting on a person.
         obj.insert("waiting".into(), json!(waiting));
         obj.insert("needsYou".into(), json!(status.threads.waiting));
         obj.insert("serverVersion".into(), json!(status.server_version));

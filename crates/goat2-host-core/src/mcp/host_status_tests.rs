@@ -339,4 +339,6 @@ fn a_member_waiting_on_a_person_counts_as_work() {
     assert_eq!(list[0].1, "m039");
     let listed = listed_entry("m039", "Worker 039", Some(&status(2)));
     assert_eq!(listed.json["needsYou"], 2);
+    // Review r2 (P2): without admission counts, waiting keeps its old meaning (needs you) for existing readers.
+    assert_eq!(listed.json["waiting"], 2);
 }

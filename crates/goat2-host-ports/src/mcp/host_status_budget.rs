@@ -12,7 +12,7 @@ use crate::api::SurfaceResult;
 const HOST_STATUS_OMITTED_METRICS: &str = "Per-host metrics omitted to fit the response budget; call host.status with host (or local:true) for one host's full metrics.";
 
 /// Shown when some entries carry only the host id.
-const HOST_STATUS_IDS_ONLY: &str = "a host given as a plain id string has no running, waiting or needsYou threads and is reachable, or, at index notQueriedFrom or later, listed from its last known status without a live query; in an object entry reachability absent means reachable and running/waiting/needsYou absent means 0";
+const HOST_STATUS_IDS_ONLY: &str = "a host given as a plain id string has no running, waiting or needsYou threads and is reachable, or, at index notQueriedFrom or later, listed from its last known status without a live query; in an object entry reachability absent means reachable, countsUnknown true means its thread counts were not reported, and otherwise running/waiting/needsYou absent means 0";
 
 /// Shown when even id-only entries do not fit and the lowest-ranked hosts are left out (`omittedHosts` counts them).
 const HOST_STATUS_OMITTED_HOSTS: &str = "The lowest-ranked hosts were left out to fit the response budget; call host.status with host to query one.";
@@ -72,6 +72,10 @@ fn insert_counts(entry: &Value, out: &mut Map<String, Value>) {
         if let Some(n) = n {
             out.insert(key.into(), n.clone());
         }
+    }
+    // Without both running and needsYou reported, an absent count would read as 0 (idle): say it is unknown.
+    if !(out.contains_key("running") && out.contains_key("needsYou")) {
+        out.insert("countsUnknown".into(), json!(true));
     }
 }
 
@@ -164,7 +168,7 @@ fn render(entry: &Value, tier: Tier, in_listed_tail: bool) -> Value {
             let mut work = Map::new();
             insert_counts(entry, &mut work);
             let known_idle =
-                work.contains_key("running") && work.values().all(|n| n.as_u64() == Some(0));
+                !work.contains_key("countsUnknown") && work.values().all(|n| n.as_u64() == Some(0));
             for (key, n) in work {
                 if n.as_u64() != Some(0) {
                     out.insert(key, n);
