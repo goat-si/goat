@@ -54,3 +54,18 @@ Three threads per PR multiplied "before" by three; "after" stays the same. A cha
 
 Red first: `watchers_of_one_unchanged_pr_cost_one_fingerprint_request_per_sweep` on the base sweep failed with
 `Counts { fingerprints: [], detail: 30, activity: 30, capabilities: 30 }` (3 threads, 1 PR, 10 sweeps).
+
+After: the same test makes 10 fingerprint requests, 1 detail read and 1 activity read. Final run on the head rebased onto
+`e4045062b2`: `cargo fmt --check` ok; `cargo test -p goat2-host-forge --lib watch_batch` 3 passed;
+`cargo test -p goat2-host-core --lib pr_watch` 40 passed (6 new read-count tests, hold tests, watch unit tests);
+`cargo clippy -p goat2-host-forge -p goat2-host-core --all-targets -- -D warnings` ok;
+`cargo test -p goat2-host --test pr_card_state` 5 passed; `pnpm --dir apps/forge-helper test` 191 + 262 tests, 0 failed
+(1 macOS-only skip); `pnpm -r typecheck` ok; `pnpm check:ratchets` ok; `node scripts/check-discipline.ts origin/goat2 HEAD`
+0 findings.
+
+Review: Codex gpt-6.1-terra xhigh, one round, no P0/P1. Fixed P2: a failed shared read counts only against watches
+that were due. Open P2 (fix forward): a missing capabilities answer is retried with the next detail read (a change
+or the 30-minute reread), not every 2 minutes.
+
+NOT RUN: `cargo test --workspace`, full CI lanes, a live run against github.com (the query is checked against
+fixtures and the vendored v1 query shape).
