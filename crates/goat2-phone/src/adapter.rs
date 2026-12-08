@@ -20,7 +20,9 @@ use crate::protocol::{
     PhoneCommand, PhoneDriver, PhoneError, Platform, PolicyGuard, SecretProvider, SnapshotId,
     SwipeMotion,
 };
-use crate::sidecar::{PhysicalIosSidecarHandle, SidecarConfig, SidecarTransport};
+use crate::sidecar::{
+    PhysicalIosSidecarHandle, SidecarConfig, SidecarDaemonProvider, SidecarTransport,
+};
 use crate::swipe::{
     CachedObservationGuard, build_paced_swipe_events, parse_cached_observation, point_in_box,
     swipe_error_code,
@@ -119,6 +121,14 @@ impl Goat2PhoneAdapter {
     pub fn for_host(data_dir: impl Into<PathBuf>) -> Self {
         Self::new(Goat2PhoneConfig {
             sidecar: SidecarConfig::for_data_dir(data_dir),
+            ..Goat2PhoneConfig::default()
+        })
+    }
+
+    /// Creates an adapter backed by a shared supervised `agent-iphone` daemon provider.
+    pub fn for_daemon_provider(provider: Arc<dyn SidecarDaemonProvider>) -> Self {
+        Self::new(Goat2PhoneConfig {
+            sidecar: SidecarConfig::with_daemon_provider(provider),
             ..Goat2PhoneConfig::default()
         })
     }
@@ -391,6 +401,9 @@ impl Goat2PhoneAdapter {
 
     /// Returns whether `device_id` is tainted after an [`ActionEffect::Unknown`].
     pub async fn is_tainted(&self, device_id: &str) -> Result<bool, PhoneError> {
+        if !self.engine.has_local_device(device_id).await {
+            return Ok(self.is_adapter_tainted(device_id));
+        }
         let engine_tainted = self.engine.is_tainted(device_id).await?;
         Ok(engine_tainted || self.is_adapter_tainted(device_id))
     }
@@ -415,9 +428,11 @@ impl Goat2PhoneAdapter {
                 });
             }
         }
-        self.engine
-            .clear_taint(device_id, observed_snapshot_id)
-            .await?;
+        if self.engine.has_local_device(device_id).await {
+            self.engine
+                .clear_taint(device_id, observed_snapshot_id)
+                .await?;
+        }
         self.adapter_tainted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -482,10 +497,24 @@ impl Goat2PhoneAdapter {
     /// The values of `isSecure` elements are cleared on every path (sidecar and in-process), so
     /// a typed password never reaches a caller through `detail.elements`.
     pub async fn observe(&self, target: impl Into<CommandTarget>) -> CommandReceipt {
+        self.observe_with_image(target, false).await
+    }
+
+    /// Captures a fresh observation, optionally asking the sidecar for an inline PNG screenshot
+    /// (`includeImage: true`) subject to caller-side fail-closed privacy checks.
+    pub async fn observe_with_image(
+        &self,
+        target: impl Into<CommandTarget>,
+        include_image: bool,
+    ) -> CommandReceipt {
         let target = target.into();
         let device_id = target.device_id.clone();
         let mut receipt = if self.use_sidecar_for(&device_id).await {
-            match self.sidecar.observe(&target).await {
+            match self
+                .sidecar
+                .observe_with_image(&target, include_image)
+                .await
+            {
                 Ok(r) => r,
                 Err(err) => sidecar_error_receipt("phone.observe", &err, false),
             }

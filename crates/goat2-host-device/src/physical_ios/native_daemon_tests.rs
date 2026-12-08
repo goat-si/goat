@@ -1768,3 +1768,62 @@ fn daemon_payload_parsers_fail_closed() {
         0.0
     );
 }
+
+#[tokio::test]
+async fn shared_native_daemon_spawns_at_most_one_process_for_device_and_screen_phone() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("shared_starts");
+    let exe = write_fake_serve(
+        dir.path(),
+        &FakeServe::Ready {
+            ws_addr: "127.0.0.1:46111",
+            marker: &marker,
+        },
+    );
+    let daemon = Arc::new(test_daemon(&exe, dir.path()));
+
+    // Wire both host surfaces onto the single shared NativeDaemon:
+    // 1) PhysicalIosService / NativeRustIosBackend (device.* & Device Sidebar)
+    // 2) Goat2PhoneAdapter::for_daemon_provider (screen.phone() / Goat2PhoneEngine)
+    let phys_backend = Arc::new(NativeRustIosBackend::with_shared_daemon(
+        Arc::clone(&daemon),
+        dir.path().to_path_buf(),
+    ));
+    let phone_adapter = Arc::new(goat2_phone::Goat2PhoneAdapter::for_daemon_provider(
+        Arc::clone(&daemon) as Arc<dyn goat2_phone::SidecarDaemonProvider>,
+    ));
+
+    // Neither side has spawned anything yet (strictly lazy).
+    assert!(!phone_adapter.has_active_sidecar().await);
+    assert_eq!(starts(&marker), 0);
+
+    // Concurrent startup from BOTH surfaces simultaneously must spawn exactly ONE daemon.
+    let (phone_res, phys_res) =
+        tokio::join!(phone_adapter.try_list_devices(), phys_backend.ready(),);
+    assert!(
+        phone_res.is_ok(),
+        "screen.phone() list_devices failed: {phone_res:?}"
+    );
+    assert!(
+        phys_res.is_ok(),
+        "PhysicalIosService ready() failed: {phys_res:?}"
+    );
+    assert!(phone_adapter.has_active_sidecar().await);
+    assert_eq!(
+        starts(&marker),
+        1,
+        "device.* and screen.phone() must share one agent-iphone daemon process"
+    );
+
+    // Subsequent calls through both surfaces continue hitting the same single daemon.
+    let _ = phone_adapter.list_devices().await;
+    let ep = phys_backend
+        .stream_ws_endpoint_for_format(NATIVE_UDID, "annexb")
+        .await
+        .expect("stream endpoint from shared daemon");
+    assert!(ep.url.starts_with("ws://127.0.0.1:46111/stream?deviceId="));
+    assert_eq!(starts(&marker), 1);
+
+    daemon.shutdown().await;
+    assert!(!phone_adapter.has_active_sidecar().await);
+}

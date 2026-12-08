@@ -171,16 +171,33 @@ export function parsePhysicalIosImageDimensions(
   return null;
 }
 
-function encodeBytesToBase64(bytes: Uint8Array): string {
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_CHUNK_BYTES = 16_383; // Multiple of 3 for padding-free intermediate slices.
+
+/** Fast chunked RFC 4648 Base64 encoder that avoids O(N^2) string concatenation on Hermes. */
+export function encodeBytesToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes).toString("base64");
   }
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    const byte = bytes[i];
-    if (byte !== undefined) binary += String.fromCharCode(byte);
+  if (bytes.length === 0) return "";
+  const chunks: string[] = [];
+  for (let start = 0; start < bytes.length; start += BASE64_CHUNK_BYTES) {
+    const end = Math.min(bytes.length, start + BASE64_CHUNK_BYTES);
+    let out = "";
+    for (let i = start; i < end; i += 3) {
+      const a = bytes[i] ?? 0;
+      const b = i + 1 < end ? (bytes[i + 1] ?? 0) : 0;
+      const c = i + 2 < end ? (bytes[i + 2] ?? 0) : 0;
+      const triplet = (a << 16) | (b << 8) | c;
+      out +=
+        (BASE64_ALPHABET[(triplet >> 18) & 63] ?? "") +
+        (BASE64_ALPHABET[(triplet >> 12) & 63] ?? "") +
+        (i + 1 < end ? (BASE64_ALPHABET[(triplet >> 6) & 63] ?? "") : "=") +
+        (i + 2 < end ? (BASE64_ALPHABET[triplet & 63] ?? "") : "=");
+    }
+    chunks.push(out);
   }
-  return globalThis.btoa(binary);
+  return chunks.join("");
 }
 
 type PhysicalIosFetchTransport = (
@@ -215,7 +232,7 @@ async function fetchPhysicalIosScreenshot(
   timeoutMs: number = PHYSICAL_IOS_SCREENSHOT_TIMEOUT_MS,
 ): Promise<
   | { readonly uri: string; readonly width?: number; readonly height?: number }
-  | { readonly error: string }
+  | { readonly error: string; readonly status?: number }
 > {
   const requestController = new AbortController();
   let timedOut = false;
@@ -242,7 +259,10 @@ async function fetchPhysicalIosScreenshot(
       timeoutMs,
     );
     if (!response.ok) {
-      return { error: `Physical iOS preview unavailable (${response.status}).` };
+      return {
+        error: `Physical iOS preview unavailable (${response.status}).`,
+        status: response.status,
+      };
     }
     const contentType = response.headers.get("content-type") ?? "image/png";
     const mime = contentType.split(";")[0]?.trim() || "image/png";
@@ -290,7 +310,11 @@ async function postPhysicalIosAction(
     },
     PHYSICAL_IOS_SCREENSHOT_TIMEOUT_MS,
   );
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) {
+    const err = new Error(`HTTP ${response.status}`) as Error & { status?: number };
+    err.status = response.status;
+    throw err;
+  }
 }
 
 export function PhysicalIosDevicePreview({
@@ -304,6 +328,7 @@ export function PhysicalIosDevicePreview({
   query,
   credentials,
   background,
+  onUnauthorized,
   onInputConnected,
 }: {
   readonly ref?: Ref<DeviceStreamRef>;
@@ -316,6 +341,7 @@ export function PhysicalIosDevicePreview({
   readonly query?: Readonly<Record<string, string>>;
   readonly credentials: boolean;
   readonly background: string;
+  readonly onUnauthorized?: () => Promise<void> | void;
   readonly onInputConnected: (connected: boolean) => Promise<void>;
 }) {
   const gt = useSafeGT();
@@ -339,17 +365,30 @@ export function PhysicalIosDevicePreview({
   const notifyConnected = useEffectEvent((connected: boolean) => {
     void onInputConnected(connected);
   });
+  const notifyUnauthorized = useEffectEvent(() => {
+    void onUnauthorized?.();
+  });
 
   const sendAction = (command: PhysicalIosActionCommand) => {
     void postPhysicalIosAction(actUrl, authToken, credentials, command, transport).then(
       () => setActionError(false),
-      () => setActionError(true),
+      (cause: unknown) => {
+        setActionError(true);
+        const status =
+          typeof cause === "object" && cause !== null && "status" in cause
+            ? (cause as { status?: unknown }).status
+            : undefined;
+        if (status === 401 || status === 403) {
+          notifyUnauthorized();
+        }
+      },
     );
   };
 
   useEffect(() => {
     let active = true;
     let consecutiveErrors = 0;
+    let unauthorizedRefreshed = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const controller = new AbortController();
     const pollTransport = createPhysicalIosTransport({ environmentId, target, fetchImpl });
@@ -365,6 +404,7 @@ export function PhysicalIosDevicePreview({
       if (!active) return;
       if ("uri" in result) {
         consecutiveErrors = 0;
+        unauthorizedRefreshed = false;
         setImageUri(result.uri);
         if (result.width !== undefined && result.height !== undefined) {
           setImageSize({ width: result.width, height: result.height });
@@ -378,6 +418,10 @@ export function PhysicalIosDevicePreview({
         consecutiveErrors += 1;
         setError(result.error);
         notifyConnected(false);
+        if ((result.status === 401 || result.status === 403) && !unauthorizedRefreshed) {
+          unauthorizedRefreshed = true;
+          notifyUnauthorized();
+        }
         const retryDelay = nextPhysicalIosRetryDelayMs(consecutiveErrors);
         timer = setTimeout(() => {
           void poll();
@@ -490,6 +534,29 @@ export function PhysicalIosDevicePreview({
         <View className="items-center gap-3">
           <AppActivityIndicator colorClassName="accent-icon" />
           <AppText className="text-sm text-foreground-muted">{gt("Connecting to device...")}</AppText>
+        </View>
+      )}
+      {imageUri !== null && error !== null && (
+        <View
+          testID="physical-ios-device-stalled"
+          className="absolute bottom-2 left-3 right-3 flex-row items-center justify-between gap-2 rounded-md bg-subtle px-3 py-2"
+        >
+          <AppText
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
+            className="flex-1 text-xs text-foreground-muted"
+          >
+            {error}
+          </AppText>
+          <Button
+            label={gt("Retry")}
+            tone="secondary"
+            onPress={() => {
+              setError(null);
+              notifyUnauthorized();
+              setAttempt((value) => value + 1);
+            }}
+          />
         </View>
       )}
       {actionError && (

@@ -19,6 +19,8 @@ pub use super::app_port::{AppImage, AppLimits, Effect, SafeRefusalCode};
 
 #[path = "phone_engine.rs"]
 mod engine;
+#[path = "phone_observe_image.rs"]
+mod observe_image;
 pub use engine::Goat2PhoneEngine;
 
 /// Every `screen.phone()` wire method sent by `goat2-screen-cell`.

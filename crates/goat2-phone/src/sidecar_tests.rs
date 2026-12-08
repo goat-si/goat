@@ -1239,6 +1239,7 @@ while True:
             dex_path: None,
             auto_install: false,
             request_timeout: Duration::from_secs(10),
+            daemon_provider: None,
         },
         ..crate::Goat2PhoneConfig::default()
     });

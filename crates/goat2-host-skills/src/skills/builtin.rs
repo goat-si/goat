@@ -2333,7 +2333,7 @@ mod tests {
             "waitAuth",
             "INJECT_EVENTS",
             "semclipboard",
-            "agent-device orientation <portrait|landscape>",
+            "agent-device orientation <portrait|portrait-upside-down|landscape-left|landscape-right>",
             "gesture rotate",
         ] {
             assert!(

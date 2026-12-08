@@ -208,6 +208,7 @@ import type { DeviceStreamRef } from "./DeviceStreamWebView";
 import { DevicePreviewScreen } from "./DevicePreviewRouteScreen";
 import {
   PhysicalIosDevicePreview,
+  encodeBytesToBase64,
   mapPhysicalIosTap,
   nextPhysicalIosRetryDelayMs,
   parsePhysicalIosImageDimensions,
@@ -619,6 +620,81 @@ describe("PhysicalIosDevicePreview and multi-kind device routing (C-F02)", () =>
       expect(container.querySelector('[data-testid="physical-ios-device-error"]')?.textContent).toContain(
         "timed out",
       );
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("encodes multi-megabyte screenshots cleanly without Buffer (Hermes fallback parity)", () => {
+    const savedBuffer = globalThis.Buffer;
+    try {
+      const sampleSizes = [0, 1, 2, 3, 17, 16_383, 16_384, 65_537];
+      const expected = sampleSizes.map((size) => {
+        const bytes = new Uint8Array(size);
+        for (let i = 0; i < size; i += 1) bytes[i] = (i * 131 + 17) & 0xff;
+        return { bytes, b64: savedBuffer.from(bytes).toString("base64") };
+      });
+      // Force the Hermes path where globalThis.Buffer is undefined.
+      (globalThis as { Buffer?: typeof Buffer }).Buffer = undefined;
+      for (const item of expected) {
+        expect(encodeBytesToBase64(item.bytes)).toBe(item.b64);
+      }
+    } finally {
+      globalThis.Buffer = savedBuffer;
+    }
+  });
+
+  it("refreshes expired wsTicket via onUnauthorized on 401 and surfaces a stalled recovery banner over retained frames", async () => {
+    vi.useFakeTimers();
+    try {
+      const pngBytes = new Uint8Array([137, 80, 78, 71]).buffer;
+      let calls = 0;
+      mocks.fetchMock.mockImplementation(async () => {
+        calls += 1;
+        if (calls === 1) {
+          return new Response(pngBytes, { status: 200, headers: { "content-type": "image/png" } });
+        }
+        return new Response("unauthorized", { status: 401 });
+      });
+
+      const onUnauthorized = vi.fn(async () => {});
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <PhysicalIosDevicePreview
+            httpBase="https://mac.local:4040"
+            deviceId="00008130-EXP"
+            authToken={null}
+            query={{ wsTicket: "old-ticket" }}
+            credentials={false}
+            background="#000"
+            onUnauthorized={onUnauthorized}
+            onInputConnected={vi.fn(async () => {})}
+          />,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // First frame renders cleanly.
+      expect(container.querySelector('[data-testid="physical-ios-device-image"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="physical-ios-device-stalled"]')).toBeNull();
+
+      // Next poll hits 401 (expired ticket): calls onUnauthorized once and displays the stalled recovery banner.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(650);
+      });
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('[data-testid="physical-ios-device-stalled"]')?.textContent).toContain("401");
+
+      // Another failed poll in the same streak does not spam onUnauthorized.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_050);
+      });
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
       act(() => root.unmount());
     } finally {
       vi.useRealTimers();

@@ -25,6 +25,8 @@ pub use hevc::*;
 pub use idle::*;
 #[cfg(feature = "native-rust-ios")]
 pub use native_backend::NativeRustIosBackend;
+#[cfg(feature = "native-rust-ios")]
+pub use native_daemon::{DaemonConfig, NativeDaemon};
 pub use phone_use::*;
 pub use protocol::*;
 pub use sidecar::*;
@@ -322,6 +324,7 @@ pub struct PhysicalIosService {
     wifi_hosts: StdMutex<BoundedWifiHosts>,
     control_epochs: StdMutex<HashMap<String, u64>>,
     locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
+    screenshot_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
     idle: IdleReclaimer,
     leases: StdMutex<ControlLockTable>,
     observations: StdMutex<HashMap<String, ObserveResult>>,
@@ -353,6 +356,7 @@ impl PhysicalIosService {
             wifi_hosts: StdMutex::new(BoundedWifiHosts::default()),
             control_epochs: StdMutex::new(HashMap::new()),
             locks: StdMutex::new(HashMap::new()),
+            screenshot_locks: StdMutex::new(HashMap::new()),
             idle: IdleReclaimer::new(config),
             leases: StdMutex::new(ControlLockTable::default()),
             observations: StdMutex::new(HashMap::new()),
@@ -370,6 +374,14 @@ impl PhysicalIosService {
     }
     fn lock(&self, id: &str) -> Arc<Mutex<()>> {
         self.locks
+            .lock()
+            .unwrap()
+            .entry(id.into())
+            .or_default()
+            .clone()
+    }
+    fn screenshot_lock(&self, id: &str) -> Arc<Mutex<()>> {
+        self.screenshot_locks
             .lock()
             .unwrap()
             .entry(id.into())
@@ -508,6 +520,9 @@ impl PhysicalIosService {
     pub async fn screenshot_png(&self, id: &str) -> Result<Vec<u8>, PhysicalIosError> {
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
+        self.ensure(&id, false)?;
+        let lock = self.screenshot_lock(&id);
+        let _guard = lock.lock().await;
         self.ensure(&id, false)?;
         self.has_device_activity.store(true, Ordering::Release);
         self.idle.record_activity_at(&id, Instant::now());

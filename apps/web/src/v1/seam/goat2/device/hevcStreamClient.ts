@@ -320,7 +320,14 @@ export interface HevcStreamOptions {
   /** A JSON text frame {ok:false, code, message} from the bridge; the stream stops and does not reconnect. */
   onStreamError?: (error: { code: string; message: string }) => void;
   framing?: 'annexb' | 'display-service'; videoMessageType?: number; onMessage?: (type: number, payload: Uint8Array) => void;
-  maxDecodeQueueSize?: number; WebSocket?: typeof WebSocket; VideoDecoder?: typeof VideoDecoder; EncodedVideoChunk?: typeof EncodedVideoChunk;
+  maxDecodeQueueSize?: number;
+  /** Reconnect if waiting for an IDR keyframe exceeds this many milliseconds (default 3000; 0 disables). */
+  keyframeWaitTimeoutMs?: number;
+  /** Reconnect if chunks are fed to VideoDecoder without output for this many milliseconds (default 3000; 0 disables). */
+  decoderStallTimeoutMs?: number;
+  /** Reconnect if no frame is decoded after opening the socket within this many milliseconds (default 12000; 0 disables). */
+  firstFrameTimeoutMs?: number;
+  WebSocket?: typeof WebSocket; VideoDecoder?: typeof VideoDecoder; EncodedVideoChunk?: typeof EncodedVideoChunk;
   requestAnimationFrame?: typeof requestAnimationFrame; cancelAnimationFrame?: typeof cancelAnimationFrame;
 }
 export interface HevcStreamClient {
@@ -336,12 +343,60 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   let format: 'hvcc' | 'annexb' = 'annexb', parameterRevision = 0, decoderEpoch = 0;
   let lastConfig: VideoDecoderConfig | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null, retryAttempts = 0;
+  let keyframeWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  let decoderStallTimer: ReturnType<typeof setTimeout> | null = null;
+  let firstFrameTimer: ReturnType<typeof setTimeout> | null = null;
+  let hasDecodedFrame = false;
   let probeBuffer: Array<{ readonly key: boolean; readonly nalus: Uint8Array[] }> = [];
   let probeOverflowed = false;
   let consumeChain: Promise<void> = Promise.resolve();
   const request = options.requestAnimationFrame ?? globalThis.requestAnimationFrame;
   const cancel = options.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
-  const maxQueue = () => Math.max(1, options.maxDecodeQueueSize ?? 2);
+  const maxQueue = () => Math.max(1, options.maxDecodeQueueSize ?? 8);
+  const keyframeWaitMs = () => options.keyframeWaitTimeoutMs ?? 3_000;
+  const decoderStallMs = () => options.decoderStallTimeoutMs ?? 3_000;
+  const firstFrameMs = () => options.firstFrameTimeoutMs ?? 12_000;
+  const clearWatchdogs = () => {
+    if (keyframeWaitTimer !== null) { clearTimeout(keyframeWaitTimer); keyframeWaitTimer = null; }
+    if (decoderStallTimer !== null) { clearTimeout(decoderStallTimer); decoderStallTimer = null; }
+    if (firstFrameTimer !== null) { clearTimeout(firstFrameTimer); firstFrameTimer = null; }
+  };
+  const clearKeyframeWaitTimer = () => {
+    if (keyframeWaitTimer !== null) { clearTimeout(keyframeWaitTimer); keyframeWaitTimer = null; }
+  };
+  const clearDecoderStallTimer = () => {
+    if (decoderStallTimer !== null) { clearTimeout(decoderStallTimer); decoderStallTimer = null; }
+  };
+  const armKeyframeWaitTimer = (token: number) => {
+    const ms = keyframeWaitMs();
+    if (ms <= 0 || keyframeWaitTimer !== null || !active || generation !== token) return;
+    keyframeWaitTimer = setTimeout(() => {
+      keyframeWaitTimer = null;
+      if (active && generation === token && needsKeyframe) {
+        reconnect(new Error('Timed out waiting for HEVC keyframe'), token);
+      }
+    }, ms);
+  };
+  const armDecoderStallTimer = (token: number) => {
+    const ms = decoderStallMs();
+    if (ms <= 0 || decoderStallTimer !== null || !active || generation !== token) return;
+    decoderStallTimer = setTimeout(() => {
+      decoderStallTimer = null;
+      if (active && generation === token) {
+        reconnect(new Error('HEVC VideoDecoder stalled without emitting frames'), token);
+      }
+    }, ms);
+  };
+  const armFirstFrameTimer = (token: number) => {
+    const ms = firstFrameMs();
+    if (ms <= 0 || firstFrameTimer !== null || hasDecodedFrame || !active || generation !== token) return;
+    firstFrameTimer = setTimeout(() => {
+      firstFrameTimer = null;
+      if (active && generation === token && !hasDecodedFrame) {
+        reconnect(new Error('Timed out waiting for first HEVC video frame'), token);
+      }
+    }, ms);
+  };
   const clearPendingFrame = () => {
     if (raf !== null) {
       try { cancel?.(raf); } catch { /* ignore */ }
@@ -354,6 +409,8 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   };
   const teardown = () => {
     active = false; generation++; decoderEpoch++; configuring = false;
+    hasDecodedFrame = false;
+    clearWatchdogs();
     probeBuffer = []; probeOverflowed = false;
     lastConfig = null; timestamp = 0;
     clearPendingFrame();
@@ -385,6 +442,11 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     if (wanted && !active) { clearRetry(); retryAttempts = 0; connect(); }
   };
   const fallback = (reason: 'unsupported' | 'decoder-error', detail?: unknown) => { if (!active) return; stop(); options.onFallback(reason, detail); };
+  const recoverOrFallback = (error: unknown, token: number) => {
+    if (!active || generation !== token) return;
+    if (options.onReconnecting) reconnect(error, token);
+    else fallback('decoder-error', error);
+  };
   const presentAndClose = (frame: VideoFrame, token: number) => {
     let ok = true;
     try {
@@ -401,31 +463,51 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   const output = (frame: VideoFrame, token: number) => {
     if (!active || generation !== token) { frame.close(); return; }
     retryAttempts = 0;
+    hasDecodedFrame = true;
+    if (firstFrameTimer !== null) { clearTimeout(firstFrameTimer); firstFrameTimer = null; }
+    clearDecoderStallTimer();
     if (typeof request !== 'function') {
       presentAndClose(frame, token);
       return;
     }
-    pending?.close(); pending = frame;
+    const prev = pending;
+    pending = frame;
+    if (prev) {
+      try { prev.close(); } catch { /* ignore */ }
+    }
     if (raf === null) {
-      raf = request(() => {
-        raf = null;
+      try {
+        raf = request(() => {
+          raf = null;
+          const latest = pending;
+          pending = null;
+          if (latest) presentAndClose(latest, token);
+        });
+      } catch {
         const latest = pending;
         pending = null;
         if (latest) presentAndClose(latest, token);
-      });
+      }
     }
   };
-  const decodeAu = (key: boolean, nalus: Uint8Array[]): boolean => {
+  const decodeAu = (key: boolean, nalus: Uint8Array[], token: number): boolean => {
     if (!decoder || decoder.state === 'closed') return false;
-    if (!key && decoder.decodeQueueSize >= maxQueue()) { needsKeyframe = true; return false; }
-    if (needsKeyframe && !key) return false;
+    if (!key && decoder.decodeQueueSize >= maxQueue()) {
+      needsKeyframe = true;
+      armKeyframeWaitTimer(token);
+      return false;
+    }
+    if (needsKeyframe && !key) {
+      armKeyframeWaitTimer(token);
+      return false;
+    }
     if (key && decoder.decodeQueueSize >= maxQueue() && lastConfig && typeof decoder.reset === 'function') {
       try {
         clearPendingFrame();
         decoder.reset();
         decoder.configure(lastConfig);
       } catch (error) {
-        fallback('decoder-error', error);
+        recoverOrFallback(error, token);
         return false;
       }
     }
@@ -436,11 +518,14 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     }
     try {
       const Chunk = options.EncodedVideoChunk ?? globalThis.EncodedVideoChunk;
+      // Arm before decode() so a synchronous output() callback clears the stall timer immediately.
+      armDecoderStallTimer(token);
       decoder.decode(new Chunk({ type: key ? 'key' : 'delta', timestamp: timestamp++, data: format === 'hvcc' ? nalusToLengthPrefixedAu(au) : nalusToAnnexBAu(au) }));
       needsKeyframe = false;
+      clearKeyframeWaitTimer();
       return true;
     } catch (error) {
-      fallback('decoder-error', error);
+      recoverOrFallback(error, token);
       return false;
     }
   };
@@ -468,11 +553,12 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
         if (!active || generation !== token) return;
         for (const item of trailing) {
           if (!active || generation !== token) return;
-          if (!decodeAu(item.key, item.nalus)) break;
+          if (!decodeAu(item.key, item.nalus, token)) break;
         }
         return;
       }
       needsKeyframe = true;
+      armKeyframeWaitTimer(token);
       return;
     }
     if (!result || !Decoder) return fallback('unsupported');
@@ -482,17 +568,17 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
       if (decoder && decoder.state !== 'closed') {
         try { decoder.close(); } catch { /* ignore */ }
       }
-      decoder = new Decoder({ output: (frame) => { if (epoch !== decoderEpoch) frame.close(); else output(frame, token); }, error: (error) => { if (epoch === decoderEpoch && token === generation) fallback('decoder-error', error); } });
+      decoder = new Decoder({ output: (frame) => { if (epoch !== decoderEpoch) frame.close(); else output(frame, token); }, error: (error) => { if (epoch === decoderEpoch && token === generation) recoverOrFallback(error, token); } });
       decoder.configure(result.config);
       lastConfig = result.config;
       format = result.format;
       dirty = false;
-    } catch (error) { return fallback('decoder-error', error); }
-    if (overflowed) { needsKeyframe = true; return; }
+    } catch (error) { return recoverOrFallback(error, token); }
+    if (overflowed) { needsKeyframe = true; armKeyframeWaitTimer(token); return; }
     const replay = queued[0]?.key ? queued : [{ key: true, nalus: triggerNalus }, ...queued];
     for (const item of replay) {
       if (!active || generation !== token) return;
-      if (!decodeAu(item.key, item.nalus)) break;
+      if (!decodeAu(item.key, item.nalus, token)) break;
     }
   };
   const consumeBuffer = async (buffer: ArrayBuffer, token: number) => {
@@ -500,7 +586,10 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     let bytes: Uint8Array = new Uint8Array(buffer);
     if (options.framing === 'display-service') { const message = parseDisplayServiceFrame(bytes); if (!message) return; if (message.messageType !== (options.videoMessageType ?? 0)) { options.onMessage?.(message.messageType, message.payload); return; } bytes = message.payload; }
     const extracted = extractHevcNalus(bytes);
-    if (extracted.discontinuity) needsKeyframe = true;
+    if (extracted.discontinuity) {
+      needsKeyframe = true;
+      armKeyframeWaitTimer(token);
+    }
     if (extracted.timestampUs !== undefined && extracted.timestampUs > timestamp) {
       timestamp = extracted.timestampUs;
     }
@@ -525,13 +614,14 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
       }
       return;
     }
-    if (!vcl || !sps || !pps || (needsKeyframe && !key)) return;
+    if (!vcl || !sps || !pps) return;
+    if (needsKeyframe && !key) { armKeyframeWaitTimer(token); return; }
     if (dirty || !decoder) {
       if (!key) return;
       await configureAndDecode(nalus, token);
       return;
     }
-    decodeAu(key, nalus);
+    decodeAu(key, nalus, token);
   };
   const consume = (data: ArrayBuffer | Blob, token: number) => {
     if (data instanceof ArrayBuffer) {
@@ -541,7 +631,7 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     const pendingBuffer = data.arrayBuffer();
     consumeChain = consumeChain.then(async () => {
       let buffer: ArrayBuffer;
-      try { buffer = await pendingBuffer; } catch (error) { if (active && token === generation) fallback('decoder-error', error); return; }
+      try { buffer = await pendingBuffer; } catch (error) { if (active && token === generation) recoverOrFallback(error, token); return; }
       await consumeBuffer(buffer, token);
     });
   };
@@ -551,6 +641,9 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     const token = ++generation;
     try {
       const Socket = options.WebSocket ?? globalThis.WebSocket; socket = new Socket(options.url); socket.binaryType = 'arraybuffer';
+      socket.onopen = () => {
+        if (active && generation === token) armFirstFrameTimer(token);
+      };
       socket.onmessage = (event) => {
         if (event.data instanceof ArrayBuffer || event.data instanceof Blob) consume(event.data, token);
         else if (typeof event.data === 'string') {

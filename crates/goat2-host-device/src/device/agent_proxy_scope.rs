@@ -140,27 +140,47 @@ pub(super) struct ArtifactGrants {
 }
 
 impl ArtifactGrants {
-    /// Remember as `scope`'s the artifacts a successful daemon response lists in `result.data.artifacts`, for each
-    /// complete JSON line of `lines` (one JSON body, or NDJSON progress records and the final response). Only that
-    /// daemon-built list counts: the echoed JSON-RPC id, errors and other result fields can carry caller text. An id
-    /// keeps its first owner, so no response can move another project's artifact to this one.
+    /// Remember as `scope`'s the artifacts a successful daemon response lists in `result.data.artifacts`
+    /// (or `result.data.artifactId`), for each complete JSON line of `lines` (one JSON body, or NDJSON
+    /// `{"type":"progress",...}` records followed by `{"type":"response","response":{...}}`). Only those
+    /// daemon-built result fields count: the echoed JSON-RPC id, errors, progress events, and other fields
+    /// can carry caller text. An id keeps its first owner, so no response can move another project's artifact.
     pub(super) fn record_lines(&mut self, scope: &ProxyTokenScope, lines: &[u8]) {
         for line in lines.split(|b| *b == b'\n') {
-            let Ok(response) = serde_json::from_slice::<Value>(line) else {
+            let Ok(parsed) = serde_json::from_slice::<Value>(line) else {
                 continue;
+            };
+            // `meta.requestProgress` (`agent-device@0.21.36`) streams NDJSON progress events and wraps
+            // the final JSON-RPC object in `{"type":"response","response":<jsonrpc>}`. Plain HTTP RPC
+            // responses carry the JSON-RPC object directly at top level.
+            let response = match parsed.get("type").and_then(Value::as_str) {
+                Some("progress") => continue,
+                Some("response") => {
+                    let Some(inner) = parsed.get("response").filter(|v| v.is_object()) else {
+                        continue;
+                    };
+                    inner
+                }
+                _ => &parsed,
             };
             let result = &response["result"];
             if !response["error"].is_null() || result["ok"] != json!(true) {
                 continue;
             }
-            let Some(artifacts) = result["data"]["artifacts"].as_array() else {
-                continue;
-            };
-            for id in artifacts.iter().filter_map(|a| a["artifactId"].as_str()) {
-                if !self.by_id.contains_key(id) {
-                    self.by_id.insert(id.to_owned(), scope.clone());
-                    self.order.push_back(id.to_owned());
+            let data = &result["data"];
+            if let Some(artifacts) = data["artifacts"].as_array() {
+                for id in artifacts.iter().filter_map(|a| a["artifactId"].as_str()) {
+                    if !self.by_id.contains_key(id) {
+                        self.by_id.insert(id.to_owned(), scope.clone());
+                        self.order.push_back(id.to_owned());
+                    }
                 }
+            }
+            if let Some(id) = data["artifactId"].as_str()
+                && !self.by_id.contains_key(id)
+            {
+                self.by_id.insert(id.to_owned(), scope.clone());
+                self.order.push_back(id.to_owned());
             }
         }
         while self.order.len() > MAX_ARTIFACT_GRANTS {

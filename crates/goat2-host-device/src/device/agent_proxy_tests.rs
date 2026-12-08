@@ -474,3 +474,67 @@ async fn proxy_enforces_routes_token_consistency_rewrites_rpc_and_preflight_and_
     proxy.shutdown().await;
     server.abort();
 }
+
+#[test]
+fn artifact_grants_unwrap_ndjson_response_envelope_and_ignore_progress_or_echoed_ids() {
+    let mut grants = ArtifactGrants::default();
+    let scope_a = ProxyTokenScope {
+        host_id: "local".to_owned(),
+        project_id: Some("proj-a".to_owned()),
+    };
+    let scope_b = ProxyTokenScope {
+        host_id: "local".to_owned(),
+        project_id: Some("proj-b".to_owned()),
+    };
+
+    // Real agent-device@0.21.36 NDJSON lines: progress event followed by type:"response" envelope.
+    let ndjson = format!(
+        "{}\n{}\n",
+        json!({
+            "type": "progress",
+            "event": { "phase": "capturing", "result": { "ok": true, "data": { "artifacts": [{ "artifactId": "spoof-progress" }] } } }
+        }),
+        json!({
+            "type": "response",
+            "response": {
+                "jsonrpc": "2.0",
+                "id": { "result": { "ok": true, "data": { "artifacts": [{ "artifactId": "spoof-id" }] } } },
+                "result": {
+                    "ok": true,
+                    "data": {
+                        "artifacts": [{ "artifactId": "art-shot-1", "field": "path", "fileName": "shot.png" }]
+                    }
+                }
+            }
+        }),
+    );
+    grants.record_lines(&scope_a, ndjson.as_bytes());
+
+    assert!(grants.owned_by("art-shot-1", &scope_a));
+    assert!(!grants.owned_by("art-shot-1", &scope_b));
+    assert!(!grants.owned_by("spoof-progress", &scope_a));
+    assert!(!grants.owned_by("spoof-id", &scope_a));
+
+    // Direct `result.data.artifactId` shape is also granted, without stealing an existing owner.
+    let direct = format!(
+        "{}\n{}\n",
+        json!({
+            "jsonrpc": "2.0",
+            "id": "2",
+            "result": { "ok": true, "data": { "artifactId": "art-direct-2" } }
+        }),
+        json!({
+            "type": "response",
+            "response": {
+                "jsonrpc": "2.0",
+                "id": "3",
+                "result": { "ok": true, "data": { "artifactId": "art-shot-1" } }
+            }
+        }),
+    );
+    grants.record_lines(&scope_b, direct.as_bytes());
+
+    assert!(grants.owned_by("art-direct-2", &scope_b));
+    assert!(grants.owned_by("art-shot-1", &scope_a));
+    assert!(!grants.owned_by("art-shot-1", &scope_b));
+}

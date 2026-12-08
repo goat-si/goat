@@ -85,16 +85,26 @@ impl DaemonWsEndpoint {
 
 /// Where the supervised daemon's binary comes from.
 #[derive(Debug, Clone)]
-pub(crate) struct DaemonConfig {
-    pub(crate) data_dir: PathBuf,
-    pub(crate) host_exe: Option<PathBuf>,
-    pub(crate) dex_path: Option<PathBuf>,
-    pub(crate) auto_install: bool,
+pub struct DaemonConfig {
+    pub data_dir: PathBuf,
+    pub host_exe: Option<PathBuf>,
+    pub dex_path: Option<PathBuf>,
+    pub auto_install: bool,
     /// Run this executable directly, skipping provisioning (tests).
-    pub(crate) executable_override: Option<PathBuf>,
+    pub executable_override: Option<PathBuf>,
 }
 
 impl DaemonConfig {
+    pub fn for_data_dir(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            host_exe: std::env::current_exe().ok(),
+            dex_path: None,
+            auto_install: native_auto_install(std::env::var(AUTO_INSTALL_ENV).ok().as_deref()),
+            executable_override: None,
+        }
+    }
+
     pub(crate) fn from_sidecar(cfg: &goat2_phone::SidecarConfig) -> Self {
         Self {
             data_dir: cfg.data_dir.clone().unwrap_or_else(default_data_dir),
@@ -145,7 +155,7 @@ struct DaemonState {
 }
 
 /// Owns one `agent-iphone serve` child and its private runtime directory.
-pub(crate) struct NativeDaemon {
+pub struct NativeDaemon {
     /// Bumped on every successful start: state the previous process held (or could still apply)
     /// cannot exist in a later generation.
     generation: std::sync::atomic::AtomicU64,
@@ -169,11 +179,15 @@ fn unavailable(msg: impl Into<String>) -> PhysicalIosError {
 }
 
 impl NativeDaemon {
-    pub(crate) fn new(config: DaemonConfig) -> Self {
+    pub fn new(config: DaemonConfig) -> Self {
         Self::with_run_dir(config, runtime_dir_path())
     }
 
-    pub(crate) fn with_run_dir(config: DaemonConfig, run_dir: PathBuf) -> Self {
+    pub fn for_data_dir(data_dir: PathBuf) -> Self {
+        Self::new(DaemonConfig::for_data_dir(data_dir))
+    }
+
+    pub fn with_run_dir(config: DaemonConfig, run_dir: PathBuf) -> Self {
         Self {
             socket_path: run_dir.join("d.sock"),
             token_path: run_dir.join("ws.token"),
@@ -188,7 +202,7 @@ impl NativeDaemon {
         self.generation.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    pub(crate) fn socket_path(&self) -> &Path {
+    pub fn socket_path(&self) -> &Path {
         &self.socket_path
     }
 
@@ -267,7 +281,7 @@ impl NativeDaemon {
     }
 
     /// Stops the daemon for good (later calls fail with `SidecarUnavailable`).
-    pub(crate) async fn shutdown(&self) {
+    pub async fn shutdown(&self) {
         let mut st = self.state.lock().await;
         st.sealed = true;
         if let Some(r) = st.running.take() {
@@ -465,6 +479,45 @@ impl Drop for NativeDaemon {
             }
         }
         self.remove_runtime_dir();
+    }
+}
+
+#[async_trait::async_trait]
+impl goat2_phone::SidecarDaemonProvider for NativeDaemon {
+    async fn ensure_socket(&self) -> Result<PathBuf, goat2_phone::PhoneError> {
+        self.ensure_running()
+            .await
+            .map(|_| self.socket_path().to_path_buf())
+            .map_err(|e| goat2_phone::PhoneError::Transport(e.to_string()))
+    }
+
+    async fn is_running(&self) -> bool {
+        self.current().await.is_some()
+    }
+
+    async fn shutdown(&self) {
+        NativeDaemon::shutdown(self).await;
+    }
+}
+
+impl super::native_backend::NativeRustIosBackend {
+    /// Production backend sharing a host-owned [`NativeDaemon`] with `Goat2PhoneEngine` so
+    /// `device.*` and `screen.phone()` never spawn competing `agent-iphone serve` processes.
+    pub fn with_shared_daemon(daemon: std::sync::Arc<NativeDaemon>, data_dir: PathBuf) -> Self {
+        let mut config = goat2_phone::Goat2PhoneConfig::default();
+        config.sidecar = goat2_phone::SidecarConfig {
+            socket_path: Some(daemon.socket_path().to_path_buf()),
+            attach_existing_socket: true,
+            data_dir: Some(data_dir),
+            ..config.sidecar
+        };
+        Self::build(
+            std::sync::Arc::new(goat2_phone::Goat2PhoneAdapter::new(config)),
+            true,
+            true,
+            true,
+            Some(super::native_backend::DaemonLink::Supervised(daemon)),
+        )
     }
 }
 

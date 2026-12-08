@@ -1358,4 +1358,284 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       globalThis.requestAnimationFrame = origRaf;
     }
   });
+
+  it("aborts and resubscribes iOS AVCC when awaitingKeyframe delta-only chunks or decoder stalls keep resetting read timer (SIM-12)", async () => {
+    vi.useFakeTimers();
+    const origFetch = globalThis.fetch;
+    const origWebSocket = globalThis.WebSocket;
+    const origVideoDecoder = globalThis.VideoDecoder;
+    const origEncodedVideoChunk = globalThis.EncodedVideoChunk;
+    const origRaf = globalThis.requestAnimationFrame;
+
+    const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const aborts: boolean[] = [];
+    let decodedKeys = 0;
+    let emitOutput = false;
+    const statuses: string[] = [];
+
+    class FakeWs {
+      static readonly OPEN = 1;
+      readyState = 1;
+      binaryType = "arraybuffer";
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        queueMicrotask(() => this.onopen?.());
+      }
+      send() {}
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    class FakeChunk {
+      readonly type: string;
+      readonly timestamp: number;
+      readonly data: Uint8Array;
+      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
+        this.type = init.type;
+        this.timestamp = init.timestamp;
+        this.data = init.data;
+      }
+    }
+
+    class FakeDecoder {
+      state = "unconfigured";
+      decodeQueueSize = 0;
+      private readonly outputCb: (frame: VideoFrame) => void;
+      static async isConfigSupported() {
+        return { supported: true };
+      }
+      constructor(init: { output: (frame: VideoFrame) => void }) {
+        this.outputCb = init.output;
+      }
+      configure() {
+        this.state = "configured";
+      }
+      decode(chunk: FakeChunk) {
+        if (chunk.type === "key") decodedKeys += 1;
+        if (emitOutput) {
+          this.outputCb({
+            displayWidth: 390,
+            displayHeight: 844,
+            close: () => {},
+          } as unknown as VideoFrame);
+        }
+      }
+      close() {
+        this.state = "closed";
+      }
+    }
+
+    let avccFetches = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/stream.avcc")) {
+        const idx = avccFetches++;
+        aborts[idx] = false;
+        init?.signal?.addEventListener("abort", () => {
+          aborts[idx] = true;
+        });
+        const stream = new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            controllers[idx] = ctrl;
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response(new Uint8Array(), { status: 200 });
+    }) as unknown as typeof fetch;
+    globalThis.WebSocket = FakeWs as unknown as typeof WebSocket;
+    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
+    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
+    (globalThis as { requestAnimationFrame?: typeof requestAnimationFrame }).requestAnimationFrame =
+      undefined as unknown as typeof requestAnimationFrame;
+
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    };
+
+    const client = createDeviceStreamClient(
+      {
+        platform: "ios",
+        deviceId: "sim-freeze",
+        access: {
+          httpBase: "http://127.0.0.1:49201/api/device-hub",
+          wsBase: "ws://127.0.0.1:49201/api/device-hub",
+          query: {},
+          credentials: false,
+        },
+      },
+      { present: () => true },
+      {
+        onStatus: (status) => statuses.push(status),
+        onScreen: () => {},
+        onUnauthorized: () => {},
+        onMjpegFallback: () => {},
+        onInputConnected: () => {},
+      },
+    );
+
+    try {
+      client.start();
+      await flushMicrotasks();
+      expect(avccFetches).toBe(1);
+
+      // 1) Feed description + continuous delta-only chunks every 1s (would reset 15s read timer forever).
+      controllers[0]?.enqueue(packAvcc([{ type: 1, payload: Uint8Array.of(0x01, 0x64, 0x00, 0x28) }]));
+      await flushMicrotasks();
+      for (let sec = 0; sec < 5; sec++) {
+        if (!aborts[0]) {
+          controllers[0]?.enqueue(packAvcc([{ type: 3, payload: Uint8Array.of(0x00, 0x00, 0x00, 0x01, 0x41) }]));
+        }
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+
+      // Keyframe wait watchdog (4s) must abort stream 0 and resubscribe stream 1.
+      expect(aborts[0]).toBe(true);
+      expect(avccFetches).toBe(2);
+      expect(decodedKeys).toBe(0);
+
+      // 2) On stream 1, send description + keyframe, but simulate a silently stalled decoder (no output).
+      controllers[1]?.enqueue(
+        packAvcc([
+          { type: 1, payload: Uint8Array.of(0x01, 0x64, 0x00, 0x28) },
+          { type: 2, payload: Uint8Array.of(0x00, 0x00, 0x00, 0x01, 0x65) },
+        ]),
+      );
+      await flushMicrotasks();
+      expect(decodedKeys).toBe(1);
+      for (let sec = 0; sec < 9; sec++) {
+        if (!aborts[1]) {
+          controllers[1]?.enqueue(packAvcc([{ type: 3, payload: Uint8Array.of(0x00, 0x00, 0x00, 0x01, 0x41) }]));
+        }
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+
+      // Decoder stall watchdog (8s) must abort stream 1 and resubscribe stream 2.
+      expect(aborts[1]).toBe(true);
+      expect(avccFetches).toBe(3);
+
+      // 3) On stream 2, decoder outputs normally -> enters streaming and stays healthy.
+      emitOutput = true;
+      controllers[2]?.enqueue(
+        packAvcc([
+          { type: 1, payload: Uint8Array.of(0x01, 0x64, 0x00, 0x28) },
+          { type: 2, payload: Uint8Array.of(0x00, 0x00, 0x00, 0x01, 0x65) },
+        ]),
+      );
+      await flushMicrotasks();
+      expect(statuses.at(-1)).toBe("streaming");
+      expect(aborts[2]).toBe(false);
+    } finally {
+      client.stop();
+      globalThis.fetch = origFetch;
+      globalThis.WebSocket = origWebSocket;
+      globalThis.VideoDecoder = origVideoDecoder;
+      globalThis.EncodedVideoChunk = origEncodedVideoChunk;
+      globalThis.requestAnimationFrame = origRaf;
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries Android reset-video after 5s when androidKeyframeRequested stays stuck without an IDR", async () => {
+    vi.useFakeTimers();
+    const origFetch = globalThis.fetch;
+    const origWebSocket = globalThis.WebSocket;
+    const origVideoDecoder = globalThis.VideoDecoder;
+    const origEncodedVideoChunk = globalThis.EncodedVideoChunk;
+
+    const sentMessages: string[] = [];
+    let activeWs: { onopen: (() => void) | null; onmessage: ((e: { data: unknown }) => void) | null } | null = null;
+    class FakeWs {
+      static readonly OPEN = 1;
+      readyState = 1;
+      binaryType = "";
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      send = vi.fn((payload: string) => {
+        sentMessages.push(payload);
+      });
+      close = vi.fn();
+      constructor() {
+        activeWs = this;
+        queueMicrotask(() => this.onopen?.());
+      }
+    }
+    class FakeDecoder {
+      static isConfigSupported = vi.fn(async () => ({ supported: true }));
+      state = "unconfigured";
+      decodeQueueSize = 0;
+      configure = vi.fn(() => {
+        this.state = "configured";
+      });
+      decode = vi.fn();
+      close = vi.fn(() => {
+        this.state = "closed";
+      });
+    }
+    class FakeChunk {
+      constructor(public init: EncodedVideoChunkInit) {}
+    }
+
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })) as unknown as typeof fetch;
+    globalThis.WebSocket = FakeWs as unknown as typeof WebSocket;
+    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
+    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
+
+    const client = createDeviceStreamClient(
+      {
+        platform: "android",
+        deviceId: "emulator-5554",
+        access: { httpBase: "http://127.0.0.1:49201", wsBase: "ws://127.0.0.1:49201", query: {}, credentials: false },
+      },
+      { present: () => true },
+      {
+        onStatus: () => {},
+        onScreen: () => {},
+        onUnauthorized: () => {},
+        onMjpegFallback: () => {},
+        onInputConnected: () => {},
+      },
+    );
+
+    const deltaBuf = Uint8Array.of(0, 0, 0, 1, 0x41, 0x9a, 0x01).buffer;
+    const spsIdr = Uint8Array.of(0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1e, 0, 0, 0, 1, 0x65, 0x88, 0x84).buffer;
+
+    try {
+      client.start();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+      expect(activeWs).not.toBeNull();
+
+      // Send delta while unconfigured -> triggers 1 reset-video and arms 5s retry timer.
+      activeWs?.onmessage?.({ data: deltaBuf });
+      activeWs?.onmessage?.({ data: deltaBuf });
+      expect(sentMessages.filter((m) => m.includes("reset-video"))).toHaveLength(1);
+
+      // Before 5s elapses, no spam.
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(sentMessages.filter((m) => m.includes("reset-video"))).toHaveLength(1);
+
+      // After 5s with no IDR, automatically retries reset-video.
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(sentMessages.filter((m) => m.includes("reset-video"))).toHaveLength(2);
+
+      // Once SPS+IDR arrives, retry timer is cleared and no further reset-video fires.
+      activeWs?.onmessage?.({ data: spsIdr });
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sentMessages.filter((m) => m.includes("reset-video"))).toHaveLength(2);
+    } finally {
+      client.stop();
+      globalThis.fetch = origFetch;
+      globalThis.WebSocket = origWebSocket;
+      globalThis.VideoDecoder = origVideoDecoder;
+      globalThis.EncodedVideoChunk = origEncodedVideoChunk;
+      vi.useRealTimers();
+    }
+  });
 });

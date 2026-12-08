@@ -496,6 +496,81 @@ async fn unknown_effect_triggers_uncatchable_taint_abort_piercing_try_catch() {
         adapter.is_tainted(&device_id).await.unwrap(),
         "underlying phone session must be marked tainted"
     );
+
+    // Next cell BEFORE observe must still refuse with tainted_session.
+    let blocked = run_cell(
+        &supervisor,
+        "t-taint",
+        "turn-taint-2",
+        "cell-3",
+        r#"
+            const phone = await screen.phone();
+            try {
+                await phone.tap('@e2');
+                return { ok: true };
+            } catch (e) {
+                return { ok: false, code: e.code };
+            }
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(blocked.frame["status"], "completed", "{}", blocked.frame);
+    assert_eq!(blocked.frame["value"]["code"], "tainted_session");
+
+    // Observing while locked must NOT clear taint.
+    driver.set_locked(true);
+    let locked_obs = run_cell(
+        &supervisor,
+        "t-taint",
+        "turn-taint-3",
+        "cell-4",
+        r#"
+            const phone = await screen.phone();
+            const obs = await phone.observe();
+            return { locked: obs.locked };
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        locked_obs.frame["status"], "completed",
+        "{}",
+        locked_obs.frame
+    );
+    assert_eq!(locked_obs.frame["value"]["locked"], true);
+    assert!(
+        adapter.is_tainted(&device_id).await.unwrap(),
+        "locked observe must not clear session taint"
+    );
+
+    // Clean unlocked observe clears taint and unblocks subsequent mutations (SIM-03).
+    driver.set_locked(false);
+    let recovered = run_cell(
+        &supervisor,
+        "t-taint",
+        "turn-taint-4",
+        "cell-5",
+        r#"
+            const phone = await screen.phone();
+            const obs = await phone.observe();
+            const tap = await phone.tap('@e2');
+            return { snapshotId: obs.snapshotId, tappedRef: tap.refId };
+        "#,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        recovered.frame["status"], "completed",
+        "{}",
+        recovered.frame
+    );
+    assert_eq!(recovered.frame["value"]["tappedRef"], "@e2");
+    assert!(
+        !adapter.is_tainted(&device_id).await.unwrap(),
+        "clean unlocked observe must clear session taint"
+    );
+    assert_eq!(driver.tapped_refs(), vec!["@e2".to_owned()]);
 }
 
 #[tokio::test]
@@ -918,6 +993,7 @@ async fn phone_bind_surfaces_honest_phone_unavailable_when_sidecar_not_provision
             dex_path: None,
             auto_install: false,
             request_timeout: std::time::Duration::from_secs(5),
+            daemon_provider: None,
         },
         ..goat2_phone::Goat2PhoneConfig::default()
     }));
@@ -1100,4 +1176,208 @@ async fn sync_device_paused_and_control_disabled_never_provision_or_spawn_idle_s
         !dir.path().join("tools").exists(),
         "sync calls must not create or download into <data_dir>/tools"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforces_fail_closed_guards()
+ {
+    use base64::Engine as _;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_path = tmp.path().join("observe-img.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    // Minimal valid 1x1 PNG header+payload.
+    let fake_png: Vec<u8> = vec![
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    ];
+    let fake_png_b64 = base64::engine::general_purpose::STANDARD.encode(&fake_png);
+    let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let mode_srv = Arc::clone(&mode);
+    let saw_include_image = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let saw_include_image_srv = Arc::clone(&saw_include_image);
+    let png_b64_srv = fake_png_b64.clone();
+
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let method = req["method"].as_str().unwrap_or("");
+            let resp = match method {
+                "observe" => {
+                    let wants_img = req["params"]["includeImage"].as_bool().unwrap_or(false);
+                    if wants_img {
+                        saw_include_image_srv.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    }
+                    let current_mode = mode_srv.load(std::sync::atomic::Ordering::Acquire);
+                    let (locked, elements) = match current_mode {
+                        1 => (true, json!([])),
+                        2 => (
+                            false,
+                            json!([
+                                {
+                                    "elementRef": { "snapshotId": "snap-1", "refId": "@e1" },
+                                    "role": "button",
+                                    "label": "Continue",
+                                    "value": null,
+                                    "bounds": { "x": 10.0, "y": 10.0, "width": 100.0, "height": 40.0 },
+                                    "enabled": true,
+                                    "isSecure": false
+                                },
+                                {
+                                    "elementRef": { "snapshotId": "snap-1", "refId": "@e2" },
+                                    "role": "text_field",
+                                    "label": "Password",
+                                    "value": "secret-pass",
+                                    "bounds": { "x": 10.0, "y": 60.0, "width": 200.0, "height": 40.0 },
+                                    "enabled": true,
+                                    "isSecure": true
+                                }
+                            ]),
+                        ),
+                        _ => (false, json!([])),
+                    };
+                    let mut detail = json!({
+                        "method": "phone.observe",
+                        "deviceId": "ios-img-1",
+                        "snapshotId": "snap-1",
+                        "platform": "physical_ios",
+                        "orientation": "portrait",
+                        "foregroundBundle": "com.apple.Preferences",
+                        "locked": locked,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "elements": elements,
+                        "imageIncluded": wants_img,
+                    });
+                    if wants_img {
+                        detail["screenshotBase64"] = json!(png_b64_srv);
+                    }
+                    json!({
+                        "id": req["id"],
+                        "ok": true,
+                        "result": {
+                            "verdict": "confirmed",
+                            "effect": "done",
+                            "snapshotId": "snap-1",
+                            "errorCode": null,
+                            "nothingSent": false,
+                            "detail": detail,
+                        }
+                    })
+                }
+                _ => json!({
+                    "id": req["id"],
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": method }
+                }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock_path));
+    let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
+    let make_ctx = |image_bytes: u32| PhoneCallCtx {
+        thread: goat2_contracts::ThreadId::new("t-obs-img"),
+        run_id: goat2_contracts::RunId::new("run-obs-img"),
+        turn_id: "turn-1".into(),
+        cell_id: "cell-1".into(),
+        call_id: 1,
+        binding: Some(PhoneBinding {
+            device_id: "ios-img-1".into(),
+            control_epoch: None,
+        }),
+        target_ref: None,
+        limits: AppLimits {
+            image_bytes,
+            ..AppLimits::default()
+        },
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+    };
+
+    // 1. screenshot: true attaches PNG AppImage, sets imageIncluded: true + imageRef, strips base64.
+    let reply_shot = engine
+        .call(
+            make_ctx(1_048_576),
+            PhoneMethod::PhoneObserve,
+            json!({ "screenshot": true }),
+        )
+        .await
+        .expect("observe({ screenshot: true }) succeeds");
+    assert_eq!(reply_shot.value["imageIncluded"], json!(true));
+    assert_eq!(reply_shot.value["mimeType"], json!("image/png"));
+    assert!(reply_shot.value.get("screenshotBase64").is_none());
+    let img = reply_shot.image.expect("PNG AppImage attached");
+    assert_eq!(img.mime_type, "image/png");
+    assert_eq!(img.bytes, fake_png);
+    assert_eq!(reply_shot.value["imageRef"], json!(img.image_ref));
+
+    // 2. includeMedia: true also attaches PNG AppImage.
+    let reply_media = engine
+        .call(
+            make_ctx(1_048_576),
+            PhoneMethod::PhoneObserve,
+            json!({ "includeMedia": true }),
+        )
+        .await
+        .expect("observe({ includeMedia: true }) succeeds");
+    assert_eq!(reply_media.value["imageIncluded"], json!(true));
+    assert!(reply_media.image.is_some());
+    assert_eq!(
+        saw_include_image.load(std::sync::atomic::Ordering::Acquire),
+        2
+    );
+
+    // 3. Fail-closed on locked device: withholds PNG even when screenshot: true.
+    mode.store(1, std::sync::atomic::Ordering::Release);
+    let reply_locked = engine
+        .call(
+            make_ctx(1_048_576),
+            PhoneMethod::PhoneObserve,
+            json!({ "screenshot": true }),
+        )
+        .await
+        .expect("observe on locked device succeeds without pixels");
+    assert_eq!(reply_locked.value["imageIncluded"], json!(false));
+    assert!(reply_locked.value.get("imageRef").is_none());
+    assert!(reply_locked.image.is_none());
+
+    // 4. Fail-closed on secure element even when maxElements truncates the list before it.
+    mode.store(2, std::sync::atomic::Ordering::Release);
+    let reply_secure = engine
+        .call(
+            make_ctx(1_048_576),
+            PhoneMethod::PhoneObserve,
+            json!({ "screenshot": true, "maxElements": 1 }),
+        )
+        .await
+        .expect("observe with secure element succeeds without pixels");
+    assert_eq!(reply_secure.value["imageIncluded"], json!(false));
+    assert!(reply_secure.image.is_none());
+
+    // 5. Enforces ctx.limits.image_bytes.
+    mode.store(0, std::sync::atomic::Ordering::Release);
+    let err = engine
+        .call(
+            make_ctx(8),
+            PhoneMethod::PhoneObserve,
+            json!({ "screenshot": true }),
+        )
+        .await
+        .expect_err("oversized screenshot must fail with image_too_large");
+    assert_eq!(err.code(), "image_too_large");
+
+    server.abort();
 }

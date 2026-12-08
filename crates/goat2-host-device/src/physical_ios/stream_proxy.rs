@@ -828,8 +828,10 @@ async fn media_revoked(rx: &mut Option<watch::Receiver<u64>>) {
 const STREAM_WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const STREAM_WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 const STREAM_WS_PONG_TIMEOUT: Duration = Duration::from_secs(10);
+const STREAM_WS_UPSTREAM_PONG_TIMEOUT: Duration = Duration::from_secs(2);
+const STREAM_WS_KEYFRAME_STALL_TIMEOUT: Duration = Duration::from_secs(3);
 const STREAM_WS_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
-const STREAM_WS_MAX_QUEUED_FRAMES: usize = 8;
+const STREAM_WS_MAX_QUEUED_FRAMES: usize = 24;
 const STREAM_WS_MAX_CONTROL_FRAMES: usize = 32;
 const STREAM_WS_MAX_TEXT_FRAMES: usize = 64;
 
@@ -846,6 +848,13 @@ fn is_ghev_param_sets_only_bytes(bytes: &[u8]) -> bool {
         && bytes[4] == super::hevc::WEBCODECS_VERSION
         && (bytes[5] & super::hevc::WEBCODECS_FLAG_KEYFRAME) == 0
         && (bytes[5] & super::hevc::WEBCODECS_FLAG_HAS_PARAM_SETS) != 0
+}
+
+fn is_ghev_discontinuity_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 16
+        && bytes[..4] == super::hevc::WEBCODECS_MAGIC
+        && bytes[4] == super::hevc::WEBCODECS_VERSION
+        && (bytes[5] & super::hevc::WEBCODECS_FLAG_DISCONTINUITY) != 0
 }
 
 fn is_ghev_frame_bytes(bytes: &[u8]) -> bool {
@@ -868,6 +877,7 @@ struct StreamOutboundQueue {
     text: VecDeque<Message>,
     video: VecDeque<Message>,
     awaiting_keyframe: bool,
+    awaiting_keyframe_since: Option<tokio::time::Instant>,
     close_after_drain: bool,
     aborted: bool,
 }
@@ -891,11 +901,16 @@ impl StreamOutboundQueue {
         let is_ghev = is_ghev_frame_bytes(&bytes);
         let is_key = is_ghev_keyframe_bytes(&bytes);
         let is_param_only = is_ghev_param_sets_only_bytes(&bytes);
-        if self.awaiting_keyframe && is_ghev && !is_key && !is_param_only {
+        let is_discontinuity = is_ghev_discontinuity_bytes(&bytes);
+        if (self.awaiting_keyframe || is_discontinuity) && is_ghev && !is_key && !is_param_only {
+            self.awaiting_keyframe = true;
+            self.awaiting_keyframe_since
+                .get_or_insert_with(tokio::time::Instant::now);
             return;
         }
         if is_key {
             self.awaiting_keyframe = false;
+            self.awaiting_keyframe_since = None;
             // Preserve HAS_PARAM_SETS-only frames (e.g. hvcC config) and drop stale deltas/older keyframes.
             self.video.retain(|m| match m {
                 Message::Binary(prev) => is_ghev_param_sets_only_bytes(prev),
@@ -909,7 +924,10 @@ impl StreamOutboundQueue {
         }
         if self.video.len() >= STREAM_WS_MAX_QUEUED_FRAMES {
             if is_ghev && !is_param_only {
-                self.awaiting_keyframe = true;
+                if !self.awaiting_keyframe {
+                    self.awaiting_keyframe = true;
+                    self.awaiting_keyframe_since = Some(tokio::time::Instant::now());
+                }
                 self.video.retain(|m| match m {
                     Message::Binary(prev) => {
                         is_ghev_keyframe_bytes(prev) || is_ghev_param_sets_only_bytes(prev)
@@ -922,6 +940,15 @@ impl StreamOutboundQueue {
             self.video.pop_front();
         }
         self.video.push_back(Message::Binary(bytes));
+    }
+
+    fn awaiting_keyframe_deadline(&self, timeout: Duration) -> Option<tokio::time::Instant> {
+        self.awaiting_keyframe_since.map(|since| since + timeout)
+    }
+
+    fn reset_keyframe_wait(&mut self) {
+        self.awaiting_keyframe = true;
+        self.awaiting_keyframe_since = None;
     }
 
     fn request_close(&mut self) {
@@ -952,25 +979,49 @@ impl StreamOutboundQueue {
     }
 }
 
-async fn stream_socket(
-    mut socket: WebSocket,
-    endpoint: super::SidecarWsEndpoint,
-    mut ticket: Option<watch::Receiver<bool>>,
-    revocations: &mut watch::Receiver<u64>,
-    media_revocations: &mut Option<watch::Receiver<u64>>,
-) {
-    let Ok(mut req) = endpoint.url.into_client_request() else {
-        return;
-    };
-    let Ok(auth) = format!("Bearer {}", endpoint.bearer_token).parse() else {
-        return;
-    };
+fn build_upstream_request(
+    endpoint: &super::SidecarWsEndpoint,
+) -> Option<tokio_tungstenite::tungstenite::http::Request<()>> {
+    let mut req = endpoint.url.as_str().into_client_request().ok()?;
+    let auth = format!("Bearer {}", endpoint.bearer_token).parse().ok()?;
     req.headers_mut().insert(AUTHORIZATION, auth);
     if let Some(host) = endpoint.wifi_host.as_deref()
         && let Ok(val) = host.parse()
     {
         req.headers_mut().insert("x-goat-wifi-host", val);
     }
+    Some(req)
+}
+
+async fn stream_socket(
+    socket: WebSocket,
+    endpoint: super::SidecarWsEndpoint,
+    ticket: Option<watch::Receiver<bool>>,
+    revocations: &mut watch::Receiver<u64>,
+    media_revocations: &mut Option<watch::Receiver<u64>>,
+) {
+    stream_socket_with_keyframe_timeout(
+        socket,
+        endpoint,
+        ticket,
+        revocations,
+        media_revocations,
+        STREAM_WS_KEYFRAME_STALL_TIMEOUT,
+    )
+    .await;
+}
+
+async fn stream_socket_with_keyframe_timeout(
+    mut socket: WebSocket,
+    endpoint: super::SidecarWsEndpoint,
+    mut ticket: Option<watch::Receiver<bool>>,
+    revocations: &mut watch::Receiver<u64>,
+    media_revocations: &mut Option<watch::Receiver<u64>>,
+    keyframe_stall_timeout: Duration,
+) {
+    let Some(req) = build_upstream_request(&endpoint) else {
+        return;
+    };
     let upstream = tokio::select! {
         _ = revocations.changed() => return,
         _ = media_revoked(media_revocations) => return,
@@ -992,7 +1043,7 @@ async fn stream_socket(
             }
         },
     };
-    let (_tx, mut rx) = upstream.split();
+    let (mut up_tx, mut rx) = upstream.split();
     let (mut client_tx, mut client_rx) = socket.split();
 
     let queue = Arc::new(StdMutex::new(StreamOutboundQueue::default()));
@@ -1048,6 +1099,10 @@ async fn stream_socket(
     let mut graceful_drain = false;
 
     loop {
+        let keyframe_deadline = queue
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .awaiting_keyframe_deadline(keyframe_stall_timeout);
         tokio::select! {
             biased;
             _ = revocations.changed() => break,
@@ -1061,6 +1116,51 @@ async fn stream_socket(
                     std::future::pending::<()>().await;
                 }
             } => break,
+            _ = async {
+                if let Some(deadline) = keyframe_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                // Viewer fell behind and dropped P-frames, and upstream did not emit a fresh IDR
+                // in time. Re-dial upstream so agent-iphone immediately pushes cached VPS/SPS/PPS
+                // + IDR without closing the browser WebSocket or burning its wsTicket.
+                let _ = tokio::time::timeout(
+                    STREAM_WS_UPSTREAM_PONG_TIMEOUT,
+                    up_tx.send(UpMessage::Close(None)),
+                )
+                .await;
+                let Some(redial_req) = build_upstream_request(&endpoint) else {
+                    graceful_drain = true;
+                    break;
+                };
+                match tokio::select! {
+                    biased;
+                    _ = revocations.changed() => None,
+                    _ = media_revoked(media_revocations) => None,
+                    _ = ticket_revoked(&mut ticket) => None,
+                    res = tokio::time::timeout(
+                        STREAM_WS_CONNECT_TIMEOUT,
+                        tokio_tungstenite::connect_async_with_config(redial_req, None, true),
+                    ) => Some(res),
+                } {
+                    None => break,
+                    Some(Ok(Ok((ws, _)))) => {
+                        let (new_tx, new_rx) = ws.split();
+                        up_tx = new_tx;
+                        rx = new_rx;
+                        queue
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .reset_keyframe_wait();
+                    }
+                    Some(_) => {
+                        graceful_drain = true;
+                        break;
+                    }
+                }
+            }
             _ = ping_timer.tick() => {
                 if pong_deadline.is_none() {
                     pong_deadline = Some(tokio::time::Instant::now() + STREAM_WS_PONG_TIMEOUT);
@@ -1100,6 +1200,13 @@ async fn stream_socket(
                         notify.notify_one();
                     }
                     Some(Ok(UpMessage::Ping(b))) => {
+                        // Answer upstream keepalive Ping directly so agent-iphone never drops the
+                        // proxy socket for missed Pongs, and also forward Ping to the viewer.
+                        let _ = tokio::time::timeout(
+                            STREAM_WS_UPSTREAM_PONG_TIMEOUT,
+                            up_tx.send(UpMessage::Pong(b.clone())),
+                        )
+                        .await;
                         queue
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
@@ -1378,5 +1485,125 @@ mod stream_proxy_p0_tests {
             q.push_video(axum::body::Bytes::from(vec![0xff, 0xd8, i as u8]));
         }
         assert_eq!(q.video.len(), STREAM_WS_MAX_QUEUED_FRAMES);
+    }
+
+    #[tokio::test]
+    async fn stream_socket_answers_upstream_ping_and_redials_on_awaiting_keyframe_stall() {
+        use std::sync::atomic::AtomicUsize;
+
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let upstream_conns = Arc::new(AtomicUsize::new(0));
+        let upstream_conns_srv = upstream_conns.clone();
+        let saw_upstream_pong = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_upstream_pong_srv = saw_upstream_pong.clone();
+
+        let upstream_task = tokio::spawn(async move {
+            // Connection 1: send Ping (verify Pong reply!), then flood > MAX_QUEUED_FRAMES deltas
+            // without any keyframe to force awaiting_keyframe stall, then stay silent until redial.
+            let (stream1, _) = upstream_listener.accept().await.unwrap();
+            upstream_conns_srv.fetch_add(1, Ordering::AcqRel);
+            let mut ws1 = tokio_tungstenite::accept_async(stream1).await.unwrap();
+            ws1.send(UpMessage::Ping(b"up-ping-1".to_vec().into()))
+                .await
+                .unwrap();
+            if let Ok(Some(Ok(UpMessage::Pong(p)))) =
+                tokio::time::timeout(Duration::from_secs(2), ws1.next()).await
+                && p.as_ref() == b"up-ping-1"
+            {
+                saw_upstream_pong_srv.store(true, Ordering::Release);
+            }
+            // Send a GHEV DISCONTINUITY delta (as emitted by agent-iphone on RecvError::Lagged)
+            // followed by plain deltas without any keyframe to enter awaiting_keyframe deterministically.
+            let disc_delta = super::super::hevc::encode_webcodecs_frame(
+                2000,
+                super::super::hevc::WEBCODECS_FLAG_DISCONTINUITY,
+                b"lagged-delta-frame",
+            );
+            let _ = ws1.send(UpMessage::Binary(disc_delta.into())).await;
+            let delta = super::super::hevc::encode_webcodecs_frame(2001, 0, b"plain-delta-frame");
+            let _ = ws1.send(UpMessage::Binary(delta.into())).await;
+
+            // Connection 2: stream_socket must re-dial automatically after keyframe_stall_timeout
+            // and deliver this fresh keyframe to the same client WebSocket.
+            let (stream2, _) =
+                tokio::time::timeout(Duration::from_secs(5), upstream_listener.accept())
+                    .await
+                    .expect("stream_socket must re-dial upstream on awaiting_keyframe stall")
+                    .unwrap();
+            upstream_conns_srv.fetch_add(1, Ordering::AcqRel);
+            let mut ws2 = tokio_tungstenite::accept_async(stream2).await.unwrap();
+            let recovered_key = super::super::hevc::encode_webcodecs_frame(
+                9000,
+                super::super::hevc::WEBCODECS_FLAG_KEYFRAME
+                    | super::super::hevc::WEBCODECS_FLAG_HAS_PARAM_SETS,
+                b"recovered-idr-frame",
+            );
+            ws2.send(UpMessage::Binary(recovered_key.into()))
+                .await
+                .unwrap();
+            ws2.send(UpMessage::Close(None)).await.unwrap();
+            drop(ws1);
+        });
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/ws",
+            axum::routing::get(move |ws: WebSocketUpgrade| async move {
+                ws.on_upgrade(move |socket| async move {
+                    let (_tx, mut revocations) = watch::channel(0u64);
+                    let mut media_revocations = None;
+                    stream_socket_with_keyframe_timeout(
+                        socket,
+                        super::super::SidecarWsEndpoint {
+                            url: format!("ws://{upstream_addr}/stream.hevc"),
+                            bearer_token: "tok".into(),
+                            wifi_host: None,
+                        },
+                        None,
+                        &mut revocations,
+                        &mut media_revocations,
+                        Duration::from_millis(120),
+                    )
+                    .await;
+                })
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(proxy_listener, app).await.unwrap();
+        });
+
+        let (mut client_ws, _) = tokio_tungstenite::connect_async(format!("ws://{proxy_addr}/ws"))
+            .await
+            .unwrap();
+
+        let mut saw_recovered_idr = false;
+        while let Ok(Some(Ok(msg))) =
+            tokio::time::timeout(Duration::from_secs(3), client_ws.next()).await
+        {
+            match msg {
+                UpMessage::Binary(b) if b.ends_with(b"recovered-idr-frame") => {
+                    saw_recovered_idr = true;
+                }
+                UpMessage::Close(_) => break,
+                _ => {}
+            }
+        }
+        server.abort();
+        let _ = upstream_task.await;
+        assert!(
+            saw_upstream_pong.load(Ordering::Acquire),
+            "stream_socket must answer upstream Ping with Pong on up_tx"
+        );
+        assert_eq!(
+            upstream_conns.load(Ordering::Acquire),
+            2,
+            "stream_socket must transparently re-dial upstream when stuck awaiting_keyframe"
+        );
+        assert!(
+            saw_recovered_idr,
+            "client WS must receive the fresh IDR keyframe after upstream re-dial"
+        );
     }
 }
