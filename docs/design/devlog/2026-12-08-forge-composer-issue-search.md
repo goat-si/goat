@@ -25,3 +25,11 @@ On GH-35c `a11b69f35590ae4452c2315b12f527ae34f0b25e`, four regressions failed be
 On code head `20b5ae651550ff54e4c6725e34e6cfe38ac7dad7`, workspace typecheck, ratchets, v1-lift, helper tests (211 + 281), fakeHost/composer unit tests (54), browser tests (17), contracts bless/fixtures/roundtrip (6/13/44), formatting, clippy, host check, host-forge (420), forge wiring (71), and peer routing (11) passed. An unrelated GitLab fake-transport test failed in the first helper run and passed on full rerun; a VCS status-stream test timed out in the first host-forge run and passed on full rerun.
 
 NOT RUN: post-landing rebase onto `origin/goat2`; live GitHub search.
+
+## Landed issue-list foundation
+
+Restacked first on GH-35c `da789c1265d617b91463fd4330008fa6a78e90f2`, then onto its landed squash `8b7c015b73eae0a5a2c1724a3613522c00c6fbec`. The composer consumes only number, title, URL, and state from the body-free `IssueListItem`; a regression exercises that actual shape. GH-35c's bounded comment and search paging remains unchanged. The pre-landing wiring run timed out in the unrelated VCS live-status test (70 passed); its full final-base rerun passed.
+
+On code head `98a1e84e72c6583dce006f69c3abe08ffdcccb99` the workspace typecheck, ratchets, v1-lift, helper (212 + 288), fakeHost/composer unit tests (55), browser tests (17), contracts bless/fixtures/roundtrip (6/13/44), formatting, clippy, host check, host-forge (427), forge wiring (71), and peer routing (11) passed. The earlier body-free helper run hit a GitLab fake-CLI failure and passed on full rerun.
+
+NOT RUN: live GitHub search.
