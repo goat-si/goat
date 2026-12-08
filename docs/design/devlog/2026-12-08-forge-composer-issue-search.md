@@ -33,3 +33,9 @@ Restacked first on GH-35c `da789c1265d617b91463fd4330008fa6a78e90f2`, then onto 
 On code head `98a1e84e72c6583dce006f69c3abe08ffdcccb99` the workspace typecheck, ratchets, v1-lift, helper (212 + 288), fakeHost/composer unit tests (55), browser tests (17), contracts bless/fixtures/roundtrip (6/13/44), formatting, clippy, host check, host-forge (427), forge wiring (71), and peer routing (11) passed. The earlier body-free helper run hit a GitLab fake-CLI failure and passed on full rerun.
 
 NOT RUN: live GitHub search.
+
+## Final integration tip
+
+Rebased onto `3f6baab2cee22286cd91e138c8dd327cf9ac8c38` after four unrelated host, peer, and phone changes landed. On code head `7688866bcafe904553ed9fee4d7a22b0f4690a39`, workspace typecheck, ratchets, v1-lift, helper (212 + 288), fakeHost/composer units (55), browser (17), contracts bless/fixtures/roundtrip (6/13/44), formatting, clippy, host check, host-forge (427), forge wiring (71), and peer routing (11) passed. No dSYM bundles were found. The first helper run hit an unrelated GitLab fake-CLI failure under load; the full rerun passed.
+
+NOT RUN: live GitHub search.
