@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -20,6 +20,7 @@ describe("mldsa65-keygen", () => {
     await withDir(async (dir) => {
       const privateKeyFile = join(dir, "private.pem");
       const publicKeyFile = join(dir, "public.pem");
+      await mkdir(join(dir, "repo"));
       const { publicKeyPem } = writeMldsa65Keypair({ privateKeyFile, publicKeyFile, repoRoot: join(dir, "repo") });
       const privatePem = await readFile(privateKeyFile, "utf8");
       const publicPem = await readFile(publicKeyFile, "utf8");
@@ -34,6 +35,7 @@ describe("mldsa65-keygen", () => {
 
   it("refuses to overwrite a key or to put the private key inside the repository", async () => {
     await withDir(async (dir) => {
+      await mkdir(join(dir, "repo", "..keys"), { recursive: true });
       const existing = join(dir, "existing.pem");
       await writeFile(existing, "keep me");
       assert.throws(() => writeMldsa65Keypair({ privateKeyFile: existing, publicKeyFile: join(dir, "p.pem"), repoRoot: join(dir, "repo") }));
@@ -46,6 +48,17 @@ describe("mldsa65-keygen", () => {
         () => writeMldsa65Keypair({ privateKeyFile: join(dir, "repo", "k.pem"), publicKeyFile: join(dir, "x.pem"), repoRoot: join(dir, "repo") }),
         /inside the repository/,
       );
+      // A folder whose name starts with ".." is still inside, and so is a symlink from outside into the repository.
+      assert.throws(
+        () => writeMldsa65Keypair({ privateKeyFile: join(dir, "repo", "..keys", "k.pem"), publicKeyFile: join(dir, "y.pem"), repoRoot: join(dir, "repo") }),
+        /inside the repository/,
+      );
+      await symlink(join(dir, "repo", "..keys"), join(dir, "outside-link"));
+      assert.throws(
+        () => writeMldsa65Keypair({ privateKeyFile: join(dir, "outside-link", "k.pem"), publicKeyFile: join(dir, "z.pem"), repoRoot: join(dir, "repo") }),
+        /inside the repository/,
+      );
+      await assert.rejects(stat(join(dir, "repo", "..keys", "k.pem")));
     });
   });
 });

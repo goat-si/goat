@@ -46,10 +46,11 @@ compiled-in key and refuse `--mldsa65-public-key` / `GOAT2_RELEASE_MLDSA65_PUBLI
 - download (host feed and release base): only an HTTP 404 on `SHA256SUMS.mldsa65.sig` (at any redirect hop) is absent. Any
   other status, a redirect off the allowed hosts, a curl failure, an empty or oversized body is an error in both phases. The
   optional fetch drops `-f` so curl reports the status, keeps `--max-filesize` 8 KiB and removes the body of a 404;
-- `--archive` mode: absent only when nothing exists at the sibling path (`symlink_metadata` fails) and no
-  `--mldsa65-signature` was given. A given path that is missing, an empty file, a symlink or a directory is refused;
+- `--archive` mode: absent only when `symlink_metadata` of the sibling path fails with `NotFound` and no
+  `--mldsa65-signature` was given. Any other error, a given path that is missing, an empty file, a symlink (dangling
+  too) or a directory is refused;
 - the per-archive Ed25519 mode (`<archive>.sig`, no SHA256SUMS) carries no ML-DSA-65 signature: allowed under `prefer`,
-  refused under `require`.
+  refused under `require`. `--mldsa65-signature` is refused there and on downloads, so a given path is never ignored.
 
 Order is unchanged: Ed25519 over the in-memory SHA256SUMS, then ML-DSA-65 over the same bytes, then archive SHA-256, unpack,
 staged binary SHA-256, exec.
@@ -69,6 +70,30 @@ neither key.
 
 Out of scope (R4-PQ-2): desktop electron-updater feeds (Electron's `node:crypto` has no ML-DSA), key rotation, a
 "ratchet" that turns a nightly into `require` after its first verified ML-DSA-65 update.
+
+
+## Audit (A)
+
+Terra (gpt-6.1-terra xhigh) plan audit on this memo: REQUEST_CHANGES, no P0. Disposition:
+
+| Finding | Change |
+|---|---|
+| P1 auto-update loses an opt-in `require`: a transient systemd unit does not inherit the host's environment | `server_update_argv` carries `--mldsa65-policy <policy>` read from the host's `GOAT2_RELEASE_MLDSA65_POLICY` (`pq::policy_from_env`); a malformed value stops the update; test parses the argv back |
+| P1 filesystem errors read as absent | `sibling_signature_if_present`: only `ErrorKind::NotFound` is absent; a directory, a dangling symlink, an empty file or an unreadable folder is refused under both policies (tests) |
+| P1 an explicit `--mldsa65-signature` silently ignored in direct archive mode | refused unless the signed-SHA256SUMS archive mode is selected, and refused on downloads |
+| P2 source precedence | the flag wins over the variable (both land in `Options::mldsa65_policy`); stable refuses `prefer` from either; nightly may lower to `prefer` (owner brief) |
+| P2 test matrix | mirror test covers 404, 404 after an allowed redirect, 403, 500, empty, oversized, foreign, off-host redirect, for host feed and release base, under both policies |
+
+Terra code review round 1 on `fdbe479bb`: REQUEST_CHANGES. Disposition:
+
+| Finding | Change |
+|---|---|
+| P1 `goat2 update apply` (`crates/goat2-host-cli/src/cli/update_cmd.rs`) built `Options` without the policy variable | `execute_apply` reads `pq::policy_from_env` (malformed = `invalid_mldsa65_policy`) and passes it to `execute_apply_with_policy`; test: require refuses on a keyless build, prefer reaches the Ed25519 check |
+| P1 keygen's lexical repo check (a `..keys` folder, a symlink into the repo) | parent folder and repo root resolved with `realpath`, whole-segment comparison; tests for both cases |
+| note: GOAT 1 `packages/v1/client-runtime/src/connection/outdatedHostUpdate.ts:71` recovers a host blocked by the protocol gate | separate client path, no signature policy; out of scope |
+
+Mutation proof: making `pq::check` skip a present signature under prefer fails 3 tests (`check_applies_the_two_phase_table`,
+`a_corrupt_oversized_or_foreign_ml_dsa_signature_is_refused`, `a_pq_host_downloads_the_ml_dsa_signature_under_both_policies`); restored.
 
 ## Tests (red -> green)
 

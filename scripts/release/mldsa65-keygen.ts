@@ -14,9 +14,15 @@ import { deriveMlDsa65PublicKeyPem, signMlDsa65Base64, verifyMlDsa65Base64 } fro
 /** The repository this script lives in: a private key is never written inside it. */
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "..", "..");
 
+/** Whether `child` is `parent` or below it, by whole path segments (a folder named `..keys` is inside). */
 function inside(parent: string, child: string): boolean {
   const rel = NodePath.relative(parent, child);
-  return rel === "" || (!rel.startsWith("..") && !NodePath.isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${NodePath.sep}`) && !NodePath.isAbsolute(rel));
+}
+
+/** `file` with its existing parent folder resolved through symlinks (`realpath`). */
+function realFile(file: string): string {
+  return NodePath.join(NodeFS.realpathSync(NodePath.dirname(file)), NodePath.basename(file));
 }
 
 /**
@@ -28,9 +34,10 @@ export function writeMldsa65Keypair(input: {
   readonly publicKeyFile: string;
   readonly repoRoot?: string;
 }): { readonly publicKeyPem: string } {
-  const privateKeyFile = NodePath.resolve(input.privateKeyFile);
-  const publicKeyFile = NodePath.resolve(input.publicKeyFile);
-  if (inside(NodePath.resolve(input.repoRoot ?? REPO_ROOT), privateKeyFile)) {
+  // Both through realpath, so a symlink outside pointing into the repository is caught too.
+  const privateKeyFile = realFile(NodePath.resolve(input.privateKeyFile));
+  const publicKeyFile = realFile(NodePath.resolve(input.publicKeyFile));
+  if (inside(NodeFS.realpathSync(NodePath.resolve(input.repoRoot ?? REPO_ROOT)), privateKeyFile)) {
     throw new Error("Refusing to write the ML-DSA-65 private key inside the repository: choose a path outside it.");
   }
   if (privateKeyFile === publicKeyFile) throw new Error("The private and public key paths must differ.");
