@@ -59,3 +59,6 @@ the focused peer handshake, WebSocket handler and helper transport tests passed 
 Rebased onto integration commit `aeaafb29b5`; the combined generated contract was regenerated
 and its six-test gate passed. The earlier complete gates above were on `71ff7ddfb2`.
 NOT RUN: post-rebase full Rust and web gates; these are queued for the refreshed stack.
+Rebased onto integration `5e589ef96d`; the additive fields were moved into the split client-frame
+and decoder modules. Contract generation passed all six tests after that move. Earlier full
+gates remain recorded against `71ff7ddfb2`; post-rebase gates are queued.
