@@ -11,6 +11,7 @@ export {
   type ReconnectBackoffController,
   type ReconnectBackoffOptions,
 } from "./backoff.ts";
+export { approvalRequestKind, type ApprovalRequestKind } from "./approvalKind.ts";
 export {
   GOAT2_PUSH_CAPABILITY,
   PHONE_PUSH_COALESCE_MS,
@@ -36,6 +37,17 @@ export {
 } from "./cardSync.ts";
 export { cardSnoozed, type SnoozeFields } from "./cardSnooze.ts";
 export {
+  CONTEXT_MENTION_ID_PATTERN,
+  MAX_COMPOSER_CONTEXT_RECORDS,
+  MAX_CONTEXT_FIELD_CHARS,
+  MAX_CONTEXT_LABEL_CHARS,
+  MAX_CONTEXT_MENTION_ID_CHARS,
+  sanitizeContextField,
+  sanitizeContextLabel,
+  stripControlChars,
+  truncateCodePoints,
+} from "./composerContext.ts";
+export {
   createClientWatch,
   createOwnedFlags,
   type ClientWatch,
@@ -54,6 +66,15 @@ export {
   type ChildSubagentStatus,
   type ParsedChildWakeHeader,
 } from "./childSubagents.ts";
+export {
+  decisionItemCommonFields,
+  sanitizeDecisionOptions,
+  sanitizeUserInputQuestion,
+  type DecisionItemCommonFields,
+  type ProjectedDecisionOption,
+  type ProjectedQuestionOption,
+  type ProjectedUserInputQuestion,
+} from "./decisionProjection.ts";
 export { FAILED_START_SUMMARY, isFailedStartHold } from "./failedStart.ts";
 export {
   acceptPhoneHello,
@@ -181,6 +202,16 @@ export {
   trimNonEmpty,
   type DroppedProviderFields,
 } from "./providerSanitize.ts";
+export {
+  normalizePullRequestCheckStatus,
+  normalizePullRequestChecksState,
+  normalizePullRequestMergeability,
+  normalizePullRequestReviewDecision,
+  normalizePullRequestState,
+  readOnlyPullRequestCapabilities,
+  readOnlyPullRequestViewerPermissions,
+  type PullRequestCheckStatusKnown,
+} from "./pullRequestWire.ts";
 export {
   applyQueueFoldLine,
   createQueueReplay,

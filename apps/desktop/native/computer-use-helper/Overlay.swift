@@ -691,10 +691,16 @@ final class OverlayChannel: SessionOverlay {
       self.map { !$0.isEnded } ?? false
     }, isDriverPid: isDriverPid, onEscape: { [weak self] in
       self?.write { "{\"personStop\":\"person_esc\"}\n" }
+    }, onEscapeAvailability: { [weak self] live in
+      self?.reportEscapeTap()
+      DispatchQueue.main.async { [weak self] in self?.overlay.escapeAvailable = live }
     })
     self.input = input
     input.start()
     overlay.escapeAvailable = input.escapeAvailable
+    // The host trusts the tap only from this line, never from the hello's Input Monitoring
+    // preflight: tapCreate can still fail, and the desktop drops its own Escape on true.
+    reportEscapeTap()
     let overlay = self.overlay
     Thread.detachNewThread { [self] in
       var buffer = OverlayLineBuffer()
@@ -741,6 +747,12 @@ final class OverlayChannel: SessionOverlay {
         }
       }
     }
+  }
+
+  /// Writes the tap's state as it is when the line goes out, so the last line the host reads is
+  /// the current state whatever order a change and the first report were queued in.
+  private func reportEscapeTap() {
+    write { [weak self] in EscapeTapReport.line(live: self?.input?.escapeAvailable ?? false) }
   }
 
   private func write(_ line: @escaping () -> String) {

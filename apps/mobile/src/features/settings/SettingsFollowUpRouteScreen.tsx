@@ -75,9 +75,13 @@ export function SettingsFollowUpRouteScreen() {
           ))}
         </SettingsSection>
         <Text className="px-2 text-sm text-foreground-muted">
-          {gt(
-            "Long-press the send button to use the other option for a single message. With a hardware keyboard, hold Command while sending.",
-          )}
+          {Platform.OS === "android"
+            ? gt(
+                "Long-press the send button to use the other option for a single message. With a hardware keyboard, hold Control while sending.",
+              )
+            : gt(
+                "Long-press the send button to use the other option for a single message. With a hardware keyboard, hold Command while sending.",
+              )}
         </Text>
       </ScrollView>
     </View>

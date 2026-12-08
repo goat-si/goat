@@ -84,10 +84,15 @@ pub struct LaunchedWindow {
     pub pid: u64,
     pub title: Option<String>,
     pub bounds: Option<Value>,
+    /// The driver's stacking order, higher in front.
+    pub z_index: Option<i64>,
 }
 
+/// A process's own windows in a launch_app or list_windows reply, front first by the driver's
+/// `z_index` (array order is not stacking order: the pinned macOS driver's launch_app ranks titled
+/// windows first, behind an untitled one in front), keeping array order where it has none.
 pub fn windows_of(value: &Value, pid: u64) -> Vec<LaunchedWindow> {
-    value
+    let mut windows: Vec<LaunchedWindow> = value
         .get("windows")
         .and_then(Value::as_array)
         .into_iter()
@@ -98,13 +103,27 @@ pub fn windows_of(value: &Value, pid: u64) -> Vec<LaunchedWindow> {
                 .get("window_id")?
                 .as_u64()
                 .filter(|n| *n > 0 && *n <= 9_007_199_254_740_991)?;
+            let bounds = window.get("bounds");
+            let edge = |key: &str| bounds.and_then(|b| b.get(key)).and_then(Value::as_f64);
+            // A normal window or a modal panel (an app that opens straight into an alert); a
+            // menu or menu bar item is no window to bind.
+            let layer = window.get("layer");
+            let app_layer = layer.is_none()
+                || layer.and_then(Value::as_f64).is_some_and(|l| {
+                    l == 0.0
+                        || (l == super::windows::MODAL_PANEL_LAYER as f64
+                            && super::windows::app_window_layer(
+                                Some(super::windows::MODAL_PANEL_LAYER),
+                                edge("width"),
+                                edge("height"),
+                            ))
+                });
             if window.get("pid").is_some_and(|p| p.as_u64() != Some(pid))
-                || window.get("layer").is_some_and(|l| l.as_f64() != Some(0.0))
+                || !app_layer
                 || window.get("is_on_screen") == Some(&Value::Bool(false))
             {
                 return None;
             }
-            let bounds = window.get("bounds");
             if let Some(bounds) = bounds.and_then(Value::as_object)
                 && ["width", "height"].iter().any(|key| {
                     bounds
@@ -124,9 +143,12 @@ pub fn windows_of(value: &Value, pid: u64) -> Vec<LaunchedWindow> {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned),
                 bounds: bounds.cloned(),
+                z_index: window.get("z_index").and_then(Value::as_i64),
             })
         })
-        .collect()
+        .collect();
+    windows.sort_by_key(|w| std::cmp::Reverse(w.z_index));
+    windows
 }
 
 /// Additional launch state not yet held by BoundWindow.
@@ -645,6 +667,78 @@ mod launch_driver_tests {
         assert_eq!(value["pid"], 42);
         assert_eq!(driver.now_ms(), DARWIN_WINDOW_POLL_MS);
         assert_eq!(driver.polls.load(Ordering::SeqCst), 19);
+    }
+
+    /// A launch whose reply already names its windows, as the pinned macOS driver's launch_app does.
+    struct Listed(Value);
+    #[async_trait::async_trait]
+    impl LaunchDriver for Listed {
+        async fn current_control(&self) -> Result<Option<String>, Box<ScreenRunError>> {
+            Ok(Some("control".into()))
+        }
+        async fn request(
+            &self,
+            tool: &str,
+            _: Value,
+            _: Option<u64>,
+        ) -> Result<(crate::cua::driver::EnvelopeReply, u64), Box<ScreenRunError>> {
+            assert_eq!(tool, "launch_app", "the reply named a window: no poll");
+            Ok((
+                crate::cua::driver::EnvelopeReply {
+                    envelope: json!({"status":"settled","result":{"structuredContent":self.0}}),
+                    images: vec![],
+                },
+                1,
+            ))
+        }
+        fn now_ms(&self) -> i64 {
+            0
+        }
+        async fn sleep_ms(&self, _: i64) {}
+    }
+    async fn launched_window(windows: Value) -> Value {
+        let driver = Listed(json!({"pid": 42, "windows": windows}));
+        make_launch(
+            &driver,
+            "darwin",
+            &json!({"bundle_id":"com.example.Maps","bind":true}),
+            20000,
+            |_| json!({}),
+        )
+        .await
+        .unwrap()
+        .value
+        .unwrap()["windowId"]
+            .clone()
+    }
+
+    // The pinned driver's launch_app ranks titled windows first, so an untitled window in front
+    // (an app's modal) comes second in the array; its z_index says it is the front one.
+    #[tokio::test]
+    async fn launch_binds_the_front_window_by_z_index_not_array_order() {
+        let windows = json!([
+            {"window_id": 7, "pid": 42, "title": "Maps", "layer": 0, "z_index": 0, "is_on_screen": true,
+             "bounds": {"x": 0, "y": 0, "width": 1000, "height": 700}},
+            {"window_id": 55, "pid": 42, "title": "", "layer": 0, "z_index": 1, "is_on_screen": true,
+             "bounds": {"x": 300, "y": 200, "width": 420, "height": 180}}
+        ]);
+        assert_eq!(launched_window(windows).await, 55);
+        // Without stacking (other platforms' drivers), the array order still decides.
+        let unknown = json!([
+            {"window_id": 7, "pid": 42, "title": "Maps", "z_index": null},
+            {"window_id": 55, "pid": 42, "title": "", "z_index": null}
+        ]);
+        assert_eq!(launched_window(unknown).await, 7);
+    }
+
+    // An app that opens straight into an alert has only a layer-8 modal panel; it is the window.
+    #[tokio::test]
+    async fn launch_binds_a_lone_modal_panel() {
+        let windows = json!([
+            {"window_id": 55, "pid": 42, "title": "", "layer": 8, "z_index": 0, "is_on_screen": true,
+             "bounds": {"x": 300, "y": 200, "width": 420, "height": 180}}
+        ]);
+        assert_eq!(launched_window(windows).await, 55);
     }
 }
 

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLatestRef } from "../../../../lib/useLatest";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { newId } from "../../../../host/client.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { CalendarIcon, CheckIcon } from "../../../components/solar";
@@ -35,8 +36,7 @@ export function PrMilestone({ port, scope, scopeKey, allowed, blocked, current, 
   const t = useWebT();
   const entry = getEntry(port, scopeKey);
   const state = useSyncExternalStore((listener) => { entry.listeners.add(listener); return () => { entry.listeners.delete(listener); }; }, () => entry.state, () => entry.state);
-  const latestDetail = useRef(detail);
-  latestDetail.current = detail;
+  const latestDetail = useLatestRef(detail);
   const [open, setOpen] = useState(false), [query, setQuery] = useState(""), [debounced, setDebounced] = useState("");
   // ratchet-allow react-effect-hooks -- debounce searches before requesting bounded remote pages.
   useEffect(() => { const timer = window.setTimeout(() => setDebounced(query.trim()), 250); return () => window.clearTimeout(timer); }, [query]);

@@ -12,6 +12,7 @@ private val REVIEW_DIFF_EVENTS = arrayOf(
   "onPressLine",
   "onToggleComment",
   "onPressNotice",
+  "onPullToRefresh",
 )
 
 class GoatReviewDiffModule : Module() {
@@ -51,9 +52,15 @@ class GoatReviewDiffModule : Module() {
       }
       // Accept the shared prop while deriving Android's scroll range from the drawn text.
       Prop("contentWidth") { _: GoatReviewDiffView, _: Double -> }
+      Prop("contentInsetTop") { view: GoatReviewDiffView, value: Double ->
+        view.setContentInsetTop(value.toFloat())
+      }
       Prop("contentInsetBottom") { view: GoatReviewDiffView, value: Double ->
         view.setContentInsetBottom(value.toFloat())
       }
+      Prop("bounces") { _: GoatReviewDiffView, _: Boolean -> }
+      Prop("refreshEnabled") { _: GoatReviewDiffView, _: Boolean -> }
+      Prop("refreshing") { _: GoatReviewDiffView, _: Boolean -> }
       Prop("scrollEnabled") { view: GoatReviewDiffView, enabled: Boolean ->
         view.setScrollEnabled(enabled)
       }

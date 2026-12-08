@@ -105,15 +105,17 @@ export function ThreadListToolbar(props: {
     </AndroidAnchoredMenu>
   ) : null;
 
-  const goatControls = (
-    <>
-      <AndroidHeaderIconButton
-        accessibilityLabel={gt("Open notes")}
-        icon="doc.text"
-        onPress={() => navigation.navigate("Notes")}
-      />
-    </>
-  );
+  // Notes was dropped from the 4-tab GOAT 2 workspace (matching iOS HomeHeader).
+  const goatControls =
+    workspace === null ? (
+      <>
+        <AndroidHeaderIconButton
+          accessibilityLabel={gt("Open notes")}
+          icon="doc.text"
+          onPress={() => navigation.navigate("Notes")}
+        />
+      </>
+    ) : null;
 
   return (
     <View

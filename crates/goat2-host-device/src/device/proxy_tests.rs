@@ -58,6 +58,7 @@ pub(super) fn proxy_state(
         ws_ping_interval: super::proxy::DEFAULT_WS_PING_INTERVAL,
         ws_pong_timeout: super::proxy::DEFAULT_WS_PONG_TIMEOUT,
         adb_rate_limiter: Default::default(),
+        android_identity: Default::default(),
     }
 }
 
@@ -246,6 +247,7 @@ async fn control_plane_auth_cors_and_sse_events() {
         ws_ping_interval: super::proxy::DEFAULT_WS_PING_INTERVAL,
         ws_pong_timeout: super::proxy::DEFAULT_WS_PONG_TIMEOUT,
         adb_rate_limiter: Default::default(),
+        android_identity: Default::default(),
     };
     let (addr, server) = spawn_router(router_with_state(state)).await;
     let client = reqwest::Client::new();
@@ -1314,6 +1316,16 @@ async fn android_shutdown_refuses_physical_and_external_emulators_unless_explici
         (err.code, err.reason.as_str()),
         ("device_action_unavailable", "unsupported")
     );
+    // A thread may stop an emulator it did not boot only when no other thread holds it.
+    svc.open(super::DeviceOpenInput {
+        thread_id: "other".into(),
+        host_id: None,
+        device_id: "emulator-5554".into(),
+        platform: super::DevicePlatform::Android,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
     let err = svc
         .close(super::DeviceCloseInput {
             thread_id: "external".into(),

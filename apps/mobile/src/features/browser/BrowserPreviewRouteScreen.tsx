@@ -10,7 +10,7 @@ import { normalizePreviewUrl, previewPdfAssetUrl } from "@goat/shared/preview";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Image, Platform, Pressable, TextInput, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
+import { Image, KeyboardAvoidingView, Platform, Pressable, TextInput, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
@@ -509,7 +509,12 @@ function Goat2LiveViewScreen({
   const shownFrame = effectiveUnavailableReason === null ? liveView.frame : null;
 
   return (
-    <View testID="goat2-live-view-screen" className="flex-1 bg-sheet" style={{ paddingBottom: insets.bottom }}>
+    <KeyboardAvoidingView
+      testID="goat2-live-view-screen"
+      behavior="padding"
+      className="flex-1 bg-sheet"
+      style={{ paddingBottom: insets.bottom }}
+    >
       <AppBar
         title={screenTitle}
         sidebar={false}
@@ -746,7 +751,7 @@ function Goat2LiveViewScreen({
           </View>
         ) : null}
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -968,7 +973,7 @@ function BrowserAddressBar({
         returnKeyType="go"
         selectTextOnFocus
         lineBreakModeIOS="tail"
-        className="h-10 min-w-0 flex-1 rounded-full border border-input-border bg-input px-4 font-sans text-sm text-foreground"
+        className="min-h-[44px] min-w-0 flex-1 rounded-full border border-input-border bg-input px-4 font-sans text-sm text-foreground"
       />
       <ControlPill
         icon={stoppable ? "xmark" : "arrow.clockwise"}

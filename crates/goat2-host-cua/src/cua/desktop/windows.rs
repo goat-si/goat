@@ -36,6 +36,9 @@ pub struct WindowEntry {
     pub on_current_space: Option<Option<bool>>,
     /// The window server layer; menus and menu bar items list above 0.
     pub layer: Option<u64>,
+    /// The driver's stacking order, higher in front; None when it cannot see the stacking (an
+    /// off-screen window, or a driver that does not report it). Array order is not stacking order.
+    pub z_index: Option<i64>,
     /// Finder's Go to Folder sheet, by its accessibility identifier or title.
     pub goto_sheet: bool,
     /// Another sheet: attached to a window, or with a sheet role.
@@ -187,6 +190,7 @@ pub fn parse_window_list(
                 _ => None,
             },
             layer: natural(rec.get("layer")),
+            z_index: rec.get("z_index").and_then(Value::as_i64),
             goto_sheet: kind.goto_sheet,
             sheet: kind.sheet,
             panel_candidate: kind.panel_candidate,
@@ -232,20 +236,54 @@ pub fn hidden_window_status(list: Option<&Value>, pid: u64, window_id: u64) -> H
     }
 }
 
-/// A process's other top-level windows on screen in a listing, by id and title, at most eight.
+/// `kCGModalPanelWindowLevel`: the layer the pinned macOS driver lists an app's alerts, open and
+/// save panels and other app-modal dialogs at. Such a panel holds its app's key focus.
+pub const MODAL_PANEL_LAYER: u64 = 8;
+/// The driver's smallest edge for a layer-8 window to count as a modal panel; the system keeps
+/// invisible few-point helper windows on that layer too.
+const MIN_MODAL_PANEL_EDGE: f64 = 40.0;
+
+/// Whether a window server layer and size describe one of an app's own windows: a normal window
+/// (layer 0) or a modal panel. Menus, menu bar items and other accessory layers are not.
+pub fn app_window_layer(layer: Option<u64>, width: Option<f64>, height: Option<f64>) -> bool {
+    match layer.unwrap_or(0) {
+        0 => true,
+        MODAL_PANEL_LAYER => {
+            width.unwrap_or(0.0) >= MIN_MODAL_PANEL_EDGE
+                && height.unwrap_or(0.0) >= MIN_MODAL_PANEL_EDGE
+        }
+        _ => false,
+    }
+}
+
+/// An app window on screen that is more than a sliver.
+pub fn is_live_app_window(w: &WindowEntry) -> bool {
+    w.is_on_screen
+        && app_window_layer(w.layer, w.width, w.height)
+        && w.width.unwrap_or(2.0) > 1.0
+        && w.height.unwrap_or(2.0) > 1.0
+}
+
+/// Orders windows front to back by the driver's `z_index`; windows without one keep their
+/// order after the stacked ones (array order is not stacking order).
+pub fn sort_front_first(windows: &mut [WindowEntry]) {
+    windows.sort_by_key(|w| std::cmp::Reverse(w.z_index));
+}
+
+/// A process's other top-level windows on screen in a listing (modal panels included), front
+/// first, by id and title, at most eight.
 pub fn other_windows_of(windows: Option<&[WindowEntry]>, exclude: &[u64]) -> Vec<(u64, String)> {
-    windows
+    let mut shown: Vec<WindowEntry> = windows
         .unwrap_or(&[])
         .iter()
-        .filter(|w| {
-            !exclude.contains(&w.window_id)
-                && w.is_on_screen
-                && w.layer.unwrap_or(0) == 0
-                && w.width.unwrap_or(2.0) > 1.0
-                && w.height.unwrap_or(2.0) > 1.0
-        })
+        .filter(|w| !exclude.contains(&w.window_id) && is_live_app_window(w))
+        .cloned()
+        .collect();
+    sort_front_first(&mut shown);
+    shown
+        .into_iter()
         .take(8)
-        .map(|w| (w.window_id, w.title.clone()))
+        .map(|w| (w.window_id, w.title))
         .collect()
 }
 
@@ -857,5 +895,52 @@ mod stability_tests {
         let mut changed = windows.clone();
         changed[0].is_on_screen = false;
         assert_ne!(Some(first), window_stability_signature(&changed, 7));
+    }
+}
+
+#[cfg(test)]
+mod front_window_tests {
+    use super::*;
+
+    /// A list_windows({pid}) reply shaped like the pinned macOS driver's: every layer, `z_index`
+    /// higher in front, and an array order that is not the stacking order.
+    fn listing() -> Value {
+        json!({"windows": [
+            {"window_id": 7, "pid": 42, "title": "Maps", "layer": 0, "z_index": 1, "is_on_screen": true,
+             "bounds": {"x": 0, "y": 0, "width": 1000, "height": 700}},
+            {"window_id": 9, "pid": 42, "title": "Directions", "layer": 0, "z_index": 0, "is_on_screen": true,
+             "bounds": {"x": 40, "y": 40, "width": 600, "height": 500}},
+            {"window_id": 55, "pid": 42, "title": "", "layer": 8, "z_index": 2, "is_on_screen": true,
+             "bounds": {"x": 300, "y": 200, "width": 420, "height": 180}},
+            {"window_id": 60, "pid": 42, "title": "", "layer": 8, "z_index": 3, "is_on_screen": true,
+             "bounds": {"x": 0, "y": 0, "width": 4, "height": 4}},
+            {"window_id": 61, "pid": 42, "title": "", "layer": 101, "z_index": 4, "is_on_screen": true,
+             "bounds": {"x": 10, "y": 10, "width": 200, "height": 300}},
+            {"window_id": 62, "pid": 42, "title": "", "layer": 25, "z_index": 5, "is_on_screen": true,
+             "bounds": {"x": 900, "y": 0, "width": 30, "height": 24}}
+        ]})
+    }
+
+    #[test]
+    fn parse_keeps_the_drivers_stacking_order() {
+        let list = parse_window_list(Some(&listing()), 42, None).unwrap();
+        let z: Vec<_> = list.iter().map(|w| (w.window_id, w.z_index)).collect();
+        assert_eq!(z[..3], [(7, Some(1)), (9, Some(0)), (55, Some(2))]);
+        let unknown = json!({"windows": [{"window_id": 7, "pid": 42, "z_index": null}]});
+        assert_eq!(
+            parse_window_list(Some(&unknown), 42, None).unwrap()[0].z_index,
+            None
+        );
+    }
+
+    #[test]
+    fn other_windows_show_an_untitled_modal_panel_front_first() {
+        let list = parse_window_list(Some(&listing()), 42, None).unwrap();
+        // The layer-8 alert in front is listed first; the 4x4 layer-8 helper, the open menu
+        // (layer 101) and the status item (layer 25) are not app windows.
+        assert_eq!(
+            other_windows_of(Some(&list), &[7]),
+            vec![(55, String::new()), (9, "Directions".to_owned())]
+        );
     }
 }

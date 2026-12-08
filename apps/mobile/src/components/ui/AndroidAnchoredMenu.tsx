@@ -1,7 +1,7 @@
 import type { MenuAction, MenuComponentProps } from "@react-native-menu/menu";
 import type { ReactNode } from "react";
-import { use, useEffect, useEffectEvent, useRef, useState } from "react";
-import type { StyleProp, ViewInstance, ViewStyle } from "react-native";
+import { isValidElement, use, useEffect, useEffectEvent, useRef, useState } from "react";
+import type { AccessibilityState, StyleProp, ViewInstance, ViewStyle } from "react-native";
 import { Pressable, ScrollView, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 
@@ -42,8 +42,36 @@ export type AndroidAnchoredMenuProps = {
   readonly onClose?: () => void;
   readonly className?: string;
   readonly style?: StyleProp<ViewStyle>;
+  /** Names the anchor button; without it the anchor takes the label of the button it wraps. */
+  readonly accessibilityLabel?: string;
+  readonly accessibilityState?: AccessibilityState;
+  /**
+   * React Native content becomes one anchor button. A Compose button (IconButton,
+   * FloatingActionButton) publishes its own node that the anchor cannot hide, so pass it through
+   * the function form, `(open) => <IconButton onPress={open} … />`, to make it the one button.
+   */
   readonly children: ReactNode | ((open: () => void) => ReactNode);
 };
+
+type TriggerAccessibilityProps = {
+  readonly accessibilityLabel?: unknown;
+  readonly accessibilityState?: AccessibilityState;
+  readonly selected?: boolean;
+  readonly children?: ReactNode;
+};
+
+/** The label and selection of the button an anchor wraps, looking through single wrappers. */
+function wrappedButtonAccessibility(node: ReactNode): {
+  readonly label?: string;
+  readonly selected?: boolean;
+} {
+  if (!isValidElement<TriggerAccessibilityProps>(node)) return {};
+  const { accessibilityLabel, accessibilityState, selected, children } = node.props;
+  if (typeof accessibilityLabel === "string") {
+    return { label: accessibilityLabel, selected: accessibilityState?.selected ?? selected };
+  }
+  return wrappedButtonAccessibility(children);
+}
 
 /**
  * Requests are coalesced: a later request replaces the earlier one, and only the latest request's
@@ -136,6 +164,11 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
   const levelActions = (parent?.subactions ?? props.actions).filter(
     (action) => !(action.attributes?.hidden ?? false),
   );
+  // The anchor is the one button: it takes the wrapped button's label and hides that button, so
+  // Android does not expose an unlabelled anchor beside it at the same place.
+  const wrapped =
+    typeof props.children === "function" ? {} : wrappedButtonAccessibility(props.children);
+  const anchorLabel = props.accessibilityLabel ?? wrapped.label;
 
   const local =
     anchor === null || overlay === null
@@ -199,13 +232,23 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
         <Pressable
           ref={setAnchorNode}
           accessibilityRole="button"
-          accessibilityState={{ expanded: local !== null }}
+          accessibilityLabel={anchorLabel}
+          accessibilityState={{
+            ...props.accessibilityState,
+            selected: props.accessibilityState?.selected ?? wrapped.selected,
+            expanded: local !== null,
+          }}
           className={props.className}
           collapsable={false}
           style={props.style}
           onPress={open}
         >
-          <View pointerEvents="none">{props.children}</View>
+          <View
+            pointerEvents="none"
+            importantForAccessibility={anchorLabel === undefined ? "auto" : "no-hide-descendants"}
+          >
+            {props.children}
+          </View>
         </Pressable>
       )}
       {anchor === null ? null : (
@@ -232,11 +275,11 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
             ) : (
               <View
                 // No entering animation: it freezes this frame before the Compose host reports its size.
-                className="absolute overflow-hidden bg-card-alt shadow-md"
+                className="absolute overflow-hidden border border-input-border bg-card-alt shadow-md"
                 style={{
                   left,
                   width: menuWidth,
-                  borderRadius: 4 * scale,
+                  borderRadius: 12 * scale,
                   ...verticalPlacement,
                 }}
               >

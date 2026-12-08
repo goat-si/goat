@@ -306,12 +306,17 @@ impl ToolReply {
 
 /// The helper service's hello (written to stderr before the driver starts, while stdout belongs
 /// to MCP): the pid of the process that holds the grants, its bundle id and the features it
-/// advertises (GOAT 2 requires [super::helper::GOAT2_HELPER_FEATURES]).
+/// advertises (GOAT 2 requires [super::helper::GOAT2_HELPER_FEATURES]), plus the helper's own
+/// Input Monitoring preflight when it reports one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HelperHello {
     pub pid: u32,
     pub bundle_id: String,
     pub features: Vec<String>,
+    /// The hello's `inputMonitoring`: whether the helper process itself may listen to input, so
+    /// it can install the tap that turns a person's physical Esc into an emergency stop while
+    /// ignoring the Esc the driver synthesizes. None when the hello does not say (older helper).
+    pub input_monitoring: Option<bool>,
 }
 
 impl HelperHello {
@@ -329,6 +334,7 @@ impl HelperHello {
             pid: u32::try_from(value.get("pid")?.as_u64()?).ok()?,
             bundle_id: value.get("bundleId")?.as_str()?.to_owned(),
             features: super::helper::hello_features(&value),
+            input_monitoring: value.get("inputMonitoring").and_then(Value::as_bool),
         })
     }
 }
@@ -385,11 +391,18 @@ pub type EmergencyStopCallback = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 pub type HumanInputCallback =
     std::sync::Arc<dyn Fn(i64, Option<super::input_log::InputKind>) + Send + Sync>;
 
+/// Callback invoked with whether the helper's physical Esc tap is live: the value of each
+/// `{"escapeTap": <bool>}` frame on the overlay/safety channel, then `false` once when that
+/// channel's reader ends (EOF, a read error, or the driver dropping it), since no channel means
+/// no tap the host can hear. A helper older than the frame never calls it with `true`.
+pub type EscapeTapCallback = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
+
 /// Callbacks wired to the helper's overlay/safety channel (`--overlay-fd` on GOAT 2 helpers).
 #[derive(Default, Clone)]
 pub struct DriverCallbacks {
     pub on_emergency_stop: Option<EmergencyStopCallback>,
     pub on_human_input: Option<HumanInputCallback>,
+    pub on_escape_tap: Option<EscapeTapCallback>,
 }
 
 /// Overlay command acknowledgement sent back over the helper's overlay/safety channel
@@ -1752,10 +1765,6 @@ impl CuaDriver {
         extra_env: &[(String, String)],
         phase: Option<&StartupPhaseTracker>,
     ) -> Result<Self, CuaError> {
-        let DriverCallbacks {
-            on_emergency_stop,
-            on_human_input,
-        } = callbacks;
         write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
@@ -1791,12 +1800,8 @@ impl CuaDriver {
                     })?;
             let pid = spawned.transport.id();
             let lifecycle = spawned.transport.lifecycle();
-            let (overlay_tx, overlay_tasks) = attach_overlay_channel(
-                spawned.overlay_host,
-                on_emergency_stop,
-                on_human_input,
-                &overlay_acks,
-            );
+            let (overlay_tx, overlay_tasks) =
+                attach_overlay_channel(spawned.overlay_host, callbacks, &overlay_acks);
             spawn_stderr_reader(spawned.stderr, hello.clone());
             if let Some(tracker) = phase {
                 tracker.set(DriverStartupPhase::Metadata);
@@ -1882,7 +1887,7 @@ impl CuaDriver {
                 },
                 None => None,
             };
-            let _ = (on_emergency_stop, on_human_input);
+            let _ = callbacks;
             let (overlay_tx, overlay_tasks) = (None, OverlayTaskGuard(Vec::new()));
             if let Some(stderr) = stderr {
                 spawn_stderr_reader(stderr, hello.clone());
@@ -1992,17 +1997,12 @@ impl CuaDriver {
             let pid = transport.id();
             #[cfg(unix)]
             let (overlay_tx, overlay_tasks) = match overlay_host {
-                Some(host_stream) => attach_overlay_channel(
-                    host_stream,
-                    on_emergency_stop,
-                    on_human_input,
-                    &overlay_acks,
-                ),
+                Some(host_stream) => attach_overlay_channel(host_stream, callbacks, &overlay_acks),
                 None => (None, OverlayTaskGuard(Vec::new())),
             };
             #[cfg(not(unix))]
             let (overlay_tx, overlay_tasks) = {
-                let _ = (on_emergency_stop, on_human_input);
+                let _ = callbacks;
                 (None, OverlayTaskGuard(Vec::new()))
             };
             if let Some(stderr) = stderr {

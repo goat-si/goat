@@ -25,6 +25,13 @@ vi.mock("./WorkspaceTabsContext", () => ({
 vi.mock("./navigation-tabs", () => ({
   useEnabledNavigationTabs: () => ["bots", "threads", "inbox", "library"],
 }));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({
+    themeAppearance: "light",
+    themeId: "default",
+    systemColorsActive: false,
+  }),
+}));
 vi.mock("./WorkspaceNoTabs", () => ({ WorkspaceNoTabs: () => createElement("div", null, "no-tabs") }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("./AccountMenuPopover", () => ({

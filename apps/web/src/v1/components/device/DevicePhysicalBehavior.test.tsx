@@ -13,7 +13,7 @@ import type { ComponentProps } from "react";
 
 const state = vi.hoisted(() => ({ calls: [] as Array<{ action: string; input: unknown }>, failWith: null as string | null }));
 vi.mock("~/state/device", () => ({
-  deviceEnvironment: { physicalPause: "pause", physicalResume: "resume", physicalControlMode: "control", adbDisconnect: "disconnect", androidResume: "androidResume" },
+  deviceEnvironment: { physicalPause: "pause", physicalResume: "resume", physicalControlMode: "control", adbDisconnect: "disconnect", androidResume: "androidResume", androidControlMode: "androidControl" },
   readDevicePhysicalMeta: (d: { transport: string; paused?: boolean; allowControl?: boolean; platform: string; id: string }) => ({ transport: d.transport, paused: d.paused ?? false, allowControl: d.allowControl ?? null, wirelessAdb: d.platform === "android" && d.id.includes(":") }),
   useDeviceHubAccess: () => null, refreshDeviceHubAccess: vi.fn(),
 }));
@@ -64,6 +64,44 @@ describe("physical device controls", () => {
     expect(host.querySelector("[data-physical-control-bar]")?.textContent).toContain("Wi-Fi");
     await act(async () => button("Disconnect")!.click());
     expect(state.calls).toContainEqual({ action: "disconnect", input: { address: "10.0.0.1:5555" } });
+  });
+  const usbAndroid = (allowControl: boolean | undefined) => ({ ...device("android"), id: "R5CT1234", transport: "usb", allowControl }) as unknown as ReturnType<typeof device>;
+  it("enables control on a read-only physical Android phone", async () => {
+    await act(async () => renderWorkspace(usbAndroid(false)));
+    const bar = host.querySelector("[data-physical-control-bar]");
+    expect(bar?.textContent).toContain("Read-only");
+    expect(bar?.textContent).toContain("USB");
+    expect(button("Disable control")).toBeUndefined();
+    await act(async () => button("Enable control")!.click());
+    expect(state.calls).toEqual([{ action: "androidControl", input: { serial: "R5CT1234", allowControl: true, hostId: "local" } }]);
+  });
+  it("disables control on a physical Android phone the operator allowed", async () => {
+    await act(async () => renderWorkspace(usbAndroid(true)));
+    expect(host.querySelector("[data-physical-control-bar]")?.textContent).toContain("Control allowed");
+    expect(button("Enable control")).toBeUndefined();
+    await act(async () => button("Disable control")!.click());
+    expect(state.calls).toEqual([{ action: "androidControl", input: { serial: "R5CT1234", allowControl: false, hostId: "local" } }]);
+  });
+  it("shows why changing Android control failed", async () => {
+    state.failWith = "Device support is off";
+    await act(async () => renderWorkspace(usbAndroid(false)));
+    await act(async () => button("Enable control")!.click());
+    await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain("Device support is off"));
+    expect(button("Enable control")?.disabled).toBe(false);
+  });
+  it("offers no Android control toggle when the host does not report control", async () => {
+    await act(async () => renderWorkspace(usbAndroid(undefined)));
+    expect(host.querySelector("[data-physical-control-bar]")).not.toBeNull();
+    expect(button("Enable control")).toBeUndefined();
+    expect(button("Disable control")).toBeUndefined();
+  });
+  it("keeps the iOS bar on the iOS control route", async () => {
+    await act(async () => renderWorkspace({ ...device("ios"), allowControl: true } as unknown as ReturnType<typeof device>));
+    expect(button("Disable control")).toBeUndefined();
+    expect(button("Take over manually")).toBeDefined();
+    await act(async () => renderWorkspace(device("ios")));
+    await act(async () => button("Enable control")!.click());
+    expect(state.calls).toEqual([{ action: "control", input: { udid: "iphone", allowControl: true } }]);
   });
   it("routes lock and volume to iOS, lock only to Android", async () => {
     const pressButton = vi.fn();

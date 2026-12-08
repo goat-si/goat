@@ -23,6 +23,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.KeyEvent
 import android.view.ViewGroup
+import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
@@ -57,6 +58,11 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
   private val onComposerPasteText by EventDispatcher()
   private val onComposerContentSizeChange by EventDispatcher()
   private var applyingNativeValue = false
+  private var lastEmittedValue = ""
+  private var hasDeferredTokenSpanUpdate = false
+  private var deferredSelection: Pair<Int, Int>? = null
+  private var deferredSelectionValue: String? = null
+  private var pendingContentSizeEmit = false
   private var desiredLineHeightPx = 0
   private var lastContentHeight = 0
   private var lastContentWidth = 0
@@ -64,17 +70,21 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
   private var tokensJson = "[]"
   private var tokens: List<ComposerToken> = emptyList()
   private val redrawChipsWithIcon: (String) -> Unit = { uri ->
-    editor.text?.let { editable ->
-      editable.getSpans(0, editable.length, ComposerChipSpan::class.java)
-        .filter { it.iconUri == uri }
-        .forEach {
-          editable.setSpan(
-            it,
-            editable.getSpanStart(it),
-            editable.getSpanEnd(it),
-            editable.getSpanFlags(it)
-          )
-        }
+    if (hasComposingText()) {
+      hasDeferredTokenSpanUpdate = true
+    } else {
+      editor.text?.let { editable ->
+        editable.getSpans(0, editable.length, ComposerChipSpan::class.java)
+          .filter { it.iconUri == uri }
+          .forEach {
+            editable.setSpan(
+              it,
+              editable.getSpanStart(it),
+              editable.getSpanEnd(it),
+              editable.getSpanFlags(it)
+            )
+          }
+      }
     }
   }
   private var autoCorrect = true
@@ -101,7 +111,26 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
     )
     editor.selectionListener = { start, end ->
       if (!applyingNativeValue) {
-        emitSelectionChange(start, end)
+        val pureSelectionChange =
+          shouldEmitPureSelectionChange(editor.text.toString(), lastEmittedValue)
+        if (pureSelectionChange) {
+          // A user-driven cursor or selection move supersedes any earlier JS-deferred selection.
+          deferredSelection = null
+          deferredSelectionValue = null
+        }
+        if (!hasComposingText()) {
+          flushDeferredImeUpdates(applyDeferredSelection = !pureSelectionChange)
+        }
+        // Android updates selection before afterTextChanged runs during text edits;
+        // let afterTextChanged emit text and selection in one atomic revision.
+        if (pureSelectionChange) {
+          emitSelectionChange(start, end)
+        }
+      }
+    }
+    editor.composingFinishedListener = {
+      if (!applyingNativeValue && !hasComposingText()) {
+        flushDeferredImeUpdates(applyDeferredSelection = true)
       }
     }
     editor.pasteImagesListener = { uris ->
@@ -182,6 +211,13 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
         override fun afterTextChanged(editable: Editable?) {
           if (applyingNativeValue) return
           val nextValue = editable.toString()
+          lastEmittedValue = nextValue
+          // Any user/IME text mutation supersedes earlier deferred JS selection requests.
+          deferredSelection = null
+          deferredSelectionValue = null
+          if (!hasComposingText()) {
+            flushDeferredImeUpdates(applyDeferredSelection = false)
+          }
           val selection = currentSelectionPayload()
           nativeEventCount += 1
           onComposerChange(
@@ -191,12 +227,18 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
               "eventCount" to nativeEventCount,
             ),
           )
-          emitContentSizeIfNeeded()
+          scheduleContentSizeEmit()
         }
       },
     )
     editor.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
-      if (right - left != oldRight - oldLeft) applyTokenSpans()
+      if (right - left != oldRight - oldLeft) {
+        if (hasComposingText()) {
+          hasDeferredTokenSpanUpdate = true
+        } else {
+          applyTokenSpans(force = true)
+        }
+      }
       emitContentSizeIfNeeded()
     }
     addView(
@@ -216,35 +258,65 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
     if (mostRecentEventCount < nativeEventCount) return
 
     val value = document.optString("value")
-    if (document.optBoolean("isNativeEcho") && editor.text.toString() != value) return
+    val currentText = editor.text.toString()
+    if (document.optBoolean("isNativeEcho") && currentText != value) return
 
     val nextTokensJson = document.optString("tokensJson", "[]")
     val nextTokens = if (nextTokensJson == tokensJson) tokens else parseTokens(nextTokensJson)
     val requestedSelection = document.optJSONObject("selection")
     val previousSelectionStart = editor.selectionStart.coerceAtLeast(0)
     val previousSelectionEnd = editor.selectionEnd.coerceAtLeast(0)
-    val valueChanged = editor.text.toString() != value
+    val valueChanged = currentText != value
+    val composing = hasComposingText()
 
     applyingNativeValue = true
     try {
-      if (valueChanged) {
-        editor.setText(value)
-      }
       tokensJson = nextTokensJson
       tokens = nextTokens
-      applyTokenSpans()
-      if (requestedSelection != null) {
-        applySelection(
-          requestedSelection.optInt("start", previousSelectionStart),
-          requestedSelection.optInt("end", previousSelectionEnd),
-        )
-      } else if (valueChanged) {
-        applySelection(previousSelectionStart, previousSelectionEnd)
+      if (valueChanged) {
+        hasDeferredTokenSpanUpdate = false
+        deferredSelection = null
+        deferredSelectionValue = null
+        clearComposingSpansForControlledReset(editor.text)
+        editor.setText(value)
+        lastEmittedValue = value
+        if (composing) {
+          val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+          imm?.restartInput(editor)
+        }
+        applyTokenSpans(force = true)
+        if (requestedSelection != null) {
+          applySelection(
+            requestedSelection.optInt("start", previousSelectionStart),
+            requestedSelection.optInt("end", previousSelectionEnd),
+          )
+        } else {
+          applySelection(previousSelectionStart, previousSelectionEnd)
+        }
+      } else if (composing) {
+        val editable = editor.text
+        if (editable != null && !chipsMatchCurrentTokens(editable)) {
+          hasDeferredTokenSpanUpdate = true
+        }
+        if (requestedSelection != null && !document.optBoolean("isNativeEcho")) {
+          deferredSelection =
+            requestedSelection.optInt("start", previousSelectionStart) to
+              requestedSelection.optInt("end", previousSelectionEnd)
+          deferredSelectionValue = value
+        }
+      } else {
+        applyTokenSpans(force = false)
+        if (requestedSelection != null) {
+          applySelection(
+            requestedSelection.optInt("start", previousSelectionStart),
+            requestedSelection.optInt("end", previousSelectionEnd),
+          )
+        }
       }
     } finally {
       applyingNativeValue = false
     }
-    emitContentSizeIfNeeded()
+    scheduleContentSizeEmit()
   }
 
   fun setThemeJson(themeJson: String) {
@@ -257,7 +329,11 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
       } else {
         applySelectionTheme(parseColor(theme.optString("selection"), editor.currentTextColor))
       }
-      applyTokenSpans()
+      if (hasComposingText()) {
+        hasDeferredTokenSpanUpdate = true
+      } else {
+        applyTokenSpans(force = true)
+      }
     } catch (_: Exception) {
     }
   }
@@ -282,7 +358,11 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
   fun setFontSize(fontSize: Float) {
     editor.textSize = fontSize
     applyLineHeight()
-    applyTokenSpans()
+    if (hasComposingText()) {
+      hasDeferredTokenSpanUpdate = true
+    } else {
+      applyTokenSpans(force = true)
+    }
     editor.applyPlaceholder()
   }
 
@@ -349,7 +429,13 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
   fun focusEditor() {
     editor.requestFocus()
     val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-    imm?.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+    if (!editor.hasWindowFocus() || imm?.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT) != true) {
+      editor.post {
+        if (editor.isFocused) {
+          imm?.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+        }
+      }
+    }
   }
 
   fun blurEditor() {
@@ -385,7 +471,9 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
     } else {
       flags or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
     }
-    editor.inputType = flags
+    if (editor.inputType != flags) {
+      editor.inputType = flags
+    }
   }
 
   private fun applyLineHeight() {
@@ -432,14 +520,20 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
     )
   }
 
+  private fun scheduleContentSizeEmit() {
+    emitContentSizeIfNeeded()
+    if (pendingContentSizeEmit) return
+    pendingContentSizeEmit = true
+    editor.post {
+      pendingContentSizeEmit = false
+      emitContentSizeIfNeeded()
+    }
+  }
+
   private fun emitContentSizeIfNeeded() {
-    // The laid-out text without insets. A one-line draft reports its natural width, so
-    // JS can tell whether it fits a narrower row than the one it is laid out in; past
-    // one line only the height matters. Trailing whitespace hangs past a line without
-    // wrapping it, so getLineMax leaves it out.
-    val layout = editor.layout
-    val contentHeight = layout?.height ?: editor.measuredHeight
-    val contentWidth = if (layout?.lineCount == 1) layout.getLineMax(0).toInt() else 0
+    // Wait for Android's laid-out text instead of falling back to measuredHeight
+    // (which includes vertical insets and equals the 36dp minimum, prematurely expanding 1-line drafts).
+    val (contentWidth, contentHeight) = resolveLaidOutContentSize(editor.layout) ?: return
     if (contentHeight == lastContentHeight && contentWidth == lastContentWidth) return
     lastContentHeight = contentHeight
     lastContentWidth = contentWidth
@@ -467,8 +561,60 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
       x >= minOf(left, right) && x <= maxOf(left, right)
   }
 
-  private fun applyTokenSpans() {
+  private fun hasComposingText(): Boolean = hasActiveComposingSpan(editor.text)
+
+  private fun flushDeferredImeUpdates(applyDeferredSelection: Boolean = true) {
+    if (applyingNativeValue || hasComposingText()) return
+    val needsSpans = hasDeferredTokenSpanUpdate
+    val pendingSel = resolveDeferredSelectionToApply(
+      deferredSelection = deferredSelection,
+      deferredSelectionValue = deferredSelectionValue,
+      currentText = editor.text.toString(),
+      applyDeferredSelection = applyDeferredSelection,
+    )
+    if (!needsSpans && pendingSel == null) {
+      deferredSelection = null
+      deferredSelectionValue = null
+      return
+    }
+    applyingNativeValue = true
+    try {
+      if (needsSpans) {
+        hasDeferredTokenSpanUpdate = false
+        applyTokenSpans(force = true)
+      }
+      if (pendingSel != null) {
+        deferredSelection = null
+        deferredSelectionValue = null
+        applySelection(pendingSel.first, pendingSel.second)
+      }
+    } finally {
+      applyingNativeValue = false
+    }
+  }
+
+  private fun chipsMatchCurrentTokens(editable: Editable): Boolean {
+    val expected = tokens.filter { token ->
+      token.start >= 0 &&
+        token.end > token.start &&
+        token.end <= editable.length &&
+        editable.substring(token.start, token.end) == token.source
+    }
+    val existing = editable.getSpans(0, editable.length, ComposerChipSpan::class.java)
+      .sortedBy { editable.getSpanStart(it) }
+    if (existing.size != expected.size) return false
+    return existing.indices.all { index ->
+      val span = existing[index]
+      val token = expected[index]
+      editable.getSpanStart(span) == token.start &&
+        editable.getSpanEnd(span) == token.end &&
+        span.token == token
+    }
+  }
+
+  private fun applyTokenSpans(force: Boolean = true) {
     val editable = editor.text ?: return
+    if (!force && chipsMatchCurrentTokens(editable)) return
     editable.getSpans(
       0,
       editable.length,
@@ -496,7 +642,8 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
               } ?: resources.displayMetrics.widthPixels
               ).toFloat(),
             density = resources.displayMetrics.density,
-          )
+          ),
+          token,
         ),
         token.start,
         token.end,
@@ -521,6 +668,34 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
 
 private fun Int.withAlpha(alpha: Int): Int = (this and 0x00FFFFFF) or (alpha shl 24)
 
+internal fun hasActiveComposingSpan(editable: Editable?): Boolean =
+  editable != null && BaseInputConnection.getComposingSpanStart(editable) >= 0
+
+internal fun clearComposingSpansForControlledReset(editable: Editable?) {
+  editable?.let { BaseInputConnection.removeComposingSpans(it) }
+}
+
+internal fun shouldEmitPureSelectionChange(currentText: String, lastEmittedValue: String): Boolean =
+  currentText == lastEmittedValue
+
+internal fun resolveDeferredSelectionToApply(
+  deferredSelection: Pair<Int, Int>?,
+  deferredSelectionValue: String?,
+  currentText: String,
+  applyDeferredSelection: Boolean,
+): Pair<Int, Int>? {
+  if (!applyDeferredSelection || deferredSelection == null) return null
+  if (deferredSelectionValue != null && deferredSelectionValue != currentText) return null
+  return deferredSelection
+}
+
+internal fun resolveLaidOutContentSize(layout: android.text.Layout?): Pair<Int, Int>? {
+  if (layout == null) return null
+  val contentHeight = layout.height
+  val contentWidth = if (layout.lineCount == 1) layout.getLineMax(0).toInt() else 0
+  return contentWidth to contentHeight
+}
+
 private fun Context.resolveThemeColor(attribute: Int, fallback: Int): Int {
   val value = TypedValue()
   return if (theme.resolveAttribute(attribute, value, true)) value.data else fallback
@@ -539,7 +714,8 @@ private data class ComposerToken(
 )
 
 private class ComposerChipSpan(
-  private val chip: GoatContextChip
+  private val chip: GoatContextChip,
+  val token: ComposerToken,
 ) : ReplacementSpan() {
   val iconUri get() = chip.iconUri
 
@@ -604,6 +780,7 @@ internal class SelectionAwareEditText(
 ) : EditText(context) {
   var readOnly = false
   var selectionListener: ((Int, Int) -> Unit)? = null
+  var composingFinishedListener: (() -> Unit)? = null
   var pasteImagesListener: ((List<String>) -> Unit)? = null
   var pasteContextListener: ((Map<String, String>) -> Unit)? = null
   var pasteTextListener: ((String, Int, Int) -> Unit)? = null
@@ -689,6 +866,11 @@ internal class SelectionAwareEditText(
         afterLength: Int
       ): Boolean = deleteAdjacentChip(beforeLength, afterLength) ||
         super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+      override fun finishComposingText(): Boolean {
+        val result = super.finishComposingText()
+        composingFinishedListener?.invoke()
+        return result
+      }
     }
   }
   override fun onSelectionChanged(selStart: Int, selEnd: Int) {

@@ -5,6 +5,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -46,6 +50,8 @@ class GoatReviewDiffView(context: Context, appContext: AppContext) : ExpoView(co
   private var lastVisibleFileId: String? = null
   private var tokensResetKey = ""
   private var contentResetKey = ""
+  private var contentInsetTopPx = 0
+  private var contentInsetBottomPx = 0
 
   @Volatile private var rowsDecodeGeneration = 0
   private var tokensDecodeGeneration = 0
@@ -74,15 +80,17 @@ class GoatReviewDiffView(context: Context, appContext: AppContext) : ExpoView(co
     canvasView.onRowTap = { row, gesture, target -> handleRowTap(row, gesture, target) }
     canvasView.onViewportSizeChanged = { applyPendingInitialScroll() }
     canvasView.onVisibleRowsChanged = { first, last ->
-      onDebug(
-        mapOf(
-          "message" to "visible-range",
-          "firstRowIndex" to visibleRowIndices[first],
-          "lastRowIndex" to visibleRowIndices[last],
-          "totalRows" to rows.size,
-        ),
-      )
-      emitVisibleFile(first)
+      if (first in visibleRowIndices.indices && last in visibleRowIndices.indices) {
+        onDebug(
+          mapOf(
+            "message" to "visible-range",
+            "firstRowIndex" to visibleRowIndices[first],
+            "lastRowIndex" to visibleRowIndices[last],
+            "totalRows" to rows.size,
+          ),
+        )
+        emitVisibleFile(first)
+      }
     }
 
     addView(
@@ -156,8 +164,16 @@ class GoatReviewDiffView(context: Context, appContext: AppContext) : ExpoView(co
     canvasView.style = canvasView.style.copy(rowHeightPx = dp(value))
   }
 
+  fun setContentInsetTop(value: Float) {
+    contentInsetTopPx = max(0, dp(value).toInt())
+    canvasView.setPadding(0, contentInsetTopPx, 0, contentInsetBottomPx)
+    canvasView.setVerticalOffset(canvasView.verticalOffset())
+    canvasView.invalidate()
+  }
+
   fun setContentInsetBottom(value: Float) {
-    canvasView.setPadding(0, 0, 0, max(0, dp(value).toInt()))
+    contentInsetBottomPx = max(0, dp(value).toInt())
+    canvasView.setPadding(0, contentInsetTopPx, 0, contentInsetBottomPx)
     canvasView.setVerticalOffset(canvasView.verticalOffset())
     canvasView.invalidate()
   }
@@ -188,6 +204,13 @@ class GoatReviewDiffView(context: Context, appContext: AppContext) : ExpoView(co
       if (isCancelled()) return@execute
       val decodedRows = parseRows(value, isCancelled)
       if (isCancelled()) return@execute
+      if (decodedRows == null) {
+        post {
+          if (generation != rowsDecodeGeneration) return@post
+          onDebug(mapOf("message" to "rows-decode-failed", "error" to "Invalid rows JSON"))
+        }
+        return@execute
+      }
       val codeLayouts = prepareLayout(decodedRows)
       if (isCancelled()) return@execute
       post {
@@ -882,19 +905,20 @@ private class DiffCanvasView(context: Context) : View(context) {
     super.onDraw(canvas)
     canvas.drawColor(theme.background)
     if (rows.isEmpty()) return
-    val first = rowIndexAt(max(0, verticalOffset + canvas.clipBounds.top))
+    val topInset = paddingTop
+    val first = rowIndexAt(max(0, verticalOffset + canvas.clipBounds.top - topInset))
     val last = rowIndexAt(
-      min(max(0, rowOffsets.last() - 1), verticalOffset + canvas.clipBounds.bottom),
+      min(max(0, rowOffsets.last() - 1), verticalOffset + canvas.clipBounds.bottom - topInset),
     ).coerceAtLeast(first)
     for (index in first..last.coerceAtMost(rows.lastIndex)) {
       drawRow(
         canvas,
         rows[index],
-        rowOffsets[index] - verticalOffset,
-        rowOffsets[index + 1] - verticalOffset,
+        topInset + rowOffsets[index] - verticalOffset,
+        topInset + rowOffsets[index + 1] - verticalOffset,
       )
     }
-    drawStickyFileHeader(canvas, first)
+    drawStickyFileHeader(canvas, firstVisibleRow())
     drawHorizontalScrollIndicator(canvas)
     emitVisibleRange()
   }
@@ -919,7 +943,7 @@ private class DiffCanvasView(context: Context) : View(context) {
   fun verticalOffset(): Int = verticalOffset
 
   fun maxVerticalOffset(): Int =
-    max(0, (rowOffsets.lastOrNull() ?: 0) + paddingBottom - height)
+    max(0, paddingTop + (rowOffsets.lastOrNull() ?: 0) + paddingBottom - height)
 
   fun setHorizontalOffset(value: Int) {
     val nextOffset = value.coerceIn(0, maxHorizontalOffset())
@@ -1009,22 +1033,27 @@ private class DiffCanvasView(context: Context) : View(context) {
 
   private fun rowHitAt(y: Float): RowHit? {
     stickyFileHeader(firstVisibleRow())?.let { sticky ->
-      if (y >= max(0, sticky.top).toFloat() && y < sticky.bottom.toFloat()) {
+      val naturalTop = paddingTop + rowOffsets[sticky.index] - verticalOffset
+      if (
+        naturalTop < sticky.top &&
+        y >= max(paddingTop, sticky.top).toFloat() &&
+        y < sticky.bottom.toFloat()
+      ) {
         return rows.getOrNull(sticky.index)?.let { RowHit(it, sticky.top, sticky.bottom) }
       }
     }
-    val contentY = verticalOffset + y.toInt()
+    val contentY = verticalOffset + y.toInt() - paddingTop
     val index = rowIndexAt(contentY)
     return rows.getOrNull(index)?.takeIf { contentY in 0 until rowOffsets.last() }?.let {
       RowHit(
         row = it,
-        top = rowOffsets[index] - verticalOffset,
-        bottom = rowOffsets[index + 1] - verticalOffset,
+        top = paddingTop + rowOffsets[index] - verticalOffset,
+        bottom = paddingTop + rowOffsets[index + 1] - verticalOffset,
       )
     }
   }
 
-  private fun firstVisibleRow(): Int = rowIndexAt(verticalOffset)
+  private fun firstVisibleRow(): Int = rowIndexAt(max(0, verticalOffset))
 
   fun setViewportEventsPaused(paused: Boolean) {
     viewportEventsPaused = paused
@@ -1034,8 +1063,8 @@ private class DiffCanvasView(context: Context) : View(context) {
   private fun emitVisibleRange() {
     if (viewportEventsPaused || rows.isEmpty()) return
     if (width <= 0 || height <= 0) return
-    val first = rowIndexAt(verticalOffset)
-    val last = rowIndexAt(verticalOffset + max(1, height))
+    val first = rowIndexAt(max(0, verticalOffset - paddingTop))
+    val last = rowIndexAt(max(0, verticalOffset + max(1, height) - paddingTop))
     val range = first to last
     if (range != lastVisibleRange) {
       lastVisibleRange = range
@@ -1136,7 +1165,7 @@ private class DiffCanvasView(context: Context) : View(context) {
     }
     return FileHeaderPathLayout(
       displayPath = displayPath,
-      rect = RectF(pathX, centerY - 10f * density, pathX + pathWidth, centerY + 10f * density),
+      rect = RectF(pathX, top.toFloat(), pathX + pathWidth, bottom.toFloat()),
     )
   }
 
@@ -1265,16 +1294,25 @@ private class DiffCanvasView(context: Context) : View(context) {
     if (!collapsed) {
       textPaint.color = theme.text
       val bodyX = cardRect.left + 18f * density
-      canvas.drawText(
-        ellipsize(
-          row.commentText.ifEmpty { "Comment" },
-          textPaint,
-          cardRect.right - bodyX - 18f * density
-        ),
-        bodyX,
-        cardRect.top + 58f * density,
-        textPaint,
+      val bodyWidth = max(1, (cardRect.right - bodyX - 18f * density).toInt())
+      val bodyText = row.commentText.ifEmpty { "Comment" }
+      val bodyLayout = StaticLayout.Builder.obtain(
+        bodyText,
+        0,
+        bodyText.length,
+        TextPaint(textPaint),
+        bodyWidth,
       )
+        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+        .setIncludePad(false)
+        .setMaxLines(4)
+        .setEllipsize(TextUtils.TruncateAt.END)
+        .build()
+      canvas.save()
+      canvas.clipRect(bodyX, cardRect.top + 36f * density, cardRect.right - 12f * density, cardRect.bottom - 8f * density)
+      canvas.translate(bodyX, cardRect.top + 38f * density)
+      bodyLayout.draw(canvas)
+      canvas.restore()
     }
   }
 
@@ -1364,8 +1402,8 @@ private class DiffCanvasView(context: Context) : View(context) {
 
   private fun drawStickyFileHeader(canvas: Canvas, firstVisibleIndex: Int) {
     val sticky = stickyFileHeader(firstVisibleIndex) ?: return
-    val naturalTop = rowOffsets[sticky.index] - verticalOffset
-    if (naturalTop == sticky.top) return
+    val naturalTop = paddingTop + rowOffsets[sticky.index] - verticalOffset
+    if (naturalTop >= sticky.top) return
     drawFileRow(canvas, rows[sticky.index], sticky.top, sticky.bottom)
   }
 
@@ -1379,9 +1417,10 @@ private class DiffCanvasView(context: Context) : View(context) {
     val fileIndex = fileHeaderIndices[slot]
     val headerHeight = rowHeight(rows[fileIndex])
     val nextFileIndex = fileHeaderIndices.getOrNull(slot + 1)
+    val pinTop = paddingTop
     val top = nextFileIndex
-      ?.let { min(0, rowOffsets[it] - verticalOffset - headerHeight) }
-      ?: 0
+      ?.let { min(pinTop, paddingTop + rowOffsets[it] - verticalOffset - headerHeight) }
+      ?: pinTop
     return StickyFileHeader(fileIndex, top, top + headerHeight)
   }
 
@@ -1392,13 +1431,14 @@ private class DiffCanvasView(context: Context) : View(context) {
     val thumbWidth = max(24f * density, trackWidth * trackWidth / contentWidthPx)
     val thumbTravel = trackWidth - thumbWidth
     val left = thumbTravel * horizontalOffset / maxOffset
+    val bottom = (height - paddingBottom).toFloat().coerceAtLeast(2f * density)
     fill(
       canvas,
       withAlpha(theme.mutedText, 110),
       left,
-      height - 2f * density,
+      bottom - 2f * density,
       left + thumbWidth,
-      height.toFloat(),
+      bottom,
     )
   }
 
@@ -1475,9 +1515,9 @@ private fun indexFileHeaders(rows: List<DiffRow>): IntArray {
 private fun withAlpha(color: Int, alpha: Int): Int =
   Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
 
-private fun parseRows(value: String): List<DiffRow> = parseRows(value) { false }
+internal fun parseRows(value: String): List<DiffRow>? = parseRows(value) { false }
 
-private fun parseRows(value: String, isCancelled: () -> Boolean): List<DiffRow> {
+private fun parseRows(value: String, isCancelled: () -> Boolean): List<DiffRow>? {
   return try {
     val array = JSONArray(value)
     List(array.length()) { index ->
@@ -1507,7 +1547,7 @@ private fun parseRows(value: String, isCancelled: () -> Boolean): List<DiffRow> 
       )
     }
   } catch (_: Exception) {
-    emptyList()
+    null
   }
 }
 
@@ -1555,14 +1595,17 @@ private fun parseStringSet(value: String): Set<String> = try {
   emptySet()
 }
 
-private fun parseColor(value: String, fallback: Int): Int = try {
-  Color.parseColor(value)
-} catch (_: Exception) {
-  fallback
-}
+internal fun parseColor(value: String, fallback: Int): Int =
+  parseColorOrNull(value) ?: fallback
 
-private fun parseColorOrNull(value: String): Int? = try {
-  Color.parseColor(value)
+internal fun parseColorOrNull(value: String): Int? = try {
+  // React Native and CSS hex colors put alpha last (#RRGGBBAA); Android expects #AARRGGBB.
+  val normalized = if (value.length == 9 && value.startsWith("#")) {
+    "#${value.takeLast(2)}${value.substring(1, 7)}"
+  } else {
+    value
+  }
+  Color.parseColor(normalized)
 } catch (_: Exception) {
   null
 }

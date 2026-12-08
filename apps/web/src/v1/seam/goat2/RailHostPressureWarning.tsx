@@ -8,6 +8,7 @@ import { useWebT } from "../../../i18n/index.ts";
 import { TriangleAlertIcon } from "../../components/solar";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../components/ui/popover";
 import { formatBytes } from "../../lib/formatBytes";
+import { HintTooltip } from "./HintTooltip.tsx";
 import { type StrainKind, type StrainedMachine, strainedMachines, useFleetLoad } from "./hostLoad";
 
 type WebT = ReturnType<typeof useWebT>;
@@ -24,19 +25,20 @@ export const RailHostPressureWarning = memo(function RailHostPressureWarning() {
     only === null ? machinesTitle(t, strained) : kindTitle(t, only.kinds[0] ?? "cpu", several ? only.name : null);
   return (
     <Popover>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            aria-label={title}
-            title={title}
-            data-host-pressure={strained.map((entry) => entry.nodeId).join(" ")}
-            className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-sidebar-control-surface text-warning outline-hidden ring-ring transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset"
-          />
-        }
-      >
-        <TriangleAlertIcon className="size-4" aria-hidden />
-      </PopoverTrigger>
+      <HintTooltip label={title} side="right">
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              aria-label={title}
+              data-host-pressure={strained.map((entry) => entry.nodeId).join(" ")}
+              className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-sidebar-control-surface text-warning outline-hidden ring-ring transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset"
+            />
+          }
+        >
+          <TriangleAlertIcon className="size-4" aria-hidden />
+        </PopoverTrigger>
+      </HintTooltip>
       <PopoverPopup side="right" align="end">
         {only === null ? (
           <MachinesDetails strained={strained} />

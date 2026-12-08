@@ -221,17 +221,95 @@ export async function runWithDragIntercept<T>(input: {
   }
 }
 
-/** BD-207: awaits focus emulation before returning a CDP lease, rolling back cleanly if the lease ended mid-await. */
+/** Upper bound on enabling focus emulation; the command normally answers within milliseconds. */
+export const FOCUS_EMULATION_TIMEOUT_MS = 2_000;
+
+/** The tab's JS dialog state, as far as focus emulation needs it. */
+export interface LeaseDialogProbe {
+  readonly hasOpen: () => boolean;
+  readonly waitForOpen?: () => { readonly promise: Promise<unknown>; readonly cancel: () => void };
+}
+
+/**
+ * The leases that want focus emulation on a tab, across every automation port on the tab's debugger. A lease joins
+ * right before it sends the enable and leaves when it gives up or ends; the one that leaves the set empty sends the
+ * disable. The debugger runs commands in the order they were sent, so the last command it applies is an enable while
+ * any lease wants emulation and a disable once none does, whichever enables land late or fail.
+ */
+export interface FocusEmulationClaim {
+  readonly acquire: () => void;
+  /** Leaves the set; true when this claim was held and no other lease still wants emulation on the tab. */
+  readonly release: () => boolean;
+}
+
+const focusEmulationWanted = new Map<string, Set<symbol>>();
+
+export const focusEmulationClaim = (tabId: string): FocusEmulationClaim => {
+  const token = Symbol("focus-emulation");
+  let held = false;
+  return {
+    acquire: () => {
+      held = true;
+      const wanted = focusEmulationWanted.get(tabId) ?? new Set<symbol>();
+      wanted.add(token);
+      focusEmulationWanted.set(tabId, wanted);
+    },
+    release: () => {
+      if (!held) return false;
+      held = false;
+      const wanted = focusEmulationWanted.get(tabId);
+      wanted?.delete(token);
+      if (wanted && wanted.size > 0) return false;
+      focusEmulationWanted.delete(tabId);
+      return true;
+    },
+  };
+};
+
+/** Test seam: how many leases want focus emulation on the tab. */
+export const focusEmulationClaimCount = (tabId: string): number => focusEmulationWanted.get(tabId)?.size ?? 0;
+
+/** A lease stops wanting focus emulation; the last one out turns it off. Without a claim, it always turns it off. */
+export function releaseLeaseFocusEmulation(session: Pick<AutomationCdpSession, "send">, claim?: FocusEmulationClaim): void {
+  if (claim !== undefined && !claim.release()) return;
+  void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+}
+
+/**
+ * BD-207: awaits focus emulation before returning a CDP lease, rolling back cleanly if the lease ended mid-await.
+ * A confirm()/prompt() paused in the page blocks the renderer, and Emulation commands do not answer until it is
+ * closed, so the lease must not wait on them: emulation is skipped while a dialog is open, given up when one opens
+ * mid-flight, and bounded by a timeout. A lease that does not end up holding emulation leaves its claim at once
+ * (releaseLeaseFocusEmulation), so an enable that lands later is followed by the disable already queued after it.
+ */
 export async function enableLeaseFocusEmulation(
   session: Pick<AutomationCdpSession, "send">,
   isStillActive: () => boolean,
+  dialogs?: LeaseDialogProbe,
+  timeoutMs: number = FOCUS_EMULATION_TIMEOUT_MS,
+  claim?: FocusEmulationClaim,
 ): Promise<boolean> {
+  if (dialogs?.hasOpen() === true) return false;
+  claim?.acquire();
+  const enabled = session.send("Emulation.setFocusEmulationEnabled", { enabled: true }).then(
+    () => true,
+    () => false,
+  );
+  const dialogWait = dialogs?.waitForOpen?.();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await session.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-    if (isStillActive()) return true;
-    void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+    const outcome = await Promise.race([
+      enabled.then((ok) => (ok ? ("enabled" as const) : ("failed" as const))),
+      new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), timeoutMs);
+      }),
+      ...(dialogWait ? [dialogWait.promise.then(() => "dialog" as const)] : []),
+    ]);
+    if (outcome === "enabled" && isStillActive()) return true;
+    releaseLeaseFocusEmulation(session, claim);
     return false;
-  } catch {
-    return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    dialogWait?.cancel();
   }
 }

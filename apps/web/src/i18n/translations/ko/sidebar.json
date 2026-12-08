@@ -37,7 +37,7 @@
   "sidebar.deleted.retry": "다시 시도",
   "sidebar.deleted.sectionAria": "최근 삭제한 스레드",
   "sidebar.deleted.untitled": "제목 없는 스레드",
-  "sidebar.header.projectsUnavailable": "프로젝트를 아직 쓸 수 없어요: {reason}",
+  "sidebar.header.projectsUnavailable": "프로젝트를 쓸 수 없어요: {reason}",
   "sidebar.header.projectsUnavailableAria": "프로젝트별 스레드 필터 (사용할 수 없음: {reason})",
   "sidebar.launch.color.amber": "노란색",
   "sidebar.launch.color.blue": "파란색",

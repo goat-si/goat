@@ -24,7 +24,7 @@
   "deviceAuth.pairedControlEnabled": "Appairé. Le contrôle par les agents est actuellement activé sur cet appareil.",
   "deviceAuth.pairing": "Appairage…",
   "deviceAuth.penHint": "iOS bloque les tunnels VPN/cloud directs vers le téléphone, de sorte que les machines distantes/cloud l'atteignent via un hôte GOAT 2 connecté au LAN (Pen 2).",
-  "deviceAuth.readOnly": "Les iPhone et iPad physiques démarrent en lecture seule tant que vous n'autorisez pas explicitement le contrôle. Android suit votre réglage d'accès des agents.",
+  "deviceAuth.readOnly": "Les iPhone, iPad et téléphones Android physiques démarrent en lecture seule tant que vous n'autorisez pas explicitement le contrôle.",
   "deviceAuth.reason": "Raison:",
   "deviceAuth.resume": "CV",
   "deviceAuth.resuming": "Reprise…",

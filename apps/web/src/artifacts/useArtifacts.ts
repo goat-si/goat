@@ -1,3 +1,4 @@
+import { useLatestRef } from "../lib/useLatest.ts";
 // GOAT Artifacts P1-D: React hooks over the artifacts feed (host/artifacts.ts).
 import { useEffect, useRef } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
@@ -12,8 +13,7 @@ import { useArtifactsFeed } from "./api.ts";
  */
 export function useArtifactScopes(client: HostClient | null, machines: readonly (MachineRef | null)[]): ArtifactsFeed {
   const feed = useArtifactsFeed(client);
-  const machinesRef = useRef(machines);
-  machinesRef.current = machines;
+  const machinesRef = useLatestRef(machines);
   const held = useRef(new Map<string, () => void>());
   const key = machines.map((m) => artifactsScopeKey(m)).join("|");
   // oxlint-disable-next-line goat/react-effect-budget -- Releases every held machine feed when the view unmounts or the host client changes.

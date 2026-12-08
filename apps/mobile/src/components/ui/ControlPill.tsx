@@ -63,7 +63,7 @@ export function ControlPill(props: {
         : "bg-primary"
       : variant === "danger"
         ? "bg-danger"
-        : "bg-subtle",
+        : "border border-border bg-subtle",
     props.className,
   );
   const labelClassName = cn(

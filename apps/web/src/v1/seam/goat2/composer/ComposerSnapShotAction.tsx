@@ -1,7 +1,7 @@
+import { useStableCallback } from "../../../../lib/useLatest";
 import { useWebT } from "../../../../i18n/index.ts";
 // Composer SnapShot button, active-composer delivery target, and live capture feedback strip (S4-08).
 // Uses useSyncExternalStore + React 19 ref cleanup with zero useEffect/useMemo/useCallback hooks.
-import { useRef } from "react";
 import {
   captureDesktopSnapShot,
   dismissSnapShotFeedback,
@@ -20,13 +20,12 @@ import { cn } from "../../../lib/utils";
 export function ComposerSnapShotDeliveryTarget(props: {
   readonly onCaptured: (result: SnapShotCaptureSuccess) => void;
 }) {
-  const latestRef = useRef(props.onCaptured);
-  latestRef.current = props.onCaptured;
-  const mountRef = useRef((el: HTMLSpanElement | null) => {
+  const onCaptured = useStableCallback(props.onCaptured);
+  const mountRef = useStableCallback((el: HTMLSpanElement | null) => {
     if (!el) return;
-    return registerActiveSnapShotComposer((result) => latestRef.current(result));
+    return registerActiveSnapShotComposer((result) => onCaptured(result));
   });
-  return <span ref={mountRef.current} data-snapshot-delivery-target="true" hidden />;
+  return <span ref={mountRef} data-snapshot-delivery-target="true" hidden />;
 }
 
 export function ComposerSnapShotButton(props: {

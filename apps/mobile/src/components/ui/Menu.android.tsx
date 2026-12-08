@@ -31,6 +31,8 @@ export function Menu(props: MenuProps) {
       className={props.className}
       title={props.title}
       style={props.style}
+      accessibilityLabel={props.accessibilityLabel}
+      accessibilityState={props.accessibilityState}
       onPressAction={props.onPressAction}
     >
       {props.children}

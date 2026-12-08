@@ -82,6 +82,7 @@ export function v1Aliases(webRoot: string): Plugin {
     },
     async resolveId(source, importer, options) {
       if (source === "@v1/surfaces") return path.join(v1Dir, "seam", "goat2", "surfaces.ts");
+      if (source === "@v1/hint-tooltip") return path.join(v1Dir, "seam", "goat2", "HintTooltip.tsx");
       // Vite and Rolldown pass ids with forward slashes on Windows too (D:/a/...), while v1Dir and the path.join
       // targets below use the OS separator (D:\a\...): resolve the importer to the OS form before comparing.
       const importerPath = importer ? path.resolve(importer.split("?")[0]!) : undefined;

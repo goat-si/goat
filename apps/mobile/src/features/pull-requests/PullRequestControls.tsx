@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
+import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
 import { IconButton } from "../../components/ui/IconButton";
@@ -159,19 +160,20 @@ export function PullRequestActionToolbar(props: {
         <Toolbar>
           <View className="flex-row items-center gap-2">
             {showAgentControls ? (
-              <Menu
+              <AndroidAnchoredMenu
                 title="AI helpers"
                 actions={agentActions.map((action) => agent.menuAction(action.task))}
                 onPressAction={({ nativeEvent }) => agent.select(nativeEvent.event)}
               >
-                <View pointerEvents="none">
+                {(open) => (
                   <IconButton
                     icon="sparkles"
                     accessibilityLabel={`${shortLabel} agent actions`}
                     disabled={agent.disabled}
+                    onPress={open}
                   />
-                </View>
-              </Menu>
+                )}
+              </AndroidAnchoredMenu>
             ) : null}
             {showPrimary ? (
               <View className="min-w-0 shrink">

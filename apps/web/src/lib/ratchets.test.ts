@@ -46,6 +46,8 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "windows-split-paths": [],
     "os-side-effect-apis": [],
     "prompt-budget": [],
+    "react-compiler-bailouts": [],
+    "react-compiler-unlisted-bailouts": [],
   };
 }
 

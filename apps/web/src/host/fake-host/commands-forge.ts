@@ -14,9 +14,9 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
   protected runForgeCommands(frame: RunFrame, now: string): Omit<CommandResult, "reqId"> {
     switch (frame.type) {
       case "clone_project":
-        return this.projectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
+        return this.projectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is unavailable.");
       case "cancel_project_clone":
-        return this.cancelProjectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is not available yet.");
+        return this.cancelProjectCloneHandler?.(frame) ?? this.fail("not_available", "Project cloning is unavailable.");
       case "keybindings_get":
         if (!this.keybindingsServed) return this.fail("not_available", "keyboard shortcuts are not kept by this host");
         return this.ok({ keybindings: [...this.keybindings], keybindingsConfigPath: FAKE_KEYBINDINGS_PATH });

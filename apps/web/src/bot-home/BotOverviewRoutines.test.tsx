@@ -181,7 +181,7 @@ describe("BotOverviewRoutines", () => {
     const create = host.querySelector<HTMLButtonElement>("button[data-routines-new]");
     expect(create?.textContent).toBe("");
     expect(create?.getAttribute("aria-label")).toBe("New routine, opens Routines");
-    expect(create?.getAttribute("title")).toBe("New routine");
+    expect(create?.hasAttribute("title")).toBe(false);
     act(() => create?.click());
     expect(onOpenRoutines).toHaveBeenCalledTimes(2);
   });

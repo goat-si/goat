@@ -10,7 +10,7 @@ impl RemoteDispatchService {
         // An unparsable file is moved aside (state.json.unreadable-<unix secs>) so nothing is lost and the next
         // write starts clean; UI starts stay refused for this process only (their keyed receipts are gone, so a
         // replay could start a thread twice). A file that cannot be read or moved is never overwritten.
-        let (persisted, ui_receipt_store_unreadable, persist_blocked) =
+        let (mut persisted, ui_receipt_store_unreadable, persist_blocked) =
             match state_path.as_ref().map(|p| (p, std::fs::read(p))) {
                 Some((_, Ok(bytes))) => match serde_json::from_slice::<PersistedState>(&bytes) {
                     Ok(state) => (state, false, false),
@@ -30,6 +30,7 @@ impl RemoteDispatchService {
                 }
                 _ => (PersistedState::default(), false, false),
             };
+        persisted.prune_unwatched();
         Arc::new(Self {
             state_path,
             ui_receipt_store_unreadable,
@@ -51,7 +52,60 @@ impl RemoteDispatchService {
             artifacts: Default::default(),
             legacy_cancel_for_tests: std::sync::atomic::AtomicBool::new(false),
             child_refresh: Mutex::new(()),
+            wake_admission: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            pauses: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The lock that orders unwatching against `launcher`'s completed run-end wakes: an unwatch
+    /// holds it across its write, and such a wake across its last check and its send to the
+    /// launcher's mailbox (never across the actor's answer), so a completed wake is either in the
+    /// launcher's mailbox before an unwatch answers or never sent, and a busy launcher actor never
+    /// holds up an unwatch.
+    pub(crate) fn wake_admission(&self, launcher: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .wake_admission
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(lock) = locks.get(launcher).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(launcher.clone(), Arc::downgrade(&lock));
+        lock
+    }
+
+    /// Tests only: the next pass through `point` signals the returned receiver, then waits until
+    /// the returned sender is used or dropped.
+    #[cfg(test)]
+    pub(crate) fn pause_at(&self, point: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached_tx, reached_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        self.pauses
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(point.to_owned(), (reached_tx, release_rx));
+        (reached_rx, release_tx)
+    }
+
+    /// A point a test can hold with [Self::pause_at]; does nothing outside tests.
+    pub(crate) async fn pause_point(&self, point: &str) {
+        #[cfg(test)]
+        {
+            let pause = self
+                .pauses
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(point);
+            if let Some((reached, release)) = pause {
+                let _ = reached.send(());
+                let _ = release.await;
+            }
+        }
+        #[cfg(not(test))]
+        let _ = point;
     }
 
     /// The receiving side of a person's attachments sent from another machine.
@@ -93,6 +147,17 @@ impl RemoteDispatchService {
             .local_launches
             .get(thread_id.as_str())
             .is_some_and(|b| &b.launcher_thread_id == caller_thread_id)
+    }
+
+    /// Whether the launcher of `thread_id` (launched on this machine) turned its completion wakes
+    /// off after the launch (`thread.unwatch`): its watcher then drops completed run ends.
+    pub(crate) fn local_launch_unwatched(&self, thread_id: &ThreadId) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .persisted
+            .local_launches
+            .get(thread_id.as_str())
+            .is_some_and(|b| !b.notify_on_completion)
     }
 
     pub(crate) fn completion_wake_covered(

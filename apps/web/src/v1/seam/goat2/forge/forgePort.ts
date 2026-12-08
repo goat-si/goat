@@ -924,6 +924,15 @@ export function useForgeCapability(client: HostClient | null): boolean {
   );
 }
 
+/**
+ * A port capability read during render. The port is one long-lived object whose answers change with the host's status;
+ * React Compiler caches a call on it by the port's identity, so a compiled component would keep its first answer. This
+ * reads it again on every render and on every port change.
+ */
+export function usePortSupport(port: ForgePort, read: (port: ForgePort) => boolean | undefined): boolean {
+  return useSyncExternalStore(port.subscribe, () => read(port) === true, () => false);
+}
+
 /** Reactive ForgePort handle and monotonic versions (re-renders on capability or `pull_request_changed` updates);
  * `listVersion` skips pushes and falls back to `version` for ports without getListVersion. */
 export function useForgePort(client: HostClient | null): {

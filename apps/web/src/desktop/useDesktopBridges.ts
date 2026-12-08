@@ -1,3 +1,4 @@
+import { useLatestRef } from "../lib/useLatest.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 // Renderer wiring for Wave 1 Electron preload bridges (window.goat2Desktop, apps/desktop/src/preload.cts:166-201):
 // - onDeepLink: validates and navigates to goat-thread://v1/<threadId> (bot thread in Bot mode, user thread in Threads mode)
@@ -367,8 +368,7 @@ export function useLocalKeepAwakeSetting(source: KeepAwakeSettingsSource | null,
  *   releases when idle, when the setting turns off or unknown, or on unmount
  */
 export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
-  const latestRef = useRef(options);
-  latestRef.current = options;
+  const latestRef = useLatestRef(options);
   const pendingRef = useRef<PendingDesktopEvent[]>([]);
   // Set by the ready effect after it drained the queue, so an event never jumps ahead of older queued ones.
   const deliverRef = useRef(false);

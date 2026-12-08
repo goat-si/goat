@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   GOAT_VIZ_HANDSHAKE_TYPE,
@@ -74,25 +75,25 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
   const [runtimeError, setRuntimeError] = useState<DialogVisualError | null>(null);
   const [errorDismissed, setErrorDismissed] = useState(false);
 
-  const initialThemeRef = useRef(theme);
+  const [initialTheme] = useState(theme);
   const useShellRoute = canLoadLiveVisualShellRoute();
   const shellKey = compact ? "1" : "0";
-  const shellRef = useRef<{ key: string; url: string | null; html: string | null } | null>(null);
-  if (shellRef.current === null || shellRef.current.key !== shellKey) {
-    shellRef.current = useShellRoute
+  const [shell, setShell] = useState<{ key: string; url: string | null; html: string | null } | null>(null);
+  if (shell === null || shell.key !== shellKey) {
+    setShell(useShellRoute
       ? {
           key: shellKey,
-          url: buildLiveVisualShellUrl(initialThemeRef.current, { compact }),
+          url: buildLiveVisualShellUrl(initialTheme, { compact }),
           html: null,
         }
       : {
           key: shellKey,
           url: null,
-          html: buildLiveVisualShellHtml(initialThemeRef.current, { compact }),
-        };
+          html: buildLiveVisualShellHtml(initialTheme, { compact }),
+        });
   }
-  const shellUrl = shellRef.current.url;
-  const shellHtml = shellRef.current.html;
+  const shellUrl = shell?.url ?? null;
+  const shellHtml = shell?.html ?? null;
 
   const frameRef = useRef<HTMLIFrameElement>(null);
   const portRef = useRef<MessagePort | null>(null);
@@ -100,8 +101,7 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
   const seqRef = useRef(0);
   const chartRuntimeSentRef = useRef(false);
   const chartRuntimeLoadingPortRef = useRef<MessagePort | null>(null);
-  const latestPropsRef = useRef({ html: props.html, isFinal: props.isFinal });
-  latestPropsRef.current = { html: props.html, isFinal: props.isFinal };
+  const latestPropsRef = useLatestRef({ html: props.html, isFinal: props.isFinal });
 
   const flushPatch = useEffectEvent(() => {
     const port = portRef.current;

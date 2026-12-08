@@ -30,6 +30,7 @@ import { Face } from "./Face.tsx";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import { taskListState } from "./taskListState.ts";
 import "./botHome.css";
+import { HintTooltip } from "@v1/hint-tooltip";
 
 export type InspectorTab = "activity" | "library" | "settings";
 
@@ -226,24 +227,25 @@ export function BotInspector({
             >
               {copy.tabLibrary}
             </button>
-            <button
-              ref={(el) => { tabRefs.current.settings = el; }}
-              type="button"
-              role="tab"
-              id={ids + "tab-settings"}
-              className="bh-tab"
-              data-icon-only="true"
-              aria-label={copy.tabSettings}
-              title={copy.tabSettings}
-              aria-selected={tab === "settings"}
-              aria-controls={ids + "panel-settings"}
-              tabIndex={tab === "settings" ? 0 : -1}
-              data-inspector-tab="settings"
-              onClick={() => setTab("settings")}
-              onKeyDown={onTabKey}
-            >
-              <SettingsGearIcon size={14} />
-            </button>
+            <HintTooltip label={copy.tabSettings}>
+              <button
+                ref={(el) => { tabRefs.current.settings = el; }}
+                type="button"
+                role="tab"
+                id={ids + "tab-settings"}
+                className="bh-tab"
+                data-icon-only="true"
+                aria-label={copy.tabSettings}
+                aria-selected={tab === "settings"}
+                aria-controls={ids + "panel-settings"}
+                tabIndex={tab === "settings" ? 0 : -1}
+                data-inspector-tab="settings"
+                onClick={() => setTab("settings")}
+                onKeyDown={onTabKey}
+              >
+                <SettingsGearIcon size={14} />
+              </button>
+            </HintTooltip>
           </div>
         </div>
         {scene === "U8-1" && (

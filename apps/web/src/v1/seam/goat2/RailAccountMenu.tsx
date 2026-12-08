@@ -40,6 +40,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { isMacPlatform } from "../../lib/utils";
 import { useTheme, type ThemeMode } from "../hooks/useTheme";
 import { V1Boundary } from "../V1Boundary";
+import { HintTooltip } from "./HintTooltip.tsx";
 
 const ACCOUNT_SETTINGS_PATH = "/settings/account";
 const DEFAULT_SETTINGS_PATH = "/settings/general";
@@ -369,19 +370,20 @@ export function RailAccountMenu({
               </div>
             </div>
             {canEditNames ? (
-              <button
-                type="button"
-                aria-label={translate("rail.account.editNames")}
-                title={translate("rail.account.editNames")}
-                data-rail-account-edit-names=""
-                onClick={() => {
-                  setMenuOpen(false);
-                  openIdentityEditor();
-                }}
-                className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <PencilIcon className="size-3.5" />
-              </button>
+              <HintTooltip label={translate("rail.account.editNames")}>
+                <button
+                  type="button"
+                  aria-label={translate("rail.account.editNames")}
+                  data-rail-account-edit-names=""
+                  onClick={() => {
+                    setMenuOpen(false);
+                    openIdentityEditor();
+                  }}
+                  className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <PencilIcon className="size-3.5" />
+                </button>
+              </HintTooltip>
             ) : null}
           </div>
 

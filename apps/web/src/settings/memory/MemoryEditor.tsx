@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../lib/useLatest.ts";
 // Settings > Memory Live WYSIWYG document editor powered by @tiptap/react + @tiptap/starter-kit.
 // Open editorial canvas: zero raw <textarea>, zero B/I/H2 Word toolbar, zero WYSIWYG/Markdown mode toggle.
 // Preserves Cmd/Ctrl+S, byte cap checks (evaluateFileSize), shrink confirmation, discard guard, and conflict resolution.
@@ -68,22 +69,17 @@ export function MemoryEditor({
   const [localShrinkPrompt, setLocalShrinkPrompt] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
 
-  const baseContentRef = useRef(baseContent);
-  baseContentRef.current = baseContent;
-  const localShrinkRef = useRef(localShrinkPrompt);
-  localShrinkRef.current = localShrinkPrompt;
-  const requireShrinkRef = useRef(requireShrinkConfirm);
-  requireShrinkRef.current = requireShrinkConfirm;
-  const onDirtyChangeRef = useRef(onDirtyChange);
-  onDirtyChangeRef.current = onDirtyChange;
-  const onDismissShrinkRef = useRef(onDismissShrinkPrompt);
-  onDismissShrinkRef.current = onDismissShrinkPrompt;
+  const baseContentRef = useLatestRef(baseContent);
+  const localShrinkRef = useLatestRef(localShrinkPrompt);
+  const requireShrinkRef = useLatestRef(requireShrinkConfirm);
+  const onDirtyChangeRef = useLatestRef(onDirtyChange);
+  const onDismissShrinkRef = useLatestRef(onDismissShrinkPrompt);
   // The file as loaded, block by block, so unchanged blocks save byte for byte (frontmatter, fact comments).
   const sourceMapRef = useRef<MarkdownSourceMap | null>(null);
 
-  const updateDraft = (next: string, nextBase = baseContentRef.current) => {
+  const updateDraft = (next: string, nextBase?: string) => {
     setDraft(next);
-    onDirtyChangeRef.current?.(next !== nextBase);
+    onDirtyChangeRef.current?.(next !== (nextBase ?? baseContentRef.current));
     if (localShrinkRef.current) setLocalShrinkPrompt(false);
     if (requireShrinkRef.current) onDismissShrinkRef.current();
   };
@@ -102,8 +98,7 @@ export function MemoryEditor({
     onSave(draft);
   };
 
-  const attemptSaveRef = useRef(attemptSave);
-  attemptSaveRef.current = attemptSave;
+  const attemptSaveRef = useLatestRef(attemptSave);
 
   const editor = useEditor({
     extensions: [StarterKit],
@@ -128,11 +123,11 @@ export function MemoryEditor({
     },
     onCreate: ({ editor: createdEditor }) => {
       // An edit may already have mapped the loaded document (see onUpdate); never remap an edited one.
-      sourceMapRef.current ??= createMarkdownSourceMap(initialContent, createdEditor.getJSON());
+      if (sourceMapRef.current === null) sourceMapRef.current = createMarkdownSourceMap(initialContent, createdEditor.getJSON());
     },
     onUpdate: ({ editor: activeEditor, transaction }) => {
       // TipTap emits "create" on a timer; an edit that lands first maps the document it started from.
-      sourceMapRef.current ??= createMarkdownSourceMap(baseContentRef.current, transaction.before.toJSON());
+      if (sourceMapRef.current === null) sourceMapRef.current = createMarkdownSourceMap(baseContentRef.current, transaction.before.toJSON());
       const nextMarkdown = serializeEditorMarkdown(activeEditor.getJSON(), sourceMapRef.current);
       updateDraft(nextMarkdown);
     },

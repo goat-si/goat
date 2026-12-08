@@ -24,6 +24,7 @@ class GoatNativeControlsModule : Module() {
       // Below Android 10, React Native paints the navigation bar color itself.
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@AsyncFunction
       val window = appContext.currentActivity?.window ?: return@AsyncFunction
+      window.isNavigationBarContrastEnforced = false
       val controller = WindowCompat.getInsetsController(window, window.decorView)
       controller.isAppearanceLightNavigationBars = light
     }.runOnQueue(Queues.MAIN)

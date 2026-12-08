@@ -91,7 +91,9 @@ vi.mock("expo-glass-effect", () => ({
 vi.mock("uniwind", () => ({ withUniwind: <T,>(Component: T) => Component }));
 vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: false }));
 vi.mock("../../components/ui/AppSymbol", () => ({
-  SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
+  SymbolView: (props: { name: string; tintColorClassName?: string }) => (
+    <span data-symbol={props.name} data-tint={props.tintColorClassName} />
+  ),
 }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <span data-spinner="true" />,
@@ -238,5 +240,64 @@ describe("FloatingWorkingControl capsule (waiting on a child task, host offline)
 
     await act(async () => stop?.click());
     expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses accent-prefixed tintColorClassName on every floating status icon for Android dark mode", async () => {
+    const statuses = [
+      { kind: "compacting" as const },
+      {
+        kind: "child-input" as const,
+        label: "Approval needed",
+        accessibilityLabel: "Approval needed",
+        onPress: vi.fn(),
+      },
+      {
+        kind: "held" as const,
+        label: "Waiting to start",
+        accessibilityLabel: "Waiting to start",
+        onPress: vi.fn(),
+      },
+      {
+        kind: "goal" as const,
+        label: "Goal active",
+        accessibilityLabel: "Goal active",
+      },
+      {
+        kind: "preparing" as const,
+        label: "Starting…",
+      },
+    ];
+
+    for (const status of statuses) {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        await act(async () =>
+          root.render(
+            <FloatingWorkingControl
+              colorScheme="dark"
+              status={status}
+              devicePreview={null}
+              browserPreview={null}
+              showScrollToEnd={false}
+              onScrollToEnd={vi.fn()}
+              agents={null}
+              onOpenAgents={vi.fn()}
+              queuedCount={0}
+              onOpenQueue={vi.fn()}
+            />,
+          ),
+        );
+        const symbols = [...container.querySelectorAll<HTMLElement>("[data-symbol]")];
+        expect(symbols.length).toBeGreaterThan(0);
+        for (const symbol of symbols) {
+          expect(symbol.dataset.tint).toMatch(/^accent-/);
+        }
+      } finally {
+        act(() => root.unmount());
+        container.remove();
+      }
+    }
   });
 });

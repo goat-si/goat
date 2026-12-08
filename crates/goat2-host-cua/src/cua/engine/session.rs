@@ -236,7 +236,39 @@ impl CuaAppEngine {
             Self::startup_timeout_error(phase)
         };
         let was_timeout_suspect = inner.timeout_suspect;
+        // Classify the restart and decide admission before the running driver is touched, so a
+        // refused attempt never kills a healthy driver.
+        let restart = match inner.driver.as_ref() {
+            Some(old)
+                if old.is_connection_lost()
+                    || capture_dirty
+                    || inner.timeout_suspect
+                    || inner.session_recycle_pending =>
+            {
+                DriverRestartReason::Recover
+            }
+            // Healthy and still connected: only a wider manifest brings a running driver here.
+            Some(_) => DriverRestartReason::Reconfigure,
+            None if inner.reconfigure_restart_pending
+                && !inner.timeout_suspect
+                && !inner.session_recycle_pending =>
+            {
+                DriverRestartReason::Reconfigure
+            }
+            None => DriverRestartReason::Start,
+        };
+        inner.reconfigure_restart_pending = false;
+        let cap_admits = !restart.charges_respawn_cap() || self.respawn_cap_admits(inner);
+        tracing::info!(
+            target: "goat2_host::cua::engine",
+            generation = inner.generation,
+            restart = ?restart,
+            cap_admits,
+            "starting computer use driver"
+        );
         if let Some(old) = inner.driver.take() {
+            // Only a faulty driver can be refused by the cap (a healthy one is reconfigured,
+            // which is never charged); it is still shut down so it cannot linger.
             if old.transport() == DriverTransport::EmbeddedDaemon {
                 let mut emitter = self.cursor_emitter.lock().await;
                 let _ = forget_all_host_cursors(&old, &mut emitter).await;
@@ -284,20 +316,14 @@ impl CuaAppEngine {
         if inner.unconfirmed_stop_fence || inner.retain_alive_unconfirmed_stops() {
             return Err(Self::driver_stop_unconfirmed_error());
         }
-        let (max_respawns, respawn_window) = self.respawn_cap();
-        let now_instant = tokio::time::Instant::now();
-        while inner
-            .respawn_timestamps
-            .front()
-            .is_some_and(|at| now_instant.saturating_duration_since(*at) >= respawn_window)
-        {
-            inner.respawn_timestamps.pop_front();
-        }
-        if inner.respawn_timestamps.len() >= max_respawns {
-            inner.crash_loop_cooldown_until = Some(now_instant + self.crash_loop_cooldown());
+        if !cap_admits {
             return Err(Self::crash_loop_error());
         }
-        inner.respawn_timestamps.push_back(now_instant);
+        if restart.charges_respawn_cap() {
+            inner
+                .respawn_timestamps
+                .push_back(tokio::time::Instant::now());
+        }
         let cold_resolve_started = std::time::Instant::now();
         // Re-resolve and cryptographically verify the helper immediately before spawning it.
         self.startup_phase.set(DriverStartupPhase::Resolve);
@@ -366,6 +392,7 @@ impl CuaAppEngine {
         // Register the lock-free kill handle immediately so Esc / Stop all can kill the child
         // even during initial cursor sync.
         *self.active_kill.lock().unwrap_or_else(|e| e.into_inner()) = Some(driver.kill_handle());
+        self.apply_started_helper_escape_tap(driver.helper());
         *self
             .embedded_callbacks
             .lock()
@@ -479,6 +506,25 @@ impl CuaAppEngine {
                 .min(u64::MAX as u128) as u64,
         );
         Ok(inner.driver.insert(driver))
+    }
+
+    /// Bounded respawn cap: true while fewer than the cap's charged starts happened within its
+    /// window. A refusal opens the crash-loop cooldown.
+    fn respawn_cap_admits(&self, inner: &mut Inner) -> bool {
+        let (max_respawns, respawn_window) = self.respawn_cap();
+        let now = tokio::time::Instant::now();
+        while inner
+            .respawn_timestamps
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= respawn_window)
+        {
+            inner.respawn_timestamps.pop_front();
+        }
+        if inner.respawn_timestamps.len() >= max_respawns {
+            inner.crash_loop_cooldown_until = Some(now + self.crash_loop_cooldown());
+            return false;
+        }
+        true
     }
 
     /// Applies any revocations recorded on the desk since the last call: drops both in-memory

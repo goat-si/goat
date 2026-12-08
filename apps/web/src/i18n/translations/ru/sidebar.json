@@ -37,7 +37,7 @@
   "sidebar.deleted.retry": "Повторить",
   "sidebar.deleted.sectionAria": "Недавно удалённые треды",
   "sidebar.deleted.untitled": "Тред без названия",
-  "sidebar.header.projectsUnavailable": "Проекты пока недоступны: {reason}",
+  "sidebar.header.projectsUnavailable": "Проекты недоступны: {reason}",
   "sidebar.header.projectsUnavailableAria": "Фильтр тредов по проекту (недоступно: {reason})",
   "sidebar.launch.color.amber": "жёлтый",
   "sidebar.launch.color.blue": "синий",

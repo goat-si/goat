@@ -6,7 +6,6 @@ import android.graphics.Typeface
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
-import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -270,23 +269,11 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
         onInput(mapOf("data" to "\r"))
       },
     )
-    inputView.setOnKeyListener { _, keyCode, event ->
-      if (readOnly) return@setOnKeyListener true
-      if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
-      when {
-        keyCode == KeyEvent.KEYCODE_DEL -> {
-          onInput(mapOf("data" to "\u007F"))
-          true
-        }
-        event.isCtrlPressed && keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> {
-          onInput(
-            mapOf("data" to (keyCode - KeyEvent.KEYCODE_A + 1).toChar().toString()),
-          )
-          true
-        }
-        else -> false
-      }
-    }
+    inputView.setOnKeyListener(
+      createTerminalHardwareKeyListener({ readOnly }) { sequence ->
+        onInput(mapOf("data" to sequence))
+      },
+    )
     inputView.addTextChangedListener(
       object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit

@@ -1,3 +1,4 @@
+import { useLatestRef } from "../lib/useLatest.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 import { forgetInferredThreadKey, isInferredThreadKey, markInferredThreadKey } from "./inferredThreadKeys.ts";
@@ -146,7 +147,28 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const pendingParts = selected === null && ui.threadId !== null ? threadKeyParts(ui.threadId) : null;
   const pendingRemote = pendingParts !== null && pendingMachine !== null ? { machine: pendingMachine, threadId: pendingParts.threadId } : null;
   const manualUnread = useManualUnreadThreads();
-  const markUnreadRef = useRef<(id: string) => void>(() => {});
+  const bellCountOwn = useHostSelector((s) => bellCountProp === undefined ? needsYouCount(Object.values(s.state.cards)) : 0, Object.is);
+  const bellCount = bellCountProp ?? bellCountOwn;
+  const fallbackSidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH, bellCount });
+  const sidebarWidth = sidebarWidthProp ?? fallbackSidebarWidth;
+  const client = useClient();
+  const [sidebarError, setSidebarError] = useState<string | null>(null);
+  // Reading a thread (readState.ts): this client's read position, and the host's (mark_read). A host without read state
+  // refuses as unavailable / not_available and the local position stands; any other refusal restores the last confirmed position (only
+  // the newest visit's refusal does, ReadVisits) and returns false, so v1's markPriorityRead brings the row back.
+  const uiRef = useLatestRef(ui);
+  const setPosition = (id: string, position: ReadPosition | undefined) =>
+    setUi((s) => {
+      const readPositions = { ...s.readPositions };
+      if (position === undefined) delete readPositions[id]; else readPositions[id] = position;
+      return { readPositions };
+    });
+  const markUnread = (id: string) => {
+    if (!id) return;
+    markThreadUnread(id);
+    setPosition(id, undefined);
+  };
+  const markUnreadRef = useLatestRef(markUnread);
   useEffect(() => {
     const onFind = (event: Event) => setUi({ threadId: (event as CustomEvent<string>).detail });
     const onMarkUnread = (event: Event) => markUnreadRef.current((event as CustomEvent<string>).detail);
@@ -166,29 +188,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       window.removeEventListener("keydown", onKey);
     };
   }, [selected, setUi]);
-  const bellCountOwn = useHostSelector((s) => bellCountProp === undefined ? needsYouCount(Object.values(s.state.cards)) : 0, Object.is);
-  const bellCount = bellCountProp ?? bellCountOwn;
-  const fallbackSidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH, bellCount });
-  const sidebarWidth = sidebarWidthProp ?? fallbackSidebarWidth;
-  const client = useClient();
-  const [sidebarError, setSidebarError] = useState<string | null>(null);
-  // Reading a thread (readState.ts): this client's read position, and the host's (mark_read). A host without read state
-  // refuses as unavailable / not_available and the local position stands; any other refusal restores the last confirmed position (only
-  // the newest visit's refusal does, ReadVisits) and returns false, so v1's markPriorityRead brings the row back.
-  const uiRef = useRef(ui);
-  uiRef.current = ui;
-  const setPosition = (id: string, position: ReadPosition | undefined) =>
-    setUi((s) => {
-      const readPositions = { ...s.readPositions };
-      if (position === undefined) delete readPositions[id]; else readPositions[id] = position;
-      return { readPositions };
-    });
-  const markUnread = (id: string) => {
-    if (!id) return;
-    markThreadUnread(id);
-    setPosition(id, undefined);
-  };
-  markUnreadRef.current = markUnread;
   const markRead = async (id: string): Promise<boolean> => {
     const wasManuallyUnread = isThreadManuallyUnread(id);
     clearThreadManualUnread(id);
@@ -222,8 +221,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // The open thread is read whichever way it was opened (sidebar, link, history, worker panel): marked when it opens
   // (again once its card arrives) and when the person leaves it, so what arrived while it was open is read too.
   // If the person explicitly marked the open thread unread, leaving it keeps that manual unread mark intact.
-  const markReadRef = useRef(markRead);
-  markReadRef.current = markRead;
+  const markReadRef = useLatestRef(markRead);
   const selectedLoaded = selected !== null;
   // The open thread id that already showed the new-thread hero (cards caught up, no card for it): a later cards_reset
   // keeps that draft on screen instead of blanking it (the blank pane is only for a card that has not arrived yet).
@@ -280,10 +278,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const sideChats = sideChat.useSideChats(sideChatAvailable ? selectedKey : null, threadCards);
   const sideChatShown = sideChat.useSideChatOpen(selectedKey) && sideChatAvailable;
   const sideChatShortcutLabel = sideChat.useSideChatShortcutLabel();
-  const sideChatsRef = useRef(sideChats);
-  sideChatsRef.current = sideChats;
-  const sideChatAvailableRef = useRef(sideChatAvailable);
-  sideChatAvailableRef.current = sideChatAvailable;
+  const sideChatsRef = useLatestRef(sideChats);
+  const sideChatAvailableRef = useLatestRef(sideChatAvailable);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // The TipTap composer's ProseMirror view prevents the default of every Escape typed in it (prosemirror-view
@@ -360,8 +356,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const showBotConversations = useShowBotConversationsInThreads();
   // The "Bots · N running" fold's membership, read by the fold and the list alike (useBotCodingFoldKeys.ts).
   const botFoldKeys = useBotCodingFoldKeys();
-  const botFoldKeysRef = useRef(botFoldKeys);
-  botFoldKeysRef.current = botFoldKeys;
+  const botFoldKeysRef = useLatestRef(botFoldKeys);
   const projectNames = projectNamesOf(hostProjects.projects);
   // A hidden window does not render (the store wakes React only on animation frames), so the cards that change while it
   // is hidden would all be turned into v1 shells in the one draw when it shows again (mesh-30 return phase). While hidden,
@@ -375,7 +370,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         stop = null;
         return;
       }
-      stop ??= client.watchCards((changes) => {
+      stop = stop ?? client.watchCards((changes) => {
         const cards = client.getSnapshot().state.cards;
         const ui = uiRef.current;
         const marks = marksOf(ui);

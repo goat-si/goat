@@ -2,13 +2,14 @@ import { useNavigation } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat/contracts";
 import { useEffect, useState } from "react";
-import { Platform, Pressable, ScrollView, View } from "react-native";
+import { Keyboard, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { Chip } from "../../components/ui/Chip";
 import { useSafeGT } from "../../i18n/safeGT";
+import { useHardwareBack } from "../../lib/backHandler";
 import { useProjects, useThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import {
@@ -44,6 +45,10 @@ import {
   WorkspaceTabHeaderTitle,
 } from "./WorkspaceTabHeader";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
+import {
+  androidInlineSearchBackAction,
+  resolveWorkspaceTabBottomClearance,
+} from "./workspace-tabs-state";
 
 type LibrarySegment = "files" | "memory";
 const LIBRARY_MACHINE_KEY = "goat.library.machine.v1";
@@ -215,10 +220,32 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
             project.workspaceRoot.toLowerCase().includes(normalizedQuery),
         );
 
-  const bottomClearance = museDockBottomClearance({
-    bottomInset: insets.bottom,
-    showsComposer: false,
+  useHardwareBack(Platform.OS === "android" && searchOpen, () => {
+    const action = androidInlineSearchBackAction({
+      platform: Platform.OS,
+      searchOpen,
+      keyboardVisible: Keyboard.isVisible(),
+    });
+    if (action === "ignore") return false;
+    if (action === "dismiss-keyboard") Keyboard.dismiss();
+    else {
+      setSearchOpen(false);
+      setSearchQuery("");
+    }
+    return true;
   });
+
+  const bottomClearance =
+    Platform.OS === "android"
+      ? resolveWorkspaceTabBottomClearance({
+          platform: Platform.OS,
+          bottomInset: insets.bottom,
+          showsComposer: false,
+        })
+      : museDockBottomClearance({
+          bottomInset: insets.bottom,
+          showsComposer: false,
+        });
 
   const machineLabel = demoEnabled
     ? segment === "files"

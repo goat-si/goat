@@ -131,6 +131,8 @@ goat2-host-service = { workspace = true, features = ["test-support"] }
 goat2-host-mesh = { workspace = true, features = ["test-support"] }
 goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }
 goat2-host-ports = { workspace = true, features = ["test-support"] }
+# brain_deadline::test_clock: runs a call's brain deadline out at an exact point in the held-start tests.
+goat2-engine-api = { workspace = true, features = ["test-support"] }
 # The fake herdr-core and the TUI launcher hook used by the facade's terminal, ws, core and worktree tests.
 goat2-host-terminal = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }

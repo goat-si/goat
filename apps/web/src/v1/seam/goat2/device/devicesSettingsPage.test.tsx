@@ -347,4 +347,57 @@ describe("Settings > Devices on another machine", () => {
     // Nothing went to this machine's device API.
     expect(configureBodies).toHaveLength(0);
   });
+
+  it("shows another machine's physical Android control status from its host but offers no toggle", async () => {
+    scopeOverride = {
+      pathname: SETTINGS_DEVICES_PATH, visible: true, remoteSettingsSupported: true, singleEnvironment: true, deviceOnly: false,
+      machines: [], selectedMachineId: "studio", selectMachine: () => {},
+      scope: { kind: "environment", label: "mac-studio", machine: null, isLocal: false, online: true, remoteMachine: { nodeId: "studio", name: "mac-studio" } },
+    };
+    const remote = deviceState({
+      agentAccessEnabled: true,
+      devices: [{ hostId: LOCAL, id: "R5CT1234", platform: "android", name: "Pixel 9", version: "Android 15", booted: true, physical: true, transport: "usb", allowControl: false } as DeviceServiceState["devices"][number]],
+    });
+    const sent: ClientFrame[] = [];
+    const frameCbs = new Set<(frame: HostFrame) => void>();
+    const emit = (frame: HostFrame) => { for (const cb of [...frameCbs]) cb(frame); };
+    const transport: Transport = {
+      state: "open",
+      onFrame(cb) { frameCbs.add(cb); return () => frameCbs.delete(cb); },
+      onState() { return () => {}; },
+      close() {},
+      send(frame: ClientFrame) {
+        sent.push(frame);
+        if (frame.type === "subscribe_host_status") {
+          queueMicrotask(() => emit({
+            type: "host_status", subId: frame.subId,
+            pressure: { level: "ok", since: "2026-12-08T00:00:00.000Z", reasons: [] },
+            disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
+            admission: { running: 0, waiting: 0, maxRuns: null },
+            remoteSettings: true, remoteDevices: true,
+          } as unknown as HostFrame));
+          return;
+        }
+        if (frame.type === "device_settings") {
+          const req = (frame as unknown as { request: { kind: string } }).request;
+          const value = req.kind === "physicalIosList" ? { ok: true, devices: [] } : remote;
+          const reqId = (frame as { reqId: string }).reqId;
+          queueMicrotask(() => emit({ type: "command_result", reqId, ok: true, value: { deviceSettings: value } } as unknown as HostFrame));
+        }
+      },
+    };
+    client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => root.render(<HostProvider value={{ client: client!, now: () => new Date(), desktop: false, build: null }}><DevicesSettingsMain /></HostProvider>));
+    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    const row = await vi.waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[data-physical-device="R5CT1234"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(row.querySelector('[data-physical-device-status="read-only"]')?.textContent).toContain("Read-only");
+    expect([...row.querySelectorAll("button")].some((b) => b.textContent?.startsWith("Control:"))).toBe(false);
+  });
 });

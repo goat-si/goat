@@ -60,8 +60,8 @@ describe("threadProjectScriptsOf", () => {
   it("has no project for one the host does not list or archived, and carries the host's refusal", () => {
     const archived = { projects: [project("web", [dev], { archivedAt: "2026-11-28T01:00:00.000Z" })], unavailable: null };
     expect(threadProjectScriptsOf("web", archived)).toMatchObject({ inProject: true, project: null, scripts: [] });
-    const refused = { projects: [], unavailable: "this feed is not available yet" };
-    expect(threadProjectScriptsOf("web", refused)).toMatchObject({ inProject: true, project: null, unavailable: "this feed is not available yet" });
+    const refused = { projects: [], unavailable: "projects.json is already open in another GOAT host" };
+    expect(threadProjectScriptsOf("web", refused)).toMatchObject({ inProject: true, project: null, unavailable: "projects.json is already open in another GOAT host" });
     expect(CANNOT_CHANGE_PROJECT_ACTIONS).toBe("This connection cannot change project actions.");
   });
 });

@@ -235,6 +235,20 @@ pub struct HostOptions {
     /// a Stop racing between the dispatch arm and engine channel submission.
     #[doc(hidden)]
     pub after_start_dispatch_arm_hook: Option<StartDispatchHook>,
+    /// Test hook awaited inside `begin_run` right before its start is registered as pending
+    /// (`set_start_hold_pending`), letting deterministic tests stop a start that is entering
+    /// `begin_run` but not yet visible to an out-of-band stop.
+    #[doc(hidden)]
+    pub before_start_registration_hook: Option<StartDispatchHook>,
+    /// Test hook awaited by the detached out-of-band interrupt of a stopped start, after it
+    /// checked that start is still in flight and before it calls the engine, letting
+    /// deterministic tests deliver it late.
+    #[doc(hidden)]
+    pub before_out_of_band_interrupt_hook: Option<StartDispatchHook>,
+    /// Test hook awaited by a stop or cancel right after it armed its stop request and before it
+    /// sends its message to the actor, letting deterministic tests run other messages in between.
+    #[doc(hidden)]
+    pub after_stop_request_armed_hook: Option<StopRequestHook>,
     /// Bytes of idle live thread rings the host keeps warm (PERF-P1-03, [live_residency]);
     /// past it the least recently used idle ones are dropped. Watched and running threads are
     /// never dropped. Defaults to [live_residency::LIVE_IDLE_BUDGET_BYTES]; tests shrink it.
@@ -244,6 +258,13 @@ pub struct HostOptions {
 #[doc(hidden)]
 pub type StartDispatchHook = Arc<
     dyn Fn(&ThreadId, &RunId) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
+#[doc(hidden)]
+pub type StopRequestHook = Arc<
+    dyn Fn(&ThreadId) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
         + Send
         + Sync,
 >;
@@ -394,6 +415,9 @@ impl HostOptions {
             stop_unresponsive_after: Duration::from_secs(10),
             before_start_dispatch_hook: None,
             after_start_dispatch_arm_hook: None,
+            before_start_registration_hook: None,
+            before_out_of_band_interrupt_hook: None,
+            after_stop_request_armed_hook: None,
             live_idle_budget_bytes: live_residency::LIVE_IDLE_BUDGET_BYTES,
         }
     }

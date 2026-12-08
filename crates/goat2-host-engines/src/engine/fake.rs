@@ -143,6 +143,20 @@ struct Shared {
     all_turn_start_hold: Option<tokio::sync::watch::Receiver<bool>>,
     /// start_turn calls waiting on that hold now.
     turn_starts_held_by_all: usize,
+    /// While set and not yet opened, every interrupt call waits before it does anything
+    /// ([FakeEngine::hold_interrupt_calls]): a driver that has not answered the interrupt.
+    interrupt_call_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// interrupt calls waiting on that hold now.
+    interrupt_calls_held: usize,
+    /// When set, an interrupt that names no turn cancels the start its session is holding right
+    /// then, as Codex's driver applies an empty-id stop to its current dispatch
+    /// ([FakeEngine::empty_interrupts_cancel_held_starts]). It reaches only its own session (an
+    /// engine process): a newer session of the thread is another process.
+    empty_interrupt_cancels_start: bool,
+    /// Wakes held starts when an empty-id interrupt reaches any session.
+    empty_interrupt_notify: Arc<tokio::sync::Notify>,
+    /// Held starts an empty-id interrupt cancelled so far.
+    starts_cancelled_by_empty_interrupts: usize,
     /// While set and not yet opened, an ungated start_turn waits before its gate
     /// ([FakeEngine::hold_ungated_turns]).
     ungated_turn_hold: Option<tokio::sync::watch::Receiver<bool>>,
@@ -203,6 +217,13 @@ struct Shared {
     running_program: HashMap<ThreadId, RunningProgram>,
     /// Threads whose session shutdown never finishes (an engine that ignores the stop).
     hang_shutdown: std::collections::HashSet<ThreadId>,
+    /// Hanging shutdowns ([FakeEngine::hang_shutdown]) whose caller gave up on them, per thread,
+    /// and the notify that wakes [FakeEngine::shutdown_abandoned] and
+    /// [FakeEngine::shutdown_hanging].
+    abandoned_shutdowns: HashMap<ThreadId, usize>,
+    abandoned_shutdown_notify: Arc<tokio::sync::Notify>,
+    /// Hanging shutdowns that began, per thread.
+    hanging_shutdowns: HashMap<ThreadId, usize>,
     /// Optional OS children used to exercise process ownership in integration tests.
     shutdown_children: HashMap<ThreadId, tokio::process::Child>,
     /// Threads whose current session reports `is_exited() == true` (simulating a session that
@@ -348,6 +369,39 @@ impl FakeEngine {
 
     pub fn turn_starts_held_by_all(&self) -> usize {
         self.shared.lock().expect("fake").turn_starts_held_by_all
+    }
+
+    /// From now on every interrupt call waits, before it records or does anything, until the
+    /// returned hold is released (or dropped): an engine whose driver never answers the interrupt.
+    pub fn hold_interrupt_calls(&self) -> ProbeHold {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.shared.lock().expect("fake").interrupt_call_hold = Some(rx);
+        ProbeHold(tx)
+    }
+
+    /// interrupt calls waiting on [FakeEngine::hold_interrupt_calls] now.
+    pub fn interrupt_calls_held(&self) -> usize {
+        self.shared.lock().expect("fake").interrupt_calls_held
+    }
+
+    /// From now on an interrupt that names no turn cancels the start its session holds at that
+    /// moment ([FakeEngine::hold_all_turn_starts]): it answers Declined, as Codex's driver declines
+    /// its current dispatch on an empty-id stop. A start that begins after it, or one on another
+    /// session (a newer engine process), is not touched.
+    pub fn empty_interrupts_cancel_held_starts(&self, on: bool) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .empty_interrupt_cancels_start = on;
+    }
+
+    /// Held starts an empty-id interrupt cancelled so far
+    /// ([FakeEngine::empty_interrupts_cancel_held_starts]).
+    pub fn starts_cancelled_by_empty_interrupts(&self) -> usize {
+        self.shared
+            .lock()
+            .expect("fake")
+            .starts_cancelled_by_empty_interrupts
     }
 
     /// From now on an ungated start_turn waits, before its gate, until the returned hold is
@@ -532,6 +586,39 @@ impl FakeEngine {
             .insert(thread_id.clone(), child);
     }
 
+    /// Waits until a hanging shutdown of this thread's session ([FakeEngine::hang_shutdown]) was
+    /// given up by its caller (its future dropped): a host that abandoned the engine.
+    pub async fn shutdown_abandoned(&self, thread_id: &ThreadId) {
+        self.wait_for_shutdowns(|shared| shared.abandoned_shutdowns.get(thread_id))
+            .await;
+    }
+
+    /// Waits until a hanging shutdown of this thread's session ([FakeEngine::hang_shutdown]) has
+    /// begun. The waiter is woken in the shutdown call itself, so it runs before the clock can
+    /// move on.
+    pub async fn shutdown_hanging(&self, thread_id: &ThreadId) {
+        self.wait_for_shutdowns(|shared| shared.hanging_shutdowns.get(thread_id))
+            .await;
+    }
+
+    async fn wait_for_shutdowns(&self, count: impl Fn(&Shared) -> Option<&usize>) {
+        loop {
+            let notify = self
+                .shared
+                .lock()
+                .expect("fake")
+                .abandoned_shutdown_notify
+                .clone();
+            let abandoned = notify.notified();
+            tokio::pin!(abandoned);
+            abandoned.as_mut().enable();
+            if count(&self.shared.lock().expect("fake")).is_some_and(|n| *n > 0) {
+                return;
+            }
+            abandoned.await;
+        }
+    }
+
     /// Make this thread's session shutdown never finish.
     pub fn hang_shutdown(&self, thread_id: &ThreadId) {
         self.shared
@@ -539,6 +626,16 @@ impl FakeEngine {
             .expect("fake")
             .hang_shutdown
             .insert(thread_id.clone());
+    }
+
+    /// Shutdowns of this thread's sessions called from now on finish again; one already hanging
+    /// ([FakeEngine::hang_shutdown]) keeps hanging.
+    pub fn stop_hanging_shutdown(&self, thread_id: &ThreadId) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .hang_shutdown
+            .remove(thread_id);
     }
 
     pub fn set_rss(&self, thread_id: &ThreadId, bytes: u64) {
@@ -1048,6 +1145,8 @@ struct FakeSession {
     tx: mpsc::UnboundedSender<EngineEvent>,
     /// The gate the session was started with ([FakeEngine::ungated_turns_use_the_session_gate]).
     session_gate: Option<Arc<dyn SendGate>>,
+    /// Empty-id interrupts this session got ([FakeEngine::empty_interrupts_cancel_held_starts]).
+    empty_interrupts: Arc<AtomicUsize>,
 }
 
 impl FakeSession {
@@ -1407,6 +1506,7 @@ impl EngineFactory for FakeEngine {
                 engine: self.clone(),
                 tx,
                 session_gate,
+                empty_interrupts: Arc::new(AtomicUsize::new(0)),
             }),
             events: rx,
             engine_ref: EngineRef {
@@ -1477,7 +1577,7 @@ impl EngineSession for FakeSession {
         settings: &TurnSettings,
         gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
-        let hold = {
+        let (hold, empty_interrupts_seen, empty_interrupt_notify) = {
             let mut shared = self.engine.shared.lock().expect("fake");
             // An opened (released or dropped) hold holds nothing and counts nothing.
             let hold = shared
@@ -1487,12 +1587,37 @@ impl EngineSession for FakeSession {
             if hold.is_some() {
                 shared.turn_starts_held_by_all += 1;
             }
-            hold
+            let seen = self.empty_interrupts.load(Ordering::SeqCst);
+            (hold, seen, shared.empty_interrupt_notify.clone())
         };
         if hold.is_some() {
             // Counted down also when this start is dropped while it waits.
             let _held = HeldTurnStart(self.engine.shared.clone());
-            wait_for_release(hold).await;
+            let release = wait_for_release(hold);
+            tokio::pin!(release);
+            loop {
+                let interrupted = empty_interrupt_notify.notified();
+                tokio::pin!(interrupted);
+                interrupted.as_mut().enable();
+                let cancelled = {
+                    let mut shared = self.engine.shared.lock().expect("fake");
+                    let cancelled = shared.empty_interrupt_cancels_start
+                        && self.empty_interrupts.load(Ordering::SeqCst) != empty_interrupts_seen;
+                    if cancelled {
+                        shared.starts_cancelled_by_empty_interrupts += 1;
+                    }
+                    cancelled
+                };
+                if cancelled {
+                    return TurnStartResult::Declined {
+                        reason: "GOAT stopped this before it was sent to Codex".into(),
+                    };
+                }
+                tokio::select! {
+                    () = &mut release => break,
+                    () = &mut interrupted => {}
+                }
+            }
         }
         let gate = match gate {
             Some(gate) => {
@@ -1802,12 +1927,33 @@ impl EngineSession for FakeSession {
     }
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
+        let hold = {
+            let mut shared = self.engine.shared.lock().expect("fake");
+            // An opened (released or dropped) hold holds nothing and counts nothing.
+            let hold = shared
+                .interrupt_call_hold
+                .clone()
+                .filter(|hold| !*hold.borrow() && hold.has_changed().is_ok());
+            if hold.is_some() {
+                shared.interrupt_calls_held += 1;
+            }
+            hold
+        };
+        if hold.is_some() {
+            // Counted down also when this call is dropped while it waits.
+            let _held = HeldInterruptCall(self.engine.shared.clone());
+            wait_for_release(hold).await;
+        }
         let was_active = {
             let mut shared = self.engine.shared.lock().expect("fake");
             shared.calls.push(FakeCall::Interrupt {
                 thread_id: self.thread_id.clone(),
                 turn_id: turn_id.to_owned(),
             });
+            if turn_id.is_empty() {
+                self.empty_interrupts.fetch_add(1, Ordering::SeqCst);
+                shared.empty_interrupt_notify.notify_waiters();
+            }
             let active =
                 shared.active_turn.get(&self.thread_id).map(String::as_str) == Some(turn_id);
             if active && shared.hold_interrupts {
@@ -2002,6 +2148,7 @@ impl EngineSession for FakeSession {
                 thread_id: self.thread_id.clone(),
                 arrived,
                 answered: None,
+                given_up: None,
             });
             let mark = shared.withdrawal_marks.len() - 1;
             let hold = shared
@@ -2020,7 +2167,10 @@ impl EngineSession for FakeSession {
         if hold.is_some() {
             // Counted down when the wait ends, also when the caller gives up (its bound).
             let _waiting = HeldWithdrawal(self.engine.shared.clone(), self.thread_id.clone());
+            // Records when the caller gave up, if it drops this call while it waits.
+            let mut given_up = GivenUpWithdrawal(Some((self.engine.shared.clone(), mark)));
             wait_for_release(hold).await;
+            given_up.0 = None;
         }
         let mut shared = self.engine.shared.lock().expect("fake");
         shared.withdrawal_marks[mark].answered = Some(shared.calls.len());
@@ -2048,6 +2198,28 @@ impl EngineSession for FakeSession {
             let _ = child.wait().await;
         }
         if hangs {
+            {
+                let mut shared = self.engine.shared.lock().expect("fake");
+                *shared
+                    .hanging_shutdowns
+                    .entry(self.thread_id.clone())
+                    .or_default() += 1;
+                shared.abandoned_shutdown_notify.notify_waiters();
+            }
+            // Counted as abandoned when the caller drops this shutdown while it hangs.
+            struct Abandoned(Arc<Mutex<Shared>>, ThreadId);
+            impl Drop for Abandoned {
+                fn drop(&mut self) {
+                    if let Ok(mut shared) = self.0.lock() {
+                        *shared
+                            .abandoned_shutdowns
+                            .entry(self.1.clone())
+                            .or_default() += 1;
+                        shared.abandoned_shutdown_notify.notify_waiters();
+                    }
+                }
+            }
+            let _abandoned = Abandoned(self.engine.shared.clone(), self.thread_id.clone());
             std::future::pending::<()>().await;
         }
     }
@@ -2058,6 +2230,17 @@ pub struct ProbeHold(tokio::sync::watch::Sender<bool>);
 
 /// One start_turn waiting on [FakeEngine::hold_all_turn_starts]; counts it down when it ends.
 struct HeldTurnStart(Arc<Mutex<Shared>>);
+
+/// One interrupt waiting on [FakeEngine::hold_interrupt_calls]; counts it down when it ends.
+struct HeldInterruptCall(Arc<Mutex<Shared>>);
+
+impl Drop for HeldInterruptCall {
+    fn drop(&mut self) {
+        if let Ok(mut shared) = self.0.lock() {
+            shared.interrupt_calls_held -= 1;
+        }
+    }
+}
 
 impl Drop for HeldTurnStart {
     fn drop(&mut self) {
@@ -2073,12 +2256,27 @@ struct HeldWithdrawal(Arc<Mutex<Shared>>, ThreadId);
 /// P0-01.8: where one withdraw_memory call sits among [FakeEngine::calls]: `arrived` and
 /// `answered` are the number of calls recorded before it arrived and before it answered (None:
 /// still waiting, or its caller gave up). A [FakeCall::Shutdown] at index `i` came after the
-/// answer when `answered <= i`.
+/// answer when `answered <= i`. `given_up`: the same count when its caller dropped it while it
+/// was held in [FakeEngine::hold_withdrawals].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WithdrawalMark {
     pub thread_id: ThreadId,
     pub arrived: usize,
     pub answered: Option<usize>,
+    pub given_up: Option<usize>,
+}
+
+/// Marks a held withdraw_memory call given up when its caller drops it while it waits.
+struct GivenUpWithdrawal(Option<(Arc<Mutex<Shared>>, usize)>);
+
+impl Drop for GivenUpWithdrawal {
+    fn drop(&mut self) {
+        if let Some((shared, mark)) = self.0.take()
+            && let Ok(mut shared) = shared.lock()
+        {
+            shared.withdrawal_marks[mark].given_up = Some(shared.calls.len());
+        }
+    }
 }
 
 impl Drop for HeldWithdrawal {

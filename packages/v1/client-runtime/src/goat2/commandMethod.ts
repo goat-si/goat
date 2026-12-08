@@ -43,6 +43,13 @@ import type {
   StopAgentTarget,
   WorkspaceStrategy,
 } from "@goat2/contracts-rs";
+import {
+  CONTEXT_MENTION_ID_PATTERN,
+  MAX_COMPOSER_CONTEXT_RECORDS,
+  MAX_CONTEXT_MENTION_ID_CHARS,
+  sanitizeContextField,
+  sanitizeContextLabel,
+} from "@goat2/client";
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { DateTime, Effect, Schema, Stream } from "effect";
 import type { CommandBody } from "./frames.ts";
@@ -397,54 +404,17 @@ function computeReorderedQueue(
   return next;
 }
 
-const MAX_GOAT2_CONTEXT_RECORDS = 32;
-const MAX_GOAT2_MENTION_ID_CHARS = 128;
-const MAX_GOAT2_CONTEXT_LABEL_CHARS = 200;
-const MAX_GOAT2_CONTEXT_FIELD_CHARS = 2048;
-const GOAT2_MENTION_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
-
-function stripControlChars(value: string): string {
-  let out = "";
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
-    out += value[i];
-  }
-  return out;
-}
-
-function truncateCodePoints(value: string, maxChars: number): string {
-  const codePoints = Array.from(value);
-  return codePoints.length <= maxChars ? value : codePoints.slice(0, maxChars).join("");
-}
-
-function sanitizeContextLabel(raw: string | undefined): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const cleaned = stripControlChars(raw.replace(/[\r\n\t]+/g, " "))
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned.length > 0 ? truncateCodePoints(cleaned, MAX_GOAT2_CONTEXT_LABEL_CHARS) : undefined;
-}
-
-function sanitizeContextField(raw: string | undefined): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const cleaned = stripControlChars(raw).trim();
-  if (cleaned.length === 0 || Array.from(cleaned).length > MAX_GOAT2_CONTEXT_FIELD_CHARS) {
-    return undefined;
-  }
-  return cleaned;
-}
 
 function toValidMentionId(raw: string, used: Set<string>, index: number): string {
-  let base = raw.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, MAX_GOAT2_MENTION_ID_CHARS);
-  if (base.length === 0 || !GOAT2_MENTION_ID_PATTERN.test(base)) {
+  let base = raw.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, MAX_CONTEXT_MENTION_ID_CHARS);
+  if (base.length === 0 || !CONTEXT_MENTION_ID_PATTERN.test(base)) {
     base = `ctx_${index + 1}`;
   }
   let candidate = base;
   let suffix = 2;
   while (used.has(candidate)) {
     const tail = `_${suffix++}`;
-    candidate = `${base.slice(0, MAX_GOAT2_MENTION_ID_CHARS - tail.length)}${tail}`;
+    candidate = `${base.slice(0, MAX_CONTEXT_MENTION_ID_CHARS - tail.length)}${tail}`;
   }
   used.add(candidate);
   return candidate;
@@ -571,7 +541,7 @@ function prepareGoat2MessageWithContext(
 
   for (const [i, record] of records.entries()) {
     const mapped =
-      mappedRecords.length < MAX_GOAT2_CONTEXT_RECORDS
+      mappedRecords.length < MAX_COMPOSER_CONTEXT_RECORDS
         ? toGoat2ContextRecord(record, usedIds, i)
         : null;
     if (mapped !== null) {

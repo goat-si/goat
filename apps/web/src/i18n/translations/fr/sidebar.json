@@ -37,7 +37,7 @@
   "sidebar.deleted.retry": "Réessayer",
   "sidebar.deleted.sectionAria": "Fils supprimés récemment",
   "sidebar.deleted.untitled": "Fil sans titre",
-  "sidebar.header.projectsUnavailable": "Les projets ne sont pas encore disponibles : {reason}",
+  "sidebar.header.projectsUnavailable": "Les projets sont indisponibles : {reason}",
   "sidebar.header.projectsUnavailableAria": "Filtrer les fils par projet (indisponible : {reason})",
   "sidebar.launch.color.amber": "ambre",
   "sidebar.launch.color.blue": "bleu",

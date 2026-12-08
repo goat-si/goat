@@ -37,7 +37,7 @@
   "sidebar.deleted.retry": "重试",
   "sidebar.deleted.sectionAria": "最近删除的线程",
   "sidebar.deleted.untitled": "未命名线程",
-  "sidebar.header.projectsUnavailable": "项目暂不可用：{reason}",
+  "sidebar.header.projectsUnavailable": "项目不可用：{reason}",
   "sidebar.header.projectsUnavailableAria": "按项目筛选线程（不可用：{reason}）",
   "sidebar.launch.color.amber": "黄色",
   "sidebar.launch.color.blue": "蓝色",

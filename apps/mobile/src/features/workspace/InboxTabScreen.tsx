@@ -64,6 +64,7 @@ import {
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { WorkspaceBotGlyph } from "./WorkspaceBotGlyph";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
+import { resolveWorkspaceTabBottomClearance } from "./workspace-tabs-state";
 
 type InboxKindFilter = "all" | "approval" | "user_input" | "decision" | "handoff" | "secret";
 type InboxViewMode = "grouped" | "focus";
@@ -298,10 +299,17 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
   const summary = useAtomValue(decisionInbox.summaryAtom);
   const demo = useMobilePreviewDemoState();
 
-  const bottomClearance = museDockBottomClearance({
-    bottomInset: insets.bottom,
-    showsComposer: false,
-  });
+  const bottomClearance =
+    Platform.OS === "android"
+      ? resolveWorkspaceTabBottomClearance({
+          platform: Platform.OS,
+          bottomInset: insets.bottom,
+          showsComposer: false,
+        })
+      : museDockBottomClearance({
+          bottomInset: insets.bottom,
+          showsComposer: false,
+        });
 
   const badgeCount = liveInboxBadgeCount({
     demoEnabled: demo.enabled,

@@ -11,6 +11,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   state: undefined as WorkspaceTabsState | undefined,
+  enabledTabs: ["bots", "threads", "inbox", "library"] as WorkspaceTab[],
   selected: [] as string[],
   dispatched: [] as Array<{ readonly type: string; readonly tab?: string }>,
   setParams: vi.fn(),
@@ -56,7 +57,7 @@ vi.mock("./WorkspaceTabsContext", async () => {
   };
 });
 vi.mock("./navigation-tabs", () => ({
-  useEnabledNavigationTabs: () => ["bots", "threads", "inbox", "library"],
+  useEnabledNavigationTabs: () => mocks.enabledTabs,
 }));
 vi.mock("./AccountMenuPopover", () => ({ AccountMenuPopover: () => null }));
 vi.mock("./BotsTabScreen", () => ({ BotsTabScreen: () => null }));
@@ -67,6 +68,13 @@ vi.mock("./AndroidWorkspaceNavigation", () => ({ AndroidWorkspaceNavigation: () 
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ fabClearance: 64 }),
+}));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({
+    themeAppearance: "light",
+    themeId: "default",
+    systemColorsActive: false,
+  }),
 }));
 vi.mock("../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
 
@@ -82,8 +90,13 @@ function pressBack() {
   return [...mocks.backListeners].reverse().some((listener) => listener());
 }
 
-async function renderRoot(state: WorkspaceTabsState, tabParam?: WorkspaceTab) {
+async function renderRoot(
+  state: WorkspaceTabsState,
+  tabParam?: WorkspaceTab,
+  enabledTabs: WorkspaceTab[] = ["bots", "threads", "inbox", "library"],
+) {
   mocks.state = state;
+  mocks.enabledTabs = enabledTabs;
   mocks.selected = [];
   mocks.dispatched = [];
   mocks.setParams.mockReset();
@@ -124,4 +137,15 @@ it("selects a deep-linked workspace tab and clears the route param", async () =>
   using _root = await renderRoot(selected("bots"), "inbox");
   expect(mocks.dispatched).toContainEqual({ type: "select", tab: "inbox" });
   expect(mocks.setParams).toHaveBeenCalledWith({ tab: undefined });
+});
+
+it("falls back to the first enabled tab on Back when Bots is hidden", async () => {
+  {
+    using _root = await renderRoot(selected("inbox"), undefined, ["threads", "inbox", "library"]);
+    expect(pressBack()).toBe(true);
+    expect(mocks.selected).toEqual(["threads"]);
+  }
+  using _root = await renderRoot(selected("threads"), undefined, ["threads", "inbox", "library"]);
+  expect(pressBack()).toBe(false);
+  expect(mocks.selected).toEqual([]);
 });

@@ -150,6 +150,7 @@ export function AccountMenuPopover(props: {
       visible={visible}
       animationType="fade"
       statusBarTranslucent
+      navigationBarTranslucent
       onRequestClose={closeAll}
     >
       {/* Keep the popover card a sibling of the full-screen backdrop Pressable: on iOS, an

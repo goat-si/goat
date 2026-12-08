@@ -1,3 +1,4 @@
+import { useLatestRef } from "../lib/useLatest.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
 // Settings > Computer use > Cursor card (4 controls):
 // - Show agent cursor (Toggle, default ON, persists showAgentCursor)
@@ -131,10 +132,8 @@ export function ComputerUseCursorSettingsCard({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const mountedClientRef = useRef(client);
-  mountedClientRef.current = client;
-  const scopeGenRef = useRef(scopeGeneration);
-  scopeGenRef.current = scopeGeneration;
+  const mountedClientRef = useLatestRef(client);
+  const scopeGenRef = useLatestRef(scopeGeneration);
   const saveSeqRef = useRef(0);
   const radioButtonRefs = useRef<Partial<Record<CursorNameLabelMode, HTMLButtonElement | null>>>({});
 

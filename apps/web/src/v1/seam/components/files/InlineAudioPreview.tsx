@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { RotateCwIcon, TriangleAlertIcon, VolumeIcon } from "../../../components/solar";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
 import { sanitizeMediaUrl } from "../../goat2/timeline/assetUrl.ts";
+import { HintTooltip } from "../../goat2/HintTooltip.tsx";
 
 export function InlineAudioPreview(props: {
   readonly name: string;
@@ -89,9 +90,11 @@ export function InlineAudioPreview(props: {
       <span className="flex min-w-0 items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-1.5 font-medium">
           <VolumeIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="truncate" title={props.name}>
-            {props.name}
-          </span>
+          <HintTooltip label={props.name}>
+            <span className="truncate">
+              {props.name}
+            </span>
+          </HintTooltip>
         </span>
         {props.onOpen ? (
           <button

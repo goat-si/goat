@@ -121,6 +121,15 @@ impl CellState<'_> {
                 }
                 let accepted = binding.as_ref().and(target.cloned());
                 let call_id = frame["callId"].as_u64().ok_or(ChildError::Protocol)?;
+                // Phone calls run one at a time (the engine call below is awaited inline), so
+                // the engine gets what is left of the cell's image budget and can shrink a
+                // screenshot to fit it. The running-total check after the call stays the hard cap.
+                let image_bytes_left = {
+                    let held = images.lock().unwrap();
+                    let used: usize = held.iter().map(|i| i.bytes.len()).sum();
+                    u32::try_from((app_limits.image_bytes as usize).saturating_sub(used))
+                        .unwrap_or(app_limits.image_bytes)
+                };
                 let ctx = PhoneCallCtx {
                     thread: thread_id,
                     run_id: goat2_contracts::RunId::new(run_id),
@@ -129,7 +138,10 @@ impl CellState<'_> {
                     call_id,
                     binding,
                     target_ref: accepted.clone(),
-                    limits: app_limits,
+                    limits: screen::app_port::AppLimits {
+                        image_bytes: image_bytes_left,
+                        ..app_limits
+                    },
                     deadline,
                     secret_requests: secret_requests.clone(),
                 };
@@ -267,7 +279,9 @@ impl CellState<'_> {
                             } else if total.saturating_add(image.bytes.len())
                                 > app_limits.image_bytes as usize
                             {
-                                json!({"error":{"code":"image_too_large","message":"The phone screenshot exceeded the cell's image limit.","effectStarted":landed_flag,"nothingSent":!landed_flag,"safety":{"possibleCommit":landed_flag}}})
+                                let remaining =
+                                    (app_limits.image_bytes as usize).saturating_sub(total);
+                                json!({"error":{"code":"image_too_large","message":"The phone screenshot exceeded the cell's image limit.","nextStep":screen::phone_port::PHONE_IMAGE_BUDGET_NEXT_STEP,"limit":{"imageBytes":app_limits.image_bytes,"imageBytesRemaining":remaining},"effectStarted":landed_flag,"nothingSent":!landed_flag,"safety":{"possibleCommit":landed_flag}}})
                             } else {
                                 held.push(image);
                                 wire_resp
@@ -277,7 +291,13 @@ impl CellState<'_> {
                         }
                     }
                     Err(error) => {
-                        let err_resp = serialize_phone_error(&error);
+                        let mut err_resp = serialize_phone_error(&error);
+                        if error.code() == "image_too_large" {
+                            err_resp["error"]["limit"] = json!({
+                                "imageBytes": app_limits.image_bytes,
+                                "imageBytesRemaining": image_bytes_left,
+                            });
+                        }
                         if error.effect() == PhoneEffect::Unknown {
                             record_screen_call(actions, &frame, &err_resp, call_started);
                             read_set.abort_all();

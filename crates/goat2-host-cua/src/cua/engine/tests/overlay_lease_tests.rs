@@ -443,50 +443,6 @@ async fn lease_and_session_expiry_automatically_publishes_inactive_activity_stat
     );
 }
 
-#[tokio::test]
-async fn helper_mode_escape_tap_comes_from_helper_and_unlock_never_overwrites_with_host() {
-    let dir = tempfile::tempdir().unwrap();
-    let helper = super::super::driver::HelperApp {
-        app: dir.path().join("FakeHelper.app"),
-        executable: dir.path().join("fake-helper"),
-        bundle_id: "si.goat.goat2.dev.computer-use".into(),
-        source: super::super::helper::HelperSource::Bundled,
-    };
-    let launch = DriverLaunch::through(helper, dir.path().join("cua"));
-    let engine = CuaAppEngine::new(Some(launch), None, Arc::new(Desk::default()));
-
-    // Helper mode starts fail-safe false until the helper itself confirms Input Monitoring.
-    assert!(
-        !engine.cua_activity_state().escape_tap_available,
-        "helper mode must default escape_tap_available to false"
-    );
-
-    // Updating from helper's grant probe sets escape_tap_available = true.
-    engine.update_escape_tap_available(true);
-    assert!(engine.cua_activity_state().escape_tap_available);
-
-    // Updating from helper's grant probe to false keeps it false even after lock/unlock
-    // (unlock must NEVER overwrite with the host process's CGPreflightListenEventAccess!).
-    engine.update_escape_tap_available(false);
-    engine
-        .on_session_lock(true, &["screen_locked".to_owned()])
-        .await;
-    engine
-        .on_session_lock(false, &["screen_unlocked".to_owned()])
-        .await;
-    assert!(
-        !engine.cua_activity_state().escape_tap_available,
-        "unlock in helper mode must not overwrite helper escape_tap_available with host process TCC"
-    );
-
-    // Conversely, if helper confirmed true, unlock preserves true until the next helper probe.
-    engine.update_escape_tap_available(true);
-    engine
-        .on_session_lock(false, &["screen_unlocked".to_owned()])
-        .await;
-    assert!(engine.cua_activity_state().escape_tap_available);
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn list_windows_with_pid_falls_back_to_unfiltered_listing_when_app_not_admitted() {

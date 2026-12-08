@@ -155,7 +155,8 @@ it("a remote thread's model chip shows its own machine's model and effort, no Fa
   expect(trigger?.textContent).toContain(MODEL);
   expect(host.querySelector("[data-model-effort-label]")?.textContent).toBe("High");
   expect(trigger?.disabled).toBe(true);
-  expect(trigger?.title).toBe("This thread runs on jun's MacBook Pro. Change its model on that machine.");
+  // The reason rides the app tooltip (HintTooltip describe), which exposes it as the trigger's accessible description.
+  expect(trigger?.getAttribute("aria-description")).toBe("This thread runs on jun's MacBook Pro. Change its model on that machine.");
   act(() => trigger?.click());
   expect(transport.sent.some((f) => f.type === "change_thread")).toBe(false);
 });
@@ -232,7 +233,7 @@ it("with a host that forwards thread commands, a remote thread's model chip and 
   const { host, transport } = await mountRemoteThread({ remoteThreadCommands: true });
   const trigger = host.querySelector<HTMLButtonElement>("[data-model-chip-trigger]");
   expect(trigger?.disabled).toBe(false);
-  expect(trigger?.title).toBe("");
+  expect(trigger?.hasAttribute("aria-description")).toBe(false);
   const mode = host.querySelector<HTMLElement>('[data-resting-block="mode"]');
   expect(mode?.hasAttribute("inert")).toBe(false);
   expect(transport.sent.some((f) => f.type === "change_thread")).toBe(false);

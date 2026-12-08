@@ -1,3 +1,4 @@
+import { useLatestRef } from "../../../lib/useLatest";
 // GOAT 2 seam: host-backed general settings (crates/goat2-contracts/src/settings.rs HostSettings):
 // newWorktreesStartFromOrigin, textGenerationModelSelection, and threadTitleInstructions over
 // HostClient.watchSettings + update_settings.
@@ -163,10 +164,8 @@ export function useHostGeneralSettings(): HostGeneralSettingsState {
       setErrors((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     },
   });
-  const mountedClientRef = useRef<HostClient | null>(client);
-  mountedClientRef.current = client;
-  const scopeGenRef = useRef(scopeGeneration);
-  scopeGenRef.current = scopeGeneration;
+  const mountedClientRef = useLatestRef(client);
+  const scopeGenRef = useLatestRef(scopeGeneration);
 
   const save = async (
     field: HostGeneralSettingsField,

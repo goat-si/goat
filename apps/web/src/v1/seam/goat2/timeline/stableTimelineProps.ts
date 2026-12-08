@@ -4,7 +4,8 @@
 // memoizes its body on these props: the event callbacks it only calls go down as stable trampolines to the latest ones,
 // the small inline objects compare by fields, and the subagent list goes through the conversation-link context (read by
 // link and lifecycle rows only), so neither a keystroke nor an agents publish repaints every row.
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { extractConversationSubagents } from "./conversationLinks.ts";
 import type { TimelineConversationLinkContextValue } from "./threadContext.ts";
 import type { V1ThreadTimelineProps } from "./V1ThreadTimeline.tsx";
@@ -39,8 +40,7 @@ export function timelineBodyPropsEqual(a: V1ThreadTimelineBodyProps, b: V1Thread
 
 /** The body's props with stable callbacks, and the conversation-link context the wrapper provides. */
 export function useStableTimelineProps(props: V1ThreadTimelineProps): { body: V1ThreadTimelineBodyProps; conversationLinkContext: TimelineConversationLinkContextValue } {
-  const latest = useRef(props);
-  latest.current = props;
+  const latest = useLatestRef(props);
   const [trampolines] = useState(() => new Map<string, Callback>());
   const trampoline = (key: string, read: (current: V1ThreadTimelineProps) => unknown): Callback => {
     let fn = trampolines.get(key);

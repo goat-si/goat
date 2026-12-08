@@ -27,6 +27,7 @@ import {
   FlatList,
   KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   Text as NativeText,
   TextInput,
@@ -205,7 +206,7 @@ function PaletteRow(props: {
           </Text>
         ) : null}
       </View>
-      {props.index < 9 ? (
+      {Platform.OS !== "android" && props.index < 9 ? (
         <NativeText
           className={cn("w-8 shrink-0 text-right text-sm tabular-nums", mutedForegroundClassName)}
         >

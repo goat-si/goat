@@ -131,20 +131,30 @@ impl AppEngine for CuaAppEngine {
             }
         }
         let has_helper = probe.as_ref().and_then(|l| l.helper.as_ref()).is_some();
+        let probed_a_launch = probe.is_some();
         let probed = crate::cua::status::read_with_meta_and_input_monitoring(
             probe,
             self.is_enabled(),
             diagnostic,
         )
         .await;
-        let escape_avail = if has_helper {
-            probed.input_monitoring.unwrap_or(false)
-        } else {
-            probed
-                .input_monitoring
-                .unwrap_or_else(Self::host_escape_tap_available)
-        };
-        self.update_escape_tap_available(escape_avail);
+        if has_helper {
+            // The helper's permission only: whether its Esc tap runs is for the running helper's
+            // overlay channel to say (NEW-P1-ESC). A newly granted permission arms the restart
+            // that makes the next helper start its tap.
+            if let Some(granted) = probed.input_monitoring {
+                self.note_helper_input_monitoring(granted);
+            }
+        } else if probed_a_launch || !self.helper_escape_tap.helper_mode() {
+            // No helper on this host: the host-process rules apply, as they always did.
+            self.helper_escape_tap.set_helper_mode(false);
+            self.update_escape_tap_available(
+                probed
+                    .input_monitoring
+                    .unwrap_or_else(Self::host_escape_tap_available),
+            );
+        }
+        // Else a helper engine without a probe launch: probing nothing says nothing of its helper.
         let preflight_block = probed.preflight_block;
         let answer = probed.permissions;
         use goat2_contracts::ComputerUseReadiness as R;

@@ -186,18 +186,32 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
     return () => clearTimeout(timer);
   }, [shouldOfferScrollToEnd, threadKey]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- scroll LegendList to end with a 2-frame settle after a newly sent user message commits
+  // Moves the scroll node itself to its end, for a send and for Scroll to end. LegendList's scrollToEnd opens a
+  // scroll session that stays open while its computed end differs from the DOM's; when rows leave the list in that
+  // window (the "Sending" row draining, a finished run folding its work) its onScroll clamp reads a content size that
+  // is still being recomputed and scrolls to the top (owner P0 2026-12-08, sendBottomScroll.browser.test.tsx,
+  // threadSwitchScroll.browser.test.tsx). Rows that measure taller on arrival are the end pin's to follow.
+  const pinScrollNodeToEnd = (behavior: ScrollBehavior = "auto") => {
+    const scrollNode = viewportRef.current?.scrollNode ?? listRef.current?.getScrollableNode();
+    if (!scrollNode) return;
+    viewportRef.current?.navigate({ releasesFollow: false });
+    const top = scrollNode.scrollHeight - scrollNode.clientHeight;
+    if (behavior === "smooth" && typeof scrollNode.scrollTo === "function") {
+      scrollNode.scrollTo({ top, behavior });
+    } else {
+      scrollNode.scrollTop = top;
+    }
+  };
+  // oxlint-disable-next-line goat/react-effect-budget -- pin the scroll node to its end with a 2-frame settle after a newly sent user message commits
   useLayoutEffect(() => {
     if (sendScrollNonce === 0) return;
-    viewportRef.current?.navigate({ releasesFollow: false });
-    listRef.current?.scrollToEnd({ animated: !prefersReducedMotion() });
+    pinScrollNodeToEnd();
     if (typeof requestAnimationFrame !== "function") return;
     let frame1: number | null = null;
     let frame2: number | null = null;
     const settlePin = () => {
       if (followRef.current.mode !== "following") return;
-      viewportRef.current?.navigate({ releasesFollow: false });
-      listRef.current?.scrollToEnd({ animated: false });
+      pinScrollNodeToEnd();
     };
     frame1 = requestAnimationFrame(() => {
       frame1 = null;
@@ -340,12 +354,11 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
   const scrollToEnd = useStableCallback(() => {
     keyUpGuardUntilRef.current = 0;
     clearDeferredEndCheck();
-    viewportRef.current?.navigate({ releasesFollow: false });
     applyFollowEvent({ type: "followEnd" });
     setIsAtEndState((current) =>
       current.threadKey === threadKey && current.isAtEnd ? current : { threadKey, isAtEnd: true },
     );
-    listRef.current?.scrollToEnd({ animated: !prefersReducedMotion() });
+    pinScrollNodeToEnd(prefersReducedMotion() ? "auto" : "smooth");
   });
 
   return {

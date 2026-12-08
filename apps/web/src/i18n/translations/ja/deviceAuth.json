@@ -24,7 +24,7 @@
   "deviceAuth.pairedControlEnabled": "ペアリング済み・このデバイスではエージェント操作が有効になっています。",
   "deviceAuth.pairing": "ペアリング中…",
   "deviceAuth.penHint": "iOS は電話への直接 VPN/クラウド トンネルをブロックするため、リモート/クラウド マシンは LAN 接続された GOAT 2 ホスト (ペン 2) 経由で電話に到達します。",
-  "deviceAuth.readOnly": "物理 iPhone・iPad は明示的に許可するまで読み取り専用で開始します。Android はエージェントアクセス設定に従います。",
+  "deviceAuth.readOnly": "物理 iPhone・iPad・Android スマートフォンは、明示的に制御を許可するまで読み取り専用で開始します。",
   "deviceAuth.reason": "理由：",
   "deviceAuth.resume": "再開する",
   "deviceAuth.resuming": "再開中…",

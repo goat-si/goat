@@ -95,7 +95,7 @@ test("effort cannot queue while a model change is pending", async ({ page }) => 
   await page.getByRole("dialog", { name: "Choose a model" }).getByRole("group", { name: "Codex · Personal" }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
   const effort = page.getByRole("button", { name: /reasoning effort/ });
   await expect(effort).toBeDisabled();
-  await expect(effort).toHaveAttribute("title", "Applying model change…");
+  await expect(effort).toHaveAttribute("aria-description", "Applying model change…");
   await expect(effort).toBeEnabled({ timeout: 10000 });
   expect(await changes(page)).toHaveLength(1);
 });

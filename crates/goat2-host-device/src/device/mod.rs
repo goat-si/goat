@@ -68,6 +68,21 @@ enum ShutdownPolicy {
     ExplicitUserStop,
 }
 
+/// Devices one close holds in `DeviceService::shutdown_gate`; removed when dropped.
+struct ShutdownGateEntries<'a> {
+    gate: &'a StdMutex<std::collections::HashSet<(String, String)>>,
+    keys: Vec<(String, String)>,
+}
+
+impl Drop for ShutdownGateEntries<'_> {
+    fn drop(&mut self) {
+        let mut gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        for key in &self.keys {
+            gate.remove(key);
+        }
+    }
+}
+
 /// Idle reclamation thresholds for unused GOAT-owned device helper processes.
 ///
 /// Only GOAT-owned helper hubs (`expo-device-hub`) and physical iOS streams are ever reclaimed;
@@ -176,6 +191,17 @@ struct DeviceServiceInner {
     /// Active Android AVD name -> running ADB emulator serial aliases keyed by `(host_id, avd_name)`
     /// for open Android emulator sessions (AND-01). Cleaned up on close/stop/disable.
     android_avd_aliases: HashMap<(String, String), String>,
+    /// Operator grants of agent control for physical Android phones, keyed by
+    /// `(host_id, adb serial)` with the hardware serial adb reported when the grant was made (if
+    /// any). Absent means read-only (`allowControl: false`). Kept in memory only, so a host restart
+    /// revokes every grant; a phone that drops out of discovery, an adb disconnect, device support
+    /// off and shutdown revoke too. Each adb transport (USB, Wi-Fi) is its own row and needs its own
+    /// grant; revoking one revokes every grant not proven to be a different phone.
+    android_control_grants: HashMap<(String, String), Option<String>>,
+    /// Bumped by every Android control revoke (operator, adb disconnect, device support off,
+    /// shutdown). A grant that read the phone's identity before a revoke landed is refused, so an
+    /// in-flight grant can never undo a revoke that already returned.
+    android_control_generation: u64,
     shutting_down: bool,
 }
 
@@ -212,6 +238,10 @@ pub trait PhoneEngineBridge: Send + Sync {
     fn is_device_stopped(&self, device_id: &str) -> bool;
     async fn resume_device(&self, device_id: &str);
     async fn resume_all(&self);
+    /// Drops any agent control lease on `device_id` right away, e.g. after the operator turns
+    /// control off for a physical Android phone. The access policy already denies the next
+    /// mutation; this also ends a lease the engine still holds.
+    async fn revoke_device_control(&self, _device_id: &str) {}
 }
 
 /// Central Stage 1 local iOS Simulator device service.
@@ -228,6 +258,10 @@ pub struct DeviceService {
     host: Arc<dyn DeviceHost>,
     lifecycle_lock: AsyncMutex<()>,
     close_lock: AsyncMutex<()>,
+    /// Devices a `device.close({ shutdown: true })` is shutting down, keyed by
+    /// `(host_id, device_id)`. Session admission checks it under this lock, so no thread can
+    /// open a device between the close's "no other holder" check and the shutdown itself.
+    shutdown_gate: StdMutex<std::collections::HashSet<(String, String)>>,
     inner: Arc<StdMutex<DeviceServiceInner>>,
     events_tx: broadcast::Sender<DeviceServiceState>,
     media_stop_tx: watch::Sender<bool>,
@@ -476,6 +510,8 @@ impl DeviceService {
             physical_ios_wait_auth: HashMap::new(),
             paused_devices: std::collections::HashSet::new(),
             android_avd_aliases: HashMap::new(),
+            android_control_grants: HashMap::new(),
+            android_control_generation: 0,
             shutting_down: false,
         }));
         let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
@@ -492,6 +528,7 @@ impl DeviceService {
             ui_token,
             lifecycle_lock: AsyncMutex::new(()),
             close_lock: AsyncMutex::new(()),
+            shutdown_gate: StdMutex::new(std::collections::HashSet::new()),
             inner,
             events_tx,
             media_stop_tx,
@@ -905,6 +942,33 @@ impl DeviceService {
         let prev = guard.state.clone();
         let mut next = update(&prev, &mut guard.discovery_details);
         overlay_paused_devices(&mut next, &guard.paused_devices);
+        // A physical Android transport that leaves discovery ends every grant in flight for it: a
+        // grant waiting on adb must not land on the phone once it reconnects.
+        if devices_updated
+            && prev.devices.iter().any(|d| {
+                d.platform == DevicePlatform::Android
+                    && d.physical
+                    && !next.devices.iter().any(|n| {
+                        n.host_id == d.host_id
+                            && n.id == d.id
+                            && n.platform == DevicePlatform::Android
+                            && n.physical
+                    })
+            })
+        {
+            guard.android_control_generation = guard.android_control_generation.wrapping_add(1);
+        }
+        if devices_updated && !guard.android_control_grants.is_empty() {
+            guard.android_control_grants.retain(|(h, serial), _| {
+                next.devices.iter().any(|d| {
+                    d.host_id == *h
+                        && d.id == *serial
+                        && d.platform == DevicePlatform::Android
+                        && d.physical
+                })
+            });
+        }
+        overlay_android_control(&mut next, &guard.android_control_grants);
         next.revision = prev.revision + 1;
         let next = with_boot_records(&prev, next, devices_updated);
         self.agent_releaser.track(&prev.sessions, &next.sessions);
@@ -1099,9 +1163,8 @@ impl DeviceService {
             PhysicalIosError::SidecarUnavailable(_) => {
                 DeviceError::host_unavailable(host, err.public_message())
             }
-            PhysicalIosError::Timeout => {
-                DeviceError::operation_failed(op, err.code(), message, true)
-            }
+            // Timeout, device_busy and lock_state_unknown: retry shortly.
+            e if e.retryable() => DeviceError::operation_failed(op, e.code(), message, true),
             _ => DeviceError::operation_failed(op, err.code(), message, false),
         }
     }
@@ -1668,6 +1731,126 @@ impl DeviceService {
         Ok(next)
     }
 
+    /// Operator-only grant (`allow_control = true`) or revoke of agent control for a physical
+    /// Android phone (`POST /api/device/android/control-mode`). Agents never reach this: the
+    /// route takes only the UI bearer, and the phone engine's `claimControl` only reads the result
+    /// through the published device state.
+    ///
+    /// Rejects unknown serials and emulators. A grant records `hardware_serial` (adb's `ro.serialno`
+    /// for this transport, when the caller could read it). A revoke runs
+    /// [`revoke_android_grants_locked`] and tells the phone engine to end any control lease before
+    /// returning.
+    pub async fn set_physical_android_control(
+        &self,
+        host_id: Option<&str>,
+        serial: &str,
+        allow_control: bool,
+        hardware_serial: Option<String>,
+        observed_generation: u64,
+    ) -> Result<DeviceServiceState, DeviceError> {
+        let host = Self::ensure_local_host_id(host_id)?;
+        let revoked: Vec<String> = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.shutting_down || !guard.config.enable_device_support {
+                return Err(DeviceError::permission_denied(
+                    "device_support_disabled",
+                    "Device support is off. Turn it on before changing device control.",
+                ));
+            }
+            let Some(device) = guard.state.devices.iter().find(|d| {
+                d.host_id == host && d.id == serial && d.platform == DevicePlatform::Android
+            }) else {
+                return Err(DeviceError::not_found(host, serial));
+            };
+            if !device.physical {
+                return Err(DeviceError::invalid_input(
+                    "Control mode applies only to physical Android devices.",
+                ));
+            }
+            if allow_control {
+                if guard.android_control_generation != observed_generation {
+                    return Err(DeviceError::operation_failed(
+                        "control mode",
+                        "control_changed",
+                        "Device control was revoked while this request was in flight. Try again.",
+                        true,
+                    ));
+                }
+                guard.android_control_grants.insert(
+                    (host.to_owned(), serial.to_owned()),
+                    hardware_serial.filter(|s| !s.is_empty()),
+                );
+                Vec::new()
+            } else {
+                let mut revoked = revoke_android_grants_locked(&mut guard, host, serial);
+                if !revoked.iter().any(|s| s == serial) {
+                    revoked.push(serial.to_owned());
+                }
+                revoked
+            }
+        };
+        let next = self.publish(false, |cur, _| cur.clone());
+        self.revoke_phone_control(&revoked).await;
+        Ok(next)
+    }
+
+    /// Revokes control for a physical Android transport that is leaving adb (`adb disconnect`),
+    /// whether or not its row is still listed, with the same fail-closed alias rule as an operator
+    /// revoke. Returns the serials whose grant was dropped.
+    pub async fn revoke_physical_android_control(
+        &self,
+        host_id: Option<&str>,
+        serial: &str,
+    ) -> Vec<String> {
+        let Ok(host) = Self::ensure_local_host_id(host_id) else {
+            return Vec::new();
+        };
+        let revoked = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            revoke_android_grants_locked(&mut guard, host, serial)
+        };
+        if !revoked.is_empty() {
+            self.publish(false, |cur, _| cur.clone());
+        }
+        let mut notify = revoked.clone();
+        if !notify.iter().any(|s| s == serial) {
+            notify.push(serial.to_owned());
+        }
+        self.revoke_phone_control(&notify).await;
+        revoked
+    }
+
+    /// The current Android control revocation generation; pass it back to
+    /// [`Self::set_physical_android_control`] so a grant prepared before a revoke is refused.
+    pub fn android_control_generation(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .android_control_generation
+    }
+
+    /// Whether any physical Android phone on `host_id` holds an operator control grant.
+    pub fn has_physical_android_control_grants(&self, host_id: Option<&str>) -> bool {
+        let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID);
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .android_control_grants
+            .keys()
+            .any(|(h, _)| h == host)
+    }
+
+    async fn revoke_phone_control(&self, device_ids: &[String]) {
+        if device_ids.is_empty() {
+            return;
+        }
+        if let Some(bridge) = self.phone_bridge() {
+            for id in device_ids {
+                bridge.revoke_device_control(id).await;
+            }
+        }
+    }
+
     async fn should_poll_physical_ios_on_list(&self) -> bool {
         self.physical_ios_injected
             || self
@@ -1954,6 +2137,7 @@ impl DeviceService {
                     guard.physical_ios_agent_tokens.clear();
                     guard.physical_ios_wait_auth.clear();
                     guard.android_avd_aliases.clear();
+                    clear_android_control_grants_locked(&mut guard);
                     (guard.physical_ios.take(), None)
                 } else {
                     let before = guard.physical_ios_agent_tokens.len();
@@ -2042,6 +2226,17 @@ impl DeviceService {
                         "Device support was turned off while the device was opening.",
                     ));
                 }
+                // Checked and published under the shutdown gate, so a close that is shutting
+                // this device down never misses a session registered meanwhile.
+                let gate = self.shutdown_gate.lock().unwrap_or_else(|p| p.into_inner());
+                if gate.contains(&(session.host_id.clone(), session.device_id.clone())) {
+                    return Err(DeviceError::operation_failed(
+                        "open",
+                        "shutting_down",
+                        "This device is shutting down; open it again once it has stopped.",
+                        true,
+                    ));
+                }
                 self.publish(false, |cur, _| {
                     let mut next = cur.clone();
                     next.sessions.retain(|s| {
@@ -2052,6 +2247,7 @@ impl DeviceService {
                     next.sessions.push(session.clone());
                     next
                 });
+                drop(gate);
                 Ok(())
             })
             .await?;
@@ -2198,28 +2394,24 @@ impl DeviceService {
             let state = self.state().await;
             closing = state
                 .sessions
-                .into_iter()
+                .iter()
                 .filter(|s| {
                     s.thread_id == input.thread_id
                         && input.host_id.as_deref().is_none_or(|h| s.host_id == h)
                         && input.device_id.as_deref().is_none_or(|d| {
                             s.device_id == d
                                 || self.resolve_device_alias(&s.host_id, d) == s.device_id
+                                // AND-19: an emulator killed outside GOAT is listed again under its
+                                // AVD name, so the name no longer resolves to the serial the session
+                                // still holds; the alias recorded at open does.
+                                || self.recorded_android_avd_serial(&s.host_id, d).as_deref()
+                                    == Some(s.device_id.as_str())
                         })
                 })
+                .cloned()
                 .collect();
             if input.shutdown == Some(true) {
-                // Validate shutdown policy BEFORE dropping sessions so disallowed shutdowns
-                // (physical devices, unowned emulators) stay fail-closed.
-                for session in &closing {
-                    let _ = self
-                        .prepare_shutdown_device(
-                            Some(&session.host_id),
-                            &session.device_id,
-                            ShutdownPolicy::OwnedOnly,
-                        )
-                        .await?;
-                }
+                self.shut_down_closing_devices(&state, &closing).await?;
             }
             if !closing.is_empty() {
                 let next_state = self.publish(false, |cur, _| {
@@ -2243,8 +2435,7 @@ impl DeviceService {
         }
         // Release any scoped physical-iOS credential files; simulators/emulators require no
         // external CLI close subprocess.
-        let flush_res = self
-            .agent_releaser
+        self.agent_releaser
             .flush(
                 &input.thread_id,
                 || async { self.state().await.sessions },
@@ -2272,14 +2463,114 @@ impl DeviceService {
                     }
                 },
             )
-            .await;
-        if input.shutdown == Some(true) {
-            for session in &closing {
-                self.shutdown_device(Some(&session.host_id), &session.device_id)
-                    .await?;
+            .await
+    }
+
+    /// Shutdown half of `device.close({ shutdown: true })`, run under `close_lock` before the
+    /// closing sessions are dropped, so a failed shutdown leaves them open for a retry.
+    ///
+    /// The closing thread may stop an emulator a person started (`emulator -avd`) only while it
+    /// is that emulator's only holder; a device shared with another thread keeps the existing
+    /// rule (simulators and GOAT-booted emulators only), and a physical device is always refused
+    /// by `prepare_shutdown_device`. Devices being stopped sit in `shutdown_gate` until the
+    /// shutdown ends and session admission refuses them, so no thread can open one between the
+    /// holder check and the shutdown; a holder that registered before the gate closed makes the
+    /// close refuse `in_use` when the sole-holder permission was what allowed it.
+    async fn shut_down_closing_devices(
+        &self,
+        state: &DeviceServiceState,
+        closing: &[DeviceSession],
+    ) -> Result<(), DeviceError> {
+        let held_elsewhere = |sessions: &[DeviceSession], session: &DeviceSession| {
+            sessions.iter().any(|s| {
+                s.thread_id != session.thread_id
+                    && s.host_id == session.host_id
+                    && s.device_id == session.device_id
+            })
+        };
+        let mut targets: Vec<(&DeviceSession, ShutdownPolicy)> = Vec::new();
+        for session in closing {
+            if Self::android_emulator_already_exited(&state.devices, session)
+                || targets
+                    .iter()
+                    .any(|(t, _)| t.host_id == session.host_id && t.device_id == session.device_id)
+            {
+                continue;
+            }
+            let policy = if held_elsewhere(&state.sessions, session) {
+                ShutdownPolicy::OwnedOnly
+            } else {
+                ShutdownPolicy::ExplicitUserStop
+            };
+            let _ = self
+                .prepare_shutdown_device(Some(&session.host_id), &session.device_id, policy)
+                .await?;
+            targets.push((session, policy));
+        }
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let keys: Vec<(String, String)> = targets
+            .iter()
+            .map(|(s, _)| (s.host_id.clone(), s.device_id.clone()))
+            .collect();
+        {
+            let mut gate = self.shutdown_gate.lock().unwrap_or_else(|p| p.into_inner());
+            let sessions = self
+                .inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .state
+                .sessions
+                .clone();
+            if let Some((session, _)) = targets.iter().find(|(s, policy)| {
+                *policy == ShutdownPolicy::ExplicitUserStop && held_elsewhere(&sessions, s)
+            }) {
+                return Err(DeviceError::action_unavailable(
+                    "shutdown",
+                    session.platform,
+                    "in_use",
+                ));
+            }
+            gate.extend(keys.iter().cloned());
+        }
+        // Clears the gate however this ends: success, failure, or the close being cancelled
+        // (client gone, deadline, task abort) while a shutdown is in flight.
+        let _gate = ShutdownGateEntries {
+            gate: &self.shutdown_gate,
+            keys,
+        };
+        let mut result = Ok(());
+        for (session, policy) in &targets {
+            result = self
+                .shutdown_device_with_policy(Some(&session.host_id), &session.device_id, *policy)
+                .await;
+            if result.is_err() {
+                break;
             }
         }
-        flush_res
+        result
+    }
+
+    /// An Android emulator session whose `emulator-*` serial is no longer listed as running has
+    /// already exited (killed outside GOAT); closing it needs no shutdown.
+    fn android_emulator_already_exited(devices: &[DeviceSummary], session: &DeviceSession) -> bool {
+        session.platform == DevicePlatform::Android
+            && operations::is_android_emulator_serial(&session.device_id)
+            && !devices
+                .iter()
+                .any(|d| d.host_id == session.host_id && d.id == session.device_id && d.booted)
+    }
+
+    /// The `emulator-*` serial recorded when a session was opened by AVD name, whether or not that
+    /// emulator is still running.
+    fn recorded_android_avd_serial(&self, host_id: &str, avd_name: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .android_avd_aliases
+            .get(&(host_id.to_owned(), avd_name.to_owned()))
+            .cloned()
     }
 
     pub async fn shutdown_device(
@@ -2878,6 +3169,7 @@ impl DeviceService {
             guard.physical_ios_devices.clear();
             guard.physical_ios_agent_tokens.clear();
             guard.android_avd_aliases.clear();
+            clear_android_control_grants_locked(&mut guard);
             guard.physical_ios.take()
         };
         self.stop_media();
@@ -3062,6 +3354,78 @@ fn resolve_device_alias_locked(
     device_id.to_owned()
 }
 
+/// Publishes each physical Android phone's operator control grant as `allow_control`:
+/// `Some(true)` when granted, otherwise `Some(false)` (read-only). Discovery rebuilds rows with
+/// `None`, so every publish runs this to keep the access policy fail-closed.
+fn overlay_android_control(
+    next: &mut DeviceServiceState,
+    grants: &HashMap<(String, String), Option<String>>,
+) {
+    for d in &mut next.devices {
+        if d.platform == DevicePlatform::Android && d.physical {
+            d.allow_control = Some(grants.contains_key(&(d.host_id.clone(), d.id.clone())));
+        }
+    }
+}
+
+/// Drops every physical Android control grant and publishes read-only on the current rows at once
+/// (device support off, shutdown).
+fn clear_android_control_grants_locked(inner: &mut DeviceServiceInner) {
+    inner.android_control_grants.clear();
+    inner.android_control_generation = inner.android_control_generation.wrapping_add(1);
+    overlay_android_control(&mut inner.state, &inner.android_control_grants);
+}
+
+/// Drops the control grant of `serial` on `host` and of every other grant on that host not proven
+/// to be a different phone, all under one lock so no alias stays usable while the revoke runs. Two
+/// grants are proven different only when both carry a hardware serial and they differ; serials that
+/// derive from each other (USB serial and its mDNS name) are always the same phone. With no
+/// recorded identity for `serial` every other grant on the host goes, which may revoke more than the
+/// operator meant but never leaves a second transport of the same phone in control. Returns the
+/// serials whose grant was dropped.
+fn revoke_android_grants_locked(
+    inner: &mut DeviceServiceInner,
+    host: &str,
+    serial: &str,
+) -> Vec<String> {
+    let target_hw = inner
+        .android_control_grants
+        .get(&(host.to_owned(), serial.to_owned()))
+        .cloned()
+        .flatten();
+    inner.android_control_generation = inner.android_control_generation.wrapping_add(1);
+    let mut revoked = Vec::new();
+    inner.android_control_grants.retain(|(h, s), hw| {
+        if h != host {
+            return true;
+        }
+        let proven_other = s != serial
+            && !android_serial_alias(s, serial)
+            && matches!((&target_hw, hw.as_deref()), (Some(t), Some(o)) if t != o);
+        if !proven_other {
+            revoked.push(s.clone());
+        }
+        proven_other
+    });
+    revoked
+}
+
+/// Whether two adb serials name the same physical Android phone, judged from the serials alone: a
+/// USB serial `X` and its mDNS Wireless debugging name `adb-X-<suffix>._adb-tls-connect._tcp`.
+/// `ip:port` transports need adb's hardware serial instead
+/// ([`DeviceService::revoke_physical_android_hardware_aliases`]).
+fn android_serial_alias(a: &str, b: &str) -> bool {
+    fn mdns_usb(serial: &str) -> Option<&str> {
+        serial
+            .strip_suffix("._adb-tls-connect._tcp")
+            .and_then(|s| s.strip_prefix("adb-"))
+            .and_then(|s| s.rsplit_once('-'))
+            .map(|(usb, _)| usb)
+            .filter(|usb| !usb.is_empty())
+    }
+    a != b && (mdns_usb(a) == Some(b) || mdns_usb(b) == Some(a))
+}
+
 /// Keep operator-paused devices (physical Android, iOS Simulator, Android Emulator) visible
 /// across discovery refreshes, which rebuild device summaries from adb/hub output without a pause flag.
 fn overlay_paused_devices(
@@ -3083,6 +3447,10 @@ fn overlay_paused_devices(
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "android_control_tests.rs"]
+mod android_control_tests;
 
 /// Whether a usbmuxd `ListDevices` XML plist response contains an attached physical iOS device.
 pub(crate) fn parse_usbmuxd_list_has_devices(xml: &str) -> bool {

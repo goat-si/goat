@@ -227,6 +227,7 @@ impl CuaAppEngine {
                 self.mark_unconfirmed_stop_locked(inner);
                 return Err(Self::driver_stop_unconfirmed_error());
             }
+            inner.reconfigure_restart_pending = true;
             self.capture_cancel_dirty
                 .store(false, std::sync::atomic::Ordering::SeqCst);
         }
