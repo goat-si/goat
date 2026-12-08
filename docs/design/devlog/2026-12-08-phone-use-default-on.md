@@ -45,4 +45,15 @@ support and agent device access start on for a fresh install.
 
 ## Verification
 
-Filled in below as runs complete.
+On the Linux lane VM at `f6a59eaaa8` (code; this devlog commit adds docs only):
+
+- `cargo test -p goat2-host-device -p goat2-host-core`: 1708 passed, 0 failed.
+- `cargo test -p goat2-host-device -p goat2-contracts -p goat2-host-skills -p goat2-host-mcp-catalog -p goat2-host-screen` at
+  `4359f8612d`: 1323 passed, 0 failed.
+- `cargo clippy --locked --all-targets -p goat2-host-device -p goat2-host-core -p goat2-host-skills -p goat2-host-mcp-catalog -- -D warnings`: clean.
+- `vitest run` `devicesSettingsPage.test.tsx`, `devicePanel.test.ts`: 35 passed.
+- `pnpm check:ratchets`: pass. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- C4 review, Codex gpt-6.1-terra xhigh: round 1 P1 (presence polling before a request), fixed; round 2 APPROVE.
+
+NOT RUN: `pnpm -r typecheck` (only JSON strings and one test string changed in TS land); macOS host run with real
+usbmuxd/simulators; Windows; the full workspace suite.
