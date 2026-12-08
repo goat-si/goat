@@ -53,9 +53,9 @@ function makeValidInfoPlistXml(
 </plist>`;
 }
 
-function makeHelperInfoPlistXml(bundleId: string): string {
+function makeHelperInfoPlistXml(bundleId: string, extraKeys = ""): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${bundleId}</string></dict></plist>`;
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${bundleId}</string>${extraKeys}</dict></plist>`;
 }
 
 const VALID_ENTITLEMENTS_XML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -103,6 +103,7 @@ async function seedMockAppTree(
     recursive: true,
   });
   await writeFile(join(appDir, "Contents", "Info.plist"), "plist");
+  await mkdir(join(appDir, "Contents", "Frameworks", "GOAT 2 (Nightly) Host.app", "Contents"), { recursive: true });
   await writeFile(
     join(appDir, "Contents", "Helpers", "GOAT 2 Computer Use (Nightly).app", "Contents", "Info.plist"),
     "helper-plist",
@@ -172,6 +173,7 @@ function createMockVerifyRunner(
     }
     if (program === "plutil") {
       const plistPath = args[args.length - 1] ?? "";
+      if (plistPath.includes("Host.app")) return { exitCode: 0, stdout: makeHelperInfoPlistXml(`${expectedAppId}.host`, "<key>LSBackgroundOnly</key><true/>"), stderr: "" };
       if (plistPath.includes("Helpers")) {
         return { exitCode: 0, stdout: makeHelperInfoPlistXml(expectedHelperId), stderr: "" };
       }

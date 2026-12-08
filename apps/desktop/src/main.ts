@@ -27,7 +27,7 @@ import { openExternalUrlSafe } from "./shell/openExternal.ts";
 // apps/desktop (docs/PROVENANCE.md, "apps/desktop" rows); host supervision is new (hostSupervisor.ts).
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -72,6 +72,7 @@ import { applyForgeHelperEnv } from "./backend/forgeHelperEnv.ts";
 import { applySpeechHelperEnv } from "./backend/speechHelperEnv.ts";
 import { applyBrowserHelperEnv } from "./backend/browserHelperEnv.ts";
 import { applyHostMallocEnv } from "./backend/hostMallocEnv.ts";
+import { hostLaunch } from "./backend/hostLaunch.ts";
 import {
   classifyIncomingDeepLink,
   registerDefaultProtocolClients,
@@ -265,6 +266,22 @@ const hostExeName = process.platform === "win32" ? "goat2-host.exe" : "goat2-hos
 const hostBinary = app.isPackaged
   ? join(process.resourcesPath, "bin", hostExeName)
   : (process.env.GOAT2_HOST_BIN ?? join(REPO_ROOT, "target", "debug", hostExeName));
+// macOS: the host starts through the background "<App> Host.app" launcher, so programs it starts never
+// take this app's identity (and Dock icon) on macOS 27 (backend/hostLaunch.ts).
+const hostStart = hostLaunch({
+  platform: process.platform,
+  packaged: app.isPackaged,
+  hostBinary,
+  execPath: process.execPath,
+  isExecutable: (path) => {
+    try {
+      accessSync(path, fsConstants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+});
 const webRoot = app.isPackaged
   ? join(app.getAppPath(), "web")
   : (process.env.GOAT2_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"));
@@ -533,7 +550,8 @@ function logCliShimDiagnostics(state?: HostState): void {
 
 let runningWorkAdapterRef: ReturnType<typeof createHostRunningWorkAdapter> | null = null;
 const supervisor = new HostSupervisor({
-  command: hostBinary,
+  command: hostStart.command,
+  args: hostStart.args,
   env: hostEnv,
   // Only the host gets the allocator settings; editors and other launchers read hostEnv as it is.
   prepareSpawnEnv: (env) => applyHostMallocEnv(env, process.platform),
@@ -1747,6 +1765,10 @@ if (!app.requestSingleInstanceLock()) {
     );
     app.once("will-quit", stopSystemWake);
     log(`start ${DISPLAY_NAME} ${versionLabel} host=${hostBinary} port=${HOST_PORT} data=${DATA_DIR}`);
+    if (hostStart.command !== hostBinary) log(`host starts through ${hostStart.command}`);
+    if (hostStart.launcherMissing) {
+      log("host launcher missing from this app bundle: starting the host directly (headless browsers it starts may show this app's icon in the Dock on macOS 27)");
+    }
     log(`engine helper: ${engineHelperEntry ?? "none (Cursor, OpenCode and Muse are not offered)"}`);
     log(`forge helper: ${forgeHelperEntry ?? "none (forge providers are unavailable)"}`);
     log(`browser helper: ${browserHelperEntry ?? "none (headless browser helper is unavailable)"}`);

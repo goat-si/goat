@@ -23,6 +23,7 @@ import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
 import { SHA256SUMS_MLDSA65_SIG_FILE, resolveMldsa65Signing, writeMldsa65SumsSignature } from "./mldsa65.ts";
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
+import { type SignedCtx, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyTeamCodeSign } from "./verify-mac-signing.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
 export { checkEntitlementsProblems, checkInfoPlistProblems } from "./verify-binary-format.ts";
@@ -66,21 +67,6 @@ async function collectExpectedArtifacts(
   return { inputs, present };
 }
 
-async function readXmlDict(
-  runner: CommandRunner,
-  program: string,
-  args: readonly string[],
-): Promise<{ readonly ok: true; readonly dict: Record<string, unknown> } | { readonly ok: false; readonly error: string }> {
-  const res = await runner(program, args);
-  if (res.exitCode !== 0) return { ok: false, error: (res.stderr || res.stdout).trim() || `exit ${res.exitCode}` };
-  try {
-    const parsed = rt.parseXmlPlist(res.stdout);
-    return isPlainObject(parsed) ? { ok: true, dict: parsed } : { ok: false, error: "plist root is not a dict" };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  }
-}
-
 async function writeReportAndThrowIfFailed<T extends { readonly problems: readonly string[] }>(
   reportPath: string,
   report: T,
@@ -93,37 +79,6 @@ async function writeReportAndThrowIfFailed<T extends { readonly problems: readon
     throw new Error(`${label} verification failed with ${report.problems.length} problem(s):\n- ${report.problems.join("\n- ")}`);
   }
   return report;
-}
-
-interface SignedCtx {
-  readonly channel: ReleaseChannel;
-  readonly version: string;
-  readonly sha: string;
-  readonly team: string;
-  readonly requireSigning: boolean;
-  readonly runner: CommandRunner;
-  readonly problems: string[];
-  readonly checks: string[];
-}
-
-async function runSignedCheck(ctx: SignedCtx, program: string, args: readonly string[], label: string, validateOutput?: (combined: string) => string | null): Promise<boolean> {
-  const res = await ctx.runner(program, args);
-  const combined = `${res.stdout}\n${res.stderr}`.trim();
-  const extra = res.exitCode === 0 && validateOutput ? validateOutput(combined) : null;
-  if (res.exitCode === 0 && extra === null) { ctx.checks.push(label); return true; }
-  const reason = extra ?? (combined || `exit ${res.exitCode}`);
-  if (ctx.requireSigning) ctx.problems.push(`${label}: ${reason}`);
-  else ctx.checks.push(`unsigned/unverified: ${label}`);
-  return false;
-}
-
-async function verifyTeamCodeSign(ctx: SignedCtx, targetPath: string, deep: boolean, label: string): Promise<void> {
-  await runSignedCheck(ctx, "codesign", deep ? ["--verify", "--deep", "--strict", targetPath] : ["--verify", "--strict", targetPath], `${label} codesign`);
-  await runSignedCheck(ctx, "codesign", ["-dvvv", targetPath], `${label} team/authority`, (out) => {
-    const found = rt.parseTeamIdentifier(out);
-    if (found !== ctx.team) return `expected TeamIdentifier=${ctx.team}, got ${found ?? "none"}`;
-    return ctx.requireSigning && !rt.hasDeveloperIdAuthority(out) ? "missing Authority=Developer ID Application:" : null;
-  });
 }
 
 async function verifyAppBundle(
@@ -190,6 +145,7 @@ async function verifyAppBundle(
       } else ctx.checks.push(`${helperLabel}: CFBundleIdentifier`);
     }
   } catch { /* Helpers directory may be absent in minimal fixtures. */ }
+  await verifyHostLauncherBundle(ctx, appPath, label);
 
   let bundledKeySha256: string | null = null;
   try {
