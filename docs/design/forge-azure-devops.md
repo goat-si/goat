@@ -26,7 +26,7 @@ Sources ported (owner rule 2026-12-07, MIT, attribution in docs/PROVENANCE.md):
 ### 1. Repository identity
 
 A PR key is `{host, repository, number}`. For Azure the repository keeps v1's spelling
-(web/src/v1/packages/source-control-azure-devops/src/shared/definition.ts:35-60): the web path up to and
+(packages/v1/source-control-azure-devops/src/shared/definition.ts:35-60): the web path up to and
 including `_git/<repo>`, lowercase, with a trailing `.git` kept (v1 keeps it in Azure names, definition.ts:35-45; the
 host's `parse_origin` strips `.git` for other forges and must not for Azure).
 
