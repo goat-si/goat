@@ -18,7 +18,7 @@
       "description": "Unwired placeholder text and null snapshots"
     },
     "file-lines-over-1000": {
-      "max": 15,
+      "max": 14,
       "description": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)"
     },
     "non-null-assertions": {

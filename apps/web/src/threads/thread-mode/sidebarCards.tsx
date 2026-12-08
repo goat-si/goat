@@ -1,0 +1,28 @@
+// The threads sidebar list with its own cards subscription (split from ThreadMode.tsx).
+import { useMemo, type ComponentProps } from "react";
+import { useClient } from "../../host/HostProvider.tsx";
+import { ThreadSidebarList } from "@v1/surfaces";
+import { SidebarCardsFlushContext, SidebarFoldedKeysContext, useSidebarCards } from "../useSidebarCards.ts";
+import type { UiState } from "../../ui-state/uiState.ts";
+
+// Project titles by id for the bot fold's rows, one map per projects feed.
+const projectNameMaps = new WeakMap<ReadonlyArray<{ id: string; title: string }>, Readonly<Record<string, string>>>();
+export function projectNamesOf(projects: ReadonlyArray<{ id: string; title: string }>): Readonly<Record<string, string>> {
+  let names = projectNameMaps.get(projects);
+  if (!names) { names = Object.fromEntries(projects.map((p) => [p.id, p.title])); projectNameMaps.set(projects, names); }
+  return names;
+}
+
+/** The sidebar list with its own cards subscription (PERF-P0-05): a card change re-renders the list, not ThreadMode. */
+export function ThreadSidebarCards({ ui, manualUnread, showBotConversations, botFoldKeys, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean; botFoldKeys: ReadonlySet<string> }) {
+  // GOAT 1 quiet shells (quietCards.ts): a running thread's routine frame keeps the cards the sidebar has.
+  const client = useClient();
+  const visualInputs: unknown[] = [ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations, botFoldKeys];
+  for (const [key, value] of Object.entries(props)) {
+    if (typeof value !== "function") visualInputs.push(key, value);
+  }
+  const { cards, flush, setFolded, project } = useSidebarCards(client, visualInputs);
+  // Read state is decided on the live cards whenever the list is derived (a read mark, a non-quiet frame).
+  const listCards = useMemo(() => project(cards, ui, manualUnread, showBotConversations, client.getSnapshot().state.cards, botFoldKeys), [cards, client, project, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations, botFoldKeys]);
+  return <SidebarCardsFlushContext.Provider value={flush}><SidebarFoldedKeysContext.Provider value={setFolded}><ThreadSidebarList cards={listCards} {...props} /></SidebarFoldedKeysContext.Provider></SidebarCardsFlushContext.Provider>;
+}
