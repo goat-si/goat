@@ -45,13 +45,16 @@ Baseline `569536851` (goat2, 2026-12-08). Inferred from reading code unless mark
   given back from the tail if it ever disagrees.
 - **Id tier**: a host known to be idle (counts reported and zero, needs you included) that is reachable, or inside the
   closing run of `not_queried` entries, is the bare id string; `notQueriedFrom` gives the index where that run starts
-  (review P1). Unknown counts or needs-you keep an object entry.
+  (review P1). Counts are known only when both running and needsYou are reported; otherwise every compact tier marks
+  the entry `countsUnknown: true` (never a bare id, never read as idle), as for a never-seen listed member or an
+  unreachable one without a cached status (review round 2 P1).
 - **Overflow**: if id-only entries plus the trimmed placement still do not fit, the lowest-ranked hosts are left out and
   counted in `omittedHosts` (`notQueriedFrom` is dropped if the whole listed run was cut), instead of the generic
   truncation envelope replacing the answer (plan audit P1).
 - `environment.usage { fleet: true }`: members ordered by last known work (`order_members_by_work`, needs you included)
   before the 32 cap; `omittedHosts` unchanged. Listing the omitted members needs a contract field (not here).
-- Wire compatibility: full entries gain only `needsYou`/`freeGb`/`loadPerCore` on listed members; single-host and
+- Wire compatibility: full entries gain only `needsYou`/`freeGb`/`loadPerCore` on listed members (`waiting` keeps its
+  meaning: admission queue, or needs you on a host without admission counts); single-host and
   `local: true` answers are never compacted; compacted answers gain `notQueriedFrom`, bare id strings and, past the id
   budget, `omittedHosts`/`omittedHostsNote`. No in-repo parser of compacted `hosts` entries was found (plan audit and
   review both searched apps/, packages/, crates/).
@@ -63,12 +66,19 @@ Baseline `569536851` (goat2, 2026-12-08). Inferred from reading code unless mark
   could render as an idle bare id); P1 live and listed hosts indistinguishable as bare ids; P2 usage ordering ignored
   needs you; P2 a single entry larger than the cap still falls to generic truncation. First three fixed with tests;
   the last is fix-forward (an id-only entry is about 50 B, far under any cap).
+- Code review round 2 (final), codex gpt-6.1-terra xhigh at `dfd6bb053`: round-1 P1s confirmed fixed; new P1: an
+  object entry without counts (never-seen listed, unreachable without cache, needsYou unreported) read as idle under
+  the "absent means 0" notice; P2: listed `waiting` fallback changed meaning. Both fixed with tests in `9cef1b1dd`
+  (`countsUnknown`; `waiting` restored) and desk-checked; no round 3 (AGENTS.md review rules). Fix-forward: for a
+  listed member of a host without admission counts, the ranking counts needs-you twice (once as `waiting`, once as
+  `needsYou`); ranking only, never shown.
 
 ## Verification (observed on this branch)
-- `cargo test -p goat2-host-ports --lib`: pass. Measured: 100 hosts at 8 KiB 113,590 B -> 8,183 B with the top 24 hosts
-  keeping name, work, free disk and load (baseline 0); at 32 KiB 32,728 B with the top 4 at detail, 48 at summary,
-  48 at minimal, all with free disk and load (baseline: none with free disk or load); 300 hosts at 8 KiB: 157 kept
-  and 143 counted in `omittedHosts`, 8,168 B (baseline 14,674 B, generic truncation).
+- `cargo test -p goat2-host-ports --lib`: 113 passed. Measured: 100 hosts at 8 KiB 114,461 B -> 8,130 B with the top
+  23 hosts keeping name, work, free disk and load and all 100 listed (baseline 0 with any of those); at 32 KiB
+  32,564 B with the top 4 at detail, 43 at summary, 53 at minimal, all with free disk and load (baseline: none with
+  free disk or load); 300 hosts without reported counts at 8 KiB: 108 kept and 192 counted in `omittedHosts`,
+  8,157 B (baseline 14,674 B, generic truncation).
 - Red runs: the 8 KiB, 32 KiB and overflow tests fail against the baseline function; the two ranking tests fail with
   `rank_entries` disabled (answer `local, m000, m001, ...` against `local, m099, m098, m097, m090, m096, m039`).
 - `cargo test -p goat2-host-core --lib`: 1345 passed, 1 failed, 3 ignored. The failure,
