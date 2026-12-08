@@ -39,6 +39,7 @@ import {
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWorkspaceMutationRevision } from "../files/hostFiles";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
+import { useRemoteCheckpointControls } from "../timeline/remoteCheckpointControls.ts";
 import {
   CheckpointRollbackDialog,
   type CheckpointRollbackDialogRequest,
@@ -401,6 +402,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
   };
 
   const isRemoteThread = card?.machine != null;
+  const remoteCheckpoints = useRemoteCheckpointControls(client, isRemoteThread, isRemoteThread);
   const isTurnGitList =
     hostList !== null &&
     hostList.scope === "turn" &&
@@ -429,7 +431,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
   }, [isLiveTurnDiff, isSealedTurnDiff, threadId, tr]);
 
   const canShowRestoreButton =
-    !isRemoteThread &&
+    remoteCheckpoints.rollback &&
     isTurnGitList &&
     hostList.state === "ready" &&
     hostList.turn !== undefined;

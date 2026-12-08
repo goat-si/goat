@@ -68,6 +68,7 @@ export const noop = () => {};
 export const NO_SUBSCRIBE = () => () => {};
 export const READ_NULL_CARD = (): ThreadCard | null => null;
 export const READ_FALSE = (): boolean => false;
+export { useRemoteCheckpointControls } from "./remoteCheckpointControls.ts";
 type RemotePanelsCapClient = { watchRemotePanelsCapability: (cb: (enabled: boolean | null) => void) => () => void };
 const remotePanelsSubscribers = new WeakMap<RemotePanelsCapClient, (cb: () => void) => () => void>();
 export function remotePanelsSubscriber(client: RemotePanelsCapClient | null): (cb: () => void) => () => void {

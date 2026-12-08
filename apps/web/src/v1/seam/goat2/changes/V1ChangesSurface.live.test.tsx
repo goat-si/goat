@@ -593,6 +593,16 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
       await flush();
       expect(container.querySelector("[data-changes-rollback-turn]")).toBeNull();
 
+      // 5. A host that forwards the thread's panels and thread commands to its machine (host status remotePanels and
+      // remoteThreadCommands; revert_checkpoint is in REMOTE_THREAD_OPS) offers Restore on the remote thread too.
+      const statusSub = h.sent.find((f) => f.type === "subscribe_host_status");
+      expect(statusSub?.type).toBe("subscribe_host_status");
+      if (statusSub?.type === "subscribe_host_status") {
+        await act(async () => h.emit({ type: "host_status", subId: statusSub.subId, remotePanels: true, remoteThreadCommands: true } as HostFrame));
+      }
+      await vi.waitFor(() =>
+        expect(container.querySelector("[data-changes-rollback-turn]")?.getAttribute("data-changes-rollback-turn")).toBe("2"));
+
       unmountAtom();
       useCheckpointRollbackStore.getState().resetForTests();
     } finally {
