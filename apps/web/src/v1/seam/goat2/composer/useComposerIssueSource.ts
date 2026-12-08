@@ -17,7 +17,7 @@ export function useComposerIssueSource(port: ComposerPullRequestPort | null | un
   const [result, setResult] = useState<{ key: string; items: ReturnType<typeof buildIssueItems>; error: boolean; unsupported: boolean }>({ key: "", items: [], error: false, unsupported: false });
   // ratchet-allow react-effect-hooks -- debounce issue searches and discard replies from closed or changed picker sessions.
   useEffect(() => {
-    if (!port?.searchIssues || !cwd || query === null || !/^[\p{L}\p{N} _.-]{0,256}$/u.test(query)) return;
+    if (!port?.searchIssues || !cwd || query === null || (query.length > 256 || /\p{Cc}/u.test(query))) return;
     let cancelled = false;
     const search = port.searchIssues;
     const machine = nodeId ? { machine: { nodeId, name: machineName } } : {};
@@ -43,6 +43,6 @@ export function useComposerIssueSource(port: ComposerPullRequestPort | null | un
     return () => { cancelled = true; clearTimeout(timer); };
   }, [port, cwd, nodeId, machineName, query, key, threadId]);
   const items = query !== null && result.key === key ? result.items : EMPTY_ISSUES;
-  const loading = Boolean(port?.searchIssues && cwd && query !== null && /^[\p{L}\p{N} _.-]{0,256}$/u.test(query) && result.key !== key);
+  const loading = Boolean(port?.searchIssues && cwd && query !== null && query.length <= 256 && !/\p{Cc}/u.test(query) && result.key !== key);
   return { items, loading, error: query !== null && result.key === key && result.error, unsupported: query !== null && result.key === key && result.unsupported };
 }

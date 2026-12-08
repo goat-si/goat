@@ -12,7 +12,7 @@ it("debounces, drops stale answers and routes to the thread machine", async () =
   const pending = new Map<string, (page: Page) => void>();
   const searchIssues: NonNullable<ComposerPullRequestPort["searchIssues"]> = vi.fn(({ input }) => new Promise((resolve) => { pending.set(`${input.query}:${input.state}`, resolve); }));
   const port: ComposerPullRequestPort = { searchIssues, listPullRequests: vi.fn(), getPullRequest: vi.fn() };
-  let query: string | null = "first"; let result!: ReturnType<typeof useComposerIssueSource>;
+  let query: string | null = "first:bug"; let result!: ReturnType<typeof useComposerIssueSource>;
   function Harness() { result = useComposerIssueSource(port, { kind: "remote", cwd: "/repo", machine: "Remote", machineRef: { nodeId: "node", name: "Remote" } }, query, "thread"); return null; }
   try {
     vi.useFakeTimers(); act(() => root.render(createElement(Harness)));
@@ -21,7 +21,7 @@ it("debounces, drops stale answers and routes to the thread machine", async () =
     expect(searchIssues).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", threadId: "thread", machine: { nodeId: "node", name: "Remote" } }));
     query = "second"; act(() => root.render(createElement(Harness)));
     const page = (n: number, title: string): Page => ({ items: [{ number: n, title, url: `https://github.com/a/b/issues/${n}`, state: "open" }], hasMore: false, incomplete: false });
-    await act(async () => { for (const state of ["open", "closed"]) pending.get(`first:${state}`)!(page(1, "first")); });
+    await act(async () => { for (const state of ["open", "closed"]) pending.get(`first:bug:${state}`)!(page(1, "first")); });
     expect(result.items).toHaveLength(0); await act(async () => vi.advanceTimersByTimeAsync(180));
     await act(async () => { for (const state of ["open", "closed"]) pending.get(`second:${state}`)!(page(2, "second")); });
     expect(result.items.map((item) => item.id)).toEqual(["issue:2"]);
