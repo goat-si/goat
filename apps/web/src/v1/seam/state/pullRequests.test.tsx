@@ -342,6 +342,130 @@ describe("pullRequests seam", () => {
     }
   });
 
+  it("reads an open pull request detail again with refresh when the host's pull_request_refreshes epoch moves, never on its first or a repeated epoch, and not while forge is off", async () => {
+    const h = makeHarness();
+    appAtomRegistry.set(timelineHostAtom, h.client);
+    h.open();
+    const atom = linkedPullRequestDetailAtom({
+      environmentId: GOAT2_ENVIRONMENT_ID,
+      input: { projectId: ProjectId.make("forge"), host: "github.com", repository: "goat-si/goat", number: 7712 },
+    });
+    const unmount = appAtomRegistry.mount(atom!);
+    const gets = () => h.sent.filter((f) => f.type === "pull_request_get") as Array<{ reqId: string; refresh?: boolean }>;
+    const answer = async (reqId: string, summary: WirePullRequestSummary, body: string) => {
+      h.emit({
+        type: "command_result",
+        reqId,
+        ok: true,
+        value: { pullRequest: summary, pullRequestDetail: { summary, body, checks: [] } },
+      } as HostFrame);
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    const status = (fields: Record<string, unknown>) => {
+      for (const sub of h.sent.filter((f) => f.type === "subscribe_host_status")) {
+        h.emit({ type: "host_status", subId: (sub as { subId: string }).subId, ...fields } as HostFrame);
+      }
+    };
+    try {
+      status({ forge: true, threadPrTracking: true });
+      expect(gets()).toHaveLength(1);
+      // The first read takes what the host has; only a refresh read asks for fresh data.
+      expect(gets()[0]!.refresh).toBeUndefined();
+      await answer(gets()[0]!.reqId, PR_OPEN, "Initial body");
+      // The detail view watches the host's refresh feed (one subscription for the client).
+      const feedSubs = h.sent.filter((f) => f.type === "subscribe_pull_request_refreshes") as Array<{ subId: string }>;
+      expect(feedSubs).toHaveLength(1);
+      const feedSubId = feedSubs[0]!.subId;
+      // The first epoch only says where the host is; the same epoch again is no refresh.
+      h.emit({ type: "pull_request_refreshes", subId: feedSubId, epoch: 41 } as HostFrame);
+      h.emit({ type: "pull_request_refreshes", subId: feedSubId, epoch: 41 } as HostFrame);
+      expect(gets()).toHaveLength(1);
+      // A moved epoch reads the pull request again, past the caches, and the view shows the new state.
+      h.emit({ type: "pull_request_refreshes", subId: feedSubId, epoch: 42 } as HostFrame);
+      expect(gets()).toHaveLength(2);
+      expect(gets()[1]).toMatchObject({ cwd: "/repo", refresh: true, pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 } });
+      await answer(gets()[1]!.reqId, PR_MERGED, "Merged body");
+      const updated = appAtomRegistry.get(atom!);
+      expect(AsyncResult.isSuccess(updated) && updated.value.state).toBe("merged");
+      expect(AsyncResult.isSuccess(updated) && updated.value.body).toBe("Merged body");
+      // Re-reading does not open a second live pull request subscription.
+      expect(h.sent.filter((f) => f.type === "subscribe_pull_request")).toHaveLength(1);
+      // A refresh read that fails keeps the last good detail (the first read's failure is still shown).
+      h.emit({ type: "pull_request_refreshes", subId: feedSubId, epoch: 43 } as HostFrame);
+      expect(gets()).toHaveLength(3);
+      h.emit({ type: "command_result", reqId: gets()[2]!.reqId, ok: false, error: { code: "forge_unavailable", message: "GitHub is unreachable." } } as HostFrame);
+      await Promise.resolve();
+      await Promise.resolve();
+      const afterFailure = appAtomRegistry.get(atom!);
+      expect(AsyncResult.isSuccess(afterFailure) && afterFailure.value.state).toBe("merged");
+
+      // Forge goes off while the host still tracks pull requests: the view stops following the feed (its last watcher,
+      // so the client leaves it) and a later epoch reads nothing, keeping the last good detail.
+      status({ forge: false, threadPrTracking: true });
+      expect(h.sent.some((f) => f.type === "unsubscribe" && (f as { subId: string }).subId === feedSubId)).toBe(true);
+      h.emit({ type: "pull_request_refreshes", subId: feedSubId, epoch: 44 } as HostFrame);
+      expect(gets()).toHaveLength(3);
+      const kept = appAtomRegistry.get(atom!);
+      expect(AsyncResult.isSuccess(kept) && kept.value.state).toBe("merged");
+    } finally {
+      unmount();
+    }
+  });
+
+  it("useSharedPullRequestSummary reads past the ForgePort cache with refresh when the refresh epoch moves", async () => {
+    const h = makeHarness();
+    appAtomRegistry.set(timelineHostAtom, h.client);
+    h.open();
+    let observed: V1PullRequestSummary | null = null;
+    function Harness() {
+      observed = useSharedPullRequestSummary(GOAT2_ENVIRONMENT_ID, {
+        projectId: ProjectId.make("forge"),
+        host: "github.com",
+        repository: "goat-si/goat",
+        number: 7712,
+      });
+      return null;
+    }
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    const gets = () => h.sent.filter((f) => f.type === "pull_request_get") as Array<{ reqId: string; refresh?: boolean; includeDetail?: boolean }>;
+    // The app's own ForgePort (no override installed) over the real client.
+    await act(async () => {
+      for (const sub of h.sent.filter((f) => f.type === "subscribe_host_status")) {
+        h.emit({ type: "host_status", subId: (sub as { subId: string }).subId, forge: true, threadPrTracking: true } as HostFrame);
+      }
+    });
+    expect(gets()).toHaveLength(1);
+    expect(gets()[0]).toMatchObject({ includeDetail: false });
+    expect(gets()[0]!.refresh).toBeUndefined();
+    await act(async () => {
+      h.emit({ type: "command_result", reqId: gets()[0]!.reqId, ok: true, value: { pullRequest: PR_OPEN } } as HostFrame);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(observed).toMatchObject({ state: "open" });
+    const feedSub = h.sent.find((f) => f.type === "subscribe_pull_request_refreshes") as { subId: string } | undefined;
+    expect(feedSub).toBeDefined();
+    await act(async () => {
+      h.emit({ type: "pull_request_refreshes", subId: feedSub!.subId, epoch: 7 } as HostFrame);
+    });
+    expect(gets()).toHaveLength(1);
+    // Within the port's cache lifetime a plain read would answer from cache; the refresh read reaches the host.
+    await act(async () => {
+      h.emit({ type: "pull_request_refreshes", subId: feedSub!.subId, epoch: 8 } as HostFrame);
+    });
+    expect(gets()).toHaveLength(2);
+    expect(gets()[1]).toMatchObject({ includeDetail: false, refresh: true });
+    await act(async () => {
+      h.emit({ type: "command_result", reqId: gets()[1]!.reqId, ok: true, value: { pullRequest: PR_MERGED } } as HostFrame);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(observed).toMatchObject({ state: "merged" });
+  });
+
   it("enables useSupportsMultiplePullRequests and hydrates observations for all pullRequests[]", async () => {
     expect(useSupportsMultiplePullRequests(GOAT2_ENVIRONMENT_ID)).toBe(true);
 
