@@ -211,6 +211,7 @@ pub fn spawn_managed(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let lan = mesh.lan.clone();
+        let diagnostics = mesh.diagnostics.clone();
         let _service = AbortOnDrop(spawn(host, data_dir.clone(), options, mesh));
         let node = pen_node(&data_dir);
         // A fresh install (no Pen node yet) has nothing to migrate: its setting is stored off before any Pen starts
@@ -235,6 +236,9 @@ pub fn spawn_managed(
                 && let Some(mut config) = supervisor_config(&data_dir)
             {
                 config.spawn_env = lan_spawn_env(lan.clone(), node.channel);
+                config.node_report = diagnostics.clone().map(|d| {
+                    crate::pen_supervisor::NodeReport(Arc::new(move |p| d.report_pen_node(p)))
+                });
                 tracing::info!(
                     dir = %node.dir.display(),
                     channel = ?node.channel,
@@ -284,6 +288,8 @@ pub struct MeshParts {
     pub raft_reconnect_policy: RaftReconnectPolicy,
     /// Optional host-managed speech service mounted on the paired-phone Pen router.
     pub speech: Option<Arc<crate::speech::SpeechService>>,
+    /// Where the Pen supervisor reports a node behind the bundled goat2-pen.
+    pub diagnostics: Option<crate::diagnostics::HostDiagnostics>,
 }
 
 /// Runs the service until the returned task is aborted (host shutdown).
@@ -1337,6 +1343,7 @@ mod tests {
             local_device_id: None,
             raft_reconnect_policy: RaftReconnectPolicy::default(),
             speech: None,
+            diagnostics: None,
         };
         let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -1873,6 +1880,7 @@ mod tests {
             local_device_id: None,
             raft_reconnect_policy: RaftReconnectPolicy::default(),
             speech: None,
+            diagnostics: None,
         };
 
         let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
@@ -1950,6 +1958,7 @@ mod tests {
             local_device_id: None,
             raft_reconnect_policy: RaftReconnectPolicy::default(),
             speech: None,
+            diagnostics: None,
         };
 
         let handle: tokio::task::JoinHandle<()> =
@@ -2139,6 +2148,7 @@ mod tests {
                 stable_after: Duration::from_secs(60),
             },
             speech: None,
+            diagnostics: None,
         };
 
         let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
@@ -2472,6 +2482,7 @@ mod tests {
                 stable_after: Duration::from_secs(60),
             },
             speech: None,
+            diagnostics: None,
         };
 
         let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
@@ -2634,6 +2645,7 @@ mod tests {
                 local_device_id: None,
                 raft_reconnect_policy: RaftReconnectPolicy::default(),
                 speech: None,
+                diagnostics: None,
             };
             (Arc::new(host), phones, mesh)
         };
@@ -2786,6 +2798,7 @@ mod tests {
             local_device_id: None,
             raft_reconnect_policy: RaftReconnectPolicy::default(),
             speech: None,
+            diagnostics: None,
         };
         let node = pen_node(&data);
         let reason = tokio::time::timeout(

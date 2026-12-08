@@ -42,6 +42,10 @@ func RunDown(args []string, stdout, stderr io.Writer) int {
 	}
 	cl, err := daemon.Dial(st)
 	if err != nil {
+		// Nothing runs now, but a supervisor (GOAT's host) may be about to start the node again: the marker keeps it down.
+		if err := st.WriteAtomic(downMarker, nil, 0o600); err != nil {
+			return fail(stderr, err)
+		}
 		fmt.Fprintln(stdout, "pen is not running")
 		return 0
 	}
