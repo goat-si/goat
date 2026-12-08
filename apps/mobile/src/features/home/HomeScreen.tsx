@@ -731,10 +731,10 @@ export function HomeScreen(props: HomeScreenProps) {
   const paneVisible =
     primaryColumn !== null ? tabActive && primaryColumn.presented : props.visible !== false;
   // Bots' running coding work, which can exist when no row is listed (a bot's child thread), and other machines' live
-  // threads with no shell loaded here (#4502 live heads).
+  // threads with no shell loaded here (#4502 live heads; they carry no project, so a project filter hides them).
   const pane = primaryColumn ? "sidebar" : "screen";
   const botsFold = hasSearchQuery ? null : (<>
-    <ThreadListLiveHeads visible={paneVisible} pane={pane} threads={props.threads} selectedEnvironmentId={props.selectedEnvironmentId} onSelectThread={onSelectThread} />
+    {v2ScopedProjectGroup === null ? <ThreadListLiveHeads visible={paneVisible} pane={pane} threads={props.threads} selectedEnvironmentId={props.selectedEnvironmentId} onSelectThread={onSelectThread} /> : null}
     <ThreadListBotsFold visible={paneVisible} pane={pane} onSelectThread={onSelectThread} />
   </>);
   const projectOptions = useMemo(
