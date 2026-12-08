@@ -68,6 +68,21 @@ enum ShutdownPolicy {
     ExplicitUserStop,
 }
 
+/// Devices one close holds in `DeviceService::shutdown_gate`; removed when dropped.
+struct ShutdownGateEntries<'a> {
+    gate: &'a StdMutex<std::collections::HashSet<(String, String)>>,
+    keys: Vec<(String, String)>,
+}
+
+impl Drop for ShutdownGateEntries<'_> {
+    fn drop(&mut self) {
+        let mut gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        for key in &self.keys {
+            gate.remove(key);
+        }
+    }
+}
+
 /// Idle reclamation thresholds for unused GOAT-owned device helper processes.
 ///
 /// Only GOAT-owned helper hubs (`expo-device-hub`) and physical iOS streams are ever reclaimed;
@@ -2354,6 +2369,12 @@ impl DeviceService {
             }
             gate.extend(keys.iter().cloned());
         }
+        // Clears the gate however this ends: success, failure, or the close being cancelled
+        // (client gone, deadline, task abort) while a shutdown is in flight.
+        let _gate = ShutdownGateEntries {
+            gate: &self.shutdown_gate,
+            keys,
+        };
         let mut result = Ok(());
         for (session, policy) in &targets {
             result = self
@@ -2362,10 +2383,6 @@ impl DeviceService {
             if result.is_err() {
                 break;
             }
-        }
-        let mut gate = self.shutdown_gate.lock().unwrap_or_else(|p| p.into_inner());
-        for key in &keys {
-            gate.remove(key);
         }
         result
     }

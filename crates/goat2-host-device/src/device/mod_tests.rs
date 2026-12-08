@@ -1264,3 +1264,68 @@ async fn open_is_refused_while_the_device_is_being_shut_down() {
     assert!(err.retryable);
     assert!(svc.sessions_for_thread("t-new").await.is_empty());
 }
+
+/// Review P1: a close cancelled while its shutdown is in flight (client gone, deadline, abort)
+/// must not leave the device in the shutdown gate, or every later open is refused forever.
+#[tokio::test]
+async fn cancelled_close_shutdown_does_not_leave_the_device_gated() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+
+    let fake = FakeDeviceHost::with_android(vec![
+        FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = Arc::new(DeviceService::with_host(
+        tmp.path().to_path_buf(),
+        "ui-tok".to_owned(),
+        fake.clone(),
+    ));
+    enable_device_support(&svc, true).await;
+    let open = |thread: &str| DeviceOpenInput {
+        thread_id: thread.to_owned(),
+        host_id: None,
+        device_id: "emulator-5554".to_owned(),
+        platform: DevicePlatform::Android,
+        boot: Some(true),
+    };
+    svc.open(open("t-close")).await.unwrap();
+    fake.hub().hold_android_shutdowns(30_000);
+    let closing = tokio::spawn({
+        let svc = Arc::clone(&svc);
+        async move {
+            svc.close(DeviceCloseInput {
+                thread_id: "t-close".to_owned(),
+                host_id: None,
+                device_id: Some("emulator-5554".to_owned()),
+                shutdown: Some(true),
+            })
+            .await
+        }
+    });
+    // Wait until the shutdown request reached the hub before cancelling the close.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while fake.hub().log().shutdowns.is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "shutdown never started"
+        );
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait for the hub to log the shutdown
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    closing.abort();
+    assert!(closing.await.unwrap_err().is_cancelled());
+
+    assert!(
+        svc.shutdown_gate.lock().unwrap().is_empty(),
+        "a cancelled close must release the shutdown gate"
+    );
+    fake.hub().hold_android_shutdowns(0);
+    svc.open(open("t-next"))
+        .await
+        .expect("the device opens again after a cancelled close");
+    assert_eq!(
+        svc.sessions_for_thread("t-close").await.len(),
+        1,
+        "the cancelled close kept its session for a retry"
+    );
+}

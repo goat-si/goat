@@ -162,6 +162,8 @@ pub struct FakeHubState {
     active_streams: AtomicUsize,
     frames_sent: AtomicUsize,
     stop: StdMutex<watch::Sender<bool>>,
+    /// When set, an Android shutdown request is logged and then held this long before it answers.
+    android_shutdown_hold_ms: std::sync::atomic::AtomicU64,
 }
 
 impl FakeHubState {
@@ -172,7 +174,14 @@ impl FakeHubState {
             active_streams: AtomicUsize::new(0),
             frames_sent: AtomicUsize::new(0),
             stop: StdMutex::new(watch::channel(false).0),
+            android_shutdown_hold_ms: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    /// Holds every later Android shutdown request for `ms` after logging it, so a test can
+    /// cancel a close while its shutdown is in flight.
+    pub fn hold_android_shutdowns(&self, ms: u64) {
+        self.android_shutdown_hold_ms.store(ms, Ordering::SeqCst);
     }
 
     pub fn log(&self) -> FakeHubLog {
@@ -372,6 +381,10 @@ async fn hub_android_shutdown(
 ) -> Json<Value> {
     let id = body_str(&body, "id");
     state.record(|log| log.shutdowns.push(id.clone()));
+    let hold = state.android_shutdown_hold_ms.load(Ordering::SeqCst);
+    if hold > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(hold)).await;
+    }
     let mut devices = state.devices.lock().unwrap_or_else(|p| p.into_inner());
     let ok = devices.iter_mut().find(|d| d.id == id).is_some_and(|dev| {
         dev.booted = false;
