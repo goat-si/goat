@@ -156,6 +156,12 @@ remoteThreadWorkspace?: boolean,
  */
 remoteRemoveWorktree?: boolean,
 /**
+ * This host forwards `approve_worktree_script` naming another machine to that machine
+ * (`ui_thread_control.worktree_scripts/1`), which approves the shown setup script or Git
+ * hook for an owner-trusted peer. Omitted when false; older hosts refuse the machine field.
+ */
+remoteWorktreeScripts?: boolean,
+/**
  * This host accepts `background` on `run_storage_cleanup` and
  * `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
  * Omitted when false; older hosts refuse the field.

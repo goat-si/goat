@@ -36,7 +36,8 @@ fn setup_commands_are_additive_and_validate_inputs() {
 }
 
 /// `approve_worktree_script` is fenced to the refusal the person saw: its run and the exact
-/// lowercase SHA-256 shown. No `machine` (never forwarded), no extra fields.
+/// lowercase SHA-256 shown. `machine` names the thread's machine (host status
+/// `remoteWorktreeScripts`) as a closed machine ref; no other extra fields.
 #[test]
 fn approve_worktree_script_is_a_closed_fenced_frame() {
     let schema = jsonschema::validator_for(
@@ -67,8 +68,51 @@ fn approve_worktree_script_is_a_closed_fenced_frame() {
     refused(json!({"expectedDigest": "g".repeat(64)}));
     refused(json!({"expectedDigest": null}));
     refused(json!({"expectedRunId": null}));
-    refused(json!({"machine": {"nodeId": "n", "name": "m"}}));
     refused(json!({"projectId": "p"}));
+    refused(json!({"machine": {"nodeId": "n", "name": "m", "extra": true}}));
+    refused(json!({"machine": {"name": "m"}}));
+    let mut remote = ok.clone();
+    remote["machine"] = json!({"nodeId": "mbp-hub", "name": "jun's MacBook Pro"});
+    let frame: ClientFrame = serde_json::from_value(remote.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), remote);
+    assert!(schema.is_valid(&remote));
+    remote["machine"] = Value::Null;
+    assert!(serde_json::from_value::<ClientFrame>(remote.clone()).is_err());
+    assert!(!schema.is_valid(&remote));
+}
+
+/// A host that forwards `approve_worktree_script` with `machine` says so (additive: an older
+/// host omits it, and false is not written).
+#[test]
+fn host_status_advertises_remote_worktree_scripts() {
+    use goat2_contracts::{HostFrame, codegen};
+    let validator = jsonschema::validator_for(&codegen::schema_value::<HostFrame>()).unwrap();
+    let mut frame: Value =
+        serde_json::from_str(include_str!("fixtures/host_frame/host_status.json")).unwrap();
+    let parsed: HostFrame = serde_json::from_value(frame.clone()).unwrap();
+    assert!(
+        serde_json::to_value(parsed)
+            .unwrap()
+            .get("remoteWorktreeScripts")
+            .is_none()
+    );
+    for (value, valid) in [
+        (json!(true), true),
+        (json!(false), true),
+        (json!(null), false),
+    ] {
+        frame["remoteWorktreeScripts"] = value.clone();
+        assert_eq!(validator.is_valid(&frame), valid, "{value}");
+        let parsed = serde_json::from_value::<HostFrame>(frame.clone());
+        assert_eq!(parsed.is_ok(), valid, "{value}");
+        if let Ok(parsed) = parsed {
+            let written = serde_json::to_value(parsed).unwrap();
+            assert_eq!(
+                written.get("remoteWorktreeScripts"),
+                (value == json!(true)).then_some(&json!(true))
+            );
+        }
+    }
 }
 
 #[test]

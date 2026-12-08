@@ -88,8 +88,10 @@ macro_rules! client_frame_thread_lifecycle {
             /// `worktree_hook`), then the preparation is retried (Approve & Run). The host records the
             /// approval only when `expectedRunId` is that refusal's run, `expectedDigest` is the digest
             /// it showed, and the script or hook still hashes to it; anything else is refused and nothing
-            /// is approved. Local threads only (no `machine`): never forwarded to a peer, offered to a
-            /// phone, or reachable from an agent's MCP tools.
+            /// is approved. Person-only: never reachable from an agent's MCP tools or offered to a phone.
+            /// With `machine` (host status `remoteWorktreeScripts`) the host forwards it to the thread's
+            /// machine (`ui_thread_control.worktree_scripts/1`), which takes it only from an
+            /// owner-trusted peer and applies the same run and digest fence.
             #[serde(deserialize_with = "closed_approve_worktree_script")]
             #[schemars(extend("additionalProperties" = false))]
             ApproveWorktreeScript {
@@ -100,6 +102,11 @@ macro_rules! client_frame_thread_lifecycle {
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
                 thread_id: ThreadId,
+                /// The thread's machine (host status `remoteWorktreeScripts`); omitted for this host.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
                 /// Run ID of the refusal item the person saw.
                 expected_run_id: RunId,
                 /// Lowercase SHA-256 hex the refusal showed.

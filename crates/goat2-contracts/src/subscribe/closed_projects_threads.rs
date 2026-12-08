@@ -161,10 +161,11 @@ pub(super) fn lowercase_sha256<'de, D: serde::Deserializer<'de>>(d: D) -> Result
     }
     Ok(digest)
 }
-closed_frame!(closed_approve_worktree_script, (String, String, ThreadId, RunId, String), {
+closed_frame!(closed_approve_worktree_script, (String, String, ThreadId, Option<crate::MachineRef>, RunId, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     expected_run_id: RunId, #[serde(deserialize_with = "lowercase_sha256")] expected_digest: String
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.expected_run_id, r.expected_digest));
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.expected_run_id, r.expected_digest));
 closed_frame!(closed_forget_machine, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::machine::read_id")] node_id: String

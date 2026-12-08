@@ -126,6 +126,15 @@ pub(super) fn box_handle_merge_back_inner<'a>(
     {
         return Box::pin(forward_thread_command(host, frame, restrict_workspace));
     }
+    // An approval lets repository code run on the thread's machine: that machine checks the
+    // sender's trust and keeps the receipt (peer-scoped), so a replay is never answered from this
+    // host's cache after the owner narrowed its trust (ui_thread_control.worktree_scripts/1).
+    if caller_run.is_none()
+        && matches!(frame, Command::ApproveWorktreeScript { .. })
+        && is_remote_control(host, &frame)
+    {
+        return Box::pin(forward_thread_command(host, frame, false));
+    }
     Box::pin(handle_merge_back_inner(
         host,
         frame,

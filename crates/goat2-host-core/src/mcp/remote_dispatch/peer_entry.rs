@@ -230,13 +230,16 @@ pub(super) fn boxed_ui_thread_control<'a>(
             }
             | goat2_contracts::ClientFrame::ResumeComputerUse {
                 client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::ApproveWorktreeScript {
+                client_request_id, ..
             } => {
                 *client_request_id = peer_workspace_request_id(&peer.node_id, client_request_id);
             }
             _ => {}
         }
-        // Delete and archive: owner-trusted (full) peers only (D-2026-12-03-B). Fails closed
-        // without an access policy too.
+        // Delete, archive, worktree removal and setup script or Git hook approval: owner-trusted
+        // (full) peers only (D-2026-12-03-B). Fails closed without an access policy too.
         if goat2_host_peer::thread_commands::requires_manage_threads(&frame)
             && !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageThreads))
         {

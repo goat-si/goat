@@ -71,9 +71,11 @@ pub(super) async fn execute_8(
             .await?;
             Ok(thread_value(&thread_id))
         }
-        // Person-only: reachable from an authenticated UI/WS connection alone. No MCP op builds
-        // this frame, peers never forward it (no `machine`; goat2-host-peer rpc allowlist), and a
-        // paired phone's scope policy does not admit it.
+        // Person-only: reachable from an authenticated UI/WS connection, or forwarded by another
+        // machine for its person (ui_thread_control.worktree_scripts/1: ControlThreads and
+        // ManageThreads checked in remote_dispatch peer_entry, closed rpc allowlist). No MCP op
+        // builds this frame and a paired phone's scope policy does not admit it. The actor applies
+        // the same run and digest fence either way.
         Command::ApproveWorktreeScript {
             thread_id,
             expected_run_id,

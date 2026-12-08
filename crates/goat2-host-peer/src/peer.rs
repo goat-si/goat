@@ -80,6 +80,11 @@ pub const MESH_CAP_UI_MORE_THREAD_COMMANDS: &str = "ui_thread_control.more_comma
 pub const MESH_CAP_UI_THREAD_WORKSPACE: &str = "ui_thread_control.workspace/1";
 pub const MESH_CAP_UI_REMOVE_WORKTREE: &str = "ui_thread_control.remove_worktree/1";
 pub const MESH_CAP_UI_MERGE_RECEIPTS: &str = "ui_thread_control.merge_receipts/1";
+/// Peer accepts a person's `approve_worktree_script` for its own threads through
+/// [MESH_CAP_UI_THREAD_CONTROL] from a full (owner-trusted) peer ([PeerCapability::ManageThreads]):
+/// only the thread, the refusal's run and the shown digest travel, and this machine records the
+/// approval only while its setup script or Git hook still hashes to that digest.
+pub const MESH_CAP_UI_WORKTREE_SCRIPTS: &str = "ui_thread_control.worktree_scripts/1";
 /// Peer mints asset URLs for its own threads' files for a person on another machine
 /// (`ui_asset_open`) and serves their bytes by chunks (`ui_asset_read`).
 pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
@@ -263,6 +268,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_MORE_THREAD_COMMANDS,
     MESH_CAP_UI_THREAD_WORKSPACE,
     MESH_CAP_UI_MERGE_RECEIPTS,
+    MESH_CAP_UI_WORKTREE_SCRIPTS,
     // The owner currently verifies managed-record device/inode identity only on Unix.
     #[cfg(unix)]
     MESH_CAP_UI_REMOVE_WORKTREE,

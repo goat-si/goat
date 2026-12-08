@@ -177,6 +177,29 @@ describe("HostClient remote thread guard", () => {
     client.close();
   });
 
+  it("sends Approve & Run for a remote thread to its machine only on a host that forwards it", async () => {
+    const { transport, client } = connected();
+    const digest = "ab".repeat(32);
+    const approve = { type: "approve_worktree_script", threadId: "t-remote", expectedRunId: "prep-1", expectedDigest: digest } as const;
+    // An older connected host would refuse the machine field (or approve a same-id local thread): nothing is sent.
+    const refused = await client.command(approve);
+    expect(refused).toMatchObject({ ok: false, error: { reason: "remote_unsupported", message: "Update GOAT 2 on the connected host to approve setup scripts and Git hooks on jun's MacBook Pro." } });
+    hostStatus(transport, { remoteThreadCommands: true, remoteRemoveWorktree: true });
+    expect(await client.command(approve)).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+    expect(transport.sent.filter(f => f.type === "approve_worktree_script")).toHaveLength(0);
+    hostStatus(transport, { remoteWorktreeScripts: true });
+    void client.command(approve);
+    void client.command({ ...approve, threadId: "t-local" });
+    const sent = transport.sent.filter(f => f.type === "approve_worktree_script");
+    expect(sent).toMatchObject([
+      { threadId: "t-remote", machine: { nodeId: "mbp-hub" }, expectedRunId: "prep-1", expectedDigest: digest },
+      { threadId: "t-local", expectedRunId: "prep-1", expectedDigest: digest },
+    ]);
+    expect(sent[1]).not.toHaveProperty("machine");
+    expect(client.remoteWorktreeScripts()).toBe(true);
+    client.close();
+  });
+
   it("gates workspace actions on remoteThreadWorkspace and scopes them to the owner", async () => {
     const { transport, client } = connected();
     const frames = [

@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse";
+export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -98,9 +98,10 @@ export const REMOTE_THREAD_OPS = {
   edit_queued: cmd("Editing queued messages of"), cancel_queued: cmd("Deleting queued messages of"),
   reorder_queued: cmd("Reordering queued messages of"), promote_to_steer: cmd("Steering a queued message of"),
   resume_queue: cmd("Resuming the queue of"), retry_thread: cmd("Retrying"), stop_agents: cmd("Stopping agents of"),
-  // The person reviews the script or hook file on the machine that runs it: approving one is done at that computer
-  // (the frame has no machine; goat2-host-core actor.rs approve_worktree_script).
-  approve_worktree_script: no("Approving a setup script or Git hook of"),
+  // Approve & Run for a thread on another machine: that machine takes it from an owner-trusted peer only and records
+  // the approval only for the refusal's run and the digest it showed (ui_thread_control.worktree_scripts/1; a paired
+  // phone never approves, goat2-host-ws phone.rs).
+  approve_worktree_script: { remote: "owner", since: "remoteWorktreeScripts", what: "Approving a setup script or Git hook of" },
   stop_held_turn: { remote: "owner", since: "remoteMoreThreadCommands", what: "Stopping a held Codex turn of" },
   goal_control: { remote: "owner", since: "remoteMoreThreadCommands", what: "Controlling the goal of" },
   // timeline
@@ -161,6 +162,9 @@ export function remoteThreadOpRefusal(op: RemoteUnsupportedOp, machineName: stri
   }
   if (op.missingCapability === "remoteRemoveWorktree") {
     return `Update GOAT 2 on the connected host to remove the worktree on ${machineName}.`;
+  }
+  if (op.missingCapability === "remoteWorktreeScripts") {
+    return `Update GOAT 2 on the connected host to approve setup scripts and Git hooks on ${machineName}.`;
   }
   return `${op.what} a thread on ${machineName} isn't available from here yet.`;
 }

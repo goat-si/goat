@@ -665,6 +665,16 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "deleteUnsavedBranch",
         ],
         Some("mark_read") => &["type", "reqId", "clientRequestId", "threadId", "seq"],
+        // ui_thread_control.worktree_scripts/1: the refusal's run and the digest the person saw;
+        // the owner's actor checks both against its own refusal and the file on disk.
+        Some("approve_worktree_script") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "expectedRunId",
+            "expectedDigest",
+        ],
         Some("delete_thread") => &["type", "reqId", "clientRequestId", "threadId"],
         Some("archive_thread") => &["type", "reqId", "clientRequestId", "threadId", "archived"],
         Some("resolve_request") => &[
@@ -1457,6 +1467,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn remote_worktree_script_approval_carries_only_the_shown_refusal() {
+        assert!(
+            crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_WORKTREE_SCRIPTS)
+        );
+        let digest = "a".repeat(64);
+        let request = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"approve_worktree_script","reqId":"r","clientRequestId":"c","threadId":"t","expectedRunId":"prep-1","expectedDigest":digest}}});
+        let parsed: PeerRpcRequest = serde_json::from_value(request.clone()).unwrap();
+        let wire = serde_json::to_value(parsed).unwrap();
+        assert_eq!(wire["body"]["frame"], request["body"]["frame"], "{wire}");
+        for (key, value) in [
+            ("machine", json!({"nodeId":"x","name":"X"})),
+            ("projectId", json!("p")),
+            ("surprise", json!(true)),
+        ] {
+            let mut forged = request.clone();
+            forged["body"]["frame"][key] = value;
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(forged.clone()).is_err(),
+                "{forged}"
+            );
+        }
+        for key in ["threadId", "expectedRunId", "expectedDigest"] {
+            let mut missing = request.clone();
+            missing["body"]["frame"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(missing.clone()).is_err(),
+                "{missing}"
+            );
+        }
+        let mut upper = request;
+        upper["body"]["frame"]["expectedDigest"] = json!("A".repeat(64));
+        assert!(serde_json::from_value::<PeerRpcRequest>(upper).is_err());
     }
 
     #[test]

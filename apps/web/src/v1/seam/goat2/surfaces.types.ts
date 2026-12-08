@@ -807,7 +807,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   /** P5-W: Retry on a failed workspace preparation (sends retry_thread). */
   onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
   onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined;
-  /** Approve & Run on a setup script or Git hook refusal (sends approve_worktree_script; local threads only). */
+  /** Approve & Run on a setup script or Git hook refusal (sends approve_worktree_script; a remote thread's names its
+   * machine, only on a host with host_status remoteWorktreeScripts); null shows the "open it on its host" guidance. */
   onApproveSetup?: ((runId: string, digest: string) => Promise<void>) | null | undefined;
   onCancelSetup?: ((runId: string) => Promise<void>) | null | undefined;
   setupWorkspace?: { readonly worktreePath: string | null; readonly branch: string | null } | undefined;

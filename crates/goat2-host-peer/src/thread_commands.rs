@@ -34,6 +34,9 @@ pub enum ThreadCommandKind {
     RemoveWorktree,
     /// Person merge and fresh memory receipt reads.
     MergeReceipts,
+    /// approve_worktree_script: `ui_thread_control.worktree_scripts/1`; the owner also needs the
+    /// sender to have ManageThreads (full peers only), since an approval lets repository code run there.
+    WorktreeScript,
 }
 
 /// Person controls that also require ManageThreads on the owner, before receipt lookup.
@@ -43,6 +46,7 @@ pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
         ClientFrame::DeleteThread { .. }
             | ClientFrame::ArchiveThread { .. }
             | ClientFrame::RemoveWorktree { .. }
+            | ClientFrame::ApproveWorktreeScript { .. }
     )
 }
 
@@ -95,6 +99,9 @@ macro_rules! forwarded {
             }
             ClientFrame::RemoveWorktree { machine: $bind, .. } => {
                 $body(ThreadCommandKind::RemoveWorktree)
+            }
+            ClientFrame::ApproveWorktreeScript { machine: $bind, .. } => {
+                $body(ThreadCommandKind::WorktreeScript)
             }
             ClientFrame::AnswerSecretRequest { machine: $bind, .. } => {
                 $body(ThreadCommandKind::SecretAnswer)
@@ -240,6 +247,10 @@ mod tests {
                 serde_json::json!({"type":"resume_computer_use","reqId":"r","clientRequestId":"c","machine":machine}),
                 ThreadCommandKind::Command,
             ),
+            (
+                serde_json::json!({"type":"approve_worktree_script","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"expectedRunId":"prep-1","expectedDigest":"a".repeat(64)}),
+                ThreadCommandKind::WorktreeScript,
+            ),
         ] {
             let mut f = frame(json);
             let (m, k) = thread_command_machine(&f).expect("forwarded");
@@ -255,6 +266,12 @@ mod tests {
             serde_json::json!({"type": "rename_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "title": "x"}),
         );
         assert!(thread_command_machine(&local).is_none());
+        let local_approve = frame(
+            serde_json::json!({"type":"approve_worktree_script","reqId":"r","clientRequestId":"c","threadId":"t","expectedRunId":"prep-1","expectedDigest":"a".repeat(64)}),
+        );
+        assert!(thread_command_machine(&local_approve).is_none());
+        // Approving lets repository code run on the owner: owner-trusted peers only.
+        assert!(requires_manage_threads(&local_approve));
         // A start on another machine without sideChatOf is a launch (UiStartThread), never a thread command.
         let launch = frame(
             serde_json::json!({"type": "start_thread", "reqId": "r", "clientRequestId": "c", "kind": "user", "machine": {"nodeId": "mbp-hub", "name": "x"}}),
