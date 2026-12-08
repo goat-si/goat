@@ -90,7 +90,7 @@ export {
   useThreadFindQueryForId,
 } from "./timeline/openThreadFind.ts";
 import { V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
-import { openArtifactInThreadPanel as openArtifactInPanel, useThreadPanelArtifact as usePanelArtifact } from "./rightPanel/V1ThreadRightPanel.tsx";
+import { openArtifactInThreadPanel as openArtifactInPanel, useThreadPanelArtifact as usePanelArtifact } from "./rightPanel/artifactPanel.ts";
 import { closeThreadRightPanelTab as closeRightPanelTab, toggleThreadBrowser as toggleBrowser, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
 import { hasClosedRightPanelViews as hasClosedViews, reopenClosedRightPanelView as reopenClosedView } from "./rightPanel/reopenClosedTab.ts";
 import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";

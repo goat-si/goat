@@ -507,6 +507,7 @@ async fn a_lost_create_answer_is_recovered_with_the_same_key() {
             title: "Lost".into(),
             kind: goat2_contracts::ArtifactKind::Html,
             project_id: None,
+            project_from_thread: false,
             thread_id: Some(r.thread.clone()),
             origin: Default::default(),
             capabilities: Default::default(),
@@ -774,6 +775,37 @@ async fn create_and_promote_default_to_the_calling_threads_project() {
     )
     .await;
     assert_eq!(made["artifact"]["projectId"], project.as_str(), "{made}");
+
+    // A key a build without the default committed (no project in its ledger hash) still replays its
+    // first answer: the default never turns a retry into an idempotency conflict (review r1 P1).
+    let store = host.artifact_store().unwrap().clone();
+    let before = store
+        .create(goat2_host_store::artifacts::CreateArtifact {
+            request: Some(goat2_host_store::artifacts::RequestKey {
+                host_id: store.host_id().to_owned(),
+                caller_scope: thread.as_str().to_owned(),
+                client_request_id: "pre-default".into(),
+            }),
+            title: "Old".into(),
+            kind: goat2_contracts::ArtifactKind::Markdown,
+            project_id: None,
+            project_from_thread: false,
+            thread_id: Some(thread.clone()),
+            origin: Default::default(),
+            capabilities: Default::default(),
+            text: "# old".into(),
+        })
+        .unwrap();
+    let retried = call(
+        "artifact.create",
+        json!({"title":"Old","kind":"markdown","text":"# old","clientRequestId":"pre-default"}),
+    )
+    .await;
+    assert_eq!(retried["replayed"], true, "{retried}");
+    assert_eq!(
+        retried["artifact"]["artifactId"],
+        before.artifact.artifact_id.as_str()
+    );
     // A retry with the same key replays the same answer (the default is part of the first write).
     let again = call(
         "artifact.create",

@@ -122,16 +122,22 @@ fn written(outcome: WriteOutcome) -> SurfaceResult {
 /// The project a new artifact belongs to: the one the call names, else the project of the thread that
 /// makes it (owner 2026-12-08: an agent's artifact.create without projectId saved none, so the artifact
 /// never showed under its project's "Artifacts (N)" row). A thread with no project leaves it unset.
+/// The flag says the project came from the thread, so the request ledger keeps hashing the call's own
+/// arguments (`CreateArtifact::project_from_thread`).
 fn project_or_thread_project(
     host: &Host,
     explicit: Option<String>,
     thread_id: &ThreadId,
-) -> Option<String> {
-    explicit.or_else(|| {
-        host.store()
-            .card(thread_id)
-            .and_then(|card| card.project_id.map(|p| p.as_str().to_owned()))
-    })
+) -> (Option<String>, bool) {
+    if explicit.is_some() {
+        return (explicit, false);
+    }
+    let from_thread = host
+        .store()
+        .card(thread_id)
+        .and_then(|card| card.project_id.map(|p| p.as_str().to_owned()));
+    let derived = from_thread.is_some();
+    (from_thread, derived)
 }
 
 /// `McpHost::dispatch_extra` for the artifact paths; `None` for every other path.
@@ -209,11 +215,14 @@ async fn create(
     args: Value,
 ) -> Result<SurfaceResult, SurfaceResult> {
     let a: ArtifactCreateArgs = decode(args)?;
+    let (project_id, project_from_thread) =
+        project_or_thread_project(host, a.project_id, &caller.thread_id);
     let req = CreateArtifact {
         request: Some(request_key(store, caller, a.client_request_id)),
         title: a.title,
         kind: a.kind,
-        project_id: project_or_thread_project(host, a.project_id, &caller.thread_id),
+        project_id,
+        project_from_thread,
         thread_id: Some(caller.thread_id.clone()),
         origin: ArtifactOrigin::Local,
         capabilities: a.capabilities.unwrap_or_default(),
@@ -606,9 +615,9 @@ pub(crate) async fn ui_command(
             thread_id,
             ..
         } => {
-            let project_id = match &thread_id {
+            let (project_id, project_from_thread) = match &thread_id {
                 Some(thread) => project_or_thread_project(host, project_id, thread),
-                None => project_id,
+                None => (project_id, false),
             };
             let request = CreateArtifact {
                 request: Some(key(client_request_id)),
@@ -616,6 +625,7 @@ pub(crate) async fn ui_command(
                 kind,
                 text,
                 project_id,
+                project_from_thread,
                 thread_id,
                 origin: ArtifactOrigin::Local,
                 capabilities: Default::default(),
@@ -808,11 +818,14 @@ async fn promote_with_key(
     let title = a
         .title
         .unwrap_or_else(|| name.chars().filter(|c| !c.is_control()).take(200).collect());
+    let (project_id, project_from_thread) =
+        project_or_thread_project(host, a.project_id, thread_id);
     let req = CreateArtifact {
         request: Some(key),
         title,
         kind: a.kind.unwrap_or_else(|| kind_for_file(&name)),
-        project_id: project_or_thread_project(host, a.project_id, thread_id),
+        project_id,
+        project_from_thread,
         thread_id: Some(thread_id.clone()),
         origin: ArtifactOrigin::Imported,
         capabilities: Default::default(),

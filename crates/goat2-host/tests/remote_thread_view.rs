@@ -4636,6 +4636,7 @@ fn create_artifact(host: &Host, text: &str) -> (String, String) {
             title: "Remote".into(),
             kind: goat2_contracts::ArtifactKind::Html,
             project_id: None,
+            project_from_thread: false,
             thread_id: None,
             origin: Default::default(),
             capabilities: goat2_contracts::ArtifactCapabilities {

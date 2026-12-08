@@ -25,12 +25,16 @@ export function artifactMachinesOf(snapshot: FleetSnapshot | null): readonly Mac
 // MachineRef and the same list, and a memoized machine section keeps its props.
 const interned = new Map<string, MachineRef>();
 const lists = new Map<string, readonly (MachineRef | null)[]>();
+/** Bounds for both caches: past them a cache starts again (only object identity is lost, never data). */
+const MAX_INTERNED = 1024;
+const MAX_LISTS = 32;
 
 /** The same object for the same machine (node id and name) every time. */
 export function internMachine(machine: MachineRef): MachineRef {
   const key = machine.nodeId + "\u0000" + machine.name;
   let hit = interned.get(key);
   if (!hit) {
+    if (interned.size >= MAX_INTERNED) interned.clear();
     hit = { nodeId: machine.nodeId, name: machine.name };
     interned.set(key, hit);
   }
@@ -44,6 +48,7 @@ export function useArtifactMachines(): readonly (MachineRef | null)[] {
   const key = remote.map((m) => m.nodeId + "\u0000" + m.name).join("\u0001");
   let list = lists.get(key);
   if (!list) {
+    if (lists.size >= MAX_LISTS) lists.clear();
     list = [null, ...remote];
     lists.set(key, list);
   }

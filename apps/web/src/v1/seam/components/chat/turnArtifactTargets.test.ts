@@ -7,6 +7,7 @@ import { projectGoat2Thread } from "../../goat2/timeline/projectThread.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../../session-logic.ts";
 import { deriveMessagesTimelineRows } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { artifactCallTarget, artifactOfResult } from "./turnArtifactTargets.ts";
+import { artifactChipWinners } from "./TurnArtifactCards.tsx";
 
 const T = "2026-11-28T01:00:00.000Z";
 const at = (s: number) => new Date(Date.parse(T) + s * 1000).toISOString();
@@ -80,5 +81,19 @@ describe("artifact chips under a turn (ART-UX)", () => {
     expect(artifactOfResult({ artifact: { artifactId: "nope" } })).toBeNull();
     expect(artifactCallTarget("mcp__other__goat_artifact_createx", {})).toBeNull();
     expect(artifactCallTarget("goat-1234_goat_artifact_promote", { path: "a.html" })?.kind).toBe("promote");
+  });
+});
+
+describe("one chip per artifact once kept outputs are read (review r1)", () => {
+  const target = (key: string, artifactId: string | null, version: number | null) =>
+    ({ key, artifactId, version, title: null, kind: null, change: "created" as const });
+  it("the newest version wins, the row's own chip on a tie", () => {
+    const targets = [target("item:old-c", null, null), target(B, B, 3), target("item:old-p", null, null)];
+    expect([...artifactChipWinners(targets, {})]).toEqual([[B, B]]);
+    // Both old creates name A: the newer one shows; one names B at v4, newer than the row's v3: it shows instead.
+    const winners = artifactChipWinners(targets, { "item:old-c": { artifactId: B, version: 4 }, "item:old-p": { artifactId: A, version: 1 } });
+    expect(winners.get(B)).toBe("item:old-c");
+    expect(winners.get(A)).toBe("item:old-p");
+    expect(artifactChipWinners(targets, { "item:old-c": { artifactId: B, version: 3 } }).get(B)).toBe(B);
   });
 });

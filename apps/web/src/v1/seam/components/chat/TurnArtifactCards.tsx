@@ -4,7 +4,7 @@
 // view holds the timeline). An artifact lives on the machine that runs the thread: this host's own store, or the other
 // machine's through the connected host's Pen 2 forwarding (P1-D), whose text the host checks against its SHA-256.
 import { turnItemDetailRevision } from "@goat/client-runtime/work-log/item-detail";
-import { use, useId, useState, useSyncExternalStore } from "react";
+import { use, useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
@@ -22,7 +22,7 @@ import { Button } from "../../../components/ui/button";
 import type { MessagesTimelineRow } from "../../../components/chat/MessagesTimeline.logic";
 import { TimelineRowCtx } from "../../../components/chat/timelineRowContext";
 import { useTurnItemDetail } from "../../state/queries.ts";
-import { openArtifactInThreadPanel } from "../../goat2/rightPanel/V1ThreadRightPanel.tsx";
+import { openArtifactInThreadPanel } from "../../goat2/rightPanel/artifactPanel.ts";
 import { artifactOfResult, type TurnArtifactTarget } from "./turnArtifactTargets.ts";
 
 const VISIBLE_CARDS = 3;
@@ -43,20 +43,45 @@ export function useThreadMachine(client: HostClient | null, threadId: string | n
   return internMachine({ nodeId, name });
 }
 
+/**
+ * The chip that shows each artifact: among this turn's chips naming one artifact (the row's own, and those whose kept
+ * output named it once read), the one with the newest version; on a tie the row's own.
+ */
+export function artifactChipWinners(
+  targets: ReadonlyArray<TurnArtifactTarget>,
+  resolved: Readonly<Record<string, { readonly artifactId: string; readonly version: number }>>,
+): ReadonlyMap<string, string> {
+  const best = new Map<string, { readonly key: string; readonly version: number }>();
+  // The row's own chips first, so a tie keeps the chip the row named (it carries the turn's merged change).
+  const ordered = [...targets.filter((t) => t.artifactId !== null), ...targets.filter((t) => t.artifactId === null)];
+  for (const target of ordered) {
+    const named = target.artifactId !== null ? { artifactId: target.artifactId, version: target.version ?? 0 } : resolved[target.key];
+    if (named === undefined) continue;
+    const current = best.get(named.artifactId);
+    if (current === undefined || named.version > current.version) best.set(named.artifactId, { key: target.key, version: named.version });
+  }
+  return new Map([...best].map(([artifactId, winner]) => [artifactId, winner.key]));
+}
+
 export function TurnArtifactCardsRow({ row }: { readonly row: Extract<MessagesTimelineRow, { kind: "artifact-cards" }> }) {
   const ctx = use(TimelineRowCtx);
   const webT = useWebT();
   const [showAll, setShowAll] = useState(false);
+  // Chips logged before the host kept the artifact on the row name it once their kept output is read.
+  const [resolved, setResolved] = useState<Readonly<Record<string, { readonly artifactId: string; readonly version: number }>>>({});
   const client = useOptionalHostClient();
   const threadId = ctx.threadRef ? String(ctx.threadRef.threadId) : null;
   const machine = useThreadMachine(client, threadId);
-  const known = new Map(row.targets.flatMap((t) => (t.artifactId === null ? [] : [[t.artifactId, t.version ?? 0] as const])));
+  const winners = artifactChipWinners(row.targets, resolved);
+  const onResolved = (key: string, artifactId: string, version: number) => {
+    setResolved((current) => (current[key]?.artifactId === artifactId && current[key]?.version === version ? current : { ...current, [key]: { artifactId, version } }));
+  };
   const shown = showAll ? row.targets : row.targets.slice(0, VISIBLE_CARDS);
   const hidden = row.targets.length - shown.length;
   return (
     <div className="chat-content-lane flex flex-col gap-1.5" data-turn-artifact-cards="">
       {shown.map((target) => (
-        <TurnArtifactCard key={target.key} target={target} machine={machine} threadId={threadId} known={known} />
+        <TurnArtifactCard key={target.key} target={target} machine={machine} threadId={threadId} winners={winners} onResolved={onResolved} />
       ))}
       {hidden > 0 ? (
         <div>
@@ -73,10 +98,11 @@ function TurnArtifactCard(props: {
   readonly target: TurnArtifactTarget;
   readonly machine: MachineRef | null;
   readonly threadId: string | null;
-  /** The artifacts other chips of this turn already name, with their versions. */
-  readonly known: ReadonlyMap<string, number>;
+  /** Which chip shows each artifact (artifactChipWinners). */
+  readonly winners: ReadonlyMap<string, string>;
+  readonly onResolved: (key: string, artifactId: string, version: number) => void;
 }) {
-  const { target, machine } = props;
+  const { target, machine, onResolved } = props;
   const ctx = use(TimelineRowCtx);
   // A create or promote logged before the host kept the artifact on the row: its kept output names it.
   const result = target.result ?? null;
@@ -94,8 +120,15 @@ function TurnArtifactCard(props: {
   const fromKept = result === null ? null : artifactOfResult(kept.data?.item?.type === "dynamic_tool" ? kept.data.item.output : null);
   const artifactId = target.artifactId ?? fromKept?.artifactId ?? null;
   const version = target.version ?? fromKept?.version ?? null;
-  // The kept output named an artifact another chip of this turn shows at the same or a newer version: one chip.
-  if (result !== null && artifactId !== null && (props.known.get(artifactId) ?? -1) >= (version ?? 0)) return null;
+  const keptId = fromKept?.artifactId ?? null;
+  const keptVersion = fromKept?.version ?? 0;
+  // oxlint-disable-next-line goat/react-effect-budget -- Tells the row which artifact this chip's kept output named, so one artifact keeps one chip.
+  useEffect(() => {
+    if (result !== null && keptId !== null) onResolved(target.key, keptId, keptVersion);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- onResolved only sets the row's state.
+  }, [result, keptId, keptVersion, target.key]);
+  // Another chip of this turn shows the same artifact at a newer version: one chip per artifact.
+  if (artifactId !== null && (props.winners.get(artifactId) ?? target.key) !== target.key) return null;
   return (
     <ArtifactChip
       artifactId={artifactId}

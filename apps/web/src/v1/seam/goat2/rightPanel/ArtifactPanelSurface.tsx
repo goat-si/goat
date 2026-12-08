@@ -14,6 +14,8 @@ export function ArtifactPanelSurface(props: {
   readonly artifactId: string;
   readonly machine: MachineRef | null;
   readonly version?: number | null | undefined;
+  /** When the tab was last opened: opening it again (a chip clicked again) shows its version again. */
+  readonly openedAt?: number | undefined;
 }) {
   const client = useOptionalHostClient();
   const feed = useArtifactScopes(client, [props.machine]);
@@ -22,7 +24,7 @@ export function ArtifactPanelSurface(props: {
   return (
     <div data-right-panel="artifact" className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <ArtifactViewer
-        key={String(props.version ?? "latest")}
+        key={String(props.version ?? "latest") + ":" + String(props.openedAt ?? 0)}
         client={client}
         artifact={{ artifactId: props.artifactId, machine: props.machine }}
         record={findArtifact(feed, props.machine, props.artifactId)}

@@ -101,6 +101,8 @@ export type RightPanelSurface =
       title: string;
       /** The version to show (a timeline chip's); absent shows the latest. */
       version?: number;
+      /** When this tab was last opened (openArtifact): opening it again shows the asked version again. */
+      openedAt?: number;
     };
 
 /** GOAT 2 (Artifacts P1-D): an artifact's tab, as openArtifact takes it. */
@@ -1106,6 +1108,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               machine: tab.machine ? { nodeId: tab.machine.nodeId, name: tab.machine.name } : null,
               title: tab.title,
               ...(tab.version != null ? { version: tab.version } : {}),
+              openedAt: Date.now(),
             };
             if (current.surfaces.some((entry) => entry.id === id)) {
               return {
