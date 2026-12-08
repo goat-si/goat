@@ -771,7 +771,7 @@ impl Actor {
                 )?;
                 // InputSteering persists the send boundary. A decline restores the original
                 // input and mode, while an accepted steer is removed by InputDelivered.
-                self.steer_now(q.expect("promote checked queued input"))
+                self.steer_now(q.expect("promote checked queued input"), false)
                     .await?;
                 return Ok(());
             }

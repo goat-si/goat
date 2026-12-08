@@ -529,9 +529,11 @@ impl Inner {
             && message.get("subtype").and_then(Value::as_str) == Some("success")
             && message.get("is_error").and_then(Value::as_bool) != Some(true);
         // v1 isClaudeActiveSteeringAbortResult (ClaudeAdapterV2.ts:7830): in a steered turn, a
-        // segment cut by the steer (aborted_streaming/aborted_tools) does not end the turn.
+        // segment cut by an outstanding steer (aborted_streaming/aborted_tools) does not end the
+        // turn. Once all steers have settled, a later abort ends the turn normally.
         let steer_abort = !turn.interrupted
             && turn.steered
+            && Self::steers_outstanding(turn)
             && matches!(
                 message.get("terminal_reason").and_then(Value::as_str),
                 Some("aborted_streaming" | "aborted_tools")

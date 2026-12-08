@@ -205,6 +205,7 @@ impl Actor {
                     let _ = pending
                         .reply
                         .send(Err(Refusal::new(Reason::Internal, reason)));
+                    self.maybe_start();
                 } else {
                     self.fail_before_send(permit, &reason).await;
                 }
@@ -317,7 +318,9 @@ impl Actor {
                 .as_ref()
                 .map(|s| (s.session.clone(), s.driver.clone(), s.pgen))
             else {
-                if permit.is_some() {
+                let had_permit = permit.is_some();
+                drop(permit);
+                if had_permit {
                     self.phase = Phase::Idle;
                     self.workspace_hold = None;
                 }
@@ -325,6 +328,9 @@ impl Actor {
                     Reason::NotAvailable,
                     "no provider session is running for this thread",
                 )));
+                if had_permit {
+                    self.maybe_start();
+                }
                 return;
             };
             let Some(card) = self.host.inner.store.card(&self.id) else {
@@ -447,10 +453,20 @@ impl Actor {
                                 self.append(events).is_some()
                             };
                             session.goal_recorded(outcome.goal.clone(), recorded);
-                            if permit.is_some() {
+                            let had_permit = permit.is_some();
+                            drop(permit);
+                            if had_permit {
                                 self.phase = Phase::Idle;
                                 self.workspace_hold = None;
                             }
+                            let _ = reply.send(Ok(goat2_contracts::GoalControlResult {
+                                goal: outcome.goal,
+                                cleared: outcome.cleared,
+                            }));
+                            if had_permit {
+                                self.maybe_start();
+                            }
+                            return;
                         }
                     }
                     let _ = reply.send(Ok(goat2_contracts::GoalControlResult {
@@ -462,7 +478,9 @@ impl Actor {
                     if let Some(run_id) = run_id.as_ref() {
                         self.host.refuse_start_gate(&self.id, run_id);
                     }
-                    if permit.is_some() {
+                    let had_permit = permit.is_some();
+                    drop(permit);
+                    if had_permit {
                         self.phase = Phase::Idle;
                         self.workspace_hold = None;
                     }
@@ -472,6 +490,9 @@ impl Actor {
                         _ => Reason::Internal,
                     };
                     let _ = reply.send(Err(Refusal::new(reason, err.to_string())));
+                    if had_permit {
+                        self.maybe_start();
+                    }
                 }
             }
         })

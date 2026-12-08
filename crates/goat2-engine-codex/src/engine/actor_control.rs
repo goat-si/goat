@@ -178,6 +178,7 @@ impl Actor {
                     completed: HashSet::new(),
                     accepted_steers: HashMap::new(),
                     consumed_client_ids: HashSet::new(),
+                    pending_finish: None,
                 });
                 self.goal_activating = true;
                 self.goal_activation_stopped = false;

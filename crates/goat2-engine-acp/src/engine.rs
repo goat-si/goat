@@ -386,6 +386,12 @@ struct ActiveTurn {
     /// chunks from an older prompt (even across out-of-order responses) from completing an unread
     /// newer steer.
     in_flight_prompts: BTreeSet<u64>,
+    /// Prompt sequences (`prompt_seq`) that have been registered on this turn and have not yet
+    /// passed `note_prompt_finished` (or `remove_pending_steer`). Unlike `in_flight_prompts`, this
+    /// is never cleared early by the stdout RPC probe; unlike `prompt_aborts`, it is always
+    /// inserted before `tokio::spawn` and cleared in `note_prompt_finished`, so fast settlement
+    /// races can never leave a stale rollback target.
+    active_prompts: BTreeSet<u64>,
     /// Prompt sequences (`prompt_seq`) proven to have completed cleanly (non-error, non-cancelled
     /// `session/prompt` response or settled `TurnOutcome::Done`). Required positive evidence for
     /// settling a steer as `SteerStatus::Completed` on `TurnOutcome::Done`, so an out-of-order

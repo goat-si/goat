@@ -231,6 +231,7 @@ impl AcpSession {
                 pending_token_usage: None,
                 prompt_aborts: Vec::new(),
                 in_flight_prompts: BTreeSet::from([state.prompt_counter]),
+                active_prompts: BTreeSet::from([state.prompt_counter]),
                 succeeded_prompts: HashSet::new(),
                 prompt_rpc_ids: HashMap::new(),
                 steered_inputs: Vec::new(),

@@ -111,8 +111,10 @@ impl Actor {
         };
         if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
             if for_goal {
+                drop(permit);
                 self.phase = Phase::Idle;
                 self.fail_pending_goal_control(Reason::NotAvailable, reason);
+                self.maybe_start();
                 return;
             }
             self.fail_before_send(permit, &reason).await;
@@ -124,8 +126,10 @@ impl Actor {
         // person's Retry or drop says why ([Actor::fail_before_send]).
         if self.restore_failure.is_some() {
             if for_goal {
+                drop(permit);
                 self.phase = Phase::Idle;
                 self.fail_pending_goal_control(Reason::Internal, "the engine was not started");
+                self.maybe_start();
                 return;
             }
             self.fail_before_send(permit, "the engine was not started")
@@ -136,8 +140,10 @@ impl Actor {
         // not run, on its own thread or a worker's (crate::bot::tools).
         if let Some(reason) = crate::bot::tools::refusal(&self.host, &card) {
             if for_goal {
+                drop(permit);
                 self.phase = Phase::Idle;
                 self.fail_pending_goal_control(Reason::NotAllowed, reason);
+                self.maybe_start();
                 return;
             }
             self.fail_before_send(permit, &reason).await;
@@ -147,8 +153,10 @@ impl Actor {
         // (begin_run checks again right before the send).
         if let Err((reason, unavailable)) = self.turn_model(&card).await {
             if for_goal {
+                drop(permit);
                 self.phase = Phase::Idle;
                 self.fail_pending_goal_control(Reason::NotAvailable, reason);
+                self.maybe_start();
                 return;
             }
             self.fail_before_send_with(permit, &reason, unavailable)
@@ -162,9 +170,14 @@ impl Actor {
         match crate::worktree::lease::try_share(std::path::Path::new(&engine.cwd)) {
             Ok(hold) => self.workspace_hold = Some(hold),
             Err(reason) => {
+                drop(permit);
                 self.phase = Phase::Idle;
                 if for_goal {
                     self.fail_pending_goal_control(Reason::NotAllowed, reason);
+                    if !self.pending().is_empty() {
+                        self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
+                        self.arm_tick();
+                    }
                     return;
                 }
                 self.withdraw_starts();
@@ -212,6 +225,15 @@ impl Actor {
                             Reason::NotAvailable,
                             "the engine has not answered an earlier interrupt yet",
                         );
+                        if !self.pending().is_empty() {
+                            self.host.arm_start_interrupts_waiter(
+                                &self.id,
+                                pgen,
+                                fence,
+                                recheck_at,
+                                self.tx.downgrade(),
+                            );
+                        }
                         return;
                     }
                     self.withdraw_starts();

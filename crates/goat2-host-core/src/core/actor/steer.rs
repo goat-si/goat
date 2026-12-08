@@ -22,7 +22,11 @@ impl Actor {
     /// `Ok(None)` = stays queued for the next turn (not running, or declined after admission,
     /// v1 `EffectWorker.ts:310-360`); `Err` = refused, fails closed (v1
     /// `CodexTurnStartGuard.ts:113-172`).
-    pub(super) async fn steer_now(&mut self, q: &QueuedInput) -> Result<Option<RunId>, Refusal> {
+    pub(super) async fn steer_now(
+        &mut self,
+        q: &QueuedInput,
+        requeue_at_tail: bool,
+    ) -> Result<Option<RunId>, Refusal> {
         let Phase::Running(run) = &self.phase else {
             return Ok(None); // Not running: it starts the next turn.
         };
@@ -141,8 +145,27 @@ impl Actor {
             SteerResult::Declined { .. } => {
                 // Queued again: its guard goes on as queued.
                 crate::bot::inputs_unbound(&self.host, &run_id, one);
-                // Back in the queue only once that is on disk.
-                self.write_durable(vec![delivered(DeliveryOutcome::Declined)])?;
+                // Back in the queue only once that is on disk. A fresh `send_input(Steer)` returns
+                // to the tail as `Followup` so multiple declined steers stay in FIFO order and
+                // avoid ghost steering UI; `PromoteToSteer` keeps front-of-queue / original mode.
+                let mut events = vec![delivered(DeliveryOutcome::Declined)];
+                if requeue_at_tail {
+                    let tail = self
+                        .host
+                        .inner
+                        .store
+                        .fold(&self.id)
+                        .map_or(0, |f| f.queued_inputs.len()) as u32;
+                    events.push(LogEvent::InputChanged(InputChanged {
+                        input_id: q.input_id.clone(),
+                        text: None,
+                        mode: Some(InputMode::Followup),
+                        cancelled: None,
+                        position: Some(tail),
+                        starts_run: None,
+                    }));
+                }
+                self.write_durable(events)?;
                 Ok(None)
             }
             SteerResult::RefusedUnowned { reason } => {

@@ -35,7 +35,20 @@ impl Shared {
                 }
                 Err(_) => false,
             };
-            if turn.prompt_seq != prompt_seq {
+            // If a steered prompt errored (e.g. concurrent prompt refused while waiting on a
+            // permission/question) and an earlier prompt has not yet settled, roll `prompt_seq`
+            // back to that earlier prompt so the mismatch branch below cancels only the rejected
+            // steer and returns `false` without failing the turn or restarting the process.
+            let mut rolled_back = false;
+            if result.is_err()
+                && let Some(turn) = state.turn.as_mut()
+                && turn.prompt_seq == prompt_seq
+                && let Some(prior_seq) = turn.max_prior_active_prompt(prompt_seq)
+            {
+                turn.prompt_seq = prior_seq;
+                rolled_back = true;
+            }
+            if state.turn.as_ref().expect("turn").prompt_seq != prompt_seq {
                 let turn = state.turn.as_mut().expect("turn");
                 turn.note_prompt_finished(prompt_seq, finished);
                 // An earlier steered prompt settled after a newer steer took over:
@@ -81,6 +94,12 @@ impl Shared {
                             },
                         );
                     }
+                } else {
+                    drop(guard);
+                }
+                if rolled_back {
+                    self.rearm_idle_settlement();
+                    self.rearm_transcript_settlement();
                 }
                 return false;
             }
@@ -345,7 +364,7 @@ impl Shared {
     ) -> bool {
         let mut out = Vec::new();
         let terminate_reason;
-        {
+        let settled_tx = {
             let mut guard = self.state.lock().expect("state");
             let state = &mut *guard;
             let plan = state.turn.as_ref().and_then(|turn| {
@@ -402,20 +421,22 @@ impl Shared {
             }
             emit_remaining_steers(turn_id, turn, &outcome, &mut out);
             let ordinal = turn.projector.next_ordinal();
-            let _ = turn.settled_tx.send(true);
+            let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
-            state.turn = None;
             self.cancel_pending(state, &mut out);
             out.push(EngineEvent::TurnFinished {
                 turn_id: turn_id.to_owned(),
                 outcome,
             });
-        }
-        // Emit all turn events (notice, completed/failed items, TurnFinished) before cancelling or
-        // killing the child so a fast process exit can never emit EngineEvent::Exited first.
+            settled_tx
+        };
+        // Emit all turn events (notice, completed/failed items, TurnFinished) before signaling
+        // settled_tx or cancelling/killing the child so a fast process exit can never emit
+        // EngineEvent::Exited first.
         for event in out {
             emit(self, event);
         }
+        let _ = settled_tx.send(true);
         let mut cancel = CancelNotification::new(self.session_id());
         if let Some(meta) = meta_of(self.flavor.cancel_meta()) {
             cancel = cancel.meta(meta);
@@ -545,7 +566,7 @@ impl Shared {
         usage: Option<ThreadTokenUsageSnapshot>,
     ) -> bool {
         let mut out = Vec::new();
-        {
+        let settled_tx = {
             let mut guard = self.state.lock().expect("state");
             let state = &mut *guard;
             let ready = state.turn.as_ref().is_some_and(|turn| {
@@ -582,20 +603,21 @@ impl Shared {
             }
             emit_remaining_steers(turn_id, turn, &outcome, &mut out);
             let ordinal = turn.projector.next_ordinal();
-            let _ = turn.settled_tx.send(true);
+            let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
-            state.turn = None;
             self.cancel_pending(state, &mut out);
             out.push(EngineEvent::TurnFinished {
                 turn_id: turn_id.to_owned(),
                 outcome,
             });
-        }
-        // Emit all turn events (items, TokenUsage, TurnFinished) before cancelling/killing the
-        // child so EngineEvent::Exited can never overtake turn completion.
+            settled_tx
+        };
+        // Emit all turn events (items, TokenUsage, TurnFinished) before signaling settled_tx or
+        // cancelling/killing the child so EngineEvent::Exited can never overtake turn completion.
         for event in out {
             emit(self, event);
         }
+        let _ = settled_tx.send(true);
         let mut cancel = CancelNotification::new(self.session_id());
         if let Some(meta) = meta_of(self.flavor.cancel_meta()) {
             cancel = cancel.meta(meta);
@@ -679,7 +701,7 @@ impl Shared {
     ) -> bool {
         let mut out = Vec::new();
         let mut restart = false;
-        {
+        let settled_tx = {
             let mut guard = self.state.lock().expect("state");
             let state = &mut *guard;
             if let Some(generation) = generation
@@ -742,9 +764,8 @@ impl Shared {
             let turn = state.turn.as_mut().expect("turn");
             emit_remaining_steers(turn_id, turn, &outcome, &mut out);
             let ordinal = turn.projector.next_ordinal();
-            let _ = turn.settled_tx.send(true);
+            let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
-            state.turn = None;
             self.cancel_pending(state, &mut out);
             if interrupted && self.flavor.restart_after_interrupt() && !preserve_runtime {
                 restart = true;
@@ -754,10 +775,12 @@ impl Shared {
                 turn_id: turn_id.to_owned(),
                 outcome,
             });
-        }
+            settled_tx
+        };
         for event in out {
             emit(self, event);
         }
+        let _ = settled_tx.send(true);
         if restart {
             // v1 `restartRuntimeAfterInterrupt`: the next turn starts a fresh process.
             let shared = Arc::clone(self);

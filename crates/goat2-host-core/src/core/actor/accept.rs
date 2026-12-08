@@ -475,13 +475,17 @@ impl Actor {
                 _ => InputMode::Followup,
             }
         } else {
-            crate::bot::input_mode(
+            let mut resolved = crate::bot::input_mode(
                 self.engine_steers_now(&card),
                 &card,
                 &input.from,
                 input.mode,
             )
-            .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()))
+            .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
+            if resolved == InputMode::Steer && !self.engine_steers_now(&card) {
+                resolved = InputMode::Followup;
+            }
+            resolved
         };
         // Native Codex compaction runs as its own turn (v1 Orchestrator.ts:4192-4202).
         // Record the follow-up mode before admission so it survives restarts and queue edits.
@@ -799,22 +803,24 @@ impl Actor {
         let mut run_id = None;
         match mode {
             InputMode::Steer => {
-                run_id = self.steer_now(&queued).await?;
+                run_id = self.steer_now(&queued, true).await?;
             }
             InputMode::Interrupt => {
                 if let Phase::Running(run) = &mut self.phase {
-                    run.stopping = true;
+                    let already_stopping = std::mem::replace(&mut run.stopping, true);
                     let (turn, run_id) = (run.turn_id.clone(), run.run_id.clone());
                     self.host.runtime_update(&self.id, |rt| rt.stopping = true);
-                    // A person's interrupting message redirects the run; it is not Stop. Waits an
-                    // earlier follow-up promoted to the background become plain background
-                    // children here and keep running (SOTA-1); only Stop or a failed run stops them.
-                    self.host.take_promoted_waits(&run_id);
-                    self.stop_wait_children(&run_id);
-                    if !turn.is_empty() {
-                        self.host.set_run_stop(&self.id, &run_id, false);
+                    if !already_stopping {
+                        // A person's interrupting message redirects the run; it is not Stop. Waits an
+                        // earlier follow-up promoted to the background become plain background
+                        // children here and keep running (SOTA-1); only Stop or a failed run stops them.
+                        self.host.take_promoted_waits(&run_id);
+                        self.stop_wait_children(&run_id);
+                        if !turn.is_empty() {
+                            self.host.set_run_stop(&self.id, &run_id, false);
+                        }
+                        self.interrupt_or_fence(&turn).await;
                     }
-                    self.interrupt_or_fence(&turn).await;
                 }
             }
             InputMode::Collect => {
