@@ -921,11 +921,15 @@ export const makeGoat2RpcSession = (
         Effect.forkIn(sessionScope),
       );
     }
-    yield* getHello.pipe(
-      Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runDrain)),
-      Effect.catch(() => Effect.void),
-      Effect.forkIn(sessionScope),
-    );
+    // An identified session already holds one host_status subscription above, which feeds the wire's own status
+    // reading too; a second one doubled every host_status frame on the phone's socket.
+    if (options.recordIdentity === false) {
+      yield* getHello.pipe(
+        Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runDrain)),
+        Effect.catch(() => Effect.void),
+        Effect.forkIn(sessionScope),
+      );
+    }
     const liveConfigStateRef = yield* Ref.make<{
       readonly revision: number;
       readonly providers: ReadonlyArray<ServerProvider>;
