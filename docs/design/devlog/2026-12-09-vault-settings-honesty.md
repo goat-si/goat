@@ -64,3 +64,8 @@ VERDICT: PASS, no P0/P1. Confirmed no reader of `managed-secret-*` values outsid
 - `pnpm check:ratchets`: exit 0.
 - `node scripts/check-discipline.ts`: 0 findings.
 - Before/after captures: Playwright (Chromium headless) on the fake host, Settings > Security & System > Secrets, light and dark, list / empty / revoke confirm, seeded through `enableSecretsScene`; uploaded to the PR.
+
+## C-gate (same reviewer, `continueFrom`)
+
+- Round 1 on `ade757894b2`: VERDICT FAIL, one P1: de `settings.search.pageSecrets.description` said "Schreibgeschützte" (read-only) for write-only. Fixed in `9819232c198` ("Nur beschreibbare ..."), and "Schreibgeschützt" joined the de denied phrases in the catalog test. P2/P3 fixed too: de "Geheimnis", es "ámbito", zh "提供方", ru/pt-BR write-only attached to the values, fr "clés d’API", ja title "エージェントはまだ使用できません". The KO test uses `flush()` instead of a fixed sleep (`check-discipline` test-fixed-sleep).
+- Round 2 on `9819232c198`: VERDICT PASS, no P0/P1.
