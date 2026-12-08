@@ -1638,7 +1638,7 @@ fn write_marker(path: &Path, value: &Value) -> Result<(), String> {
 /// the detached finalizer for the rest (uninstall, data folder), record the hand-off, wait for the hub to read it,
 /// leave the mesh, then let the finalizer go. A finalizer that cannot start fails the teardown before the machine
 /// leaves, so the hub sees it and can retry.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: one teardown task owns the parts the finalize handler checked; a struct would only rename them
 async fn run_teardown(
     host: &Host,
     hooks: Arc<dyn DecommissionHooks>,
