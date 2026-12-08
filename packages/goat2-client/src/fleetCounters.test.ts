@@ -254,7 +254,7 @@ describe("orderFleetMachines", () => {
     ({
       status: { machine: { nodeId, name: nodeId }, state: "online" },
       ...(work ? { work: { agents: [], ...work } } : {}),
-    }) as FleetMachine;
+    }) as unknown as FleetMachine;
 
   it("keeps accepted machines as they are and shows the held counts for an out-of-order one", () => {
     const store = createMachineCounterStore();
