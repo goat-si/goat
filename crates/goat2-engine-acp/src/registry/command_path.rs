@@ -268,7 +268,27 @@ pub fn resolve_executable(
             }
         }
     }
-    None
+    if platform != "win32" {
+        return None;
+    }
+    // A GUI host may predate agy's PATH update. Devin Desktop puts only devin-desktop on
+    // PATH; its extension carries the separate CLI that implements `devin acp`.
+    let relative = if command.eq_ignore_ascii_case("agy") {
+        "agy/bin/agy.exe"
+    } else if command.eq_ignore_ascii_case("devin") {
+        "Programs/Devin/resources/app/extensions/windsurf/devin/bin/devin.exe"
+    } else {
+        return None;
+    };
+    let (_, local) = environment
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("LOCALAPPDATA"))?;
+    let root = Path::new(local);
+    if !root.is_absolute() {
+        return None;
+    }
+    let cli = root.join(relative);
+    is_executable(&cli, platform, &extensions).then_some(cli)
 }
 
 /// v1 `localCommandPath.ts:6-11`: absolute without resolving symlinks or `..`.
@@ -429,6 +449,45 @@ mod tests {
         assert_eq!(
             found.to_string_lossy().to_lowercase(),
             cmd.to_string_lossy().to_lowercase()
+        );
+    }
+
+    #[test]
+    fn windows_finds_the_installed_agent_cli_only_after_a_path_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("Local AppData");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let environment = env(&[
+            ("LocalAppData", local.to_str().unwrap()),
+            ("PATH", bin.to_str().unwrap()),
+            ("PATHEXT", ".EXE"),
+        ]);
+        for (name, install_path) in [
+            ("agy", "agy/bin/agy.exe"),
+            (
+                "devin",
+                "Programs/Devin/resources/app/extensions/windsurf/devin/bin/devin.exe",
+            ),
+        ] {
+            let cli = local.join(install_path);
+            std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+            assert_eq!(resolve_executable(name, "win32", &environment), None);
+            std::fs::write(&cli, b"").unwrap();
+            assert_eq!(resolve_executable(name, "win32", &environment), Some(cli));
+            let preferred = bin.join(format!("{name}.exe"));
+            std::fs::write(&preferred, b"").unwrap();
+            let found = resolve_executable(name, "win32", &environment).unwrap();
+            assert!(
+                found
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&preferred.to_string_lossy())
+            );
+        }
+        let override_path = dir.path().join("custom").join("devin.exe");
+        assert_eq!(
+            resolve_executable(override_path.to_str().unwrap(), "win32", &environment),
+            None
         );
     }
 

@@ -477,6 +477,13 @@ pub(crate) fn instance_options(
                 .map(|(k, v)| (OsString::from(k), OsString::from(v))),
         );
     }
+    #[cfg(windows)]
+    if launch.is_none_or(|spec| spec.binary.is_none()) {
+        crate::windows_program::use_desktop_fallback(
+            &mut out,
+            crate::windows_program::registered_desktop_root,
+        );
+    }
     out
 }
 
