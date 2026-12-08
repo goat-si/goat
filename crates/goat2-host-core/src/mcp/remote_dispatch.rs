@@ -44,7 +44,7 @@ use crate::api::{
 };
 use crate::core::Host;
 use crate::core::actor::{InputAck, Msg, NewInput};
-use crate::core::commands::{NewThread, ask, create_thread_with_workspace, start_runtime_mode};
+use crate::core::commands::{NewThread, create_thread_with_workspace, start_runtime_mode};
 use crate::pen_links::PenLinks;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
