@@ -2,7 +2,14 @@
 // virtualized Machines table; plus the Machines sidebar beside it. Data flows through fleetAdapter.ts in one pass over
 // machines using host-maintained counters.
 import { useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import type { FleetSnapshot as Goat2FleetSnapshot, ThreadCard } from "@goat2/contracts-rs";
+import type {
+  FleetSnapshot as Goat2FleetSnapshot,
+  MachineDecommissionOptions,
+  MachineDecommissionRecord,
+  ThreadCard,
+} from "@goat2/contracts-rs";
+import { FleetDecommissionDialog } from "../../../../fleet/FleetDecommissionDialog.tsx";
+import type { DecommissionAction } from "../../../../fleet/fleetDecommissionClient.ts";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { fleetUpdateProbe, type FleetProbeSnapshot } from "../../../../host/fleetUpdateProbe.ts";
@@ -220,6 +227,12 @@ export interface FleetScreenProps {
   readonly onDrainMachine?: ((machineId: string, draining: boolean) => void | Promise<void>) | undefined;
   readonly onHideMachine?: ((machineId: string, hidden: boolean) => void | Promise<void>) | undefined;
   readonly fallbackNotices?: Readonly<Record<string, string | undefined>> | undefined;
+  /** The host's machine decommissions by device id (#4437). */
+  readonly decommissions?: Readonly<Record<string, MachineDecommissionRecord>> | undefined;
+  /** Previews, runs or aborts a machine's decommission (#4437); omitted hides the action. */
+  readonly onDecommission?:
+    | ((machineId: string, options: MachineDecommissionOptions, action: DecommissionAction) => Promise<MachineDecommissionRecord>)
+    | undefined;
   /** Optional host finish-drain callback (draining -> drained); rejects with the host's reason while runs remain. */
   readonly onCompleteDrainMachine?: ((machineId: string) => void | Promise<void>) | undefined;
   /** Optional override for host-reported Raft/control-plane health metadata. */
@@ -320,6 +333,8 @@ export function FleetScreen(props: FleetScreenProps) {
   const [lastSnapshotRef, setLastSnapshotRef] = useState<unknown>(props.snapshot);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [statusNoticeIsError, setStatusNoticeIsError] = useState(false);
+  const [decommissionTarget, setDecommissionTarget] = useState<string | null>(null);
+  const onDecommission = props.onDecommission;
 
   let activeOverrides = pendingOverrides;
   if (lastSnapshotRef !== props.snapshot) {
@@ -630,6 +645,8 @@ export function FleetScreen(props: FleetScreenProps) {
               onToggleDrain={drainHandler}
               onHideMachine={props.onHideMachine ? (id, hidden) => { void Promise.resolve(props.onHideMachine?.(id, hidden)).catch((err: unknown) => { setStatusNoticeIsError(true); setStatusNotice(errorMessageOf(err)); }); } : undefined}
               fallbackNotices={props.fallbackNotices}
+              decommissions={props.decommissions}
+              onDecommission={props.onDecommission && live ? setDecommissionTarget : undefined}
               onFinishDrain={finishDrainHandler}
               dotOf={dotOf}
               machineLine={(v, m, isLive) => machineLine(v, m, isLive, tr)}
@@ -638,6 +655,15 @@ export function FleetScreen(props: FleetScreenProps) {
           </div>
         )}
       </div>
+      {decommissionTarget !== null && onDecommission !== undefined ? (
+        <FleetDecommissionDialog
+          machineId={decommissionTarget}
+          machineLabel={view?.snapshot.machines.find((m) => m.id === decommissionTarget)?.label ?? decommissionTarget}
+          record={props.decommissions?.[decommissionTarget]}
+          onRequest={(options, action) => onDecommission(decommissionTarget, options, action)}
+          onClose={() => setDecommissionTarget(null)}
+        />
+      ) : null}
     </div>
   );
 }

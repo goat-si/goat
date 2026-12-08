@@ -332,6 +332,13 @@ impl Service {
             "machine.hide" | "machine.unhide" => {
                 serde_json::from_value::<api::MachineHideArgs>(args.clone()).map(|_| ())
             }
+            "machine.decommission" => {
+                serde_json::from_value::<api::MachineDecommissionArgs>(args.clone()).map(|_| ())
+            }
+            "machine.decommission_status" => {
+                serde_json::from_value::<api::MachineDecommissionStatusArgs>(args.clone())
+                    .map(|_| ())
+            }
             "machine.placement" => {
                 serde_json::from_value::<api::MachinePlacementArgs>(args.clone()).map(|_| ())
             }
@@ -913,6 +920,36 @@ impl Service {
                 }
                 if !crate::control::machine::validate_device_id(&decoded.node_id) {
                     return invalid(e, "invalid nodeId".into());
+                }
+            }
+            "machine.decommission" => {
+                let decoded: api::MachineDecommissionArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if let Err(message) =
+                    drain_target_args(decoded.node_id.as_deref(), decoded.host.as_deref())
+                {
+                    return invalid(e, message);
+                }
+                if decoded.abort && decoded.dry_run {
+                    return invalid(e, "pass abort or dryRun, not both".into());
+                }
+                if decoded.confirm.as_deref().is_some_and(|c| {
+                    c.is_empty() || c.chars().count() > 256 || c.chars().any(char::is_control)
+                }) {
+                    return invalid(e, "confirm must name the machine".into());
+                }
+            }
+            "machine.decommission_status" => {
+                let decoded: api::MachineDecommissionStatusArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if (decoded.node_id.is_some() || decoded.host.is_some())
+                    && let Err(message) =
+                        drain_target_args(decoded.node_id.as_deref(), decoded.host.as_deref())
+                {
+                    return invalid(e, message);
                 }
             }
             "machine.placement" => {

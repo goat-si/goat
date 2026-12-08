@@ -227,6 +227,51 @@ impl GatePolicy {
                     ),
                 })
             }
+            // #4437: abort stops a decommission (the safe side): the usual settings.write policy.
+            "machine.decommission" if target.is_some_and(|t| t.starts_with("abort:")) => Ok(Self {
+                scope: SETTINGS_WRITE_SCOPE.to_owned(),
+                full_access_bypass: true,
+                allow_session: true,
+                summary: "Allow this agent to abort a machine decommission?".to_owned(),
+                detail: format!(
+                    "The agent wants to run {path} to stop a machine decommission where it is; the machine stays drained."
+                ),
+                handoff_title: format!(
+                    "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                ),
+            }),
+            // #4437: a decommission drains, wipes and detaches a machine: ALWAYS a person's explicit approval of this
+            // exact machine and plan, in every runtime mode (never Always allow).
+            "machine.decommission" => {
+                let Some((node_id, plan)) = target.and_then(|t| t.split_once('|')) else {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_request",
+                        "machine.decommission requires the machine and its plan.",
+                        false,
+                    ));
+                };
+                if !crate::control::machine::validate_device_id(node_id) {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_request",
+                        "machine.decommission requires a valid machine.",
+                        false,
+                    ));
+                }
+                Ok(Self {
+                    scope: format!("machine.decommission:{node_id}:{plan}"),
+                    full_access_bypass: false,
+                    allow_session: false,
+                    summary: format!("Decommission machine '{node_id}'?"),
+                    detail: format!(
+                        "The agent wants to run {path} on '{node_id}': drain it, then tear it down with {plan}. Removed data cannot be restored. Approve only if this machine should be retired."
+                    ),
+                    handoff_title: format!(
+                        "Decommissioning '{node_id}' always requires a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."
+                    ),
+                })
+            }
             "machine.hide" | "machine.unhide" => Ok(Self {
                 scope: SETTINGS_WRITE_SCOPE.to_owned(),
                 full_access_bypass: true,

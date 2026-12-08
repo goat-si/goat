@@ -1,13 +1,19 @@
 // Live host HTTP client for Fleet drain-state hydration/mutations (`/api/fleet/*`) and `/health` control-plane status.
 // Gracefully no-ops in fake-host / demo / unit-test environments where `hostHttpBase()` returns null.
 import { useEffect, useState } from "react";
-import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
+import type { FleetMachine, FleetSnapshot, MachineDecommissionOptions, MachineDecommissionRecord } from "@goat2/contracts-rs";
 import { hostHttpBase } from "../host/hostHttpBase.ts";
 import {
   parseHostControlPlaneHealth,
   type HostControlPlaneMetadata,
   type HostDrainState,
 } from "./fleetControlMeta.ts";
+import {
+  fetchDecommissions,
+  isDecommissionActive,
+  requestDecommission,
+  type DecommissionAction,
+} from "./fleetDecommissionClient.ts";
 
 export interface FleetHostHttpConfig {
   readonly baseUrl: string;
@@ -254,6 +260,12 @@ export interface FleetControlSyncResult {
   /** Finishes a draining machine (`POST /api/fleet/complete-drain`); rejects with the host's reason when refused. */
   readonly onCompleteDrain: ((machineId: string) => Promise<void>) | undefined;
   readonly onRetryControlPlane: (() => void) | undefined;
+  /** The host's machine decommissions by device id (#4437). */
+  readonly decommissions: Readonly<Record<string, MachineDecommissionRecord>>;
+  /** Previews, runs or aborts a machine's decommission; resolves with its record. */
+  readonly onDecommission:
+    | ((machineId: string, options: MachineDecommissionOptions, action: DecommissionAction) => Promise<MachineDecommissionRecord>)
+    | undefined;
 }
 
 /**
@@ -271,9 +283,11 @@ export function useFleetControlSync(
   const [controlPlane, setControlPlane] = useState<HostControlPlaneMetadata | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [fallbackNotices, setFallbackNotices] = useState<Readonly<Record<string, FleetFallbackNotice | undefined>>>({});
+  const [decommissions, setDecommissions] = useState<Readonly<Record<string, MachineDecommissionRecord>>>({});
 
   const machineIdsKey = snapshot?.machines.map((m) => m.status.machine.nodeId).join("\0") ?? "";
-  const anyDraining = drainStates !== null && Object.values(drainStates).includes("draining");
+  const anyDecommissioning = Object.values(decommissions).some((r) => isDecommissionActive(r.state));
+  const anyDraining = (drainStates !== null && Object.values(drainStates).includes("draining")) || anyDecommissioning;
 
   // oxlint-disable-next-line goat/react-effect-budget -- syncs live host /api/fleet/drain-state and /health control-plane status when FleetMode connects, machine membership changes, or user refreshes
   useEffect(() => {
@@ -285,11 +299,13 @@ export function useFleetControlSync(
     void Promise.all([
       fetchFleetDrainStates(config),
       fetchControlPlaneHealth(config, machines),
-    ]).then(([drainRes, cpRes]) => {
+      fetchDecommissions(config),
+    ]).then(([drainRes, cpRes, decRes]) => {
       if (cancelled) return;
       if (drainRes !== null) {
         setDrainStates(drainRes.drainStates);
       }
+      if (decRes !== null) setDecommissions(decRes);
       setControlPlane(cpRes);
     });
 
@@ -298,7 +314,7 @@ export function useFleetControlSync(
     };
   }, [baseUrl, token, live, machineIdsKey, refreshTick]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- polls live host /api/fleet/drain-state on a fixed interval only while a machine is draining, cleared when none drains or on unmount
+  // oxlint-disable-next-line goat/react-effect-budget -- polls live host /api/fleet/drain-state (and decommissions) on a fixed interval only while a machine is draining or decommissioning, cleared when none is or on unmount
   useEffect(() => {
     if (baseUrl === null || !live || !anyDraining) return;
     let cancelled = false;
@@ -307,6 +323,10 @@ export function useFleetControlSync(
       void fetchFleetDrainStates(config).then((drainRes) => {
         if (cancelled || drainRes === null) return;
         setDrainStates(drainRes.drainStates);
+      });
+      void fetchDecommissions(config).then((decRes) => {
+        if (cancelled || decRes === null) return;
+        setDecommissions(decRes);
       });
     }, FLEET_DRAINING_REFRESH_MS);
     return () => {
@@ -325,6 +345,8 @@ export function useFleetControlSync(
       fallbackNotices,
       onCompleteDrain: undefined,
       onRetryControlPlane: undefined,
+      decommissions,
+      onDecommission: undefined,
     };
   }
 
@@ -364,5 +386,14 @@ export function useFleetControlSync(
     fallbackNotices,
     onCompleteDrain,
     onRetryControlPlane,
+    decommissions,
+    onDecommission: async (machineId, options, action) => {
+      const record = await requestDecommission(httpConfig, machineId, options, action);
+      if (!record.dryRun) {
+        setDecommissions((current) => ({ ...current, [machineId]: record }));
+        setRefreshTick((n) => n + 1);
+      }
+      return record;
+    },
   };
 }

@@ -742,6 +742,9 @@ async fn start_inner(
         registry: drain_registry.clone(),
         listener_id: drain_listener_id,
     };
+    // #4437: load the decommission records; a decommission a restart interrupted (running, or waiting on the
+    // machine's last run) carries on.
+    let _ = crate::control::decommission::store_for_host(&host);
     // Host-managed speech service (wired into both the loopback HTTP router and the paired-phone
     // Pen router so paired phones can reach `/ws/speech/{session_id}` and `/api/voice/*`).
     let speech = crate::speech::SpeechService::new(data_dir.clone(), ui_token.clone());

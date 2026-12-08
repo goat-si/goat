@@ -511,7 +511,7 @@ fn mirror_drain_state_to_links(host: &Host, node_id: &str, state: DrainState) {
     host.inner.sched.touch();
 }
 
-fn active_runs_for_machine(host: &Host, node_id: &str) -> Option<u32> {
+pub(crate) fn active_runs_for_machine(host: &Host, node_id: &str) -> Option<u32> {
     if WsHost::this_machine(host).is_some_and(|m| m.node_id == node_id) {
         let cards_running = host
             .inner
@@ -935,7 +935,7 @@ fn record_fleet_drain(
 /// The device id a drain call acts on: `host` (device id, Pen node id, unique name or `local`) or
 /// `nodeId`; both must name the same machine when both are given.
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type, as in remote_settings::resolve_target
-fn resolve_drain_node(
+pub(crate) fn resolve_drain_node(
     host: &Host,
     node_id: Option<&str>,
     raw_host: Option<&str>,

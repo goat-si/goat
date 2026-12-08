@@ -244,6 +244,16 @@ pub(super) async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN),
+        supports_machine_decommission: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_MACHINE_DECOMMISSION),
+        supports_machine_forget: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_MACHINE_FORGET),
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,

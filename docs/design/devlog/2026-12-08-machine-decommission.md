@@ -1,0 +1,80 @@
+# Machine decommission workflow (#4437)
+
+## Goal
+`machine.decommission` retires a remote GOAT 2 machine (a VM being scaled down) in one resumable, receipted
+pipeline built on the fleet-wide drain of #4438: drain -> wait for active runs -> remote uninstall/wipe -> Pen 2
+leave -> fleet-wide forget -> VM power-off hook. Reachable from MCP, the `goat2 machines decommission` CLI and the
+Fleet table's host menu.
+
+## Baseline & Audit Evidence
+- Baseline: `origin/goat2` at `025fedd378` (2026-12-08), with #4438 (`c0e0eac938`) landed.
+- Inferred from code at baseline: `machine.forget` only drops this hub's binding (`crates/goat2-host-core/src/core/commands/execute_0_1.rs`
+  `ForgetMachine`); nothing stops or uninstalls a remote host, wipes it, or tells Pen it left.
+- Inferred: Pen's control socket already has `leave` and `revoke` (subject = the member's `signPub`)
+  (`pen/internal/daemon/control.go`, `ops.go`); the host reaches it with `identity::pen_call`.
+- Inferred: a process that must outlive the host's own service stop already exists for the server updater
+  (`crates/goat2-host-service/src/service/auto_update.rs` `updater_placement`: transient systemd user unit, else own
+  process group; systemd's `KillMode=mixed` would kill anything left in the service cgroup).
+- GOAT 1 parity: v1 had host drain/cordon only (`packages/v1/contracts/src/agentSurface/entries/host.ts`); no decommission.
+
+## Decisions
+- One record per machine on the hub (`<data>/machine-decommissions.json`, contract `MachineDecommissionRecord`): six
+  stage receipts (status, detail, reason, attempts, timestamps, data). A call with the same options resumes from
+  the first unfinished stage; a finished stage never runs again; other options are refused (`options_changed`).
+  Pure stage logic, option checks, wipe guardrails and hook validation live in `goat2-fleet::decommission`.
+- Modes: `wait_for_active_runs` (default; the call returns `waiting` and a hub watcher carries on when the last run
+  ends, bounded by `waitTimeoutSecs`, default 3600, max 86400), `fail_if_busy`, `interrupt_and_stop` (the machine
+  interrupts its own runs before it stops).
+- Drain must be fleet-wide: a hub-local fallback (older or unreachable machine) fails the stage
+  (`drain_not_fleet_wide`) because the machine itself refuses a teardown while it still accepts work.
+- Two new Pen 2 RPCs, `ManageSettings` (full peers only), each behind its own capability so older peers get nothing:
+  `MachineDecommission { step: plan | finalize }` (`fleet.machine_decommission/1`) and `MachineForget`
+  (`fleet.machine_forget/1`). `plan` is read-only (drain state, active runs, the exact wipe paths). `finalize` checks
+  `confirmDeviceId` = its own id, that it no longer accepts placements and (without interrupt) has no active run,
+  records `decommission-finalize.json` (a repeated finalize answers the first receipt), answers, then leaves the
+  mesh and starts the detached finalizer (`goat2-host decommission-finalize --plan`): service uninstall (or a plain
+  stop when no service runs the host), then the wipe, then a receipt in the temp folder.
+- Wipe is off unless asked; only GOAT paths: `worktrees` (`<data>/worktrees`), `caches` (`~/.cache/goat2`),
+  `providerAuth` (`~/.codex/auth.json`, `~/.claude/.credentials.json`, `~/.config/gh/hosts.yml`; never SSH keys),
+  `goatData` (the data folder; needs uninstall and leaveMesh). Every path is checked on the machine and again in
+  the finalizer: absolute, no `.`/`..`, never root, the home folder or above it, inside home or (data folder only) at
+  least two folders deep; symbolic links are removed as links, never followed. The data folder is kept when the
+  uninstall failed.
+- Pen leave: the hub waits (90 s) for the member to leave, else revokes it from its own Pen.
+- Forget: every other bound hub gets `MachineForget`; unreachable ones fail the stage (retryable), outdated ones are
+  listed; this hub forgets the binding and its own drain entry.
+- Power-off: an owner-configured hook in the hub's `decommission-hooks.json` (per machine or default; providers
+  cursor-cloud, aws, gcp, fly, tart, local-vm, custom-cmd; absolute program, no shell, placeholders `{nodeId}`,
+  `{name}`, `{penNodeId}`; 1-900 s deadline; scrubbed host env; program must be executable and not world-writable).
+  Checked before anything starts; a dry run shows the resolved argv.
+- Confirmation: a real run needs `confirm` equal to the device id or name; an agent's call also needs a person's
+  approval of this exact machine and option summary in every runtime mode (gate scope `machine.decommission:<node>:<plan>`,
+  no Always allow). `dryRun` needs neither; abort uses the settings.write policy. The Fleet dialog (UI token = the
+  person) previews first and enables Decommission only after the device id is typed.
+- Mobile: no change (`apps/mobile` is owned by other lanes); the contract fields are new roots and optional, so older
+  clients are unaffected. Mobile decommission UI is a follow-up.
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| goat2_feat_4437_machine_decommission | #4437 lane | contracts, fleet, peer RPC, host-core/service/cli, MCP, web Fleet | see PR (2026-12-08) |
+
+## Verification Proofs
+Observed on the working tree over base `025fedd378` (2026-12-08, Linux VM):
+- `cargo test -p goat2-host --test pen_links_two_hosts fleet_decommission`: 9 passed (dry run changes nothing; confirm
+  and self guards; waits for B's run then tears down, leaves and forgets on its own; fail_if_busy then resume
+  without re-draining; abort while waiting; B refuses an undrained or misnamed finalize and answers a repeat with
+  its first receipt; unreachable B fails the drain then resumes, a member that stays is revoked; forget over Pen 2
+  and no self-forget; power-off hook preflight, dry-run argv and a real run without a shell).
+- `cargo test -p goat2-fleet --lib decommission` 8 passed; `-p goat2-host-service --lib decommission` 3 passed;
+  `-p goat2-contracts` machine_decommission 2 passed and `--test generated` 6 passed after
+  `GOAT2_CONTRACTS_BLESS=1` (2 new roots); `-p goat2-host-peer --lib access` passed.
+- `cargo test -p goat2-host-mcp-catalog -p goat2-host-mcp -p goat2-engine-claude -p goat2-host-cli` (see PR for the final run).
+- apps/web: `vitest run src/fleet src/v1/seam/goat2/fleet` 22 files / 145 tests passed; `pnpm typecheck` passed;
+  `node scripts/check-web-i18n.ts` 0 problems; `node scripts/mcp-catalog-codegen.ts --write` in sync.
+
+## Open Gaps
+- Mobile Fleet has no decommission action yet (`apps/mobile` owned by other lanes; follow-up).
+- A cloud VM keepalive script that restarts `goat2-host serve` by itself is outside GOAT's service manager; after a
+  data wipe it would start an empty host outside the mesh. The provider power-off hook is the way to stop it.
+- Fleet-wide forget tombstones: a forgotten machine that rejoins Pen later binds again (by design: it left).

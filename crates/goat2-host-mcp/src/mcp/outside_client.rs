@@ -204,6 +204,7 @@ pub(crate) fn check_outside_client_policy(
         | "machine.complete_drain"
         | "machine.hide"
         | "machine.unhide"
+        | "machine.decommission"
         | "machine.color_set"
         | "schedule.create"
         | "schedule.update"

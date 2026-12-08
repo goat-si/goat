@@ -165,6 +165,8 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_machine_complete_drain",
     "goat_machine_connect",
     "goat_machine_cordon",
+    "goat_machine_decommission",
+    "goat_machine_decommission_status",
     "goat_machine_drain",
     "goat_machine_forget",
     "goat_machine_hide",

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { defaultDecommissionOptions } from "../../../../fleet/fleetDecommissionClient.ts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -96,6 +97,30 @@ describe("FleetScreen optimistic reconciliation and async rollback (F8)", () => 
     act(() => (container.querySelector('[data-fleet-host-menu-trigger="other"]') as HTMLButtonElement).click());
     act(() => (document.querySelector('[data-fleet-action="visibility"]') as HTMLButtonElement).click());
     expect(onHideMachine).toHaveBeenCalledWith("other", true);
+    act(() => root.unmount());
+    container.remove();
+    restoreShims();
+  });
+  it("offers Decommission for a remote machine only and shows its progress pill (#4437)", () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const restoreShims = installMinimalShims();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onDecommission = vi.fn();
+    const snapshot = { machines: [
+      { status: { machine: { nodeId: "local", name: "Local" }, state: "online" } },
+      { status: { machine: { nodeId: "remote", name: "Remote" }, state: "online" } },
+    ] } as unknown as FleetSnapshot;
+    const decommissions = { remote: { nodeId: "remote", options: defaultDecommissionOptions(), state: "waiting", activeRuns: 1, dryRun: false, stages: [], createdAtMs: 1, updatedAtMs: 2 } } as never;
+    act(() => root.render(<V1I18n><FleetScreen snapshot={snapshot} unavailable={null} live tab="table" onTab={vi.fn()} selectedMachineId={null} onSelectMachine={vi.fn()} onOpenSettings={vi.fn()} decommissions={decommissions} onDecommission={onDecommission} /></V1I18n>));
+    expect(container.querySelector('[data-fleet-machine-row="remote"] [data-decommission-pill="waiting"]')?.textContent).toContain("1");
+    act(() => (container.querySelector('[data-fleet-host-menu-trigger="local"]') as HTMLButtonElement | null)?.click());
+    expect(document.querySelector('[data-fleet-action="decommission"]')).toBeNull();
+    act(() => (container.querySelector('[data-fleet-host-menu-trigger="remote"]') as HTMLButtonElement).click());
+    act(() => (document.querySelector('[data-fleet-action="decommission"]') as HTMLButtonElement).click());
+    expect(document.querySelector('[data-decommission-dialog="remote"]')).not.toBeNull();
+    expect(onDecommission).not.toHaveBeenCalled();
     act(() => root.unmount());
     container.remove();
     restoreShims();

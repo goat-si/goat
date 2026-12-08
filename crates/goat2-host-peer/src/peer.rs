@@ -276,6 +276,13 @@ pub const MESH_CAP_LIVE_HEADS: &str = "live_heads/1";
 /// peers only). Older peers decode `PeerRpcBody` with `deny_unknown_fields`, so a hub sends it only to a peer
 /// that advertises this and otherwise keeps its own outbound-only exclusion.
 pub const MESH_CAP_MACHINE_DRAIN: &str = "fleet.machine_drain/1";
+/// The peer runs its own decommission teardown for the hub that retires it
+/// ([crate::rpc::PeerRpcBody::MachineDecommission], #4437): plan, or stop/uninstall, wipe and leave the mesh.
+/// Needs [PeerCapability::ManageSettings].
+pub const MESH_CAP_MACHINE_DECOMMISSION: &str = "fleet.machine_decommission/1";
+/// The peer forgets a decommissioned machine when another hub asks ([crate::rpc::PeerRpcBody::MachineForget],
+/// #4437). Needs [PeerCapability::ManageSettings].
+pub const MESH_CAP_MACHINE_FORGET: &str = "fleet.machine_forget/1";
 // A slice, not a fixed-length array: two PRs that each add a capability no longer break the build
 // by both bumping the same length.
 pub const MESH_CAPABILITIES: &[&str] = &[
@@ -364,6 +371,8 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_ISSUE_SEARCH,
     MESH_CAP_LIVE_HEADS,
     MESH_CAP_MACHINE_DRAIN,
+    MESH_CAP_MACHINE_DECOMMISSION,
+    MESH_CAP_MACHINE_FORGET,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

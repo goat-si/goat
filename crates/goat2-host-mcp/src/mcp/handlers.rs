@@ -655,6 +655,17 @@ async fn run_handler(
             host.machine_unhide(caller, decode!(args, e, api::MachineHideArgs))
                 .await
         }
+        "machine.decommission" => {
+            host.machine_decommission(caller, decode!(args, e, api::MachineDecommissionArgs))
+                .await
+        }
+        "machine.decommission_status" => {
+            host.machine_decommission_status(
+                caller,
+                decode!(args, e, api::MachineDecommissionStatusArgs),
+            )
+            .await
+        }
         "machine.placement" => {
             host.machine_placement(caller, decode!(args, e, api::MachinePlacementArgs))
                 .await

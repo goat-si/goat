@@ -722,6 +722,12 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
             device_id,
         } => execute_machines_trust(data_dir, pen_node_id, device_id).await,
         CliCommand::MachinesForget { node_id } => execute_machines_forget(data_dir, node_id).await,
+        CliCommand::MachinesDecommission(cmd) => {
+            super::domains::decommission_cmd::execute(data_dir, cmd).await
+        }
+        CliCommand::MachinesDecommissions { node_id } => {
+            super::domains::decommission_cmd::execute_status(data_dir, node_id.as_deref()).await
+        }
         CliCommand::ComputerUse { enabled } => execute_computer_use(data_dir, *enabled).await,
         CliCommand::ComputerUseInstallDriver => {
             super::computer_use_cmd::execute_install_driver(data_dir).await

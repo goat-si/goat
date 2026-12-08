@@ -166,6 +166,22 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         if_fence: Option<String>,
     },
+    /// The hub that decommissions this machine (#4437, [crate::peer::MESH_CAP_MACHINE_DECOMMISSION]) asks it to
+    /// plan (`plan`: read only) or to run its own teardown (`finalize`: stop and uninstall the host, wipe the asked-for
+    /// local data, leave the Pen 2 mesh). `confirmDeviceId` must be this machine's own device id. Needs
+    /// [crate::peer::PeerCapability::ManageSettings] (owner-trusted full peers only).
+    MachineDecommission {
+        step: MachineDecommissionStep,
+        confirm_device_id: String,
+        #[serde(default)]
+        request: MachineDecommissionTargetRequest,
+    },
+    /// A hub that decommissioned a machine asks this machine to forget it too (#4437,
+    /// [crate::peer::MESH_CAP_MACHINE_FORGET]): its binding, hidden flag and outbound drain entry go. Needs
+    /// [crate::peer::PeerCapability::ManageSettings].
+    MachineForget {
+        device_id: String,
+    },
     /// Another machine's Update dialog asks this machine to apply some of its own updates
     /// ([crate::peer::MESH_CAP_FLEET_UPDATE_APPLY]): ids as this machine reports them (`local:server`,
     /// `local:<runtime>`); any other id is refused. Needs [crate::peer::PeerCapability::RemoteUpdate] (full peers
@@ -542,6 +558,8 @@ impl PeerRpcBody {
             | Self::OpencodexChildSync { .. }
             | Self::FleetUpdateReport { .. }
             | Self::MachineDrain { .. }
+            | Self::MachineDecommission { .. }
+            | Self::MachineForget { .. }
             | Self::FleetUpdateApply { .. }
             | Self::UiAttachmentOffer { .. }
             | Self::UiAttachmentChunk { .. }
@@ -550,6 +568,34 @@ impl PeerRpcBody {
             | Self::UiArtifactRead { .. } => false,
         }
     }
+}
+
+/// What a [PeerRpcBody::MachineDecommission] asks the receiving machine to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MachineDecommissionStep {
+    /// Change nothing: answer the machine's drain state, active runs and the exact paths a wipe would remove.
+    Plan,
+    /// Run the teardown: refused unless the machine no longer accepts placements and (without `interruptRuns`) has
+    /// no active run. Idempotent: a second finalize answers the first one's receipt.
+    Finalize,
+}
+
+/// The teardown a [MachineDecommissionStep::Finalize] runs on the machine itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineDecommissionTargetRequest {
+    /// Stop this machine's GOAT 2 host and remove its service unit.
+    #[serde(default)]
+    pub uninstall: bool,
+    #[serde(default)]
+    pub wipe: goat2_contracts::MachineDecommissionWipe,
+    /// Leave the Pen 2 mesh before anything is wiped.
+    #[serde(default)]
+    pub leave_mesh: bool,
+    /// Interrupt this machine's active runs first (`interrupt_and_stop`).
+    #[serde(default)]
+    pub interrupt_runs: bool,
 }
 
 /// The drain transition a [PeerRpcBody::MachineDrain] asks the receiving machine to apply to itself.

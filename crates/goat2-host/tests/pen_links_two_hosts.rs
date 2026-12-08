@@ -44,6 +44,8 @@ const LOCAL_DEVICE_ID: &str = "local-dev-01";
 const REMOTE_DEVICE_ID: &str = "remote-dev-02";
 const UI_TOKEN: &str = "bridge1-ui-token";
 
+#[path = "pen_links_two_hosts/fleet_decommission.rs"]
+mod fleet_decommission;
 #[path = "pen_links_two_hosts/fleet_drain.rs"]
 mod fleet_drain;
 

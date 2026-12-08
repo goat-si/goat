@@ -2015,6 +2015,22 @@ impl McpHost for Host {
         crate::control::machine::unhide(self, caller, args).await
     }
 
+    async fn machine_decommission(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineDecommissionArgs,
+    ) -> SurfaceResult {
+        crate::control::decommission::mcp_decommission(self, caller, args).await
+    }
+
+    async fn machine_decommission_status(
+        &self,
+        _caller: &Caller,
+        args: crate::api::MachineDecommissionStatusArgs,
+    ) -> SurfaceResult {
+        crate::control::decommission::mcp_decommission_status(self, args)
+    }
+
     async fn machine_placement(
         &self,
         caller: &Caller,

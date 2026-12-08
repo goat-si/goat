@@ -49,6 +49,8 @@ pub(super) const KNOWN_PEER_RPC_OPS: &[&str] = &[
     "fleet_update_report",
     "fleet_update_apply",
     "machine_drain",
+    "machine_decommission",
+    "machine_forget",
     "ui_attachment_offer",
     "ui_attachment_chunk",
     "ui_asset_open",
@@ -232,6 +234,9 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         | PeerRpcBody::OpencodexChildSync { .. }
         // A drain transition persists once started (#4438): a closing stream never leaves it half done.
         | PeerRpcBody::MachineDrain { .. }
+        // A decommission finalize or a forget persists once started (#4437): a closing stream never leaves it half done.
+        | PeerRpcBody::MachineDecommission { .. }
+        | PeerRpcBody::MachineForget { .. }
         // Installs updates on this machine (an installer stopped midway can break the install): it finishes even if
         // the asking machine's stream closes.
         | PeerRpcBody::FleetUpdateApply { .. } => true,
@@ -404,9 +409,17 @@ pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Pe
                             }
                             // Likewise a drain change from a peer this machine does not trust with its settings
                             // (#4438): a definite refusal, so the sender reports it instead of an unknown outcome.
-                            if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::MachineDrain { .. }) {
+                            // The same for a decommission or forget request (#4437).
+                            if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::MachineDrain { .. }
+                                | crate::mcp::remote_dispatch::PeerRpcBody::MachineDecommission { .. }
+                                | crate::mcp::remote_dispatch::PeerRpcBody::MachineForget { .. }) {
+                                let message = if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::MachineDrain { .. }) {
+                                    "Only a full peer may change this machine's drain state"
+                                } else {
+                                    "Only a full peer may decommission this machine or change its fleet"
+                                };
                                 let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
-                                    "not_allowed", "Only a full peer may change this machine's drain state", false);
+                                    "not_allowed", message, false);
                                 let Ok(encoded) = serde_json::to_string(&denied) else { break };
                                 if out_tx.try_send(encoded).is_err() { break; }
                                 continue;

@@ -62,6 +62,12 @@ fn main() {
     }
     shell_environment::restore_home();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // #4437: the decommission finalizer a retiring host starts detached (stop and uninstall it, then wipe).
+    if args.first().map(String::as_str)
+        == Some(goat2_host_service::decommission::FINALIZE_SUBCOMMAND)
+    {
+        std::process::exit(goat2_host_service::decommission::run_from_args(&args[1..]));
+    }
     match goat2_host::service::env::take_service_unit(&mut args) {
         Ok(Some(unit)) => {
             #[cfg(windows)]

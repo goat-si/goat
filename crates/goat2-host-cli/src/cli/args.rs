@@ -50,6 +50,8 @@ Commands:
   machines connect <node_id> [--name <name>] [--interest focus|visible|summary]
   machines trust <pen_node_id> <device_id>
   machines forget <node_id>
+  machines decommission <node_id> [--dry-run | --confirm <node_id_or_name> | --abort] [--mode wait|fail-if-busy|interrupt] [--wait-timeout <secs>] [--wipe goatData,worktrees,providerAuth,caches] [--no-uninstall] [--no-leave] [--no-forget] [--power-off]
+  machines decommissions [node_id]
   computer-use on|off
   computer-use install-driver
   usage [--window today|7d|30d|all] [--refresh]
@@ -334,6 +336,12 @@ pub enum CliCommand {
     MachinesForget {
         node_id: String,
     },
+    /// `goat2 machines decommission` (#4437).
+    MachinesDecommission(crate::cli::domains::decommission_cmd::DecommissionCli),
+    /// `goat2 machines decommissions [node_id]` (#4437).
+    MachinesDecommissions {
+        node_id: Option<String>,
+    },
     ComputerUse {
         enabled: bool,
     },
@@ -395,7 +403,7 @@ pub struct ParseError {
 }
 
 impl ParseError {
-    fn new(code: impl Into<String>, message: impl Into<String>, json: bool) -> Self {
+    pub(crate) fn new(code: impl Into<String>, message: impl Into<String>, json: bool) -> Self {
         Self {
             code: code.into(),
             message: message.into(),
@@ -1277,7 +1285,7 @@ fn parse_machines(args: &[String], json: bool) -> Result<CliCommand, ParseError>
     let Some((sub, rest)) = args.split_first() else {
         return Err(ParseError::new(
             "invalid_arguments",
-            "machines requires a subcommand: status | connect | trust | forget",
+            "machines requires a subcommand: status | connect | trust | forget | decommission | decommissions",
             json,
         ));
     };
@@ -1403,10 +1411,27 @@ fn parse_machines(args: &[String], json: bool) -> Result<CliCommand, ParseError>
                 json,
             )),
         },
+        "decommission" => Ok(CliCommand::MachinesDecommission(
+            crate::cli::domains::decommission_cmd::parse(rest, json)?,
+        )),
+        "decommissions" => match rest {
+            [] => Ok(CliCommand::MachinesDecommissions { node_id: None }),
+            [node_id] => {
+                validate_device_id(node_id, json)?;
+                Ok(CliCommand::MachinesDecommissions {
+                    node_id: Some(node_id.clone()),
+                })
+            }
+            _ => Err(ParseError::new(
+                "invalid_arguments",
+                "usage: goat2 machines decommissions [node_id]",
+                json,
+            )),
+        },
         other => Err(ParseError::new(
             "invalid_arguments",
             format!(
-                "unknown machines subcommand '{other}'; expected status, connect, trust, or forget"
+                "unknown machines subcommand '{other}'; expected status, connect, trust, forget, decommission, or decommissions"
             ),
             json,
         )),

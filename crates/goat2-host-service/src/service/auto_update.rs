@@ -1418,3 +1418,85 @@ fn which(program: &str) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 #[path = "auto_update_tests.rs"]
 mod tests;
+
+/// Starts `argv` detached so it outlives a stop of this host's service (#4437, the decommission finalizer):
+/// the same placement as the server updater ([updater_placement]): its own transient systemd user unit on Linux
+/// when the user manager is reachable, else its own process group where that is safe; on Windows a detached
+/// process outside the scheduled task's job. Output goes to `log`. Answers where it runs.
+pub fn start_detached_command(
+    argv: &[String],
+    log: &std::path::Path,
+    unit_prefix: &str,
+) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    let Some(program) = argv.first() else {
+        return Err("nothing to start".into());
+    };
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    let bus_env = user_bus_env();
+    let placement = updater_placement(
+        cfg!(target_os = "linux"),
+        bus_env.is_some(),
+        which("systemd-run").is_some(),
+        std::fs::read_to_string("/proc/self/cgroup").ok().as_deref(),
+    );
+    if placement == UpdaterPlacement::Refuse {
+        return Err("cannot start a process that outlives this service: no reachable systemd user manager or systemd-run, and a process left in the service would be killed when it stops".into());
+    }
+    let in_unit = placement == UpdaterPlacement::TransientUnit;
+    let bus_env = bus_env.unwrap_or_default();
+    let unit = format!(
+        "{unit_prefix}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis())
+    );
+    let mut cmd = Command::new(if in_unit {
+        "systemd-run"
+    } else {
+        program.as_str()
+    });
+    if in_unit {
+        with_manager_env(&mut cmd, &bus_env);
+        cmd.args(["--user", "--collect", "--quiet", "--unit"])
+            .arg(&unit)
+            .arg("--")
+            .args(argv);
+    } else {
+        cmd.args(&argv[1..]);
+    }
+    cmd.stdin(Stdio::null()).stdout(out).stderr(err);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        cmd.no_console_window_with(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+    }
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        .map_err(|e| format!("could not start {program}: {e}"))?;
+    if in_unit {
+        // systemd-run exits once the manager created the unit; anything else is reported, never assumed.
+        let started = confirm_unit_started(&mut child, Duration::from_secs(15), || {});
+        if !started {
+            return Err(format!("systemd-run did not confirm the unit {unit}"));
+        }
+        return Ok(format!("systemd unit {unit}"));
+    }
+    // Reap it from a thread so it never lingers as a zombie of this host.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok("own process group".into())
+}
