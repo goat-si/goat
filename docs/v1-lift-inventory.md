@@ -2528,7 +2528,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/device/DeviceWorkspace.tsx | ~/state/session | BRIDGE | apps/web/src/state/session.ts |
 | apps/web/src/components/device/DeviceWorkspace.tsx | ~/state/use-atom-command | LIFT | apps/web/src/state/use-atom-command.ts |
 | apps/web/src/components/device/DeviceWorkspace.tsx | ./DeviceControlsRail | LIFT | apps/web/src/components/device/DeviceControlsRail.tsx |
-| apps/web/src/components/device/DeviceWorkspace.tsx | ./DeviceStreamView | LIFT | apps/web/src/components/device/DeviceStreamView.tsx |
+| apps/web/src/components/device/DeviceWorkspace.tsx | ~/seam/goat2/device/DeviceLiveView | SEAM | apps/web/src/v1/seam/goat2/device/DeviceLiveView.tsx |
 | apps/web/src/components/device/DeviceWorkspace.tsx | ./DeviceToolsPanel | LIFT | apps/web/src/components/device/DeviceToolsPanel.tsx |
 | apps/web/src/components/device/DeviceWorkspace.tsx | ./useDeviceControls | LIFT | apps/web/src/components/device/useDeviceControls.ts |
 | apps/web/src/components/device/DeviceWorkspace.tsx | ./useDocumentVisible | BRIDGE | apps/web/src/components/device/useDocumentVisible.ts |

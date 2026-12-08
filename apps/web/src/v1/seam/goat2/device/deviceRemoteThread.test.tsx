@@ -86,7 +86,130 @@ describe("V1DeviceTab for a thread on another machine", () => {
     document.body.innerHTML = "";
   });
 
-  it("says where the thread runs and never shows this machine's simulators", async () => {
+  function remoteClient(remoteDevices: boolean, remoteState: unknown) {
+    const sent: ClientFrame[] = [];
+    const frameCbs = new Set<(frame: HostFrame) => void>();
+    const emit = (frame: HostFrame) => {
+      for (const cb of [...frameCbs]) cb(frame);
+    };
+    const transport: Transport = {
+      state: "open",
+      onFrame(cb) {
+        frameCbs.add(cb);
+        return () => frameCbs.delete(cb);
+      },
+      onState() {
+        return () => {};
+      },
+      close() {},
+      send(frame: ClientFrame) {
+        sent.push(frame);
+        if (frame.type === "subscribe_host_status") {
+          queueMicrotask(() =>
+            emit({
+              type: "host_status",
+              subId: frame.subId,
+              pressure: { level: "ok", since: "2026-12-08T00:00:00.000Z", reasons: [] },
+              disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
+              admission: { running: 0, waiting: 0, maxRuns: null },
+              remoteSettings: true,
+              remoteDevices,
+            } as unknown as HostFrame),
+          );
+          return;
+        }
+        if (frame.type === "device_settings") {
+          const reqId = (frame as { reqId: string }).reqId;
+          queueMicrotask(() =>
+            emit({ type: "command_result", reqId, ok: true, value: { deviceSettings: remoteState } } as unknown as HostFrame),
+          );
+        }
+      },
+    };
+    const client = new HostClient(transport, {
+      outbox: memoryStorage(),
+      cache: { load: () => ({ cards: { [threadKey(remoteCard.id, machine)]: remoteCard }, bots: {}, lines: {} }), save: () => {} },
+      demo: "test",
+    });
+    return { client, sent };
+  }
+
+  async function renderTab(client: HostClient) {
+    const box = document.createElement("div");
+    document.body.append(box);
+    const root = createRoot(box);
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1DeviceTab
+            mode="inline"
+            threadRef={scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(remoteCard.id))}
+            surface={{ id: "device", kind: "device" }}
+            visible
+          />
+        </HostProvider>,
+      );
+      await Promise.resolve();
+    });
+    return { box, root };
+  }
+
+  it("reads the thread's devices on that machine over Pen 2 and never shows this machine's simulators", async () => {
+    const remoteState = {
+      ...localState,
+      hosts: [{ ...localState.hosts[0], label: "mac-studio" }],
+      devices: [
+        { hostId: "local", id: "UDID-STUDIO", platform: "ios", name: "Studio iPhone", version: "iOS 26.1", booted: true, physical: true, waitAuth: { reason: "Face ID", threadId: remoteCard.id } },
+        { hostId: "local", id: "EMU-1", platform: "android", name: "Pixel Emulator", version: "Android 16", booted: true, physical: false },
+      ],
+      sessions: [
+        { hostId: "local", deviceId: "UDID-STUDIO", platform: "ios", threadId: remoteCard.id },
+        { hostId: "local", deviceId: "EMU-1", platform: "android", threadId: "another-thread" },
+      ],
+    };
+    const { client, sent } = remoteClient(true, remoteState);
+    const { box, root } = await renderTab(client);
+
+    await vi.waitFor(() => expect(box.querySelector("[data-remote-device-session]")).not.toBeNull());
+    const view = box.querySelector('[data-right-panel="device"] [data-remote-device-view]');
+    expect(view?.textContent).toContain("Devices on mac-studio");
+    const sessions = [...box.querySelectorAll("[data-remote-device-session]")].map((row) => row.textContent);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]).toContain("Studio iPhone");
+    expect(sessions[0]).toContain("Waiting for you: Face ID");
+    // Another thread's device on that machine is listed as running, not as this thread's.
+    expect(box.querySelector("[data-remote-device-running]")?.textContent).toContain("Pixel Emulator");
+    expect(box.textContent).not.toContain("isn't available yet");
+    expect(box.textContent).not.toContain("iPhone 18 Pro");
+    const reads = sent.filter(
+      (frame) =>
+        frame.type === "device_settings" &&
+        (frame as unknown as { machine?: { nodeId: string } }).machine?.nodeId === "remote-node" &&
+        (frame as unknown as { request: { kind: string } }).request.kind === "state",
+    );
+    expect(reads.length).toBeGreaterThan(0);
+    // The local host's device list is never asked for.
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await act(async () => root.unmount());
+    client.close?.();
+  });
+
+  it("says where the thread runs when this host cannot read that machine's devices", async () => {
+    const { client, sent } = remoteClient(false, localState);
+    const { box, root } = await renderTab(client);
+    await vi.waitFor(() =>
+      expect(box.querySelector('[data-right-panel="device"] [role="status"]')?.textContent).toBe(
+        "This thread runs on mac-studio. Showing its devices here needs a newer GOAT on this machine.",
+      ),
+    );
+    expect(sent.some((frame) => frame.type === "device_settings")).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+    client.close?.();
+  });
+
+  it("never shows this machine's simulators while the host has not answered yet", async () => {
     const client = makeClient({ [threadKey(remoteCard.id, machine)]: remoteCard });
     const box = document.createElement("div");
     document.body.append(box);
@@ -106,9 +229,7 @@ describe("V1DeviceTab for a thread on another machine", () => {
     });
 
     const status = box.querySelector('[data-right-panel="device"] [role="status"]');
-    expect(status?.textContent).toBe(
-      "This thread runs on mac-studio. Device view for threads on other machines isn't available yet.",
-    );
+    expect(status?.textContent).toBe("Reading devices on mac-studio…");
     expect(box.textContent).not.toContain("iOS Simulators");
     expect(box.textContent).not.toContain("iPhone 18 Pro");
     // The local host's device list is never asked for.

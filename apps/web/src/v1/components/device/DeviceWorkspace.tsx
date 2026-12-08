@@ -17,7 +17,7 @@ import { formatEnvironmentQueryError } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { DeviceControlsRail } from "./DeviceControlsRail";
-import { DeviceStreamView } from "./DeviceStreamView";
+import { DeviceLiveView } from "~/seam/goat2/device/DeviceLiveView";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";
 import { useDeviceControls } from "./useDeviceControls";
 import { useDocumentVisible } from "./useDocumentVisible";
@@ -296,7 +296,7 @@ export function DeviceWorkspace(props: {
           </p>
         ) : null}
         <div className="min-h-0 flex-1">
-          <DeviceStreamView
+          <DeviceLiveView
             environmentId={props.environmentId}
             platform={props.device.platform}
             deviceName={props.device.name}

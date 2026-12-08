@@ -18,6 +18,7 @@ const streamMock = vi.hoisted(() => ({
   }),
   refreshDeviceHubAccess: vi.fn(),
   canvasDispose: vi.fn(),
+  callbacks: null as { onInputConnected?: (connected: boolean, detail?: string) => void } | null,
 }));
 
 vi.mock("@goat/client-runtime/device/frame", async (importOriginal) => {
@@ -63,8 +64,13 @@ vi.mock("@goat/client-runtime/device/stream", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@goat/client-runtime/device/stream")>();
   return {
     ...actual,
-    createDeviceStreamClient: (_target: unknown, sink: DeviceFrameSink) => {
+    createDeviceStreamClient: (
+      _target: unknown,
+      sink: DeviceFrameSink,
+      callbacks: { onInputConnected?: (connected: boolean, detail?: string) => void },
+    ) => {
       streamMock.sink = sink;
+      streamMock.callbacks = callbacks;
       return {
         start: streamMock.start,
         stop: streamMock.stop,
@@ -539,14 +545,43 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
       expect(registry.get(atom).state.input).toEqual({ connected: true, detail: "control_disabled" });
       ws?.receiveJson({ ok: false, code: "device_locked", message: "Device is locked" });
       expect(registry.get(atom).state.input).toEqual({ connected: true, detail: "device_locked" });
+      // M13: the lock latches until the device accepts input; a reconnect or another refusal does not reveal it.
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      ws?.open();
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      ws?.receiveJson({ ok: false, code: "control_lock_held", message: "Another session holds control" });
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      ws?.receiveJson({ ok: false, code: "secure_screen_active", message: "A protected screen is showing" });
+      expect(registry.get(atom).state.input).toEqual({ connected: true, detail: "secure_screen_active" });
+      expect(registry.get(atom).state.secureScreen).toBe(true);
       ws?.receiveJson({ ok: true });
       expect(registry.get(atom).state.input).toEqual({ connected: true });
+      expect(registry.get(atom).state.secureScreen).toBe(false);
 
       // Closing WS gracefully falls back to HTTP POST /act with current orientation, and cancel does not fire HTTP.
       ws?.closeFromServer();
       session.stream.sendTouch("begin", 0.3, 0.3);
       session.stream.sendTouch("cancel", 0.3, 0.3);
       expect(streamMock.physicalAct).not.toHaveBeenCalled();
+
+      // The HTTP fallback: deviceHttpRequest throws the server's message only ("Device is locked", the host's
+      // DeviceLocked wording). An act sent before that refusal and answered after it does not clear the latch;
+      // an act sent after it does.
+      let releaseEarly: (value: { ok: true }) => void = () => {};
+      streamMock.physicalAct.mockImplementationOnce(
+        () => new Promise<{ ok: true }>((resolve) => { releaseEarly = resolve; }),
+      );
+      streamMock.physicalAct.mockRejectedValueOnce(new Error("Device is locked"));
+      session.stream.pressButton("home");
+      session.stream.pressButton("home");
+      await vi.waitFor(() => expect(registry.get(atom).state.secureScreen).toBe(true));
+      expect(registry.get(atom).state.input).toEqual({ connected: true, detail: "device_locked" });
+      releaseEarly({ ok: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      session.stream.pressButton("home");
+      await vi.waitFor(() => expect(registry.get(atom).state.secureScreen).toBe(false));
 
       session.stream.sendTouch("begin", 0.4, 0.4);
       session.stream.sendTouch("end", 0.4, 0.4);
@@ -803,6 +838,66 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
       unsub2();
     } finally {
       vi.useRealTimers();
+      getContextSpy.mockRestore();
+    }
+  });
+});
+
+describe("deviceStreamSessionAtom secure screen (M13)", () => {
+  it("clears the canvas the moment the device reports a locked or protected screen and draws no frame until it is clear", () => {
+    streamMock.sink = null;
+    streamMock.callbacks = null;
+    const drawImage = vi.fn();
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+    try {
+      const registry = AtomRegistry.make();
+      const atom = deviceStreamSessionAtom({
+        environmentId: EnvironmentId.make("goat2-local"),
+        hostId: "local",
+        platform: "android",
+        deviceId: "R5CT-SECURE",
+        access: {
+          httpBase: "http://127.0.0.1:49201/api/device-hub",
+          wsBase: "ws://127.0.0.1:49201/api/device-hub",
+          query: {},
+          credentials: false,
+        },
+        viewId: "view-secure-test",
+      });
+      const unsub = registry.subscribe(atom, () => {});
+      const session = registry.get(atom);
+      const frameListener = vi.fn();
+      session.setFrameListener(frameListener);
+      const fakeFrame = document.createElement("canvas");
+      expect(streamMock.sink?.present(fakeFrame, 1080, 2400)).toBe(true);
+      expect(drawImage).toHaveBeenCalledTimes(1);
+      expect(registry.get(atom).state.secureScreen).toBe(false);
+
+      // The refusal arrives: the canvas bitmap is reset in the same call, before any render.
+      const widthSet = vi.spyOn(session.canvas, "width", "set");
+      streamMock.callbacks?.onInputConnected?.(true, "secure_screen_active");
+      expect(widthSet).toHaveBeenCalled();
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+
+      // Frames that keep arriving are dropped, not drawn.
+      expect(streamMock.sink?.present(fakeFrame, 1080, 2400)).toBe(true);
+      expect(drawImage).toHaveBeenCalledTimes(1);
+      expect(frameListener).toHaveBeenCalledTimes(1);
+
+      // Nothing on this path says the device accepted input, so neither a drop nor a reconnect reveals the screen
+      // (the physical iOS test covers the acceptance that ends the latch).
+      streamMock.callbacks?.onInputConnected?.(false);
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      streamMock.callbacks?.onInputConnected?.(true, "device_locked");
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      streamMock.callbacks?.onInputConnected?.(true);
+      expect(registry.get(atom).state.secureScreen).toBe(true);
+      expect(streamMock.sink?.present(fakeFrame, 1080, 2400)).toBe(true);
+      expect(drawImage).toHaveBeenCalledTimes(1);
+      unsub();
+    } finally {
       getContextSpy.mockRestore();
     }
   });
