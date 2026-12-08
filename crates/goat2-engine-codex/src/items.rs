@@ -184,25 +184,31 @@ pub fn summary_line(text: &str) -> String {
     out
 }
 
-// v1: apps/server/src/provider/CodexCommandActions.ts:17-59
+// v1: apps/server/src/provider/CodexCommandActions.ts:17-59. A blank path or query (Codex sends
+// `"path": ""` for an `rg` without a directory) is omitted: the contract's fields are non-blank
+// strings (OrchestrationV2CommandAction), so a blank one would make the item undecodable.
 fn command_actions(actions: &[Value]) -> Vec<CommandAction> {
     if actions.len() > 16 {
         return vec![];
     }
+    let field = |action: &Value, key: &str| {
+        action
+            .get(key)
+            .and_then(Value::as_str)
+            .map(summary_line)
+            .filter(|value| !value.is_empty())
+    };
     let mut mapped = Vec::new();
     for action in actions {
-        let path = action.get("path").and_then(Value::as_str).map(summary_line);
+        let path = field(action, "path");
         let entry = match action.get("type").and_then(Value::as_str) {
             Some("read") => match path {
-                Some(path) if !path.is_empty() => CommandAction::Read { path },
-                _ => return vec![],
+                Some(path) => CommandAction::Read { path },
+                None => return vec![],
             },
             Some("listFiles") => CommandAction::List { path },
             Some("search") => CommandAction::Search {
-                query: action
-                    .get("query")
-                    .and_then(Value::as_str)
-                    .map(summary_line),
+                query: field(action, "query"),
                 path,
             },
             _ => return vec![],

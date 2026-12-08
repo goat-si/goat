@@ -16,7 +16,7 @@
 import type { ChatAttachment } from "@goat2/contracts-rs";
 import { ItemIdOwners } from "./itemKeys.ts";
 import type { FirstSeen } from "../../../../host/firstSeen.ts";
-import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
 import { webT } from "../../../../i18n/index.ts";
 import * as Schema from "effect/Schema";
@@ -157,6 +157,9 @@ function withExtractedCapabilityContext<T extends Record<string, unknown>>(item:
 }
 
 function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null): Encoded {
+  if (item.type === "command_execution" && Array.isArray(item.commandActions)) {
+    return { ...item, commandActions: commandActionsForV1(item.commandActions), nodeId: null } as unknown as Encoded;
+  }
   if (item.type === "user_message") {
     return withExtractedCapabilityContext({
       ...item,
@@ -224,6 +227,36 @@ function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null): Enc
 
 /** The provider thread id a projected handoff carries: GOAT 2 keeps none, and this marker is never a real one. */
 export const HANDOFF_NO_PROVIDER_THREAD = "goat2:provider-thread-not-kept";
+
+/** A non-blank string trimmed and cut to max characters, else undefined. */
+function boundedText(value: unknown, max: number): string | undefined {
+  const text = typeof value === "string" ? value.trim().slice(0, max).trim() : "";
+  return text.length > 0 ? text : undefined;
+}
+
+/**
+ * A command's actions in the shape v1's contract decodes (orchestrationV2.ts OrchestrationV2CommandAction): non-blank
+ * path (at most 4096 characters) and query (1024), at most ORCHESTRATION_V2_MAX_COMMAND_ACTIONS. Hosts before the
+ * engine fix logged Codex's `"path": ""` as is, and one such action made the whole item undecodable. A blank field is
+ * omitted and a read without a path dropped, as the mobile projection does (client-runtime threadProjectionItems.ts
+ * sanitizeCmdActions).
+ */
+function commandActionsForV1(actions: ReadonlyArray<{ readonly type: string; readonly path?: string | null; readonly query?: string | null }>) {
+  const out: Record<string, string>[] = [];
+  for (const action of actions) {
+    if (out.length >= ORCHESTRATION_V2_MAX_COMMAND_ACTIONS) break;
+    const path = boundedText(action.path, 4_096);
+    const query = boundedText(action.query, 1_024);
+    if (action.type === "read") {
+      if (path !== undefined) out.push({ type: "read", path });
+    } else if (action.type === "list") {
+      out.push(path === undefined ? { type: "list" } : { type: "list", path });
+    } else if (action.type === "search") {
+      out.push({ type: "search", ...(query === undefined ? {} : { query }), ...(path === undefined ? {} : { path }) });
+    }
+  }
+  return out;
+}
 
 /** The item under its timeline id (itemKeys.ts): a later run's reused id, its message id and its parent's, qualified. */
 function keyed(enc: Encoded, owners: ItemIdOwners, runId: string | null, key: string): Encoded {
