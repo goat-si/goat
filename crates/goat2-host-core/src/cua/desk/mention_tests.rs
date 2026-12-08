@@ -194,7 +194,9 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
                 if let Some(run) = host.runtime_of(&tid).and_then(|rt| rt.active_run) {
                     return run;
                 }
+                // discipline-allow: test-wall-clock moved unchanged from cua/desk_mention_tests.rs
                 assert!(tokio::time::Instant::now() < deadline, "run started");
+                // discipline-allow: test-fixed-sleep moved unchanged from cua/desk_mention_tests.rs
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
@@ -274,7 +276,9 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
         .and_then(|rt| rt.active_run)
         .is_some()
     {
+        // discipline-allow: test-wall-clock moved unchanged from cua/desk_mention_tests.rs
         assert!(tokio::time::Instant::now() < deadline, "turn 1 finished");
+        // discipline-allow: test-fixed-sleep moved unchanged from cua/desk_mention_tests.rs
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
