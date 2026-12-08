@@ -21,3 +21,9 @@ On the integration base `62d0c3e69f`, `pnpm -r typecheck`, `pnpm check:ratchets`
 After rebasing onto `8a2bd3f997` (Windows CLI discovery), `cargo fmt --check` and `cargo check -p goat2-host-core -p goat2-host --tests` passed again.
 
 NOT RUN: cross-platform host tests and full test suites of the other touched host crates.
+
+## Review fixes
+
+Review of `493e0e3bad` found stale-field overwrites, a duplicate-create risk after closing the dialog, and GitHub App capability reads rejected when `viewerPermission` is null. The browser regressions failed first: the labels-only edit overwrote the simulated remote title/body, and closing/reopening enabled another create after an unknown result. The helper regression failed first with `invalid issue permissions` for a null role.
+
+Edits now compare against the snapshot captured when editing began, and send only changed fields. A repository-scoped in-memory create guard survives navigation and blocks other create controls while pending or unknown; a successful explicit, complete issue-list refresh clears only an unknown attempt captured before that refresh. Failed, incomplete, automatic, or earlier refreshes do not clear it. App permissions preserve independently reported capabilities while role-dependent operations remain denied without a role.

@@ -33,6 +33,43 @@ it("creates an issue from the issue list and refreshes the list", async () => {
   expect(calls.find((call) => call.input.kind === "create")).toMatchObject({ cwd: "/repo", expectedAccountId: "viewer-1", input: { kind: "create", title: "New issue title", labels: ["bug"] } });
 });
 
+it("keeps an uncertain create locked across navigation until a successful explicit refresh", async () => {
+  let calls = 0, searches = 0, failRefresh = false;
+  const repo = { title: "goat", cwd: "/repo", host: "github.com", repository: "uncertain/navigation" };
+  const port = { ...createTestForgePort({ enabled: true }), supportsIssueSearch: () => true, searchIssues: async () => { searches++; if (failRefresh) throw new Error("offline"); return { items: [], hasMore: false, incomplete: false }; }, supportsIssueWrite: () => true, issueWrite: async (input: Omit<CommandBody<"issue_write">, "type">) => {
+    if (input.input.kind === "capabilities") return { kind: "capabilities" as const, accountId: "viewer-1", create: true, comment: false, update: false, close: false, reopen: false, metadata: false };
+    calls++; throw Object.assign(new Error("lost"), { code: "unknown_outcome" });
+  } };
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el); cleanup = () => { root.unmount(); el.remove(); };
+  const screen = () => <V1Boundary><V1IssuesScreen port={port} projects={[{ id: "p", title: "goat", workspaceRoot: "/repo" }]} repositories={[repo]} version={1} onBack={() => {}} /></V1Boundary>;
+  root.render(screen());
+  await expect.poll(() => searches).toBe(1);
+  await page.getByRole("button", { name: "New issue" }).click();
+  await page.getByRole("textbox", { name: "Issue title" }).fill("Bug");
+  await page.getByRole("button", { name: "Create issue" }).click();
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  root.render(<V1Boundary><div>Other screen</div></V1Boundary>);
+  await expect.element(page.getByText("Other screen")).toBeVisible();
+  root.render(screen());
+  await expect.poll(() => searches).toBe(2);
+  await page.getByRole("button", { name: "New issue" }).click();
+  await page.getByRole("textbox", { name: "Issue title" }).fill("Bug");
+  await expect.element(page.getByRole("button", { name: "Create issue" })).toBeDisabled();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  failRefresh = true;
+  await page.getByRole("button", { name: "Refresh issues" }).click();
+  await expect.element(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  await page.getByRole("button", { name: "New issue" }).click();
+  await expect.element(page.getByRole("button", { name: "Create issue" })).toBeDisabled();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  failRefresh = false;
+  await page.getByRole("button", { name: "Refresh issues" }).click();
+  await expect.poll(() => searches).toBe(4);
+  await page.getByRole("button", { name: "New issue" }).click();
+  await expect.element(page.getByRole("button", { name: "Create issue" })).toBeEnabled();
+  expect(calls).toBe(1);
+});
+
 it("posts a comment and closes the issue from the detail surface", async () => {
   const calls: Array<Omit<CommandBody<"issue_write">, "type">> = [];
   let closed = false, commented = false, commentsReads = 0;

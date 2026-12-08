@@ -29,12 +29,19 @@ test("issue permissions and candidate pages fail closed when malformed", () => {
   assert.deepEqual(parseIssueCapabilities({ repository, viewer }), { accountId: "viewer-1", create: true, comment: true, update: true, close: true, reopen: false, metadata: true });
   assert.deepEqual(parseIssueCapabilities({ repository: { ...repository, viewerPermission: "READ", viewerCanCreateIssues: false, issue: { ...repository.issue, viewerCanUpdate: false, viewerCanUpdateMetadata: false } }, viewer }), { accountId: "viewer-1", create: false, comment: false, update: false, close: true, reopen: false, metadata: false });
   assert.throws(() => parseIssueCapabilities({ repository: { ...repository, issue: {} }, viewer }));
-  assert.throws(() => parseIssueCapabilities({ repository: { ...repository, viewerPermission: null }, viewer }));
+  assert.throws(() => parseIssueCapabilities({ repository: { ...repository, viewerPermission: "FUTURE_ROLE" }, viewer }));
   assert.throws(() => parseIssueCapabilities({ repository, viewer: null }));
   const page = { nodes: [{ name: "bug" }], pageInfo: { hasNextPage: false } };
   const users = { nodes: [{ login: "alice" }], pageInfo: { hasNextPage: true } };
   assert.deepEqual(parseIssueCandidates({ repository: { labels: page, assignableUsers: users } }), { labels: ["bug"], assignees: ["alice"], truncated: true });
   assert.throws(() => parseIssueCandidates({ repository: { labels: { ...page, nodes: [{ name: "bug" }, { name: "BUG" }] }, assignableUsers: users } }));
+});
+
+test("GitHub App permissions admit scoped operations without inventing a repository role", () => {
+  const viewer = { id: "app-viewer" };
+  const repository = { viewerCanCreateIssues: true, viewerPermission: null, issue: { viewerCanUpdate: true, viewerCanUpdateMetadata: true, viewerCanClose: true, viewerCanReopen: false } };
+  assert.deepEqual(parseIssueCapabilities({ repository, viewer }), { accountId: "app-viewer", create: true, comment: false, update: true, close: true, reopen: false, metadata: true });
+  assert.deepEqual(parseIssueCapabilities({ repository: { ...repository, viewerCanCreateIssues: false, issue: { viewerCanUpdate: false, viewerCanUpdateMetadata: null, viewerCanClose: false, viewerCanReopen: false } }, viewer }), { accountId: "app-viewer", create: false, comment: false, update: false, close: false, reopen: false, metadata: false });
 });
 
 test("creates an issue once with bounded requested metadata", async () => {

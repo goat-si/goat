@@ -4,7 +4,7 @@ const object = (value: unknown): value is Record<string, unknown> => value !== n
 
 /** Missing issue-specific permissions deny the corresponding operation. */
 export function parseIssueCapabilities(value: unknown): IssueCapabilities {
-  if (!object(value) || !object(value.viewer) || typeof value.viewer.id !== "string" || !value.viewer.id || value.viewer.id.length > 512 || value.viewer.id.trim() !== value.viewer.id || /\p{Cc}/u.test(value.viewer.id) || !object(value.repository) || typeof value.repository.viewerCanCreateIssues !== "boolean" || !["ADMIN", "MAINTAIN", "WRITE", "TRIAGE", "READ"].includes(value.repository.viewerPermission as string)) throw new Error("invalid issue permissions");
+  if (!object(value) || !object(value.viewer) || typeof value.viewer.id !== "string" || !value.viewer.id || value.viewer.id.length > 512 || value.viewer.id.trim() !== value.viewer.id || /\p{Cc}/u.test(value.viewer.id) || !object(value.repository) || typeof value.repository.viewerCanCreateIssues !== "boolean" || !(value.repository.viewerPermission === null || ["ADMIN", "MAINTAIN", "WRITE", "TRIAGE", "READ"].includes(value.repository.viewerPermission as string))) throw new Error("invalid issue permissions");
   const repo = value.repository;
   const writer = ["ADMIN", "MAINTAIN", "WRITE"].includes(repo.viewerPermission as string);
   const issue = repo.issue;

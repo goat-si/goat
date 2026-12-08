@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { IssueListItem, IssueRef, IssueSearchInput } from "@goat2/contracts-rs";
 import { useWebT } from "../../../../i18n/index.ts";
 import { Button } from "../../../components/ui/button";
@@ -6,6 +6,7 @@ import { PullRequestLabelChip } from "./V1PullRequestDetailHeader.tsx";
 import { V1IssueDetailSurface } from "./V1IssueDetailSurface.tsx";
 import { NewIssueButton, type IssueRepository } from "./IssueWriteControls.tsx";
 import { issueExecutor } from "./issueWritePort.ts";
+import { captureUnknownIssueCreate, clearRefreshedIssueCreate } from "./issueCreateGuard.ts";
 import type { ForgePort } from "./forgePort.ts";
 
 type Project = { id: string; title: string; workspaceRoot: string };
@@ -25,25 +26,29 @@ export function V1IssuesScreen({ port, projects, repositories, version, onBack }
   const [error, setError] = useState(false);
   const [selected, setSelected] = useState<IssueRef | null>(null);
   const [retry, setRetry] = useState(0);
+  const refreshIntent = useRef<{ projectId: string; repository: IssueRepository; attempt: ReturnType<typeof captureUnknownIssueCreate> } | null>(null);
   // ratchet-allow react-effect-hooks -- reads the chosen repository and drops obsolete search responses
   useEffect(() => {
     let cancelled = false;
     if (!project || !port.supportsIssueSearch?.() || !port.searchIssues) { setItems([]); return; }
     setLoading(true); setError(false);
     const first = input.page === 1 && input.offset === undefined;
+    const refresh = first && refreshIntent.current?.projectId === project.id ? refreshIntent.current : null;
     if (first) { setItems([]); setNext(null); }
     void port.searchIssues({ cwd: project.workspaceRoot, input }).then((page) => {
       if (cancelled) return;
       if (page.hasMore && page.nextPage === undefined) throw new Error("missing issue search continuation");
+      if (refresh && !page.incomplete) clearRefreshedIssueCreate(refresh.repository, refresh.attempt);
+      if (refreshIntent.current === refresh) refreshIntent.current = null;
       setItems((current) => first ? page.items : [...current, ...page.items.filter((item) => !current.some((old) => old.host === item.host && old.repository === item.repository && old.number === item.number))]);
       setNext(page.nextPage === undefined ? null : { page: page.nextPage, ...(page.nextOffset === undefined ? {} : { offset: page.nextOffset }) }); setIncomplete(page.incomplete);
-    }).catch(() => { if (!cancelled) setError(true); }).finally(() => { if (!cancelled) setLoading(false); });
+    }).catch(() => { if (!cancelled) { if (refreshIntent.current === refresh) refreshIntent.current = null; setError(true); } }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [port, project?.id, project?.workspaceRoot, input, version, retry]);
   if (selected && project) return <V1IssueDetailSurface key={`${selected.host}/${selected.repository}#${selected.number}`} port={port} cwd={project.workspaceRoot} issue={selected} threadId={null} onBack={() => setSelected(null)} backLabel={t("pullRequestPanel.issuesBack")} />;
   return <div data-issues-screen="" className="flex min-h-0 flex-1 flex-col overflow-auto bg-background p-5 text-foreground">
     <div className="mx-auto w-full max-w-3xl space-y-4">
-      <div className="flex items-center gap-3"><Button size="xs" variant="outline" onClick={onBack}>{t("pullRequest.backToList")}</Button><h2 className="text-base font-medium">{t("pullRequestPanel.issues")}</h2>{port.supportsIssueWrite?.() && port.issueWrite && project ? <NewIssueButton key={project.id} repositories={repositories.filter((item) => item.cwd === project.workspaceRoot)} execute={issueExecutor(port)} onCreated={() => { setInput((old) => { const { offset: _offset, ...rest } = old; return { ...rest, page: 1 }; }); setRetry((value) => value + 1); }} /> : null}</div>
+      <div className="flex items-center gap-3"><Button size="xs" variant="outline" onClick={onBack}>{t("pullRequest.backToList")}</Button><h2 className="text-base font-medium">{t("pullRequestPanel.issues")}</h2>{port.supportsIssueWrite?.() && port.issueWrite && project ? <NewIssueButton key={project.id} repositories={repositories.filter((item) => item.cwd === project.workspaceRoot)} execute={issueExecutor(port)} onCreated={() => { setInput((old) => { const { offset: _offset, ...rest } = old; return { ...rest, page: 1 }; }); setRetry((value) => value + 1); }} /> : null}<Button size="xs" variant="outline" disabled={!project || loading || !port.supportsIssueSearch?.() || !port.searchIssues} onClick={() => { if (!project) return; const candidates = repositories.filter((item) => item.cwd === project.workspaceRoot); const repository = candidates.length === 1 ? candidates[0] : undefined; refreshIntent.current = repository ? { projectId: project.id, repository, attempt: captureUnknownIssueCreate(repository) } : null; setQuery(""); setLabels(""); setAssigned(false); setState("open"); setInput({ state: "open", query: "", labels: [], assignedToMe: false, page: 1 }); setRetry((value) => value + 1); }}>{t("pullRequestPanel.issueRefreshList")}</Button></div>
       <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); setInput({ state, query: query.trim(), labels: labels.split(",").map((item) => item.trim()).filter(Boolean), assignedToMe: assigned, page: 1 }); }}>
         <label className="space-y-1 text-xs text-muted-foreground">{t("pullRequestPanel.issuesRepository")}<select aria-label={t("pullRequestPanel.issuesRepository")} className="block rounded border border-border bg-background p-2 text-foreground" value={project?.id ?? ""} onChange={(event) => { setProjectId(event.target.value); setInput((old) => { const { offset: _offset, ...rest } = old; return { ...rest, page: 1 }; }); }}>{projects.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
         <label className="space-y-1 text-xs text-muted-foreground">{t("pullRequestPanel.issuesSearch")}<input aria-label={t("pullRequestPanel.issuesSearch")} className="block rounded border border-border bg-background p-2 text-foreground" value={query} maxLength={256} onChange={(event) => setQuery(event.target.value)} /></label>
