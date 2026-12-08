@@ -369,63 +369,60 @@ async fn run_push(
     pinned: Option<(&str, &str)>,
     target: Option<&ValidatedForkTarget>,
 ) -> Result<(), GitActionError> {
-    let mut env = non_interactive_env();
-    if let Some((remote, url)) = pinned {
-        // Empty multi-value resets configured push URLs. The following value pins the verified
-        // destination for this child without putting a credential-bearing URL in process argv.
-        let inherited = std::env::var("GIT_CONFIG_COUNT").ok();
-        let defaults = crate::worktree::git::server_git_config_env(inherited);
-        let count = defaults
-            .iter()
-            .find(|(key, _)| key == "GIT_CONFIG_COUNT")
-            .and_then(|(_, value)| value.parse::<usize>().ok())
-            .filter(|count| *count <= 1024)
-            .ok_or_else(|| {
-                GitActionError::Precondition("Could not pin the fork push configuration.".into())
-            })?;
-        env.extend(
-            defaults
-                .into_iter()
-                .filter(|(key, _)| key != "GIT_CONFIG_COUNT"),
-        );
-        let key = format!("remote.{remote}.pushurl");
-        env.extend([
-            (format!("GIT_CONFIG_KEY_{count}"), key.clone()),
-            (format!("GIT_CONFIG_VALUE_{count}"), String::new()),
-            (format!("GIT_CONFIG_KEY_{}", count + 1), key),
-            (format!("GIT_CONFIG_VALUE_{}", count + 1), url.to_owned()),
-            ("GIT_CONFIG_COUNT".into(), (count + 2).to_string()),
-        ]);
+    let env = non_interactive_env();
+    // Use the pinned URL directly: older Git treats an empty pushurl as an actual target.
+    // Preserve the explicitly selected refspec and keep tracking configuration on the real remote.
+    let destination = pinned.map(|(_, url)| url).unwrap_or(args[2]);
+    if pinned.is_some()
+        && let Ok(url) = url::Url::parse(destination)
+        && matches!(url.scheme(), "http" | "https")
+        && (!url.username().is_empty() || url.password().is_some())
+    {
+        return Err(GitActionError::Precondition(
+            "Use a credential helper instead of credentials in the fork remote URL.".into(),
+        ));
     }
-    if let (Some((remote, _)), Some(target)) = (pinned, target) {
-        // A URL rewrite can apply again to the pinned URL. Check the effective child configuration
-        // before sending anything; the URL itself remains in the environment, not in argv or errors.
+    if pinned.is_some() {
+        // A resolved URL can match a second rewrite during push. Refuse that rather than
+        // allowing the pinned destination to be redirected to another repository.
         let output = git
             .run(
-                "git_actions.push.pinned_url",
+                "git_actions.push.verify_url",
                 cwd,
-                &["remote", "get-url", "--push", "--all", "--", remote],
+                &[
+                    "config",
+                    "--null",
+                    "--get-regexp",
+                    r"^url\..*\.(insteadof|pushinsteadof)$",
+                ],
                 GitOptions {
+                    allow_non_zero_exit: true,
                     env: env.clone(),
+                    timeout: Some(QUICK_TIMEOUT),
                     ..Default::default()
                 },
             )
             .await
-            .map_err(map_git_error)?;
-        let mut lines = output.stdout.lines();
-        let first = lines.next().unwrap_or("");
-        let identity =
-            super::super::host::parse_origin(first).map(|(host, repo)| format!("{host}/{repo}"));
-        if lines.next().is_some()
-            || !identity
-                .as_deref()
-                .is_some_and(|identity| identity.eq_ignore_ascii_case(&target.fork))
+            .map_err(|_| {
+                GitActionError::Precondition("Could not verify the fork push URL.".into())
+            })?;
+        if !output.success() && output.exit_code != Some(1) {
+            return Err(GitActionError::Precondition(
+                "Could not verify the fork push URL.".into(),
+            ));
+        }
+        if output
+            .stdout
+            .split('\0')
+            .filter_map(|entry| entry.split_once('\n'))
+            .any(|(_, prefix)| !prefix.is_empty() && destination.starts_with(prefix))
         {
             return Err(GitActionError::Precondition(
-                "The pinned fork URL resolves to a different repository.".into(),
+                "The pinned fork URL is rewritten by Git configuration.".into(),
             ));
         }
     }
+    let push_args = [args[0], args[1], destination, args[3]];
     if let Some(target) = target {
         super::validate_fork_remotes(git, cwd, target).await?;
     }
@@ -435,7 +432,7 @@ async fn run_push(
         git,
         "git_actions.push",
         cwd,
-        args,
+        &push_args,
         GitOptions {
             allow_non_zero_exit: true,
             env,
@@ -445,7 +442,13 @@ async fn run_push(
         false,
     )
     .await
-    .map_err(map_git_error)?;
+    .map_err(|error| {
+        if pinned.is_some() {
+            GitActionError::GitFailed("Git push could not complete.".into())
+        } else {
+            map_git_error(error)
+        }
+    })?;
     if out.success() {
         Ok(())
     } else {
@@ -537,7 +540,24 @@ pub(super) async fn execute(
             ));
         }
     }
-    let refspec = format!("HEAD:refs/heads/{}", d.branch);
+    let pinned_head = if pinned_url.is_some() {
+        Some(
+            git.stdout(
+                "git_actions.push.head",
+                cwd,
+                &["rev-parse", "--verify", "HEAD^{commit}"],
+            )
+            .await
+            .map_err(map_git_error)?,
+        )
+    } else {
+        None
+    };
+    let refspec = format!(
+        "{}:refs/heads/{}",
+        pinned_head.as_deref().unwrap_or("HEAD"),
+        d.branch
+    );
     run_push(
         git,
         cwd,
@@ -546,6 +566,21 @@ pub(super) async fn execute(
         target,
     )
     .await?;
+    if let Some(head) = pinned_head.as_deref() {
+        let tracking = format!("refs/remotes/{}/{}", d.remote, d.branch);
+        git.run(
+            "git_actions.push.update_tracking",
+            cwd,
+            &["update-ref", &tracking, head],
+            GitOptions {
+                env: non_interactive_env(),
+                timeout: Some(QUICK_TIMEOUT),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(map_git_error)?;
+    }
     let set_upstream = if d.publishes {
         record_pushed_upstream(git, cwd, branch, &d.remote, &d.branch).await?
     } else {
@@ -566,4 +601,42 @@ pub(super) async fn execute(
         head_remote,
         head_branch,
     ))
+}
+
+#[cfg(test)]
+mod pinned_url_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn refuses_second_push_url_rewrite_before_pushing() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let result = goat2_host_testkit::git()
+                .current_dir(dir.path())
+                .env("HOME", dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success());
+        };
+        run(&["init", "--initial-branch=main"]);
+        run(&[
+            "config",
+            "url.https://other.example/.pushInsteadOf",
+            "https://github.com/",
+        ]);
+        let url = "https://github.com/fork/project.git";
+        let result = run_push(
+            &Git::default(),
+            dir.path(),
+            &["push", "--", "origin", "HEAD:refs/heads/main"],
+            Some(("origin", url)),
+            None,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(GitActionError::Precondition(ref message)) if message.contains("rewritten")),
+            "{result:?}"
+        );
+    }
 }

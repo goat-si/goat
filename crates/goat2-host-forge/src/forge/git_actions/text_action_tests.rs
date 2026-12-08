@@ -8,6 +8,8 @@ use std::sync::Mutex;
 fn git(cwd: &Path, args: &[&str]) -> String {
     let out = goat2_host_testkit::git()
         .current_dir(cwd)
+        .env("HOME", cwd)
+        .env("XDG_CONFIG_HOME", cwd.join(".config"))
         .args(args)
         .env("GIT_AUTHOR_NAME", "GOAT Test")
         .env("GIT_AUTHOR_EMAIL", "test@goat.local")
@@ -39,6 +41,7 @@ fn repo() -> (tempfile::TempDir, PathBuf) {
     git(&cwd, &["config", "user.name", "GOAT Test"]);
     git(&cwd, &["config", "user.email", "test@goat.local"]);
     git(&cwd, &["config", "commit.gpgsign", "false"]);
+    git(&cwd, &["config", "push.default", "simple"]);
     std::fs::write(cwd.join("file"), "before\n").unwrap();
     git(&cwd, &["add", "-A"]);
     git(&cwd, &["commit", "-m", "initial"]);
@@ -664,6 +667,15 @@ async fn fork_parent_target_uses_fork_push_and_allows_same_named_branch() {
     std::fs::write(
         &wrapper,
         r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
 if [ "$1" = remote ] && [ "$2" = get-url ]; then
   for arg in "$@"; do last="$arg"; done
   case "$last" in
@@ -758,6 +770,16 @@ async fn differently_named_fork_preserves_pinned_head() {
     std::fs::write(
         &wrapper,
         r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
+if [ "$1" = push ] && git config --get-all remote.origin.pushurl | grep -qx ""; then exit 87; fi
 if [ "$1" = remote ] && [ "$2" = get-url ]; then
   for arg in "$@"; do last="$arg"; done
   case "$last" in
@@ -835,16 +857,33 @@ async fn fork_push_keeps_the_validated_destination_when_config_changes() {
     let marker = dir.path().join("seen");
     let wrapper = dir.path().join("git-wrapper");
     let quote = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
-    std::fs::write(&wrapper, format!(r#"#!/bin/sh
+    std::fs::write(
+        &wrapper,
+        format!(
+            r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
 if [ "$1" = remote ] && [ "$2" = get-url ]; then
   for arg in "$@"; do last="$arg"; done
   case "$last" in
-    origin) if [ "$3" = --push ] && git config --get-all remote.origin.pushurl 2>/dev/null | grep -q '^https://github.com/fork/project.git$'; then : > {marker}; git config branch.main.pushRemote upstream; fi; echo 'https://github.com/fork/project.git'; exit 0;;
+    origin) echo 'https://github.com/fork/project.git'; exit 0;;
     upstream) echo 'https://github.com/upstream/project.git'; exit 0;;
   esac
 fi
+if [ "$1" = push ]; then : > {marker}; git config branch.main.pushRemote upstream; fi
 exec git "$@"
-"#, marker=quote(&marker))).unwrap();
+"#,
+            marker = quote(&marker)
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let driver = FakePr::default();
     let mut action = input(cwd.clone());
@@ -921,6 +960,15 @@ async fn fork_push_keeps_the_validated_url_when_remote_config_changes() {
         &wrapper,
         format!(
             r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
 if [ "$1" = remote ] && [ "$2" = get-url ]; then
   for arg in "$@"; do last="$arg"; done
   case "$last" in
@@ -1020,6 +1068,15 @@ async fn fork_parent_template_comes_from_parent_base_tree() {
     std::fs::write(
         &wrapper,
         r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
 if [ "$1" = remote ] && [ "$2" = get-url ]; then
   for arg in "$@"; do last="$arg"; done
   case "$last" in

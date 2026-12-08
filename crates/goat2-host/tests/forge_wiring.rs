@@ -665,6 +665,8 @@ fn run_git(cwd: &Path, args: &[&str]) -> String {
     let out = goat2_host_testkit::git()
         .args(args)
         .current_dir(cwd)
+        .env("HOME", cwd)
+        .env("XDG_CONFIG_HOME", cwd.join(".config"))
         .env("GIT_AUTHOR_NAME", "GOAT Test")
         .env("GIT_AUTHOR_EMAIL", "test@goat.local")
         .env("GIT_COMMITTER_NAME", "GOAT Test")
@@ -692,6 +694,7 @@ fn init_repo_with_origin() -> (TempDir, PathBuf, PathBuf) {
     run_git(&work, &["config", "user.name", "GOAT Test"]);
     run_git(&work, &["config", "user.email", "test@goat.local"]);
     run_git(&work, &["config", "commit.gpgsign", "false"]);
+    run_git(&work, &["config", "push.default", "simple"]);
     run_git(&work, &["config", "tag.gpgsign", "false"]);
     std::fs::write(work.join("README.md"), "# initial\n").unwrap();
     run_git(&work, &["add", "README.md"]);
@@ -6117,6 +6120,15 @@ async fn create_pr_targets_verified_parent_and_pushes_fork_over_websocket() {
     write_test_script(
         &wrapper,
         r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
 if [ "$1" = remote ] && [ "$2" = get-url ]; then
   for arg in "$@"; do last="$arg"; done
   case "$last" in
@@ -6184,6 +6196,15 @@ async fn fork_parent_host_swap_is_refused_before_mutation() {
         &wrapper,
         &format!(
             r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
 if [ "$1" = remote ] && [ "$2" = get-url ]; then
   for arg in "$@"; do last="$arg"; done
   host=github.com
@@ -6273,6 +6294,15 @@ async fn fork_parent_host_swap_during_template_read_refuses_before_mutation() {
         &wrapper,
         &format!(
             r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
 if [ "$1" = grep ]; then : > {marker}; fi
 if [ "$1" = remote ] && [ "$2" = get-url ]; then
   for arg in "$@"; do last="$arg"; done
@@ -6348,13 +6378,20 @@ async fn fork_parent_host_swap_at_push_is_refused() {
         &wrapper,
         &format!(
             r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
+if [ "$1" = rev-parse ] && [ "$2" = --verify ] && [ "$3" = "HEAD^{{commit}}" ]; then : > {marker}; fi
 if [ "$1" = remote ] && [ "$2" = get-url ]; then
   for arg in "$@"; do last="$arg"; done
   host=github.com
   if [ "$last" = upstream ] && [ -f {marker} ]; then host=enterprise.example; fi
-  if [ "$3" = --push ] && git config --get-all remote.origin.pushurl 2>/dev/null | grep -q '^https://github.com/fork/project.git$'; then
-    : > {marker}
-  fi
   case "$last" in
     origin) echo "https://$host/fork/project.git"; exit 0;;
     upstream) echo "https://$host/upstream/project.git"; exit 0;;
@@ -6426,6 +6463,15 @@ async fn fork_parent_host_swap_before_create_is_refused() {
         &wrapper,
         &format!(
             r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
 if [ "$1" = remote ] && [ "$2" = get-url ]; then
   for arg in "$@"; do last="$arg"; done
   host=github.com
