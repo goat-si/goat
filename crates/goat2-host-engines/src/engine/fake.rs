@@ -143,6 +143,11 @@ struct Shared {
     all_turn_start_hold: Option<tokio::sync::watch::Receiver<bool>>,
     /// start_turn calls waiting on that hold now.
     turn_starts_held_by_all: usize,
+    /// While set and not yet opened, every interrupt call waits before it does anything
+    /// ([FakeEngine::hold_interrupt_calls]): a driver that has not answered the interrupt.
+    interrupt_call_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// interrupt calls waiting on that hold now.
+    interrupt_calls_held: usize,
     /// While set and not yet opened, an ungated start_turn waits before its gate
     /// ([FakeEngine::hold_ungated_turns]).
     ungated_turn_hold: Option<tokio::sync::watch::Receiver<bool>>,
@@ -348,6 +353,19 @@ impl FakeEngine {
 
     pub fn turn_starts_held_by_all(&self) -> usize {
         self.shared.lock().expect("fake").turn_starts_held_by_all
+    }
+
+    /// From now on every interrupt call waits, before it records or does anything, until the
+    /// returned hold is released (or dropped): an engine whose driver never answers the interrupt.
+    pub fn hold_interrupt_calls(&self) -> ProbeHold {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.shared.lock().expect("fake").interrupt_call_hold = Some(rx);
+        ProbeHold(tx)
+    }
+
+    /// interrupt calls waiting on [FakeEngine::hold_interrupt_calls] now.
+    pub fn interrupt_calls_held(&self) -> usize {
+        self.shared.lock().expect("fake").interrupt_calls_held
     }
 
     /// From now on an ungated start_turn waits, before its gate, until the returned hold is
@@ -1802,6 +1820,23 @@ impl EngineSession for FakeSession {
     }
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
+        let hold = {
+            let mut shared = self.engine.shared.lock().expect("fake");
+            // An opened (released or dropped) hold holds nothing and counts nothing.
+            let hold = shared
+                .interrupt_call_hold
+                .clone()
+                .filter(|hold| !*hold.borrow() && hold.has_changed().is_ok());
+            if hold.is_some() {
+                shared.interrupt_calls_held += 1;
+            }
+            hold
+        };
+        if hold.is_some() {
+            // Counted down also when this call is dropped while it waits.
+            let _held = HeldInterruptCall(self.engine.shared.clone());
+            wait_for_release(hold).await;
+        }
         let was_active = {
             let mut shared = self.engine.shared.lock().expect("fake");
             shared.calls.push(FakeCall::Interrupt {
@@ -2058,6 +2093,17 @@ pub struct ProbeHold(tokio::sync::watch::Sender<bool>);
 
 /// One start_turn waiting on [FakeEngine::hold_all_turn_starts]; counts it down when it ends.
 struct HeldTurnStart(Arc<Mutex<Shared>>);
+
+/// One interrupt waiting on [FakeEngine::hold_interrupt_calls]; counts it down when it ends.
+struct HeldInterruptCall(Arc<Mutex<Shared>>);
+
+impl Drop for HeldInterruptCall {
+    fn drop(&mut self) {
+        if let Ok(mut shared) = self.0.lock() {
+            shared.interrupt_calls_held -= 1;
+        }
+    }
+}
 
 impl Drop for HeldTurnStart {
     fn drop(&mut self) {

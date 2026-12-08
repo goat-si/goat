@@ -2139,3 +2139,6 @@ mod mcp3b_contract_tests;
 
 #[cfg(test)]
 pub(crate) mod task_cancel_pending_start_tests;
+
+#[cfg(test)]
+mod held_start_stop_tests;

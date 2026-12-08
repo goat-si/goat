@@ -156,15 +156,20 @@ pub(crate) fn gate_hook(
 }
 
 pub(crate) async fn send_input(host: &Host, thread: &ThreadId) {
+    send_input_as(host, thread, "cancel-pending-input", "do the work").await;
+}
+
+/// Sends `text` to `thread` as a follow-up under its own client request id `key`.
+pub(crate) async fn send_input_as(host: &Host, thread: &ThreadId, key: &str, text: &str) {
     crate::api::WsHost::command(
         host,
         ClientFrame::SendInput {
             machine: None,
             context_records: None,
-            req_id: "r-input".into(),
-            client_request_id: "cancel-pending-input".into(),
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
             thread_id: thread.clone(),
-            text: "do the work".into(),
+            text: text.into(),
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
@@ -175,7 +180,7 @@ pub(crate) async fn send_input(host: &Host, thread: &ThreadId) {
     .unwrap();
 }
 
-fn cancel_args(child: &ThreadId, key: Option<&str>) -> TaskCancelArgs {
+pub(crate) fn cancel_args(child: &ThreadId, key: Option<&str>) -> TaskCancelArgs {
     TaskCancelArgs {
         task_id: child.clone(),
         reason: Some(REASON.into()),
