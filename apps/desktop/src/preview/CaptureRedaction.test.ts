@@ -7,6 +7,7 @@ import * as NodeVm from "node:vm";
 import { decideFrame, prepareCaptureRedaction, CAPTURE_TEXT_BUDGET_BYTES, type RedactionDebuggee } from "./CaptureRedaction.ts";
 import { captureRedactionPage, type CollectedFrame, type FrameVerification } from "./captureRedactionPage.ts";
 import { PreviewCaptureRedactionError } from "./ManagerErrors.ts";
+import { AsyncLock } from "./asyncLock.ts";
 import { makeFakeCdp, type FakeFrame, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
 
 const field = (index: number, attributes: Partial<CollectedFrame["fields"][number]>, value: string) => ({
@@ -833,5 +834,153 @@ describe("captureRedactionPage in-page false-positive fixes and security invaria
     } finally {
       await r4.cleanup();
     }
+  });
+});
+
+describe("prepareCaptureRedaction with CDP commands that never answer", () => {
+  // A cross-process ad frame that drops a CDP command mid-redirect used to hold the tab's capture lock and the
+  // auto-attach hold until the tab closed. Every command is bounded now; each test fails as "wedged" without that.
+  const FAST = { commandMs: 25, documentMs: 25 } as const;
+  const settlesWithin = async <A>(ms: number, work: Promise<A>): Promise<A> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        work,
+        new Promise<never>((_resolve, reject) => {
+          // discipline-allow: test-fixed-sleep watchdog only: turns a wedged capture into a failure, never read back
+          timer = setTimeout(() => reject(new Error(`capture still pending after ${ms}ms (wedged)`)), ms);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const OOPIF: FakeFrame = { frameId: "oopif", parentId: "top", sessionId: "S1", ownerBackendNodeId: 71, texts: ["ad"] };
+  const captureOnTab = (lock: AsyncLock, cdp: ReturnType<typeof makeFakeCdp>, logs: string[], token: string) =>
+    lock.run(async () => {
+      const redaction = await prepareCaptureRedaction({
+        debuggee: cdp.debuggee,
+        tabId: "tab_1",
+        webContentsId: 42,
+        log: (line) => logs.push(line),
+        token,
+        timeouts: FAST,
+      });
+      try {
+        await redaction.verify();
+        return "captured" as const;
+      } finally {
+        await redaction.cleanup();
+      }
+    });
+  const rootAutoAttachOn = (cdp: ReturnType<typeof makeFakeCdp>) =>
+    cdp.autoAttachCalls().filter((call) => call.autoAttach === true && call.sessionId === undefined).length;
+
+  it("settles a capture whose nested auto-attach never answers, keeps that frame masked and frees the tab", async () => {
+    const cdp = makeFakeCdp({
+      frames: [TOP_FRAME, OOPIF],
+      childSessions: [{ sessionId: "S1", targetId: "oopif", parentFrameId: "top" }],
+      hang: new Set(["Target.setAutoAttach@S1"]),
+    });
+    const lock = new AsyncLock();
+    const logs: string[] = [];
+
+    assert.equal(await settlesWithin(2_000, captureOnTab(lock, cdp, logs, "w1")), "captured");
+    assert.equal(lock.locked, false);
+    // The silent session is never used again: its frame stays behind the parent's mask.
+    assert.equal(cdp.nodeCalls.filter((call) => call.method === "showOwner").length, 0);
+    assert.equal(cdp.commands.filter((command) => command.sessionId === "S1").length, 1);
+    assert.ok(logs.some((line) => /Target\.setAutoAttach timed out after 25ms/u.test(line)), logs.join("\n"));
+    assert.deepEqual(cdp.autoAttachCalls().at(-1), { autoAttach: false, sessionId: undefined });
+    assert.equal(cdp.listenerCount(), 0);
+
+    // The next screenshot on the same tab runs its own auto-attach (the hold was released) and completes.
+    assert.equal(await settlesWithin(2_000, captureOnTab(lock, cdp, logs, "w2")), "captured");
+    assert.equal(rootAutoAttachOn(cdp), 2);
+    assert.equal(lock.locked, false);
+  });
+
+  it("refuses a capture whose top-level auto-attach never answers and lets the next one succeed", async () => {
+    const hang = new Set(["Target.setAutoAttach@"]);
+    const cdp = makeFakeCdp({ frames: [TOP_FRAME], hang });
+    const lock = new AsyncLock();
+    const logs: string[] = [];
+
+    await assert.rejects(
+      settlesWithin(2_000, captureOnTab(lock, cdp, logs, "w1")),
+      (error: unknown) => error instanceof PreviewCaptureRedactionError && error.reason === "mask-failed",
+    );
+    assert.equal(lock.locked, false);
+    assert.equal(cdp.listenerCount(), 0);
+    // Nothing was installed in a page that did not answer, and no pixels were allowed.
+    assert.equal(cdp.helperCalls.length, 0);
+
+    hang.clear();
+    assert.equal(await settlesWithin(2_000, captureOnTab(lock, cdp, logs, "w2")), "captured");
+    assert.equal(rootAutoAttachOn(cdp), 2);
+    assert.deepEqual(cdp.autoAttachCalls().at(-1), { autoAttach: false, sessionId: undefined });
+  });
+
+  it("asks every stalled cross-process frame at once, so stalls do not add up", async () => {
+    const cdp = makeFakeCdp({
+      frames: [TOP_FRAME, OOPIF, { frameId: "oopif2", parentId: "top", sessionId: "S2", ownerBackendNodeId: 72 }],
+      childSessions: [
+        { sessionId: "S1", targetId: "oopif", parentFrameId: "top" },
+        { sessionId: "S2", targetId: "oopif2", parentFrameId: "top" },
+      ],
+      hang: new Set(["Target.setAutoAttach@S1", "Target.setAutoAttach@S2"]),
+    });
+    const nestedAsked = () =>
+      cdp.autoAttachCalls().filter((call) => call.sessionId === "S1" || call.sessionId === "S2").length;
+    let askedAtFirstTimeout: number | undefined;
+    const redaction = await settlesWithin(
+      2_000,
+      prepareCaptureRedaction({
+        debuggee: cdp.debuggee,
+        tabId: "tab_1",
+        webContentsId: 42,
+        log: (line) => {
+          if (askedAtFirstTimeout === undefined && line.includes("timed out")) askedAtFirstTimeout = nestedAsked();
+        },
+        token: "w1",
+        timeouts: FAST,
+      }),
+    );
+    await redaction.cleanup();
+    assert.equal(askedAtFirstTimeout, 2);
+    assert.equal(cdp.nodeCalls.filter((call) => call.method === "showOwner").length, 0);
+  });
+
+  it("bounds verify and cleanup commands too", async () => {
+    const hang = new Set<string>();
+    const cdp = makeFakeCdp({ frames: [TOP_FRAME], hang });
+    const logs: string[] = [];
+    const redaction = await prepareCaptureRedaction({
+      debuggee: cdp.debuggee,
+      tabId: "tab_1",
+      webContentsId: 42,
+      log: (line) => logs.push(line),
+      token: "w1",
+      timeouts: FAST,
+    });
+    // The page stops answering between masking and capture: verify refuses instead of waiting.
+    hang.add("Runtime.evaluate@");
+    hang.add("DOM.getDocument@");
+    await assert.rejects(
+      settlesWithin(2_000, redaction.verify()),
+      (error: unknown) => error instanceof PreviewCaptureRedactionError,
+    );
+    hang.add("Runtime.releaseObjectGroup@");
+    hang.add("Target.setAutoAttach@");
+    hang.add("DOM.disable@");
+    await settlesWithin(2_000, redaction.cleanup());
+    assert.equal(cdp.listenerCount(), 0);
+    assert.ok(logs.some((line) => line.includes("auto-attach not restored")), logs.join("\n"));
+
+    // The hold is gone even though the restore did not answer: a later capture attaches again.
+    hang.clear();
+    const next = await prepareCaptureRedaction({ debuggee: cdp.debuggee, tabId: "tab_1", webContentsId: 42, log: () => {}, token: "w2", timeouts: FAST });
+    await next.cleanup();
+    assert.equal(rootAutoAttachOn(cdp), 2);
   });
 });
