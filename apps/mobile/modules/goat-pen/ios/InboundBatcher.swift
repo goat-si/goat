@@ -6,7 +6,7 @@ import Foundation
 /// or `maxBytes`. Frames keep their order. Not thread-safe: call every method from one serial queue, the one
 /// `schedule` runs its work on.
 ///
-/// The same file is in goat-pen and goat-websocket (two pods); keep them identical (tests/swift/run.sh checks).
+/// Coalesces inbound socket frames for goat-pen (tested by tests/swift/run.sh).
 final class InboundBatcher<Key: Hashable, Frame> {
   typealias Cancel = () -> Void
 

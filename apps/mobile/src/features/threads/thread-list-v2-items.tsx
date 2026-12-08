@@ -47,6 +47,7 @@ import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIcon";
 import { useNowAfter } from "../../lib/clock";
 import { cn } from "../../lib/cn";
+import { useSafeGT } from "../../i18n/safeGT";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useEnvironmentScope, useEnvironmentScopeDenied } from "../../state/session";
@@ -142,6 +143,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
   const { width: windowWidth } = useWindowDimensions();
   const dormant = useSwipeRowDormant(props.activationKey);
   const theme = useUniwindTheme();
+  const gt = useSafeGT();
   const sidebarPane = props.pane === "sidebar";
   const rowAppearance = getThreadListV2RowAppearance(theme, sidebarPane, props.selected ?? false);
   const isDraft = pendingTask.kind === "draft";
@@ -149,20 +151,22 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
     pendingTask.kind === "pending" ? pendingTask.message.messageId : undefined,
   );
   const uploadFailed = waitReason === UPLOAD_RETRY_EXHAUSTED_REASON;
-  const deleteLabel = isDraft ? "Discard" : "Delete";
+  const deleteLabel = isDraft ? gt("Discard") : gt("Delete");
   const handleDelete = useCallback(
     () => onDeletePendingTask(pendingTask),
     [onDeletePendingTask, pendingTask],
   );
   const deleteAction = useMemo(
     () => ({
-      accessibilityLabel: `${deleteLabel} ${pendingTask.title}`,
+      accessibilityLabel: isDraft
+        ? gt("Discard {title}", { title: pendingTask.title })
+        : gt("Delete {title}", { title: pendingTask.title }),
       destructive: true,
       icon: "trash" as const,
       label: deleteLabel,
       onPress: handleDelete,
     }),
-    [deleteLabel, handleDelete, pendingTask.title],
+    [deleteLabel, gt, handleDelete, isDraft, pendingTask.title],
   );
   const projectTitle = props.projectTitle ?? props.project?.title ?? pendingTask.projectTitle ?? "";
   const branch = usePendingDraftBranch(pendingTask, props.project);
@@ -203,7 +207,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
               tintColorClassName="accent-adaptive-amber-700-300"
               type="monochrome"
             />
-            <Text className="text-xs text-adaptive-amber-700-300">Draft</Text>
+            <Text className="text-xs text-adaptive-amber-700-300">{gt("Draft")}</Text>
           </View>
         ) : (
           <Text
@@ -212,20 +216,20 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
               sidebarPane && "text-drawer-foreground-muted",
             )}
           >
-            {uploadFailed ? "Upload failed" : "Sends on reconnect"}
+            {uploadFailed ? gt("Upload failed") : gt("Sends on reconnect")}
           </Text>
         )}
       </View>
       {uploadFailed && pendingTask.kind === "pending" ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Retry upload"
+          accessibilityLabel={gt("Retry upload")}
           onPress={(event) => {
             event.stopPropagation();
             retryQueuedMessage(pendingTask.message.messageId);
           }}
         >
-          <Text className="text-xs text-primary-text">Retry</Text>
+          <Text className="text-xs text-primary-text">{gt("Retry")}</Text>
         </Pressable>
       ) : null}
       <Text
@@ -428,6 +432,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     onSetThreadAutoSettle,
     onMoveThread,
   } = props;
+  const gt = useSafeGT();
   const snoozedRow = props.snoozed === true;
   const pinnedRow = props.pinned === true;
   const dormant = useSwipeRowDormant(props.activationKey);
@@ -529,9 +534,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const rowAccessibilityActions = useMemo(
     () => [
       ...(prBadgeLabel ? [{ name: "openPullRequests", label: prBadgeLabel }] : []),
-      ...(showsWoke ? [{ name: "dismissWoke", label: "Dismiss Woke notification" }] : []),
+      ...(showsWoke ? [{ name: "dismissWoke", label: gt("Dismiss Woke notification") }] : []),
     ],
-    [prBadgeLabel, showsWoke],
+    [gt, prBadgeLabel, showsWoke],
   );
 
   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);
@@ -605,24 +610,24 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         title: preset.label,
         subtitle: preset.whenLabel,
       })),
-      { id: "snooze:custom", title: "Custom…" },
+      { id: "snooze:custom", title: gt("Custom…") },
     ],
-    [snoozePresets],
+    [gt, snoozePresets],
   );
   const arrangementMenuItems = useMemo<MenuAction[]>(
     () => [
       ...(props.reorderSupported === true
         ? [
-            { id: "arrange", title: "Arrange threads…", image: "line.3.horizontal" },
+            { id: "arrange", title: gt("Arrange threads…"), image: "line.3.horizontal" },
             {
               id: "move-up",
-              title: "Move up",
+              title: gt("Move up"),
               image: "arrow.up",
               attributes: { disabled: props.canMoveUp !== true },
             } satisfies MenuAction,
             {
               id: "move-down",
-              title: "Move down",
+              title: gt("Move down"),
               image: "arrow.down",
               attributes: { disabled: props.canMoveDown !== true },
             } satisfies MenuAction,
@@ -631,12 +636,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       ...(props.pinningSupported
         ? [
             thread.pinnedAt != null
-              ? { id: "unpin", title: "Unpin", image: "pin.slash" }
-              : { id: "pin", title: "Pin", image: "pin" },
+              ? { id: "unpin", title: gt("Unpin"), image: "pin.slash" }
+              : { id: "pin", title: gt("Pin"), image: "pin" },
           ]
         : []),
     ],
     [
+      gt,
       props.canMoveDown,
       props.canMoveUp,
       props.reorderSupported,
@@ -655,7 +661,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const titleMenuItems = useMemo<MenuAction[]>(
     () => [
-      { id: "rename", title: "Rename", image: "square.and.pencil" },
+      { id: "rename", title: gt("Rename"), image: "square.and.pencil" },
       ...buildThreadTitleRegenerationMenuItems({
         supported: props.titleRegenerationSupported,
         isRegenerating: isRegeneratingTitle,
@@ -665,7 +671,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         ? [
             {
               id: "turn-into-project",
-              title: "Turn into project",
+              title: gt("Turn into project"),
               image: "folder.badge.plus",
               attributes: { disabled: !threadCanArchive(thread.runtime) },
             } satisfies MenuAction,
@@ -674,6 +680,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ],
     [
       canTurnIntoProject,
+      gt,
       markableUnread,
       props.titleRegenerationSupported,
       thread.runtime,
@@ -682,10 +689,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
   const snoozableCardMenuActions = useMemo<MenuAction[]>(
     () => [
-      { id: "settle", title: "Settle", image: "checkmark" },
+      { id: "settle", title: gt("Settle"), image: "checkmark" },
       {
         id: "snooze",
-        title: "Snooze",
+        title: gt("Snooze"),
         image: "clock",
         subactions: snoozePresetActions,
       },
@@ -693,9 +700,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       ...titleMenuItems,
       ...autoSettleMenuItems,
       LEGACY_MENU_ACTIONS[0]!,
-      { id: "delete", title: "Delete", image: "trash", attributes: { destructive: true } },
+      { id: "delete", title: gt("Delete"), image: "trash", attributes: { destructive: true } },
     ],
-    [arrangementMenuItems, autoSettleMenuItems, snoozePresetActions, titleMenuItems],
+    [arrangementMenuItems, autoSettleMenuItems, gt, snoozePresetActions, titleMenuItems],
   );
   const cardMenuActions = useMemo<MenuAction[]>(
     () => [
@@ -816,51 +823,52 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     if (remoteThread) {
       if (canStopRemote) {
         return {
-          accessibilityLabel: `Stop ${thread.title}`,
+          accessibilityLabel: gt("Stop {title}", { title: thread.title }),
           destructive: true,
           icon: "stop.fill" as const,
-          label: "Stop",
+          label: gt("Stop"),
           onPress: handleStopRemote,
         };
       }
       return {
-        accessibilityLabel: `Mark ${thread.title} as read`,
+        accessibilityLabel: gt("Mark {title} as read", { title: thread.title }),
         icon: "checkmark" as const,
-        label: "Read",
+        label: gt("Read"),
         onPress: handleMarkRemoteRead,
       };
     }
     if (swipeActions.primary === "archive") {
       return {
-        accessibilityLabel: `Archive ${thread.title}`,
+        accessibilityLabel: gt("Archive {title}", { title: thread.title }),
         icon: "archivebox" as const,
-        label: "Archive",
+        label: gt("Archive"),
         onPress: handleArchive,
       };
     }
     if (swipeActions.primary === "unsnooze") {
       return {
-        accessibilityLabel: `Wake ${thread.title} now`,
+        accessibilityLabel: gt("Wake {title} now", { title: thread.title }),
         icon: "clock" as const,
-        label: "Wake",
+        label: gt("Wake"),
         onPress: handleUnsnooze,
       };
     }
     return swipeActions.primary === "unsettle"
       ? {
-          accessibilityLabel: `Un-settle ${thread.title}`,
+          accessibilityLabel: gt("Un-settle {title}", { title: thread.title }),
           icon: "arrow.uturn.backward" as const,
-          label: "Un-settle",
+          label: gt("Un-settle"),
           onPress: handleUnsettle,
         }
       : {
-          accessibilityLabel: `Settle ${thread.title}`,
+          accessibilityLabel: gt("Settle {title}", { title: thread.title }),
           icon: "checkmark" as const,
-          label: "Settle",
+          label: gt("Settle"),
           onPress: handleSettle,
         };
   }, [
     canStopRemote,
+    gt,
     handleArchive,
     handleMarkRemoteRead,
     handleSettle,
@@ -875,27 +883,31 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     () =>
       !remoteThread && swipeActions.secondary === "snooze"
         ? {
-            accessibilityLabel: `Choose when to snooze ${thread.title}`,
+            accessibilityLabel: gt("Choose when to snooze {title}", { title: thread.title }),
             icon: "clock" as const,
-            label: "Snooze",
+            label: gt("Snooze"),
             menu: {
               actions: snoozePresetActions,
               onPressAction: handleMenuAction,
-              title: "Snooze until",
+              title: gt("Snooze until"),
             },
             onPress: () => undefined,
           }
         : null,
-    [handleMenuAction, remoteThread, snoozePresetActions, swipeActions.secondary, thread.title],
+    [gt, handleMenuAction, remoteThread, snoozePresetActions, swipeActions.secondary, thread.title],
   );
   const canSwipe = remoteThread
     ? canStopRemote || canMarkRemoteRead
     : canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary));
   const swipeAccessibilityHint = !canSwipe
-    ? "Opens the thread"
+    ? gt("Opens the thread")
     : secondaryAction === null
-      ? `Opens the thread. Swipe left to ${primaryAction.label.toLowerCase()}.`
-      : `Opens the thread. Swipe left for ${primaryAction.label.toLowerCase()} and snooze actions.`;
+      ? gt("Opens the thread. Swipe left to {action}.", {
+          action: primaryAction.label.toLowerCase(),
+        })
+      : gt("Opens the thread. Swipe left for {action} and snooze actions.", {
+          action: primaryAction.label.toLowerCase(),
+        });
 
   const titleTextInset = props.project ? TITLE_TEXT_INSET : 0;
   const cardContent = (

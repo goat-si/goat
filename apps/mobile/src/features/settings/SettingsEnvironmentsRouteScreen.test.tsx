@@ -141,9 +141,6 @@ vi.mock("../../components/ui/AppText", () => ({
     <input value={props.value ?? ""} onChange={(e) => props.onChangeText?.(e.currentTarget.value)} />
   ),
 }));
-vi.mock("../connection/CloudEnvironmentRows", () => ({
-  CloudEnvironmentRows: () => <div data-testid="cloud-rows" />,
-}));
 vi.mock("../connection/ConnectionEnvironmentRow", () => ({
   ConnectionEnvironmentRow: (props: {
     environment: { environmentLabel: string };
@@ -260,7 +257,6 @@ describe("SettingsEnvironmentsRouteScreen virtualization and i18n", () => {
     expect(mocks.legendListProps?.hasRefreshControl).toBe(true);
     expect(host.querySelector('[data-testid="env-row-0"]')?.textContent).toContain("Mac Studio");
     expect(host.querySelector('[data-testid="env-row-1"]')?.textContent).toContain("Linux Box");
-    expect(host.querySelector('[data-testid="cloud-rows"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="pr-routing"]')).not.toBeNull();
 
     const text = host.textContent ?? "";

@@ -2790,7 +2790,6 @@ Source: `goat-si/goat@916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`.
 | `apps/mobile/modules/goat-source-text/` | `apps/mobile/modules/goat-source-text/` | verbatim |
 | `apps/mobile/modules/goat-subscription-widget/` | `apps/mobile/modules/goat-subscription-widget/` | verbatim |
 | `apps/mobile/modules/goat-terminal/` | `apps/mobile/modules/goat-terminal/` | verbatim |
-| `apps/mobile/modules/goat-websocket/` | `apps/mobile/modules/goat-websocket/` | verbatim |
 | `apps/mobile/modules/goat-widget-expiry/` | `apps/mobile/modules/goat-widget-expiry/` | verbatim |
 | `apps/mobile/plugins/` | `apps/mobile/plugins/` | verbatim |
 | `apps/mobile/scripts/` | `apps/mobile/scripts/` | verbatim |

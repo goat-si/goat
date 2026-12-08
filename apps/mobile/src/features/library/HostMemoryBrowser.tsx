@@ -7,11 +7,12 @@ import { Pressable, View } from "react-native";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { useSafeGT } from "../../i18n/safeGT";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   formatMemoryBytes,
   groupHostMemoryEntries,
+  HostMemoryLocalError,
   loadHostMemorySnapshotCommand,
   readHostMemoryFileCommand,
   type HostMemoryFileDocument,
@@ -89,8 +90,28 @@ function FactBadges({ meta }: { readonly meta: HostMemoryFactMeta }) {
   );
 }
 
-function extractFailureMessage(cause: Cause.Cause<unknown>, fallback: string): string {
+function translateLocalMemoryError(error: HostMemoryLocalError, gt: SafeGTFn): string {
+  switch (error.code) {
+    case "not_connected":
+      return gt("Machine is not connected.");
+    case "load_failed":
+      return gt("Could not load host memory.");
+    case "read_unavailable":
+      return gt("Reading host memory files is unavailable on this connection.");
+    case "read_failed":
+      return gt("Could not read memory file.");
+    case "not_found":
+      return gt("Memory file was not found.");
+  }
+}
+
+function extractFailureMessage(
+  cause: Cause.Cause<unknown>,
+  fallback: string,
+  gt: SafeGTFn,
+): string {
   const err = Cause.squash(cause);
+  if (err instanceof HostMemoryLocalError) return translateLocalMemoryError(err, gt);
   if (err instanceof Error && err.message.trim().length > 0) return err.message.trim();
   return fallback;
 }
@@ -99,13 +120,13 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
   const gt = useSafeGT();
   const loadErrorFallback = gt("Could not load memory files.");
   const openErrorFallback = gt("Could not open memory file.");
-  const fallbackRef = useRef({ loadErrorFallback, openErrorFallback });
+  const fallbackRef = useRef({ loadErrorFallback, openErrorFallback, gt });
   const loadSnapshot = useAtomCommand(loadHostMemorySnapshotCommand, { reportFailure: false });
   const readFile = useAtomCommand(readHostMemoryFileCommand, { reportFailure: false });
   const loadSnapshotRef = useRef(loadSnapshot);
   const readFileRef = useRef(readFile);
   useLayoutEffect(() => {
-    fallbackRef.current = { loadErrorFallback, openErrorFallback };
+    fallbackRef.current = { loadErrorFallback, openErrorFallback, gt };
     loadSnapshotRef.current = loadSnapshot;
     readFileRef.current = readFile;
   });
@@ -135,7 +156,11 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
     } else if (AsyncResult.isFailure(result)) {
       setState({
         phase: "error",
-        message: extractFailureMessage(result.cause, fallbackRef.current.loadErrorFallback),
+        message: extractFailureMessage(
+          result.cause,
+          fallbackRef.current.loadErrorFallback,
+          fallbackRef.current.gt,
+        ),
       });
     }
   }, [props.connected, props.environmentId, props.supported]);
@@ -168,7 +193,11 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
           phase: "error",
           path,
           title,
-          message: extractFailureMessage(result.cause, fallbackRef.current.openErrorFallback),
+          message: extractFailureMessage(
+            result.cause,
+            fallbackRef.current.openErrorFallback,
+            fallbackRef.current.gt,
+          ),
         });
       }
     },

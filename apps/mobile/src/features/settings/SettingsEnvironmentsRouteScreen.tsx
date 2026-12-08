@@ -14,7 +14,6 @@ import { cn } from "../../lib/cn";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { AndroidHeaderIconButton } from "../../components/ui/AndroidScreenHeader";
-import { CloudEnvironmentRows } from "../connection/CloudEnvironmentRows";
 import { ConnectionEnvironmentRow } from "../connection/ConnectionEnvironmentRow";
 import { PullRequestRoutingSettings } from "../connection/PullRequestRoutingSettings";
 import { splitEnvironmentSections } from "../connection/environmentSections";
@@ -38,8 +37,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import {
   applyShowcaseLocalEnvironmentDisplayUrls,
   resolveShowcaseEnvironmentUpdateDisplayUrl,
-  SHOWCASE_AVAILABLE_CLOUD_ENVIRONMENTS,
-  SHOWCASE_CONNECTED_CLOUD_ENVIRONMENTS,
 } from "../showcase/showcaseEnvironmentRows";
 
 const SHOWCASE_ENABLED = process.env.EXPO_PUBLIC_SHOWCASE === "1";
@@ -63,9 +60,6 @@ export function SettingsEnvironmentsRouteScreen() {
   const localEnvironments = SHOWCASE_ENABLED
     ? applyShowcaseLocalEnvironmentDisplayUrls(environmentSections.localEnvironments)
     : environmentSections.localEnvironments;
-  const connectedCloudEnvironments = SHOWCASE_ENABLED
-    ? SHOWCASE_CONNECTED_CLOUD_ENVIRONMENTS
-    : environmentSections.connectedCloudEnvironments;
   const savedHub = useStoredHubEnvironment();
   const catalogReady = useConnectionsReady();
   const hubEnvironmentId = selectHubEnvironmentId(localEnvironments, savedHub.storedHubId);
@@ -209,19 +203,6 @@ export function SettingsEnvironmentsRouteScreen() {
 
   const listFooter = (
     <View>
-      {/* Keep connected relays visible and removable without cloud config or sign-in; this component gates discovery. */}
-      <CloudEnvironmentRows
-        connectedCloudEnvironments={connectedCloudEnvironments}
-        onOpenEnvironment={openEnvironment}
-        onSetEnvironmentEnabled={onSetEnvironmentEnabled}
-        onRemoveEnvironment={onRemoveEnvironmentPress}
-        {...(SHOWCASE_ENABLED
-          ? {
-              showcaseAvailableEnvironments: SHOWCASE_AVAILABLE_CLOUD_ENVIRONMENTS,
-              showcaseSignedIn: true,
-            }
-          : {})}
-      />
       {/* Before the first pairing "Pair a machine" above does the same job. */}
       {localEnvironments.length > 0 ? (
         <View className="mt-6 gap-2">

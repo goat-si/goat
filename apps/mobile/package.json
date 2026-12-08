@@ -53,8 +53,6 @@
   "dependencies": {
     "@goat2/bot-face": "workspace:*",
     "@goat2/client": "workspace:*",
-    "@clerk/expo": "catalog:",
-    "@clerk/expo-native-components": "0.4.0",
     "@codemirror/commands": "6.11.1",
     "@codemirror/language": "6.13.1",
     "@codemirror/legacy-modes": "6.5.5",
@@ -105,7 +103,6 @@
     "expo-application": "~58.1.2",
     "expo-asset": "~58.0.16",
     "expo-audio": "58.0.9",
-    "expo-auth-session": "~58.0.13",
     "expo-blur": "58.0.4",
     "expo-build-properties": "~58.0.11",
     "expo-camera": "~58.0.10",
