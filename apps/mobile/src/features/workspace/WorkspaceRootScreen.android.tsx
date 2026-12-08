@@ -11,6 +11,7 @@ import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { HomeRouteScreen } from "../home/HomeRouteScreen";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { AccountMenuPopover } from "./AccountMenuPopover";
+import { androidFallbackBackTab } from "./android-workspace-tabs";
 import { AndroidWorkspaceNavigation } from "./AndroidWorkspaceNavigation";
 import { BotsTabScreen } from "./BotsTabScreen";
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
@@ -19,6 +20,7 @@ import type { WorkspaceTab } from "./workspace-tabs-state";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useHardwareBack } from "../../lib/backHandler";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useConnectionSurfaceTab } from "./connection-surface";
 
 const TABS: readonly WorkspaceTab[] = NAVIGATION_TAB_ORDER;
@@ -41,6 +43,8 @@ export function WorkspaceRootScreen(props: {
     });
   }, [dispatch, linkedTab, navigation]);
   const enabled = useEnabledNavigationTabs();
+  const { themeAppearance, themeId, systemColorsActive } = useAppearancePreferences();
+  const themeResetKey = `${themeAppearance}:${themeId}:${systemColorsActive ? "1" : "0"}`;
   const insets = useSafeAreaInsets();
   const { fabClearance } = useAndroidControlSizing();
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -51,20 +55,21 @@ export function WorkspaceRootScreen(props: {
     () => ({
       ...workspace,
       bottomClearance: floatsButtons ? fabClearance + 16 : 16,
+      bottomSafeArea: insets.bottom,
     }),
-    [workspace, fabClearance, floatsButtons],
+    [workspace, fabClearance, floatsButtons, insets.bottom],
   );
   const tab = workspace.state.selectedTab;
   useConnectionSurfaceTab(tab, workspace.settingsOpen);
   const selectTab = useSelectWorkspaceTab();
+  const fallbackBackTab = androidFallbackBackTab(enabled, tab);
   // Tabs are panes of Home, not routes, so Back has nothing to pop and would leave the app.
   // An open search keeps Back for itself.
   useHardwareBack(
-    tab !== "bots" &&
-      enabled.includes("bots") &&
-      workspace.state.tabs[tab].searchMode === "resting",
+    fallbackBackTab !== null && workspace.state.tabs[tab].searchMode === "resting",
     () => {
-      selectTab("bots");
+      if (!fallbackBackTab) return false;
+      selectTab(fallbackBackTab);
       return true;
     },
   );
@@ -76,6 +81,7 @@ export function WorkspaceRootScreen(props: {
         <WorkspaceTabPanes
           tabs={TABS}
           selected={tab}
+          resetKey={themeResetKey}
           renderTab={(currentTab) =>
             currentTab === "bots" ? (
               <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
@@ -102,6 +108,7 @@ export function WorkspaceRootScreen(props: {
             <WorkspaceTabPanes
               tabs={TABS}
               selected={tab}
+              resetKey={themeResetKey}
               renderTab={(currentTab) =>
                 currentTab === "bots" ? (
                   <BotsTabScreen onOpenAccountMenu={openAccountMenu} />

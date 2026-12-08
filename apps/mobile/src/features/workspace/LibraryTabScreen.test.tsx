@@ -166,6 +166,7 @@ vi.mock("../../i18n/I18nProvider", () => ({
       : source,
 }));
 vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
   useNavigation: () => ({ navigate: mocks.navigate }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
