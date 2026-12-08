@@ -28,7 +28,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
-    Epoch, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason, ThreadId,
+    Epoch, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason, ThreadCard, ThreadId,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -242,6 +242,45 @@ impl RemoteCards {
         self.tokens
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .wrapping_add(1)
+    }
+
+    /// Restore a cached machine as unreachable until its link attaches.
+    pub fn hydrate_detached(
+        &self,
+        machine: MachineRef,
+        epoch: Epoch,
+        seq: u64,
+        cards: Vec<ThreadCard>,
+    ) -> Result<(), AttachError> {
+        let mut machines = self.lock();
+        if machines.contains_key(&machine.node_id) {
+            return Err(AttachError::Attached);
+        }
+        if machines.len() >= self.machine_cap {
+            let oldest = machines
+                .iter()
+                .filter(|(_, e)| e.owner == 0)
+                .min_by_key(|(_, e)| e.detached_at)
+                .map(|(node, _)| node.clone())
+                .ok_or(AttachError::Full)?;
+            if let Some(e) = machines.remove(&oldest) {
+                self.finish_left(e.machine, e.cards.generation().clone());
+            }
+        }
+        let projection = MachineCards::hydrated(machine.clone(), self.cap, epoch, seq, cards);
+        machines.insert(
+            machine.node_id.clone(),
+            Entry {
+                machine: Arc::new(machine),
+                cards: projection,
+                replay_wake: Arc::new(tokio::sync::Notify::new()),
+                synced: true,
+                reachable: false,
+                owner: 0,
+                detached_at: self.token(),
+            },
+        );
+        Ok(())
     }
 
     /// Start holding `machine`'s cards. A machine this hub holds detached is resumed: same projection, generation and

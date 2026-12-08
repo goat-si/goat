@@ -62,6 +62,14 @@ pub struct SavedRemoteCursor {
     pub detached_at_ms: Option<i64>,
 }
 
+/// A cached machine and the source cursor stored with its cards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedMachine {
+    pub node_id: String,
+    pub name: Option<String>,
+    pub cursor: SavedRemoteCursor,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ReplaceDiff {
     pub upserted: Vec<ThreadCard>,
@@ -96,6 +104,43 @@ impl RemoteCardCache {
 
     pub fn load_machine_cursor(&self, node_id: &str) -> Result<Option<SavedRemoteCursor>> {
         load_cursor(&self.conn, node_id)
+    }
+
+    /// Inventory includes machines with an empty snapshot, ordered by node ID.
+    pub fn list_machines(&self) -> Result<Vec<CachedMachine>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT node_id, name, generation, remote_epoch, remote_seq, local_seq, \
+             last_synced_at_ms, detached, detached_at_ms FROM remote_machines ORDER BY node_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(CachedMachine {
+                node_id: row.get(0)?,
+                name: row.get(1)?,
+                cursor: SavedRemoteCursor {
+                    generation: row.get(2)?,
+                    remote_epoch: row.get(3)?,
+                    remote_seq: read_seq(row, 4)?,
+                    local_seq: read_seq(row, 5)?,
+                    last_synced_at_ms: row.get(6)?,
+                    detached: row.get(7)?,
+                    detached_at_ms: row.get(8)?,
+                },
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Return the original source-numbered cards in sequence order for hydration.
+    pub fn load_machine_cards(&self, node_id: &str) -> Result<Vec<ThreadCard>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT card_json FROM remote_cards WHERE node_id = ?1 ORDER BY card_seq, thread_id",
+        )?;
+        let rows = stmt.query_map([node_id], |row| row.get::<_, String>(0))?;
+        let mut cards = Vec::new();
+        for row in rows {
+            cards.push(serde_json::from_str(&row?)?);
+        }
+        Ok(cards)
     }
 
     /// Applies incremental cards and saves the cursor. Equal card sequences can carry a refresh.

@@ -201,6 +201,23 @@ impl MachineCards {
         }
     }
 
+    /// Restore source-numbered cards into a fresh hub-local projection.
+    pub fn hydrated(
+        machine: MachineRef,
+        cap: NonZeroUsize,
+        epoch: Epoch,
+        seq: u64,
+        cards: Vec<ThreadCard>,
+    ) -> Self {
+        let mut result = Self::new(machine, cap);
+        result.begin_replay();
+        for card in cards {
+            result.changed(card);
+        }
+        result.caught_up(epoch, seq);
+        result
+    }
+
     pub fn generation(&self) -> &Epoch {
         &self.generation
     }

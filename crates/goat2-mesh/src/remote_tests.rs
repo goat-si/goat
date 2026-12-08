@@ -48,6 +48,25 @@ fn ids(changes: &[CardChange]) -> Vec<String> {
 }
 
 #[test]
+fn hydrated_detached_machine_resumes_and_counts_towards_cap() {
+    let hub = RemoteCards::with_machine_cap(NonZeroUsize::new(10).unwrap(), 1);
+    hub.hydrate_detached(machine("a"), Epoch::new("source"), 9, vec![card("x", 3)])
+        .unwrap();
+    let before = hub.answer(None);
+    assert!(!before.machines[0].reachable);
+    assert!(before.machines[0].synced);
+    assert_eq!(ids(&before.machines[0].changes), ["+x@1"]);
+    let mut feed = hub.attach(machine("a")).unwrap();
+    assert_eq!(
+        feed.apply(|p| (vec![], p.resume_from())),
+        Some((Epoch::new("source"), 9))
+    );
+    assert!(hub.detach("a"));
+    let _b = hub.attach(machine("b")).unwrap();
+    assert_eq!(hub.answer(None).machines[0].machine.node_id, "b");
+}
+
+#[test]
 fn one_batch_is_one_event_and_each_machine_keeps_its_own_order() {
     let hub = hub();
     let mut rx = hub.subscribe();
