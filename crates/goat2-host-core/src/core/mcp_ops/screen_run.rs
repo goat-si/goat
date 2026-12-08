@@ -61,6 +61,14 @@ impl Host {
                 "The run is stopping.",
             );
         }
+        if self.is_computer_use_emergency_stopped() {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "computer_use_emergency_stopped",
+                "Computer use is halted by an emergency stop; resume computer use explicitly before running screen automation.",
+                false,
+            );
+        }
         // Some engines allow MCP calls before start_turn answers. The run id is a stable,
         // host-issued fallback until the native turn id becomes available; it is never supplied
         // by the caller and does not grant authority.
@@ -88,6 +96,14 @@ impl Host {
                 ErrorCode::FailedPrecondition,
                 "screen_stopped",
                 "The run is stopping.",
+            );
+        }
+        if self.is_computer_use_emergency_stopped() {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "computer_use_emergency_stopped",
+                "Computer use is halted by an emergency stop; resume computer use explicitly before running screen automation.",
+                false,
             );
         }
         let landed_calls = ticket.landed_calls();
@@ -164,6 +180,11 @@ impl Host {
                         crate::screen::supervisor::SupervisorError::Stopped => {
                             ("stopped", "stopped", "Screen cell stopped.")
                         }
+                        crate::screen::supervisor::SupervisorError::EmergencyStopped => (
+                            "stopped",
+                            "computer_use_emergency_stopped",
+                            "Computer use is halted by an emergency stop; resume computer use explicitly before running screen automation.",
+                        ),
                         crate::screen::supervisor::SupervisorError::Child(
                             crate::screen::child::ChildError::Deadline,
                         ) => ("deadline", "deadline", "Screen cell deadline exceeded."),
@@ -179,8 +200,13 @@ impl Host {
                         ),
                     }
                 };
+                let mut err_frame = json!({"code": code, "message": message});
+                if code == "computer_use_emergency_stopped" {
+                    err_frame["nextStep"] =
+                        json!("Resume computer use explicitly before running screen automation.");
+                }
                 (
-                    json!({"status": status, "error": {"code":code, "message":message}, "console": []}),
+                    json!({"status": status, "error": err_frame, "console": []}),
                     false,
                     false,
                 )
@@ -223,7 +249,13 @@ impl Host {
         let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         let error_code = if status != goat2_contracts::ScreenRunStatus::Completed {
             let code = match status {
-                goat2_contracts::ScreenRunStatus::Stopped => "stopped",
+                goat2_contracts::ScreenRunStatus::Stopped => {
+                    if frame["error"]["code"].as_str() == Some("computer_use_emergency_stopped") {
+                        "computer_use_emergency_stopped"
+                    } else {
+                        "stopped"
+                    }
+                }
                 goat2_contracts::ScreenRunStatus::Deadline => "deadline",
                 goat2_contracts::ScreenRunStatus::ResourceExhausted => "resource_exhausted",
                 _ => frame["error"]["code"]
@@ -352,7 +384,17 @@ impl Host {
         }
         // Tabs are ready when a desktop adapter is attached to the relay OR the headless
         // `@goat2/browser-helper` fallback is ready (S2-16).
-        let tab_availability = self.inner.tab_port.availability_json();
+        let tab_availability = if self.is_computer_use_emergency_stopped() {
+            json!({
+                "kind": "tab",
+                "available": false,
+                "reason": "paused",
+                "code": "computer_use_emergency_stopped",
+                "nextStep": "Resume computer use explicitly before using browser automation.",
+            })
+        } else {
+            self.inner.tab_port.availability_json()
+        };
         let mut availability = vec![tab_availability];
         if self.inner.opts.app_engine.is_some() {
             let app_diag = self.screen_app_diagnostic(&caller.thread_id).await;

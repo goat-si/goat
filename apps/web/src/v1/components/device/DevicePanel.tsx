@@ -1,6 +1,7 @@
 // Adapted from v1 apps/web/src/components/device/DevicePanel.tsx @ 916b5ccc1b2:
-// Stage 1 focuses on Local Mac iOS Simulators, adds a safe 2-step Erase simulator action
-// (never creating simulators), and keeps devices docked (GOAT 2 has no mini player).
+// Supports iOS simulators, Android emulators, and physical iOS/Android devices,
+// adds a safe 2-step Erase simulator action for iOS simulators only (never creating
+// simulators), and keeps devices docked (GOAT 2 has no mini player).
 import { useWebT } from "~/seam/goat2/device/webI18n";
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
 import { AuthSettingsWriteScope } from "@goat/contracts";
@@ -272,6 +273,7 @@ export function DevicePanel(props: {
   };
 
   const eraseDevice = async (device: DeviceSummary) => {
+    if (device.physical || device.platform !== "ios") return;
     setStopError(undefined);
     setConfirmEraseKey(null);
     const key = stoppingKey(device);
@@ -716,7 +718,7 @@ export function DevicePanel(props: {
                                         </Tooltip>
                                       )
                                     ) : null}
-                                    {!device.physical ? (
+                                    {!device.physical && device.platform === "ios" ? (
                                       <Tooltip>
                                         <TooltipTrigger
                                           render={

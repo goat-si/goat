@@ -91,7 +91,7 @@ export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
       };
     },
 
-    async tab_request(params) {
+    async tab_request(params, context) {
       const rawId = params["requestId"] ?? params["id"];
       if (typeof rawId !== "string" || rawId.length === 0 || rawId.length > 128) {
         throw new ProtocolError("bad_request", "tab_request requires a non-empty string 'id' or 'requestId'.");
@@ -114,8 +114,16 @@ export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
         ...(budgetMs !== undefined ? { budgetMs } : {}),
         ...(deadlineAtMs !== undefined ? { deadlineAtMs } : {}),
         ...(allowedUploadRoots !== undefined ? { allowedUploadRoots } : {}),
+        ...(context?.signal ? { signal: context.signal } : {}),
         request: request as Readonly<Record<string, unknown>>,
       });
+    },
+
+    cancel(params) {
+      if (params.requestId !== undefined) {
+        return manager.cancelRequest(params.requestId);
+      }
+      return false;
     },
 
     async shutdown() {

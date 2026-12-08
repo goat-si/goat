@@ -391,6 +391,7 @@ impl ScreenChild {
             secret_requests,
             SecretVaultPolicy::Allowed,
             vault_policy,
+            None,
             bindings,
             landed,
             images,
@@ -410,6 +411,9 @@ impl ScreenChild {
         secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
         secret_policy: SecretVaultPolicy,
         vault_policy: Option<super::supervisor::VaultPolicy>,
+        emergency_stop: Option<
+            tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>,
+        >,
         bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
         landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
         images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
@@ -1229,6 +1233,36 @@ impl ScreenChild {
                                 if let Some(method) =
                                     super::tabs::TabMethod::route(method_name, tab_target)
                                 {
+                                    if emergency_stop
+                                        .as_ref()
+                                        .is_some_and(|rx| rx.borrow().emergency_stopped)
+                                    {
+                                        actions.lock().unwrap().note_tab(method);
+                                        let err_obj = json!({
+                                            "code": "computer_use_emergency_stopped",
+                                            "message": "Computer use emergency stop is active; nothing was sent.",
+                                            "nextStep": "Resume computer use explicitly before using browser automation.",
+                                            "effectStarted": false,
+                                            "nothingSent": true,
+                                        });
+                                        record_screen_call(
+                                            &actions,
+                                            &frame,
+                                            &json!({"error": err_obj}),
+                                            call_started,
+                                        );
+                                        send_frame(
+                                            input,
+                                            &json!({
+                                                "t": "reply",
+                                                "cellId": cell_id,
+                                                "callId": frame["callId"],
+                                                "error": err_obj,
+                                            }),
+                                        )
+                                        .await?;
+                                        continue;
+                                    }
                                     let vault_permit = if matches!(
                                         method,
                                         super::tabs::TabMethod::FillSecret

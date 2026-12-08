@@ -730,11 +730,17 @@ enum RpcError {
     Remote,
 }
 
+struct CancelNotice {
+    wire_id: u64,
+    request_id: Option<ScreenRelayRequestId>,
+}
+
 struct PendingCall {
     answer: oneshot::Sender<PendingReply>,
     deadline: Instant,
     written: bool,
     is_shutdown: bool,
+    request_id: Option<ScreenRelayRequestId>,
 }
 
 enum OutboundPayload {
@@ -764,6 +770,7 @@ struct Generation {
     next_req_seq: AtomicU64,
     pending: Mutex<HashMap<u64, PendingCall>>,
     writer: mpsc::Sender<OutboundFrame>,
+    cancel_writer: mpsc::UnboundedSender<CancelNotice>,
     status: watch::Sender<GenStatus>,
     stop: watch::Sender<bool>,
     reader_done: watch::Sender<bool>,
@@ -777,19 +784,33 @@ struct PendingGuard<'a> {
 }
 
 impl PendingGuard<'_> {
-    fn take(&self) -> Option<bool> {
-        let mut pending = self
-            .generation
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        pending.remove(&self.wire_id).map(|p| p.written)
+    fn take_with_cancel(&self, cancel_if_written: bool) -> Option<bool> {
+        let removed = {
+            let mut pending = self
+                .generation
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.remove(&self.wire_id)
+        };
+        let call = removed?;
+        if call.written
+            && cancel_if_written
+            && call.request_id.is_some()
+            && !self.generation.retired.load(Ordering::SeqCst)
+        {
+            let _ = self.generation.cancel_writer.send(CancelNotice {
+                wire_id: self.wire_id,
+                request_id: call.request_id,
+            });
+        }
+        Some(call.written)
     }
 }
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
-        let _ = self.take();
+        let _ = self.take_with_cancel(true);
     }
 }
 
@@ -799,6 +820,7 @@ type SpawnedGeneration = (
     ChildStdin,
     ChildStdout,
     mpsc::Receiver<OutboundFrame>,
+    mpsc::UnboundedReceiver<CancelNotice>,
 );
 
 impl BrowserHelperClient {
@@ -1220,6 +1242,7 @@ impl Inner {
         let stdin = child.stdin.take().ok_or(ReadyError::Unavailable)?;
         let stdout = child.stdout.take().ok_or(ReadyError::Unavailable)?;
         let (writer, receiver) = mpsc::channel(MAX_PENDING + 4);
+        let (cancel_writer, cancel_rx) = mpsc::unbounded_channel();
         let (status, _) = watch::channel(GenStatus::Starting);
         let (stop, _) = watch::channel(false);
         let (reader_done, _) = watch::channel(false);
@@ -1232,13 +1255,14 @@ impl Inner {
             next_req_seq: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             writer,
+            cancel_writer,
             status,
             stop,
             reader_done,
             retired: AtomicBool::new(false),
             closing: AtomicBool::new(false),
         });
-        Ok((generation, child, stdin, stdout, receiver))
+        Ok((generation, child, stdin, stdout, receiver, cancel_rx))
     }
 
     async fn ready(self: &Arc<Self>, deadline: Instant) -> Result<Arc<Generation>, ReadyError> {
@@ -1272,24 +1296,17 @@ impl Inner {
                         if self.is_init_backed_off() {
                             return Err(ReadyError::Unavailable);
                         }
-                        let (generation, child, stdin, stdout, receiver) = match self.spawn() {
+                        let spawned = match self.spawn() {
                             Ok(spawned) => spawned,
                             Err(err) => {
                                 self.record_init_failure();
                                 return Err(err);
                             }
                         };
+                        let generation = spawned.0.clone();
                         *machine = Machine::Starting(generation.clone());
                         let init_deadline = Instant::now() + self.config.init_timeout;
-                        launch_generation_tasks(
-                            generation.clone(),
-                            child,
-                            stdin,
-                            stdout,
-                            receiver,
-                            self.init_params(),
-                            init_deadline,
-                        );
+                        launch_generation_tasks(spawned, self.init_params(), init_deadline);
                         Some(generation)
                     }
                 }
@@ -1325,16 +1342,9 @@ impl Inner {
     }
 }
 
-fn launch_generation_tasks(
-    generation: Arc<Generation>,
-    child: Child,
-    stdin: ChildStdin,
-    stdout: ChildStdout,
-    receiver: mpsc::Receiver<OutboundFrame>,
-    init_params: Value,
-    init_deadline: Instant,
-) {
-    tokio::spawn(writer_task(generation.clone(), stdin, receiver));
+fn launch_generation_tasks(spawned: SpawnedGeneration, init_params: Value, init_deadline: Instant) {
+    let (generation, child, stdin, stdout, receiver, cancel_rx) = spawned;
+    tokio::spawn(writer_task(generation.clone(), stdin, receiver, cancel_rx));
     tokio::spawn({
         let generation = generation.clone();
         async move {
@@ -1429,6 +1439,10 @@ impl Generation {
         let Some(wire_id) = self.next_wire_id() else {
             return CallOutcome::NotSent;
         };
+        let request_id = match &payload {
+            OutboundPayload::TabRequest { request_id, .. } => Some(request_id.clone()),
+            OutboundPayload::Raw { .. } => None,
+        };
         let mut rx = {
             let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if self.retired.load(Ordering::SeqCst)
@@ -1451,6 +1465,7 @@ impl Generation {
                     deadline,
                     written: false,
                     is_shutdown,
+                    request_id,
                 },
             );
             rx
@@ -1466,7 +1481,7 @@ impl Generation {
         };
         let enqueue = tokio::time::timeout_at(deadline, self.writer.send(frame)).await;
         if !matches!(enqueue, Ok(Ok(()))) {
-            return match guard.take() {
+            return match guard.take_with_cancel(true) {
                 Some(false) => CallOutcome::NotSent,
                 Some(true) => CallOutcome::NoAnswer,
                 None => match rx.try_recv() {
@@ -1480,13 +1495,23 @@ impl Generation {
             };
         }
         match tokio::time::timeout_at(deadline, &mut rx).await {
-            Ok(Ok(PendingReply::NotSent)) => CallOutcome::NotSent,
-            Ok(Ok(PendingReply::Rpc(Ok(value)))) => CallOutcome::Answered(value),
+            Ok(Ok(PendingReply::NotSent)) => {
+                let _ = guard.take_with_cancel(false);
+                CallOutcome::NotSent
+            }
+            Ok(Ok(PendingReply::Rpc(Ok(value)))) => {
+                let _ = guard.take_with_cancel(false);
+                CallOutcome::Answered(value)
+            }
             Ok(Ok(PendingReply::Rpc(Err(RpcError::BrowserNotInstalled)))) => {
+                let _ = guard.take_with_cancel(false);
                 CallOutcome::BrowserNotInstalled
             }
-            Ok(Ok(PendingReply::Rpc(Err(RpcError::Remote)))) | Ok(Err(_)) => CallOutcome::NoAnswer,
-            Err(_) => match guard.take() {
+            Ok(Ok(PendingReply::Rpc(Err(RpcError::Remote)))) | Ok(Err(_)) => {
+                let _ = guard.take_with_cancel(false);
+                CallOutcome::NoAnswer
+            }
+            Err(_) => match guard.take_with_cancel(true) {
                 Some(false) => CallOutcome::NotSent,
                 Some(true) => CallOutcome::NoAnswer,
                 None => match rx.try_recv() {
@@ -1592,57 +1617,104 @@ fn encode_outbound(
     Ok(bytes)
 }
 
+fn encode_cancel(cancel: &CancelNotice) -> Result<Vec<u8>, ()> {
+    let mut params = serde_json::Map::new();
+    params.insert("wireId".to_owned(), json!(cancel.wire_id));
+    if let Some(request_id) = &cancel.request_id {
+        params.insert("requestId".to_owned(), json!(request_id));
+    }
+    let frame = json!({
+        "method": "cancel",
+        "params": Value::Object(params),
+    });
+    let mut bytes = serde_json::to_vec(&frame).map_err(|_| ())?;
+    if bytes.len() >= FRAME_MAX_BYTES {
+        return Err(());
+    }
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 async fn writer_task<W: AsyncWrite + Unpin>(
     generation: Arc<Generation>,
     mut stdin: W,
     mut receiver: mpsc::Receiver<OutboundFrame>,
+    mut cancel_rx: mpsc::UnboundedReceiver<CancelNotice>,
 ) {
+    enum NextWrite {
+        Cancel(CancelNotice),
+        Frame(OutboundFrame),
+    }
+
     let mut stop = generation.stop.subscribe();
     loop {
         if *stop.borrow() {
             break;
         }
-        let frame = tokio::select! {
+        let next = tokio::select! {
+            biased;
             _ = stop.changed() => break,
+            Some(cancel) = cancel_rx.recv() => NextWrite::Cancel(cancel),
             frame = receiver.recv() => match frame {
-                Some(frame) => frame,
+                Some(frame) => NextWrite::Frame(frame),
                 None => break,
             },
         };
-        let bytes = {
-            let mut pending = generation.pending.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(call) = pending.get(&frame.wire_id) else {
-                continue;
-            };
-            let now = Instant::now();
-            if now >= call.deadline {
-                if let Some(call) = pending.remove(&frame.wire_id) {
-                    let _ = call.answer.send(PendingReply::NotSent);
+        match next {
+            NextWrite::Cancel(cancel) => {
+                let Ok(bytes) = encode_cancel(&cancel) else {
+                    continue;
+                };
+                let write_result = tokio::select! {
+                    _ = stop.changed() => break,
+                    res = tokio::time::timeout(SHUTDOWN_TIMEOUT, async {
+                        stdin.write_all(&bytes).await?;
+                        stdin.flush().await
+                    }) => res,
+                };
+                if !matches!(write_result, Ok(Ok(()))) {
+                    generation.retire();
+                    break;
                 }
-                continue;
             }
-            let Ok(encoded) = encode_outbound(frame.wire_id, &frame.payload, now, call.deadline)
-            else {
-                if let Some(call) = pending.remove(&frame.wire_id) {
-                    let _ = call.answer.send(PendingReply::NotSent);
+            NextWrite::Frame(frame) => {
+                let bytes = {
+                    let mut pending = generation.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(call) = pending.get(&frame.wire_id) else {
+                        continue;
+                    };
+                    let now = Instant::now();
+                    if now >= call.deadline {
+                        if let Some(call) = pending.remove(&frame.wire_id) {
+                            let _ = call.answer.send(PendingReply::NotSent);
+                        }
+                        continue;
+                    }
+                    let Ok(encoded) =
+                        encode_outbound(frame.wire_id, &frame.payload, now, call.deadline)
+                    else {
+                        if let Some(call) = pending.remove(&frame.wire_id) {
+                            let _ = call.answer.send(PendingReply::NotSent);
+                        }
+                        continue;
+                    };
+                    if let Some(call) = pending.get_mut(&frame.wire_id) {
+                        call.written = true;
+                    }
+                    encoded
+                };
+                let write_result = tokio::select! {
+                    _ = stop.changed() => break,
+                    res = tokio::time::timeout_at(frame.deadline, async {
+                        stdin.write_all(&bytes).await?;
+                        stdin.flush().await
+                    }) => res,
+                };
+                if !matches!(write_result, Ok(Ok(()))) {
+                    generation.retire();
+                    break;
                 }
-                continue;
-            };
-            if let Some(call) = pending.get_mut(&frame.wire_id) {
-                call.written = true;
             }
-            encoded
-        };
-        let write_result = tokio::select! {
-            _ = stop.changed() => break,
-            res = tokio::time::timeout_at(frame.deadline, async {
-                stdin.write_all(&bytes).await?;
-                stdin.flush().await
-            }) => res,
-        };
-        if !matches!(write_result, Ok(Ok(()))) {
-            generation.retire();
-            break;
         }
     }
 }
@@ -4234,5 +4306,314 @@ rl.on("line", (line) => {
             init.get("chromeHeadlessShellDir").and_then(Value::as_str),
             cache_root.to_str()
         );
+    }
+
+    const CANCEL_OBSERVING_MOCK_SCRIPT: &str = r#"
+const fs = require("fs");
+const readline = require("readline");
+
+const logPath = process.argv[2];
+const receivedMarker = process.argv[3];
+const cancelMarker = process.argv[4];
+const EPOCH = "0123456789abcdef0123456789abcdef";
+
+function send(msg) {
+  process.stdout.write(JSON.stringify(msg) + "\n");
+}
+
+function appendLog(line) {
+  fs.appendFileSync(logPath, line + "\n");
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  appendLog(line);
+  const req = JSON.parse(line);
+  if (req.method === "initialize") {
+    send({
+      id: req.id,
+      result: { protocol: 1, epoch: EPOCH, browserAvailable: true },
+    });
+    return;
+  }
+  if (req.method === "probe") {
+    send({ id: req.id, result: { browserAvailable: true } });
+    return;
+  }
+  if (req.method === "shutdown") {
+    send({ id: req.id, result: { ok: true } });
+    rl.close();
+    process.exit(0);
+    return;
+  }
+  if (req.method === "tab_request") {
+    // Signal test harness that tab_request arrived, then stay silent (blocked op).
+    fs.writeFileSync(receivedMarker, JSON.stringify({ wireId: req.id, requestId: req.params.requestId }));
+    return;
+  }
+  if (req.method === "cancel") {
+    fs.writeFileSync(cancelMarker, line);
+    return;
+  }
+});
+"#;
+
+    async fn wait_for_file(path: &Path, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if path.is_file() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        path.is_file()
+    }
+
+    #[tokio::test]
+    async fn dropping_in_flight_send_future_sends_cancel_notification_after_tab_request() {
+        let dir = TempDir::new().unwrap();
+        let script = write_mock_script(&dir, "cancel_drop.js", CANCEL_OBSERVING_MOCK_SCRIPT);
+        let log_path = dir.path().join("frames.jsonl");
+        let received_marker = dir.path().join("received.json");
+        let cancel_marker = dir.path().join("cancel.json");
+        let fake_browser = write_fake_browser_file(&dir);
+        let mut cfg = make_config(script, Some(fake_browser));
+        cfg.args.push(log_path.clone().into_os_string());
+        cfg.args.push(received_marker.clone().into_os_string());
+        cfg.args.push(cancel_marker.clone().into_os_string());
+
+        let client = Arc::new(BrowserHelperClient::new(cfg));
+        // Prove child spawned & initialized before testing cancel timing.
+        assert_eq!(
+            client.probe(Instant::now() + Duration::from_secs(10)).await,
+            BrowserHelperReadiness::Ready
+        );
+
+        let thread_key = ScreenRelayThreadKey::new("env:cancel-drop").unwrap();
+        let client_for_task = client.clone();
+        let task = tokio::spawn(async move {
+            client_for_task
+                .send(
+                    &thread_key,
+                    open_req("https://slow.example.test/"),
+                    Instant::now() + Duration::from_secs(15),
+                )
+                .await
+        });
+
+        // Wait until the helper child proves it received the tab_request frame.
+        assert!(
+            wait_for_file(&received_marker, Duration::from_secs(10)).await,
+            "helper child never received tab_request"
+        );
+        let received: Value =
+            serde_json::from_str(&fs::read_to_string(&received_marker).unwrap()).unwrap();
+        let expected_wire_id = received["wireId"].as_u64().expect("wireId");
+        let expected_request_id = received["requestId"]
+            .as_str()
+            .expect("requestId")
+            .to_owned();
+
+        // Simulate Supervisor::cancel dropping the in-flight cell future.
+        task.abort();
+        let _ = task.await;
+
+        assert!(
+            wait_for_file(&cancel_marker, Duration::from_secs(2)).await,
+            "dropping in-flight BrowserHelperClient::send future must emit cancel notification"
+        );
+
+        let log_text = fs::read_to_string(&log_path).unwrap();
+        let frames: Vec<Value> = log_text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let tab_req_idx = frames
+            .iter()
+            .position(|f| {
+                f.get("method").and_then(Value::as_str) == Some("tab_request")
+                    && f.get("id").and_then(Value::as_u64) == Some(expected_wire_id)
+            })
+            .expect("tab_request frame in log");
+        let cancel_idx = frames
+            .iter()
+            .position(|f| f.get("method").and_then(Value::as_str) == Some("cancel"))
+            .expect("cancel frame in log");
+        assert!(
+            cancel_idx > tab_req_idx,
+            "cancel notification must be written strictly AFTER tab_request"
+        );
+        let cancel_frame = &frames[cancel_idx];
+        assert!(
+            cancel_frame.get("id").is_none(),
+            "cancel must be an id-less notification, got {cancel_frame}"
+        );
+        assert_eq!(cancel_frame["params"]["wireId"], json!(expected_wire_id));
+        assert_eq!(
+            cancel_frame["params"]["requestId"],
+            json!(expected_request_id)
+        );
+
+        // Generation remains healthy after cancel notification.
+        assert_eq!(
+            client.probe(Instant::now() + Duration::from_secs(5)).await,
+            BrowserHelperReadiness::Ready
+        );
+        client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn timing_out_written_tab_request_sends_cancel_notification_and_returns_no_answer() {
+        let dir = TempDir::new().unwrap();
+        let script = write_mock_script(&dir, "cancel_timeout.js", CANCEL_OBSERVING_MOCK_SCRIPT);
+        let log_path = dir.path().join("frames.jsonl");
+        let received_marker = dir.path().join("received.json");
+        let cancel_marker = dir.path().join("cancel.json");
+        let fake_browser = write_fake_browser_file(&dir);
+        let mut cfg = make_config(script, Some(fake_browser));
+        cfg.args.push(log_path.clone().into_os_string());
+        cfg.args.push(received_marker.clone().into_os_string());
+        cfg.args.push(cancel_marker.clone().into_os_string());
+
+        let client = BrowserHelperClient::new(cfg);
+        // Prove child spawned & initialized before arming the request deadline.
+        assert_eq!(
+            client.probe(Instant::now() + Duration::from_secs(10)).await,
+            BrowserHelperReadiness::Ready
+        );
+
+        let thread_key = ScreenRelayThreadKey::new("env:cancel-timeout").unwrap();
+        let outcome = client
+            .send(
+                &thread_key,
+                open_req("https://timeout.example.test/"),
+                Instant::now() + Duration::from_millis(500),
+            )
+            .await;
+        assert!(
+            matches!(outcome, TabSend::NoAnswer),
+            "timed-out written tab_request must return TabSend::NoAnswer, got {outcome:?}"
+        );
+
+        assert!(
+            wait_for_file(&received_marker, Duration::from_secs(5)).await,
+            "helper child never received tab_request"
+        );
+        assert!(
+            wait_for_file(&cancel_marker, Duration::from_secs(2)).await,
+            "timing out written tab_request must emit cancel notification"
+        );
+
+        let received: Value =
+            serde_json::from_str(&fs::read_to_string(&received_marker).unwrap()).unwrap();
+        let cancel_frame: Value =
+            serde_json::from_str(&fs::read_to_string(&cancel_marker).unwrap()).unwrap();
+        assert!(cancel_frame.get("id").is_none());
+        assert_eq!(cancel_frame["method"], "cancel");
+        assert_eq!(cancel_frame["params"]["wireId"], received["wireId"]);
+        assert_eq!(cancel_frame["params"]["requestId"], received["requestId"]);
+
+        client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn dropping_request_before_writer_writes_sends_neither_tab_request_nor_cancel() {
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+        let (writer, receiver) = mpsc::channel(MAX_PENDING + 4);
+        let (cancel_writer, cancel_rx) = mpsc::unbounded_channel();
+        let (status, _) = watch::channel(GenStatus::Ready);
+        let (stop, _) = watch::channel(false);
+        let (reader_done, _) = watch::channel(false);
+        let generation = Arc::new(Generation {
+            owner: Weak::new(),
+            gen_seq: 1,
+            epoch: OnceLock::new(),
+            next_wire_id: AtomicU64::new(1),
+            next_req_seq: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            writer,
+            cancel_writer,
+            status,
+            stop,
+            reader_done,
+            retired: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let req_id =
+            ScreenRelayRequestId::new("0123456789abcdef0123456789abcdef.host0000000000000001-1:1")
+                .unwrap();
+        let thread_key = ScreenRelayThreadKey::new("env:pre-write-drop").unwrap();
+
+        // Enqueue tab_request while writer_task is NOT yet polling receiver, then drop the future.
+        {
+            let fut = generation.call_payload(
+                OutboundPayload::TabRequest {
+                    request_id: req_id,
+                    thread_key,
+                    request: Box::new(open_req("https://never-sent.example.test/")),
+                    allowed_upload_roots: Vec::new(),
+                },
+                deadline,
+                false,
+            );
+            tokio::pin!(fut);
+            // Poll once: `self.writer.send(frame)` succeeds immediately into the buffered channel,
+            // and the future parks on `&mut rx` before writer_task ever runs.
+            let waker = std::task::Waker::noop();
+            let mut cx = std::task::Context::from_waker(waker);
+            assert!(
+                matches!(fut.as_mut().poll(&mut cx), std::task::Poll::Pending),
+                "call_payload should park awaiting reply"
+            );
+            // Dropping `fut` here runs PendingGuard::drop while `written == false`.
+        }
+
+        // Enqueue a sentinel probe frame so we know deterministically when writer_task has drained
+        // both the dropped tab_request slot and any queued cancel notices.
+        let sentinel_task = {
+            let gen_clone = generation.clone();
+            tokio::spawn(async move {
+                gen_clone
+                    .call_payload(
+                        OutboundPayload::Raw {
+                            method: "probe",
+                            params: json!({}),
+                        },
+                        deadline,
+                        false,
+                    )
+                    .await
+            })
+        };
+
+        let (stdin_writer, stdin_reader) = tokio::io::duplex(64 * 1024);
+        let writer_handle = tokio::spawn(writer_task(
+            generation.clone(),
+            stdin_writer,
+            receiver,
+            cancel_rx,
+        ));
+
+        let mut lines = BufReader::new(stdin_reader).lines();
+        let first_line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .expect("writer timed out")
+            .expect("read error")
+            .expect("expected sentinel line");
+        let parsed: Value = serde_json::from_str(&first_line).unwrap();
+        assert_eq!(
+            parsed["method"], "probe",
+            "expected ONLY the sentinel probe frame; dropped pre-write tab_request must emit neither tab_request nor cancel, got: {parsed}"
+        );
+
+        generation.retire();
+        let _ = writer_handle.await;
+        sentinel_task.abort();
+        let _ = sentinel_task.await;
     }
 }

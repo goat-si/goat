@@ -106,13 +106,46 @@ export function isTransientNavigationRedactionError(err: unknown): boolean {
   );
 }
 
+/** Sleeps up to `ms` milliseconds, returning `false` immediately if `signal` aborts. */
+export function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  const delay = Math.max(0, ms);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, delay);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export async function runWithSubframeSettleRetry<T>(
   attempt: (keepHiddenFrameIds?: ReadonlyArray<string>) => Promise<T>,
-  options?: { readonly timeoutMs?: number; readonly settleDelayMs?: number; readonly allowRetry?: boolean },
+  options?: {
+    readonly timeoutMs?: number;
+    readonly settleDelayMs?: number;
+    readonly allowRetry?: boolean;
+    readonly signal?: AbortSignal;
+  },
 ): Promise<T> {
+  if (options?.signal?.aborted) {
+    throw new Error("screenshot_aborted");
+  }
   try {
     return await attempt();
   } catch (err) {
+    if (options?.signal?.aborted) {
+      throw new Error("screenshot_aborted");
+    }
     const delayMs = options?.settleDelayMs ?? SUBFRAME_SETTLE_RETRY_DELAY_MS;
     if (
       options?.allowRetry === false ||
@@ -122,7 +155,10 @@ export async function runWithSubframeSettleRetry<T>(
     ) {
       throw err;
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    const completed = await sleepWithAbort(delayMs, options?.signal);
+    if (!completed) {
+      throw new Error("screenshot_aborted");
+    }
     return await attempt(err.navigatedFrameIds);
   }
 }

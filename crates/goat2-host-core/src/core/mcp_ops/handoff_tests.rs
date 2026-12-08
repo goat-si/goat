@@ -1663,3 +1663,333 @@ async fn handoff_validation_and_withdraw_guards_match_v1() {
             if error.code == ErrorCode::NotFound && error.reason == "not_found"
     ));
 }
+
+#[tokio::test]
+async fn emergency_stop_cancels_inflight_browser_screen_cell_blocks_new_cells_and_resumes() {
+    use goat2_contracts::screen_relay::{
+        ScreenRelayEpoch, ScreenRelayValue, ScreenTabOutcome, ScreenTabRequest,
+    };
+    use goat2_contracts::subscribe::HostFrame;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    crate::screen::test_support::ensure_helper();
+    let (_dir, host, thread_id, caller) = test_host();
+
+    let relay = host.inner.screen_relay.clone();
+    relay.serve_for_tests();
+    relay.set_environment("env".into());
+
+    let request_arrived = Arc::new(tokio::sync::Notify::new());
+    let cancel_received = Arc::new(tokio::sync::Notify::new());
+    let should_reply = Arc::new(AtomicBool::new(false));
+    let seq_cell = Arc::new(std::sync::OnceLock::<u64>::new());
+    let weak_relay = Arc::downgrade(&relay);
+
+    let req_notify = request_arrived.clone();
+    let cancel_notify = cancel_received.clone();
+    let reply_flag = should_reply.clone();
+    let seq_for_sink = seq_cell.clone();
+    let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate| {
+        let req_notify = req_notify.clone();
+        let cancel_notify = cancel_notify.clone();
+        let reply_flag = reply_flag.clone();
+        let seq_for_sink = seq_for_sink.clone();
+        let weak_relay = weak_relay.clone();
+        tokio::spawn(async move {
+            let mut frame = frame;
+            if gate.admit(&mut frame).is_none() {
+                return;
+            }
+            match frame {
+                HostFrame::ScreenTabRequest {
+                    id,
+                    request: ScreenTabRequest::ListTabs {},
+                    ..
+                } => {
+                    req_notify.notify_waiters();
+                    if reply_flag.load(Ordering::Acquire)
+                        && let (Some(r), Some(seq)) = (weak_relay.upgrade(), seq_for_sink.get())
+                    {
+                        r.reply(
+                            *seq,
+                            &id,
+                            ScreenTabOutcome::Ok {
+                                tab_ref: None,
+                                value: ScreenRelayValue::new(serde_json::json!({"tabs":[]})),
+                                truncated: false,
+                                receipt: None,
+                            },
+                        );
+                    }
+                }
+                HostFrame::ScreenTabCancel { .. } => {
+                    cancel_notify.notify_waiters();
+                }
+                _ => {}
+            }
+        });
+        true
+    });
+    let seq = relay.attach(
+        ScreenRelayEpoch::new(crate::screen::relay::fake::EPOCH).unwrap(),
+        sink,
+    );
+    seq_cell.set(seq).unwrap();
+
+    // Launch an in-flight browser screen_run cell that blocks waiting for desktop reply.
+    let host_run = host.clone();
+    let caller_run = caller.clone();
+    let inflight = tokio::spawn(async move {
+        host_run
+            .screen_run(
+                &caller_run,
+                serde_json::from_value(serde_json::json!({
+                    "code": "return await screen.listTabs()"
+                }))
+                .unwrap(),
+                true,
+            )
+            .await
+    });
+
+    // Wait for the fake desktop relay to prove the tab request is in-flight before stopping.
+    tokio::time::timeout(Duration::from_secs(10), request_arrived.notified())
+        .await
+        .expect("in-flight listTabs request did not reach relay");
+
+    let cancel_wait = cancel_received.notified();
+    tokio::pin!(cancel_wait);
+    cancel_wait.as_mut().enable();
+
+    let halted = host.emergency_stop_computer_use("Esc pressed").await;
+    assert!(
+        halted.contains(&thread_id),
+        "expected emergency_stop_computer_use to report halted browser thread {thread_id}, got {halted:?}"
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), cancel_wait)
+        .await
+        .expect("expected HostFrame::ScreenTabCancel on emergency stop");
+
+    let inflight_res = tokio::time::timeout(Duration::from_secs(10), inflight)
+        .await
+        .expect("in-flight browser cell did not unwind on emergency stop")
+        .unwrap();
+    let SurfaceResult::Ok { value, .. } = inflight_res else {
+        panic!("expected stopped cell receipt, got {inflight_res:?}");
+    };
+    assert_eq!(value["status"], "stopped", "{value}");
+    assert_eq!(
+        value["error"]["code"], "computer_use_emergency_stopped",
+        "{value}"
+    );
+    let tab_avail = value["availability"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|e| e["kind"] == "tab"))
+        .expect("tab availability entry");
+    assert_eq!(tab_avail["available"], false, "{tab_avail}");
+    assert_eq!(
+        tab_avail["code"], "computer_use_emergency_stopped",
+        "{tab_avail}"
+    );
+
+    // Subsequent screen_run admission must be refused while emergency-stopped.
+    let blocked = host
+        .screen_run(
+            &caller,
+            serde_json::from_value(serde_json::json!({"code": "return 1"})).unwrap(),
+            true,
+        )
+        .await;
+    match blocked {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::FailedPrecondition);
+            assert_eq!(error.reason, "computer_use_emergency_stopped");
+        }
+        other => panic!("expected FailedPrecondition emergency stop error, got {other:?}"),
+    }
+
+    // Explicit resume clears emergency stop and allows browser screen_run again.
+    should_reply.store(true, Ordering::Release);
+    assert!(host.resume_computer_use_emergency_stop().await);
+    let resumed = host
+        .screen_run(
+            &caller,
+            serde_json::from_value(serde_json::json!({
+                "code": "return await screen.listTabs()"
+            }))
+            .unwrap(),
+            true,
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = resumed else {
+        panic!("expected resumed screen_run to succeed, got {resumed:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["value"], serde_json::json!({"tabs": []}), "{value}");
+
+    relay.detach(seq);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn physical_esc_control_state_observer_cancels_inflight_browser_screen_cell() {
+    use crate::screen::app_port::{
+        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
+    };
+    use goat2_contracts::ComputerUseControlState;
+    use goat2_contracts::screen_relay::{ScreenRelayEpoch, ScreenTabRequest};
+    use goat2_contracts::subscribe::HostFrame;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    type ObserverFn = Arc<dyn Fn(ComputerUseControlState) + Send + Sync>;
+
+    struct ObservableEscApp {
+        state: Mutex<ComputerUseControlState>,
+        observer: Mutex<Option<ObserverFn>>,
+    }
+
+    impl ObservableEscApp {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new(ComputerUseControlState::default()),
+                observer: Mutex::new(None),
+            }
+        }
+
+        fn trigger_physical_esc(&self) {
+            let next = ComputerUseControlState {
+                emergency_stopped: true,
+                reason: Some("physical Esc pressed".to_owned()),
+                stopped_at: Some(1),
+            };
+            *self.state.lock().unwrap() = next.clone();
+            if let Some(obs) = self.observer.lock().unwrap().clone() {
+                obs(next);
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AppEngine for ObservableEscApp {
+        async fn readiness(&self, _thread: &ThreadId) -> AppReadiness {
+            AppReadiness::Ready
+        }
+
+        async fn call(
+            &self,
+            _ctx: AppCallCtx,
+            _method: AppMethod,
+            _args: serde_json::Value,
+        ) -> Result<AppReply, AppError> {
+            unreachable!("not used in browser-only test")
+        }
+
+        fn control_state(&self) -> ComputerUseControlState {
+            self.state.lock().unwrap().clone()
+        }
+
+        fn set_control_state_observer(&self, observer: ObserverFn) {
+            *self.observer.lock().unwrap() = Some(observer);
+        }
+    }
+
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(ObservableEscApp::new());
+    let (_dir, host, _thread_id, caller) = test_host_with_app(Some(app.clone()));
+
+    let relay = host.inner.screen_relay.clone();
+    relay.serve_for_tests();
+    relay.set_environment("env".into());
+
+    let request_arrived = Arc::new(tokio::sync::Notify::new());
+    let cancel_received = Arc::new(tokio::sync::Notify::new());
+    let req_notify = request_arrived.clone();
+    let cancel_notify = cancel_received.clone();
+    let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate| {
+        let req_notify = req_notify.clone();
+        let cancel_notify = cancel_notify.clone();
+        tokio::spawn(async move {
+            let mut frame = frame;
+            if gate.admit(&mut frame).is_none() {
+                return;
+            }
+            match frame {
+                HostFrame::ScreenTabRequest {
+                    request: ScreenTabRequest::ListTabs {},
+                    ..
+                } => req_notify.notify_waiters(),
+                HostFrame::ScreenTabCancel { .. } => cancel_notify.notify_waiters(),
+                _ => {}
+            }
+        });
+        true
+    });
+    let seq = relay.attach(
+        ScreenRelayEpoch::new(crate::screen::relay::fake::EPOCH).unwrap(),
+        sink,
+    );
+
+    let host_run = host.clone();
+    let caller_run = caller.clone();
+    let inflight = tokio::spawn(async move {
+        host_run
+            .screen_run(
+                &caller_run,
+                serde_json::from_value(serde_json::json!({
+                    "code": "return await screen.listTabs()"
+                }))
+                .unwrap(),
+                true,
+            )
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(10), request_arrived.notified())
+        .await
+        .expect("in-flight listTabs request did not reach relay");
+
+    let cancel_wait = cancel_received.notified();
+    tokio::pin!(cancel_wait);
+    cancel_wait.as_mut().enable();
+
+    // Simulate physical Esc originating inside AppEngine (without calling Host::emergency_stop_computer_use).
+    app.trigger_physical_esc();
+
+    tokio::time::timeout(Duration::from_secs(5), cancel_wait)
+        .await
+        .expect("physical Esc observer must cancel in-flight browser tab request");
+
+    let inflight_res = tokio::time::timeout(Duration::from_secs(10), inflight)
+        .await
+        .expect("in-flight browser cell did not unwind on physical Esc")
+        .unwrap();
+    let SurfaceResult::Ok { value, .. } = inflight_res else {
+        panic!("expected stopped cell receipt, got {inflight_res:?}");
+    };
+    assert_eq!(value["status"], "stopped", "{value}");
+    assert_eq!(
+        value["error"]["code"], "computer_use_emergency_stopped",
+        "{value}"
+    );
+
+    let blocked = host
+        .screen_run(
+            &caller,
+            serde_json::from_value(serde_json::json!({"code": "return 1"})).unwrap(),
+            true,
+        )
+        .await;
+    match blocked {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::FailedPrecondition);
+            assert_eq!(error.reason, "computer_use_emergency_stopped");
+        }
+        other => panic!("expected FailedPrecondition emergency stop error, got {other:?}"),
+    }
+
+    relay.detach(seq);
+    host.shutdown().await;
+}

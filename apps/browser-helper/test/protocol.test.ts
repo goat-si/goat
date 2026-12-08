@@ -176,6 +176,82 @@ describe("StdioProtocolServer", () => {
     });
     expect(ctx.shutdownHookCalls).toBe(1);
   });
+
+  it("handles cancel notification (no id) even when maxInFlight slots are saturated, and validates cancel schema", async () => {
+    const abortedTags: number[] = [];
+    const seenCancelParams: Array<Record<string, unknown>> = [];
+    const resolvers = new Map<number, () => void>();
+
+    const { server, frames, diagnostics } = createTestServer(
+      {
+        tab_request: (params, context?: { readonly signal?: AbortSignal }) =>
+          new Promise((resolve) => {
+            const tag = typeof params["tag"] === "number" ? params["tag"] : 0;
+            const finish = () => resolve({ tag, aborted: context?.signal?.aborted === true });
+            resolvers.set(tag, finish);
+            context?.signal?.addEventListener(
+              "abort",
+              () => {
+                abortedTags.push(tag);
+                finish();
+              },
+              { once: true },
+            );
+          }),
+        cancel: (params: Record<string, unknown>) => {
+          seenCancelParams.push(params);
+          return true;
+        },
+      } as Partial<ProtocolHandlers>,
+      { maxInFlight: 2 },
+    );
+
+    // Fill all 2 in-flight slots.
+    server.pushChunk(Buffer.from(`${JSON.stringify({ id: 1, method: "tab_request", params: { tag: 1 } })}\n`, "utf8"));
+    server.pushChunk(Buffer.from(`${JSON.stringify({ id: 2, method: "tab_request", params: { tag: 2 } })}\n`, "utf8"));
+    expect(server.activeRequestCount).toBe(2);
+
+    // Invalid cancel notifications must be dropped silently (diagnostic only, no stdout frame).
+    server.pushChunk(Buffer.from(`${JSON.stringify({ method: "cancel", params: {} })}\n`, "utf8"));
+    server.pushChunk(Buffer.from(`${JSON.stringify({ method: "cancel", params: { wireId: 1, extra: true } })}\n`, "utf8"));
+    server.pushChunk(Buffer.from(`${JSON.stringify({ method: "cancel", params: { wireId: 1 }, extraTop: 1 })}\n`, "utf8"));
+    expect(frames).toHaveLength(0);
+    expect(diagnostics.length).toBeGreaterThanOrEqual(3);
+
+    // Invalid cancel request WITH numeric id must return bad_request error even when slots are saturated.
+    server.pushChunk(Buffer.from(`${JSON.stringify({ id: 50, method: "cancel", params: {} })}\n`, "utf8"));
+    expect(frames).toContainEqual({
+      id: 50,
+      error: expect.objectContaining({ code: "bad_request" }),
+    });
+
+    // Valid cancel notification (no id) MUST bypass maxInFlight cap and emit NO stdout reply of its own.
+    server.pushChunk(Buffer.from(`${JSON.stringify({ method: "cancel", params: { wireId: 1, requestId: "req-1" } })}\n`, "utf8"));
+    expect(abortedTags).toEqual([1]);
+    expect(seenCancelParams).toEqual([{ wireId: 1, requestId: "req-1" }]);
+
+    // Valid cancel request WITH numeric id returns { ok: true, cancelled: true }.
+    server.pushChunk(Buffer.from(`${JSON.stringify({ id: 51, method: "cancel", params: { wireId: 2 } })}\n`, "utf8"));
+    expect(abortedTags).toEqual([1, 2]);
+    expect(frames).toContainEqual({ id: 51, result: { ok: true, cancelled: true } });
+
+    await server.drain();
+
+    // Only frames for id 50, 51, 1, 2 (zero frame for the id-less cancel notification).
+    expect(frames.map((f) => f.id).sort((a, b) => a - b)).toEqual([1, 2, 50, 51]);
+    expect(frames).toContainEqual({ id: 1, result: { tag: 1, aborted: true } });
+    expect(frames).toContainEqual({ id: 2, result: { tag: 2, aborted: true } });
+
+    // Cancel also bypasses shuttingDown so an in-flight request blocking shutdown can be aborted.
+    server.pushChunk(Buffer.from(`${JSON.stringify({ id: 3, method: "tab_request", params: { tag: 3 } })}\n`, "utf8"));
+    server.pushChunk(Buffer.from(`${JSON.stringify({ id: 4, method: "shutdown" })}\n`, "utf8"));
+    expect(server.isShuttingDown).toBe(true);
+    server.pushChunk(Buffer.from(`${JSON.stringify({ method: "cancel", params: { wireId: 3 } })}\n`, "utf8"));
+    await server.drain();
+    expect(abortedTags).toEqual([1, 2, 3]);
+    expect(frames).toContainEqual({ id: 3, result: { tag: 3, aborted: true } });
+    expect(frames).toContainEqual({ id: 4, result: { ok: true } });
+  });
 });
 
 function createWiredProtocolServer() {

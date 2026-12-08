@@ -235,6 +235,17 @@ pub(super) async fn handoff_take_over(
 }
 
 impl Host {
+    /// Whether a host-wide computer-use emergency stop is currently active.
+    pub fn is_computer_use_emergency_stopped(&self) -> bool {
+        self.inner.computer_use_state.borrow().emergency_stopped
+            || self
+                .inner
+                .opts
+                .app_engine
+                .as_ref()
+                .is_some_and(|engine| engine.control_state().emergency_stopped)
+    }
+
     /// Immediately halts all active computer-use sessions and leases on this host (e.g., on
     /// physical Esc or Stop all) and requires explicit human resume before automation continues.
     pub async fn emergency_stop_computer_use(&self, reason: &str) -> Vec<ThreadId> {
@@ -243,25 +254,32 @@ impl Host {
         } else {
             reason.trim().to_owned()
         };
-        let (mut halted, state) = match self.inner.opts.app_engine.as_ref() {
+        let stopped_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let immediate_state = goat2_contracts::ComputerUseControlState {
+            emergency_stopped: true,
+            reason: Some(normalized.clone()),
+            stopped_at: Some(stopped_at),
+        };
+        // Publish emergency-stop state before cancelling in-flight cells so concurrent admissions
+        // see `emergency_stopped == true` with zero TOCTOU window.
+        let _ = self
+            .inner
+            .computer_use_state
+            .send_replace(immediate_state.clone());
+        let halted_screen_threads = self.inner.screen.cancel_screen_cells();
+
+        let (mut halted, mut state) = match self.inner.opts.app_engine.as_ref() {
             Some(engine) => {
                 let halted = engine.emergency_stop_all(&normalized).await;
                 (halted, engine.control_state())
             }
-            None => {
-                let stopped_at = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64);
-                (
-                    Vec::new(),
-                    goat2_contracts::ComputerUseControlState {
-                        emergency_stopped: true,
-                        reason: Some(normalized),
-                        stopped_at: Some(stopped_at),
-                    },
-                )
-            }
+            None => (Vec::new(), immediate_state.clone()),
         };
+        if !state.emergency_stopped {
+            state = immediate_state;
+        }
         let halted_phone_threads = self.inner.devices.emergency_stop_physical_sessions().await;
         for tid in halted_phone_threads {
             let tid = ThreadId::new(tid);
@@ -273,19 +291,29 @@ impl Host {
             let _ = phone_engine.emergency_stop_all().await;
             self.inner.devices.notify_state_changed();
         }
+        for tid in halted_screen_threads {
+            if tid.starts_with("repl-session:") {
+                continue;
+            }
+            let tid = ThreadId::new(tid);
+            if !halted.contains(&tid) {
+                halted.push(tid);
+            }
+        }
         let _ = self.inner.computer_use_state.send_replace(state);
         halted
     }
 
     /// Explicitly resumes computer use on this host after an emergency stop.
     pub async fn resume_computer_use_emergency_stop(&self) -> bool {
+        let was_stopped = self.inner.computer_use_state.borrow().emergency_stopped;
         let (resumed, state) = match self.inner.opts.app_engine.as_ref() {
             Some(engine) => {
                 let resumed = engine.resume_emergency_stop().await;
                 (resumed, engine.control_state())
             }
             None => (
-                self.inner.computer_use_state.borrow().emergency_stopped,
+                was_stopped,
                 goat2_contracts::ComputerUseControlState::default(),
             ),
         };
@@ -296,7 +324,7 @@ impl Host {
         }
         self.inner.devices.resume_all_devices().await;
         let _ = self.inner.computer_use_state.send_replace(state);
-        resumed || phone_was_stopped
+        was_stopped || resumed || phone_was_stopped
     }
 
     /// Notifies the computer-use engine of OS session lock/unlock transitions.

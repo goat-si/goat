@@ -5,28 +5,31 @@ import { isSandboxDisabled, launchArgsForPlatform } from "./launchPolicy.ts";
 import { cleanupAllUploadStaging, cleanupTabUploadStaging, sweepOrphanUploadStaging } from "./uploadSecurity.ts";
 export { isSandboxDisabled, launchArgsForPlatform };
 import {
-  LOG_BUFFER_LIMIT,
   redactText,
   redactUrl,
   type AgentTabRef,
   type AgentTabSummary,
-  type LogEntry,
-  type LogKind,
   type ScreenTabOutcome,
-  type TabNavPhase,
 } from "./observation.ts";
 import {
   playwrightBrowserLauncher,
   type BrowserContextLike,
   type BrowserLauncher,
   type BrowserLike,
-  type PageDialogHandle,
   type PageLike,
 } from "./pageAdapter.ts";
+import { runPageNavWithAbort } from "./abortUtils.ts";
 import { isHumanTakeoverActive } from "./liveControl.ts";
 import { ThreadReceiptLedger } from "./receiptLedger.ts";
 import { TabGuardStore } from "./tabGuards.ts";
-import { handleAdoptPopup, handleListPopups, resolveOpenerTabId, scrubPopupUrl } from "./tabPopups.ts";
+import {
+  buildManagedTabSummary,
+  createLiveTabHandle,
+  selectOwnedManagedTab,
+  wireManagedTabPageEvents,
+  type ManagedTabRecord as ManagedTab,
+} from "./tabHandle.ts";
+import { handleAdoptPopup, handleListPopups, resolveOpenerTabId } from "./tabPopups.ts";
 import {
   EFFECTING_OPS,
   KNOWN_OPS,
@@ -74,6 +77,7 @@ export interface TabRequestEnvelope {
   readonly budgetMs?: number;
   readonly deadlineAtMs?: number;
   readonly allowedUploadRoots?: ReadonlyArray<string>;
+  readonly signal?: AbortSignal;
   readonly request: Readonly<Record<string, unknown>>;
 }
 export interface TabRequestResult {
@@ -89,32 +93,6 @@ export interface ProbeStatus {
   readonly installHint?: string;
   readonly openTabs: number;
   readonly browserRunning: boolean;
-}
-interface ManagedTab {
-  readonly tabId: string;
-  readonly threadKey: string;
-  readonly generation: number;
-  readonly page: PageLike;
-  surfaceGeneration: number;
-  navPhase: TabNavPhase;
-  lastUrl: string;
-  lastTitle: string;
-  history: string[];
-  historyIndex: number;
-  navigatingByHelper: boolean;
-  kept: boolean;
-  keptAt: number;
-  keptReason: string | undefined;
-  pendingDialog: PageDialogHandle | null;
-  readonly logs: LogEntry[];
-  nextLogSeq: number;
-  droppedLogs: number;
-  lastUsedAt: number;
-  closed: boolean;
-  isPopup?: boolean;
-  openerTabId?: string;
-  adopted?: boolean;
-  opChain: Promise<void>;
 }
 function isAgentTabRef(value: unknown): value is AgentTabRef {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -173,6 +151,7 @@ export class TabManager {
   private readonly guards = new TabGuardStore();
   private readonly closedTabs = new Map<string, { readonly threadKey: string; readonly generation: number }>();
   private readonly receiptLedger = new ThreadReceiptLedger();
+  private readonly activeRequests = new Map<string, AbortController>();
   private pendingOpensTotal = 0;
   private readonly pendingOpensByThread = new Map<string, number>();
   private nextTabSeq = 1;
@@ -291,13 +270,22 @@ export class TabManager {
     cleanupAllUploadStaging();
     await this.shutdownBrowser();
   }
+  /** Cancels an active in-flight tab request by its requestId. */
+  cancelRequest(requestId: string): boolean {
+    const controller = this.activeRequests.get(requestId);
+    if (!controller || controller.signal.aborted) {
+      return false;
+    }
+    controller.abort();
+    return true;
+  }
   /** Handles one `ScreenTabRequest` envelope with deadline, ownership, cap, and ledger enforcement. */
   async handleTabRequest(envelope: TabRequestEnvelope): Promise<TabRequestResult> {
     if (this.disposed) {
       return { outcome: refused("disconnected") };
     }
     const arrived = this.monotonicNow();
-    const { id: requestId, threadKey, request } = envelope;
+    const { id: requestId, threadKey, request, signal: externalSignal } = envelope;
     const op = request["op"];
     if (typeof op !== "string" || !KNOWN_OPS.has(op)) {
       return { outcome: refused("unsupported_op") };
@@ -305,33 +293,73 @@ export class TabManager {
     if (op === "receipt") {
       return { outcome: this.lookupReceipt(threadKey, request["requestId"]) };
     }
-    const deadline = this.computeDeadline(arrived, envelope.budgetMs, envelope.deadlineAtMs);
-    if (this.receiptLedger.hasExpired(threadKey, requestId)) {
-      return { outcome: refused("expired") };
+    const internalController = new AbortController();
+    const onExternalAbort = (): void => {
+      internalController.abort();
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        internalController.abort();
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
     }
-    if (this.monotonicNow() >= deadline) {
-      this.receiptLedger.rememberExpired(threadKey, requestId);
-      return { outcome: refused("expired") };
+    const registered = !this.activeRequests.has(requestId);
+    if (registered) {
+      this.activeRequests.set(requestId, internalController);
     }
-    const effecting = EFFECTING_OPS.has(op);
-    if (effecting) {
-      const epochCheck = this.checkRequestEpoch(requestId);
-      if (epochCheck !== null) return { outcome: epochCheck };
-      const fingerprint = stableFingerprint(threadKey, op, request);
-      const existing = this.receiptLedger.getRecorded(threadKey, requestId);
-      if (existing !== undefined) {
-        if (existing.fingerprint !== fingerprint) {
-          return { outcome: refused("request_id_reused") };
+    try {
+      const signal = internalController.signal;
+      const deadline = this.computeDeadline(arrived, envelope.budgetMs, envelope.deadlineAtMs);
+      if (this.receiptLedger.hasExpired(threadKey, requestId)) {
+        return { outcome: refused("expired") };
+      }
+      if (signal.aborted || this.monotonicNow() >= deadline) {
+        this.receiptLedger.rememberExpired(threadKey, requestId);
+        return { outcome: refused("expired") };
+      }
+      const effecting = EFFECTING_OPS.has(op);
+      if (effecting) {
+        const epochCheck = this.checkRequestEpoch(requestId);
+        if (epochCheck !== null) return { outcome: epochCheck };
+        const fingerprint = stableFingerprint(threadKey, op, request);
+        const existing = this.receiptLedger.getRecorded(threadKey, requestId);
+        if (existing !== undefined) {
+          if (existing.fingerprint !== fingerprint) {
+            return { outcome: refused("request_id_reused") };
+          }
+          return { outcome: existing.outcome };
         }
-        return { outcome: existing.outcome };
+        const inFlightFp = this.receiptLedger.getInFlight(threadKey, requestId);
+        if (inFlightFp !== undefined) {
+          return {
+            outcome: inFlightFp === fingerprint ? { kind: "unknown", reason: "lost_channel" } : refused("request_id_reused"),
+          };
+        }
+        this.receiptLedger.markInFlight(threadKey, requestId, fingerprint);
+        try {
+          const result = await this.dispatchOperation(
+            op,
+            requestId,
+            threadKey,
+            request,
+            deadline,
+            signal,
+            envelope.allowedUploadRoots,
+          );
+          this.receiptLedger.clearInFlight(threadKey, requestId);
+          if (result.outcome.kind === "refused" && result.outcome.reason === "expired") {
+            this.receiptLedger.rememberExpired(threadKey, requestId);
+          }
+          this.receiptLedger.record(threadKey, requestId, fingerprint, result.outcome);
+          return result;
+        } catch {
+          this.receiptLedger.clearInFlight(threadKey, requestId);
+          const outcome: ScreenTabOutcome = { kind: "unknown", reason: "lost_channel" };
+          this.receiptLedger.record(threadKey, requestId, fingerprint, outcome);
+          return { outcome };
+        }
       }
-      const inFlightFp = this.receiptLedger.getInFlight(threadKey, requestId);
-      if (inFlightFp !== undefined) {
-        return {
-          outcome: inFlightFp === fingerprint ? { kind: "unknown", reason: "lost_channel" } : refused("request_id_reused"),
-        };
-      }
-      this.receiptLedger.markInFlight(threadKey, requestId, fingerprint);
       try {
         const result = await this.dispatchOperation(
           op,
@@ -339,36 +367,23 @@ export class TabManager {
           threadKey,
           request,
           deadline,
+          signal,
           envelope.allowedUploadRoots,
         );
-        this.receiptLedger.clearInFlight(threadKey, requestId);
         if (result.outcome.kind === "refused" && result.outcome.reason === "expired") {
           this.receiptLedger.rememberExpired(threadKey, requestId);
         }
-        this.receiptLedger.record(threadKey, requestId, fingerprint, result.outcome);
         return result;
       } catch {
-        this.receiptLedger.clearInFlight(threadKey, requestId);
-        const outcome: ScreenTabOutcome = { kind: "unknown", reason: "lost_channel" };
-        this.receiptLedger.record(threadKey, requestId, fingerprint, outcome);
-        return { outcome };
+        return { outcome: signal.aborted ? refused("expired") : refused("unavailable") };
       }
-    }
-    try {
-      const result = await this.dispatchOperation(
-        op,
-        requestId,
-        threadKey,
-        request,
-        deadline,
-        envelope.allowedUploadRoots,
-      );
-      if (result.outcome.kind === "refused" && result.outcome.reason === "expired") {
-        this.receiptLedger.rememberExpired(threadKey, requestId);
+    } finally {
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
       }
-      return result;
-    } catch {
-      return { outcome: refused("unavailable") };
+      if (registered && this.activeRequests.get(requestId) === internalController) {
+        this.activeRequests.delete(requestId);
+      }
     }
   }
   private computeDeadline(arrived: number, budgetMs?: number, deadlineAtMs?: number): number {
@@ -411,13 +426,75 @@ export class TabManager {
       if (oldest !== undefined) this.closedTabs.delete(oldest);
     }
   }
-  private enqueueTabOp<T>(tab: ManagedTab, fn: () => Promise<T>): Promise<T> {
-    const run = tab.opChain.then(fn, fn);
+  private enqueueTabOp<T>(
+    tab: ManagedTab,
+    fn: () => Promise<T>,
+    abortFallback?: { readonly signal: AbortSignal; readonly value: T },
+  ): Promise<T> {
+    if (!abortFallback) {
+      const run = tab.opChain.then(fn, fn);
+      tab.opChain = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    }
+    const { signal, value: abortedValue } = abortFallback;
+    if (signal.aborted) {
+      return Promise.resolve(abortedValue);
+    }
+    let started = false;
+    let onAbort: (() => void) | undefined;
+    const run = tab.opChain.then(async () => {
+      if (signal.aborted) {
+        return abortedValue;
+      }
+      started = true;
+      if (onAbort) {
+        signal.removeEventListener("abort", onAbort);
+        onAbort = undefined;
+      }
+      return fn();
+    });
     tab.opChain = run.then(
       () => undefined,
       () => undefined,
     );
-    return run;
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      onAbort = () => {
+        if (settled || started) return;
+        settled = true;
+        resolve(abortedValue);
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      run.then(
+        (val) => {
+          if (onAbort) {
+            signal.removeEventListener("abort", onAbort);
+            onAbort = undefined;
+          }
+          if (!settled) {
+            settled = true;
+            resolve(val);
+          }
+        },
+        (err) => {
+          if (onAbort) {
+            signal.removeEventListener("abort", onAbort);
+            onAbort = undefined;
+          }
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        },
+      );
+    });
   }
   private async dispatchOperation(
     op: string,
@@ -425,9 +502,11 @@ export class TabManager {
     threadKey: string,
     request: Readonly<Record<string, unknown>>,
     deadline: number,
+    signal: AbortSignal,
     requestUploadRoots?: ReadonlyArray<string>,
   ): Promise<TabRequestResult> {
-    if (op === "open") return this.handleOpen(requestId, threadKey, request, deadline);
+    if (signal.aborted) return { outcome: refused("expired") };
+    if (op === "open") return this.handleOpen(requestId, threadKey, request, deadline, signal);
     if (op === "list_tabs") return { outcome: await this.handleListTabs(threadKey) };
     if (op === "select_tab") return { outcome: await this.handleSelectTab(threadKey, request) };
     if (op === "list_popups") return { outcome: await handleListPopups(this.popupOpsDeps(), threadKey, request) };
@@ -440,35 +519,40 @@ export class TabManager {
     if ("kind" in resolved) {
       return { outcome: resolved };
     }
-    return this.enqueueTabOp(resolved, async () => {
-      if (this.disposed) {
-        return { outcome: refused("disconnected") };
-      }
-      if (resolved.closed || resolved.page.isClosed()) {
-        return { outcome: refused("tab_closed") };
-      }
-      if (this.monotonicNow() >= deadline) {
-        return { outcome: refused("expired") };
-      }
-      if (op === "close") {
-        if (isHumanTakeoverActive(resolved.page)) return { outcome: refused("user_in_control") };
-        await this.closeTabInternal(resolved);
-        return { outcome: dispatchedOk(requestId) };
-      }
-      const handle = this.toLiveTabHandle(resolved);
-      const outcome = await executeTabOp({
-        tab: handle,
-        op,
-        requestId,
-        request,
-        deadline,
-        monotonicNow: this.monotonicNow,
-        allowedUploadRoots: requestUploadRoots ?? this.allowedUploadRoots,
-        allowLoopbackEgress: this.allowLoopbackEgress,
-      });
-      resolved.lastUsedAt = this.wallNow();
-      return { outcome };
-    });
+    return this.enqueueTabOp(
+      resolved,
+      async () => {
+        if (this.disposed) {
+          return { outcome: refused("disconnected") };
+        }
+        if (resolved.closed || resolved.page.isClosed()) {
+          return { outcome: refused("tab_closed") };
+        }
+        if (signal.aborted || this.monotonicNow() >= deadline) {
+          return { outcome: refused("expired") };
+        }
+        if (op === "close") {
+          if (isHumanTakeoverActive(resolved.page)) return { outcome: refused("user_in_control") };
+          await this.closeTabInternal(resolved);
+          return { outcome: dispatchedOk(requestId) };
+        }
+        const handle = this.toLiveTabHandle(resolved);
+        const outcome = await executeTabOp({
+          tab: handle,
+          op,
+          requestId,
+          request,
+          deadline,
+          monotonicNow: this.monotonicNow,
+          allowedUploadRoots: requestUploadRoots ?? this.allowedUploadRoots,
+          allowLoopbackEgress: this.allowLoopbackEgress,
+          signal,
+        });
+        resolved.lastUsedAt = this.wallNow();
+        return { outcome };
+      },
+      { signal, value: { outcome: refused("expired") } },
+    );
   }
   private resolveTab(threadKey: string, ref: AgentTabRef): ManagedTab | ScreenTabOutcome {
     if (ref.threadId !== threadKey) {
@@ -621,13 +705,15 @@ export class TabManager {
     threadKey: string,
     request: Readonly<Record<string, unknown>>,
     deadline: number,
+    signal: AbortSignal,
   ): Promise<TabRequestResult> {
     if (this.disposed) return { outcome: refused("disconnected") };
+    const isExpired = (): boolean => signal.aborted || this.monotonicNow() >= deadline;
     const url = request["url"];
     if (typeof url !== "string" || !isAllowedNavigationUrl(url, { allowLoopback: this.allowLoopbackEgress })) {
       return { outcome: refused("params_not_allowed") };
     }
-    if (this.monotonicNow() >= deadline) {
+    if (isExpired()) {
       return { outcome: refused("expired") };
     }
     if (!this.reserveOpenSlot(threadKey)) {
@@ -643,6 +729,9 @@ export class TabManager {
     let tabCreated = false;
     let tab: ManagedTab;
     try {
+      if (isExpired()) {
+        return { outcome: refused("expired") };
+      }
       let ensured: Awaited<ReturnType<TabManager["ensureBrowser"]>>;
       try {
         ensured = await this.ensureBrowser(Math.max(100, deadline - this.monotonicNow()));
@@ -661,17 +750,21 @@ export class TabManager {
           },
         };
       }
-      if (this.monotonicNow() >= deadline) {
+      if (isExpired()) {
         return { outcome: refused("expired") };
       }
       const context = await this.ensureContext(ensured.browser, threadKey);
-      if (this.monotonicNow() >= deadline) {
+      if (isExpired()) {
         return { outcome: refused("expired") };
       }
       const page = await context.newPage();
       if (this.disposed || this.browser !== ensured.browser) {
         await page.close().catch(() => undefined); await context.close().catch(() => undefined);
         return { outcome: refused("disconnected") };
+      }
+      if (isExpired()) {
+        await page.close().catch(() => undefined);
+        return { outcome: refused("expired") };
       }
       const tabId = `tab-${this.epoch.slice(0, 8)}-${this.nextTabSeq}`;
       this.nextTabSeq += 1;
@@ -692,16 +785,31 @@ export class TabManager {
         await this.closeEmptyContext(threadKey);
       }
     }
+    if (isExpired()) {
+      tab.navigatingByHelper = false;
+      await this.closeTabInternal(tab);
+      return { outcome: refused("expired") };
+    }
     try {
       const remaining = Math.max(100, deadline - this.monotonicNow());
       if (url.toLowerCase() !== "about:blank") {
-        await tab.page.goto(url, remaining);
+        await runPageNavWithAbort(tab.page, () => tab.page.goto(url, remaining, signal), signal);
+      }
+      if (signal.aborted) {
+        tab.navigatingByHelper = false;
+        await this.closeTabInternal(tab);
+        return { outcome: { kind: "unknown", reason: "lost_channel" } };
       }
       const finalUrl = tab.page.url() || url;
       const title = await tab.page.title().catch(() => "");
       if (this.disposed || tab.closed) {
         await this.closeTabInternal(tab);
         return { outcome: refused("disconnected") };
+      }
+      if (signal.aborted) {
+        tab.navigatingByHelper = false;
+        await this.closeTabInternal(tab);
+        return { outcome: { kind: "unknown", reason: "lost_channel" } };
       }
       tab.lastUrl = finalUrl;
       tab.lastTitle = title;
@@ -733,56 +841,15 @@ export class TabManager {
     }
   }
   private wirePageEvents(tab: ManagedTab): void {
-    const pushLog = (kind: LogKind, text: string, network?: LogEntry["network"]): void => {
-      const entry: LogEntry = {
-        seq: tab.nextLogSeq,
-        timestamp: this.wallNow(),
-        kind,
-        text,
-        ...(network ? { network } : {}),
-      };
-      tab.nextLogSeq += 1;
-      tab.logs.push(entry);
-      if (tab.logs.length > LOG_BUFFER_LIMIT) {
-        tab.logs.shift();
-        tab.droppedLogs += 1;
-      }
-    };
-    tab.page.onConsole((kind, text) => {
-      pushLog(kind, text);
-    });
-    tab.page.onPageError((message) => {
-      pushLog("exception", message);
-    });
-    tab.page.onRequestFailed((info) => {
-      pushLog("network_failed", info.failureText, {
-        method: info.method,
-        url: info.url,
-        ...(info.status !== undefined ? { status: info.status } : {}),
-      });
-    });
-    tab.page.onDialog((dialog) => {
-      tab.pendingDialog = dialog;
-    });
-    tab.page.onMainFrameNavigated((url) => {
-      if (tab.navigatingByHelper) return;
-      tab.lastUrl = url;
-      tab.surfaceGeneration += 1;
-      const current = tab.history[tab.historyIndex];
-      if (current !== url) {
-        tab.history = tab.history.slice(0, tab.historyIndex + 1);
-        tab.history.push(url);
-        if (tab.history.length > 512) tab.history.shift();
-        tab.historyIndex = tab.history.length - 1;
-      }
-    });
-    tab.page.onDocumentReplaced?.(() => { this.guards.onDocumentReplaced(tab.tabId, { forceCrossDoc: true }); });
-    tab.page.onClose(() => {
-      if (!tab.closed) {
-        void this.closeTabInternal(tab).then(() => {
+    wireManagedTabPageEvents({
+      tab,
+      wallNow: this.wallNow,
+      guards: this.guards,
+      onPageClosed: (closedTab) => {
+        void this.closeTabInternal(closedTab).then(() => {
           if (this.tabs.size === 0 && this.pendingOpensTotal === 0) return this.shutdownBrowser();
         });
-      }
+      },
     });
   }
   private async closeTabInternal(tab: ManagedTab): Promise<void> {
@@ -835,26 +902,8 @@ export class TabManager {
       await proxy.close().catch(() => undefined);
     }
   }
-  private async buildSummary(tab: ManagedTab): Promise<AgentTabSummary> {
-    const rawUrl = tab.page.isClosed() ? tab.lastUrl : tab.page.url() || tab.lastUrl;
-    const rawTitle = tab.page.isClosed() || tab.pendingDialog !== null ? tab.lastTitle : await tab.page.title().catch(() => tab.lastTitle);
-    tab.lastUrl = rawUrl;
-    tab.lastTitle = rawTitle;
-    return {
-      tabId: tab.tabId,
-      url: tab.isPopup ? scrubPopupUrl(rawUrl) : redactUrl(rawUrl),
-      title: redactText(rawTitle),
-      loading: tab.navPhase === "loading",
-      canGoBack: tab.historyIndex > 0,
-      canGoForward: tab.historyIndex < tab.history.length - 1,
-      controller: isHumanTakeoverActive(tab.page) ? "human" : this.guards.controllerOf(tab.tabId),
-      navPhase: tab.navPhase,
-      surfaceGeneration: tab.surfaceGeneration,
-      kept: tab.kept,
-      ...(tab.keptReason !== undefined ? { keptReason: tab.keptReason } : {}),
-      ...(tab.isPopup ? { isPopup: true, adopted: tab.adopted === true } : {}),
-      ...(tab.openerTabId !== undefined ? { openerTabId: tab.openerTabId } : {}),
-    };
+  private buildSummary(tab: ManagedTab): Promise<AgentTabSummary> {
+    return buildManagedTabSummary(tab, this.guards);
   }
   private popupOpsDeps() {
     return {
@@ -873,48 +922,17 @@ export class TabManager {
     const value = { tabs: summaries };
     return fitsValueBudget(value) ? { kind: "ok", value } : refused("unavailable");
   }
-  private async handleSelectTab(
+  private handleSelectTab(
     threadKey: string,
     request: Readonly<Record<string, unknown>>,
   ): Promise<ScreenTabOutcome> {
-    const tabId = request["tabId"];
-    const url = request["url"];
-    if ((tabId !== undefined && typeof tabId !== "string") || (url !== undefined && typeof url !== "string")) {
-      return refused("params_not_allowed");
-    }
-    const wantTabId = typeof tabId === "string" && tabId.length > 0 ? tabId : undefined;
-    const wantUrl = typeof url === "string" && url.length > 0 ? url : undefined;
-    if (!wantTabId && !wantUrl) return refused("params_not_allowed");
-    const owned = [...this.tabs.values()].filter((t) => t.threadKey === threadKey && !t.closed && !t.page.isClosed());
-    let chosen: { readonly tab: ManagedTab; readonly summary: AgentTabSummary } | undefined;
-    if (wantTabId !== undefined) {
-      const candidate = owned.find((t) => t.tabId === wantTabId);
-      if (candidate) {
-        const summary = await this.buildSummary(candidate);
-        if (wantUrl === undefined || summary.url === wantUrl || summary.url.includes(wantUrl)) {
-          chosen = { tab: candidate, summary };
-        }
-      }
-    } else if (wantUrl !== undefined) {
-      let partial: { readonly tab: ManagedTab; readonly summary: AgentTabSummary } | undefined;
-      for (const candidate of owned) {
-        const summary = await this.buildSummary(candidate);
-        if (summary.url === wantUrl) {
-          chosen = { tab: candidate, summary };
-          break;
-        }
-        if (!partial && summary.url.includes(wantUrl)) partial = { tab: candidate, summary };
-      }
-      chosen ??= partial;
-    }
-    if (!chosen) return refused("tab_closed");
-    if (chosen.tab.isPopup) chosen.tab.adopted = true;
-    chosen.tab.lastUsedAt = this.wallNow();
-    return {
-      kind: "ok",
-      tabRef: { threadId: threadKey, tabId: chosen.tab.tabId, generation: chosen.tab.generation },
-      value: { owner: threadKey, url: chosen.summary.url, title: chosen.summary.title },
-    };
+    return selectOwnedManagedTab({
+      tabs: this.tabs.values(),
+      threadKey,
+      request,
+      wallNow: this.wallNow,
+      buildSummary: (tab) => this.buildSummary(tab),
+    });
   }
   private registerPopupPage(threadKey: string, page: PageLike, openerPage?: PageLike | null): void {
     if (this.disposed || page.isClosed()) return;
@@ -940,42 +958,12 @@ export class TabManager {
     void page.title().then((title) => { if (!tab.closed && title) tab.lastTitle = title; }).catch(() => undefined);
   }
   private toLiveTabHandle(tab: ManagedTab): LiveTabHandle {
-    const { wallNow, guards, allowLoopbackEgress } = this;
-    const buildSummary = () => this.buildSummary(tab);
-    return {
-      ref: { threadId: tab.threadKey, tabId: tab.tabId, generation: tab.generation },
-      page: tab.page, allowLoopbackEgress, guards,
-      bumpSurfaceGeneration() { tab.surfaceGeneration += 1; },
-      get surfaceGeneration() { return tab.surfaceGeneration; },
-      get navPhase() { return tab.navPhase; },
-      get canGoBack() { return tab.historyIndex > 0; },
-      get canGoForward() { return tab.historyIndex < tab.history.length - 1; },
-      get kept() { return tab.kept; },
-      get keptReason() { return tab.keptReason; },
-      get pendingDialog() { return tab.pendingDialog; },
-      get lastTitle() { return tab.lastTitle; },
-      get logs() { return tab.logs; },
-      get droppedLogs() { return tab.droppedLogs; },
-      touch() { tab.lastUsedAt = wallNow(); },
-      setNavState(phase, url, title) {
-        tab.navPhase = phase; tab.navigatingByHelper = phase === "loading";
-        if (url !== undefined) tab.lastUrl = url;
-        if (title !== undefined) tab.lastTitle = title;
-      },
-      recordNavigation(url) {
-        tab.surfaceGeneration += 1; tab.history = tab.history.slice(0, tab.historyIndex + 1); tab.history.push(url);
-        if (tab.history.length > 512) tab.history.shift();
-        tab.historyIndex = tab.history.length - 1;
-      },
-      stepHistory(direction, url) {
-        tab.surfaceGeneration += 1;
-        if (direction === "back" && tab.historyIndex > 0) tab.historyIndex -= 1;
-        else if (direction === "forward" && tab.historyIndex < tab.history.length - 1) tab.historyIndex += 1;
-        tab.history[tab.historyIndex] = url;
-      },
-      setKept(reason) { tab.kept = true; tab.keptAt = wallNow(); tab.keptReason = reason; },
-      clearPendingDialog() { tab.pendingDialog = null; },
-      getSummary: buildSummary,
-    };
+    return createLiveTabHandle({
+      tab,
+      wallNow: this.wallNow,
+      guards: this.guards,
+      allowLoopbackEgress: this.allowLoopbackEgress,
+      buildSummary: (target) => this.buildSummary(target),
+    });
   }
 }
