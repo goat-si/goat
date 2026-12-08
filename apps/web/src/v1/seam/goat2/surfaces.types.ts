@@ -280,7 +280,7 @@ export declare const SidebarResizeHandle: ComponentType<{
 }>;
 
 /** Left-rail destination IDs (lifted v1 destinationRail.logic.ts via sidebar/railPrefs.ts, G23 Item D). */
-export type Goat2RailDestinationId = "activity" | "decisions" | "usage" | "pullRequests" | "memory" | "scheduled" | "fleet";
+export type Goat2RailDestinationId = "activity" | "decisions" | "usage" | "pullRequests" | "memory" | "scheduled" | "fleet" | "artifacts";
 export interface Goat2RailPrefs {
   readonly order: string[];
   readonly shown: string[];
@@ -293,6 +293,8 @@ export interface ResolvedGoat2RailDestination {
 export interface Goat2RailContextOverrides {
   readonly pullRequestsSupported?: boolean | undefined;
   readonly memoryAvailable?: boolean | undefined;
+  /** GOAT Artifacts P1-D: host_status.artifacts; Artifacts is on the rail only while it is true. */
+  readonly artifactsAvailable?: boolean | undefined;
 }
 export declare function resolveGoat2RailDestinations(prefs?: Goat2RailPrefs, context?: Goat2RailContextOverrides): ResolvedGoat2RailDestination[];
 export declare function isGoat2RailCustomized(prefs?: Goat2RailPrefs, context?: Goat2RailContextOverrides): boolean;

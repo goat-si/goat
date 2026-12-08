@@ -6,7 +6,7 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{HostAdmission, HostDiskPressure, HostPressure};
@@ -21,6 +21,21 @@ use crate::stall::StallRecorder;
 use crate::util::now_rfc3339;
 
 const STALL_SUMMARY_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+/// This machine's Pen node runs behind the goat2-pen the host ships (an app or runtime update replaced the binary
+/// without restarting the node). Such a node has no `service.dial`, so every service stream costs a
+/// `goat2-pen pipe` process. Shown in every snapshot while it lasts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PenNodeProblem {
+    /// "older" (its version is older) or "no_service_dial" (no version to compare and no service.dial).
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_version: Option<String>,
+    pub bundled_version: String,
+    /// What the host did about it, or why it left the node alone.
+    pub action: String,
+}
 
 /// The data folder is on a volume the thread store cannot trust (Windows: not a local NTFS or
 /// ReFS drive, see goat2-thread-store `data_dir_volume_problem`): thread writes there are refused.
@@ -104,6 +119,8 @@ pub struct HostDiagnosticsSnapshot {
     pub storage: Option<StorageUsageReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir_volume: Option<DataDirVolumeProblem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pen_node: Option<PenNodeProblem>,
     /// Workspace folders whose disk checks do not answer (the host's bounded folder probes), with
     /// the host's hint (on macOS: the privacy prompt or Full Disk Access); empty when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -213,6 +230,7 @@ struct Inner {
     strays: StrayProcessMonitor,
     storage: StorageConsentGuard,
     data_dir_volume: OnceLock<DataDirVolumeProblem>,
+    pen_node: Mutex<Option<PenNodeProblem>>,
 }
 
 /// Unified host diagnostics service bundling structured logs, stray monitoring, and storage guard.
@@ -243,6 +261,7 @@ impl HostDiagnostics {
                 strays,
                 storage,
                 data_dir_volume: OnceLock::new(),
+                pen_node: Mutex::new(None),
             }),
         }
     }
@@ -299,6 +318,41 @@ impl HostDiagnostics {
                 serde_json::to_value(&report).ok(),
             );
         });
+    }
+
+    /// Record the Pen node's state against the bundled goat2-pen (None: in step). The host log gets one warning per
+    /// new problem, never one per check; every snapshot shows the latest.
+    pub fn report_pen_node(&self, problem: Option<PenNodeProblem>) {
+        let mut slot = self
+            .inner
+            .pen_node
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *slot == problem {
+            return;
+        }
+        if let Some(p) = &problem {
+            self.inner.host_log.record(
+                HostLogLevel::Warn,
+                "pen_node",
+                format!(
+                    "the Pen node runs {} while this host ships goat2-pen {}; without service.dial every peer stream runs a goat2-pen pipe process ({})",
+                    p.running_version.as_deref().unwrap_or("an unversioned build"),
+                    p.bundled_version,
+                    p.action
+                ),
+                Some(serde_json::json!({ "kind": p.kind })),
+            );
+        }
+        *slot = problem;
+    }
+
+    fn pen_node(&self) -> Option<PenNodeProblem> {
+        self.inner
+            .pen_node
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn strays(&self) -> &StrayProcessMonitor {
@@ -409,6 +463,7 @@ impl HostDiagnostics {
             strays,
             storage,
             data_dir_volume: self.inner.data_dir_volume.get().cloned(),
+            pen_node: self.pen_node(),
             folders_not_responding: Vec::new(),
             memory_withdrawals: None,
             host_log: host_log_stats,
@@ -832,5 +887,39 @@ mod tests {
         assert!(logged[0].message.contains("an exFAT volume"));
         let value = serde_json::to_value(&snap).unwrap();
         assert_eq!(value["dataDirVolume"]["kind"], "an exFAT volume");
+    }
+
+    #[tokio::test]
+    async fn a_pen_node_problem_is_logged_once_shown_and_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_data_dir(dir.path());
+        let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "env".into()).unwrap();
+        let problem = PenNodeProblem {
+            kind: "no_service_dial".into(),
+            running_version: None,
+            bundled_version: "pen 0.1.0-nightly.20261207.5".into(),
+            action: "restarting it onto the bundled goat2-pen".into(),
+        };
+        diagnostics.report_pen_node(Some(problem.clone()));
+        diagnostics.report_pen_node(Some(problem.clone()));
+        let snap = diagnostics
+            .collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None)
+            .await;
+        assert_eq!(snap.pen_node.as_ref(), Some(&problem));
+        let logged = snap
+            .recent_logs
+            .iter()
+            .filter(|e| e.category == "pen_node")
+            .count();
+        assert_eq!(logged, 1);
+        assert_eq!(
+            serde_json::to_value(&snap).unwrap()["penNode"]["kind"],
+            "no_service_dial"
+        );
+        diagnostics.report_pen_node(None);
+        let snap = diagnostics
+            .collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None)
+            .await;
+        assert!(snap.pen_node.is_none());
     }
 }

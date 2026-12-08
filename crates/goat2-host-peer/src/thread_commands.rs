@@ -10,6 +10,8 @@ use goat2_contracts::{ClientFrame, MachineRef};
 pub enum ThreadCommandKind {
     /// send_input, stop_thread, resolve_request: `ui_thread_control/1`.
     Control,
+    /// Artifact commands: `ui_thread_control.artifacts/1`.
+    Artifacts,
     /// mark_read: `ui_thread_control.mark_read/1`.
     MarkRead,
     /// Everything else in this list: `ui_thread_control.commands/1`.
@@ -53,6 +55,14 @@ macro_rules! forwarded {
             | ClientFrame::StopThread { machine: $bind, .. }
             | ClientFrame::ResolveRequest { machine: $bind, .. } => {
                 $body(ThreadCommandKind::Control)
+            }
+            ClientFrame::ArtifactList { machine: $bind, .. }
+            | ClientFrame::ArtifactGet { machine: $bind, .. }
+            | ClientFrame::ArtifactReadText { machine: $bind, .. }
+            | ClientFrame::ArtifactCreate { machine: $bind, .. }
+            | ClientFrame::ArtifactPromote { machine: $bind, .. }
+            | ClientFrame::ArtifactRestore { machine: $bind, .. } => {
+                $body(ThreadCommandKind::Artifacts)
             }
             ClientFrame::MarkRead { machine: $bind, .. } => $body(ThreadCommandKind::MarkRead),
             ClientFrame::ChangeThread { machine: $bind, .. }

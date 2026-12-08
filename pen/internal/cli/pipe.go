@@ -162,15 +162,29 @@ func RunPipe(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), sessionStopSignals()...)
 	defer cancel()
+	// Nothing left to read the output (the program that started this pipe is gone): end the session and exit.
+	var orphaned atomic.Bool
+	stopWatch := watchReader(stdout, func() {
+		orphaned.Store(true)
+		cancel()
+	})
+	defer stopWatch()
+	die = func(err error) int {
+		if orphaned.Load() {
+			err = errors.New("nothing reads its output any more (the program that started it ended); session closed")
+		}
+		fmt.Fprintln(stderr, "goat2-pen pipe:", err)
+		return 255
+	}
 	if tok := daemon.LoadEntitlementToken(st); tok != "" {
 		ctx = relay.WithEntitlement(ctx, tok)
 	}
 	self := p.id.NodeID()
-	revoked, stopWatch, err := watchRevoked(st, p, m)
+	revoked, stopRevokedWatch, err := watchRevoked(st, p, m)
 	if err != nil {
 		return die(err)
 	}
-	defer stopWatch()
+	defer stopRevokedWatch()
 	// The exact form writes nothing to stderr before its ready line, so it never traces.
 	var tr *openTrace
 	if !exact {

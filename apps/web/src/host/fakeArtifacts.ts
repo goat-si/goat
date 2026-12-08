@@ -1,0 +1,237 @@
+// The demo host's durable artifacts (GOAT Artifacts P1-D, scene "artifacts"): an in-memory store per machine that
+// answers the UI socket's artifact frames as goat2-host does (docs/design/artifacts-p1d.md section 2), publishes
+// artifact_updated to subscribers, and opens renders at the dev server's demo render route (vite.config.ts), which sends
+// the real route's frame headers. Not a store: nothing is persisted, there is no storage bridge.
+import type { ArtifactRecord, ArtifactVersionRecord, HostFrame, MachineRef } from "@goat2/contracts-rs";
+
+export type FakeArtifactAnswer =
+  | { readonly ok: true; readonly value: Record<string, unknown> }
+  | { readonly ok: false; readonly code: string; readonly reason: string; readonly message: string };
+
+interface StoredArtifact {
+  record: ArtifactRecord;
+  versions: { readonly record: ArtifactVersionRecord; readonly text: string }[];
+}
+
+interface Scope {
+  readonly artifacts: Map<string, StoredArtifact>;
+  readonly subs: Set<string>;
+  /** clientRequestId -> the write it made (the store's request ledger). */
+  readonly ledger: Map<string, { readonly args: string; readonly artifactId: string; readonly version: number }>;
+}
+
+/** The dev server route that keeps a demo frame's text and serves it with the render route's headers (vite.config.ts):
+ * POST {html, ancestor} answers {token}; GET <path>/<token>/index.html serves it. */
+export const DEMO_ARTIFACT_RENDER_PATH = "/__goat2-demo/artifact-render";
+
+function hex(n: number): string {
+  return n.toString(16).padStart(8, "0");
+}
+
+/** FNV-1a stand-in for the store's SHA-256 (the demo only needs a stable, text-dependent value). */
+function demoHash(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return hex(h).repeat(8);
+}
+
+export interface FakeArtifactSeed {
+  readonly machine: MachineRef | null;
+  readonly title: string;
+  readonly kind: string;
+  readonly projectId?: string;
+  readonly threadId?: string;
+  /** Oldest first; one version per entry. */
+  readonly texts: readonly string[];
+  readonly createdAtMs: number;
+}
+
+export class FakeArtifacts {
+  private readonly scopes = new Map<string, Scope>();
+  private seq = 0;
+  private renders = 0;
+  private readonly emit: (frame: HostFrame) => void;
+  private readonly now: () => number;
+  constructor(emit: (frame: HostFrame) => void, now: () => number) {
+    this.emit = emit;
+    this.now = now;
+  }
+
+  private scope(machine: MachineRef | null | undefined): Scope {
+    const key = machine ? machine.nodeId : "";
+    let scope = this.scopes.get(key);
+    if (!scope) {
+      scope = { artifacts: new Map(), subs: new Set(), ledger: new Map() };
+      this.scopes.set(key, scope);
+    }
+    return scope;
+  }
+
+  private nextId(prefix: string): string {
+    this.seq += 1;
+    return prefix + "_demo" + String(this.seq).padStart(4, "0");
+  }
+
+  seed(seed: FakeArtifactSeed) {
+    const scope = this.scope(seed.machine);
+    const artifactId = this.nextId("art");
+    const stored: StoredArtifact = { record: undefined as unknown as ArtifactRecord, versions: [] };
+    seed.texts.forEach((text, index) => {
+      const at = seed.createdAtMs + index * 60_000;
+      stored.versions.push({ text, record: this.versionRecord(artifactId, index + 1, text, index === 0 ? "create" : "replace", at) });
+    });
+    const latest = stored.versions[stored.versions.length - 1];
+    if (!latest) return;
+    stored.record = {
+      artifactId, title: seed.title, kind: seed.kind, status: "active",
+      ...(seed.projectId ? { projectId: seed.projectId } : {}),
+      ...(seed.threadId ? { threadId: seed.threadId } : {}),
+      latestVersion: latest.record.version, latestVersionId: latest.record.versionId,
+      capabilities: { ai: false, storage: false, offlineSnapshot: false, share: false },
+      origin: "local", createdAtMs: seed.createdAtMs, updatedAtMs: latest.record.createdAtMs,
+    };
+    scope.artifacts.set(artifactId, stored);
+  }
+
+  private versionRecord(artifactId: string, version: number, text: string, change: string, at: number): ArtifactVersionRecord {
+    const bytes = new TextEncoder().encode(text).length;
+    return { artifactId, version, versionId: this.nextId("ver"), contentSha256: demoHash(text), rawBytes: bytes, storedBytes: bytes, pinned: false, change, createdAtMs: at };
+  }
+
+  subscribe(subId: string, machine: MachineRef | null | undefined) {
+    this.scope(machine).subs.add(subId);
+  }
+
+  unsubscribe(subId: string): boolean {
+    for (const scope of this.scopes.values()) if (scope.subs.delete(subId)) return true;
+    return false;
+  }
+
+  private publish(scope: Scope, artifact: ArtifactRecord) {
+    for (const subId of scope.subs) this.emit({ type: "artifact_updated", subId, artifact });
+  }
+
+  /** One of the six artifact command frames; null when the frame is not one of them. */
+  command(frame: { readonly type: string; readonly clientRequestId?: string; readonly machine?: MachineRef } & Record<string, unknown>, shellOrigin: string): FakeArtifactAnswer | Promise<FakeArtifactAnswer> | null {
+    const scope = this.scope(frame.machine);
+    const find = (id: unknown) => (typeof id === "string" ? scope.artifacts.get(id) : undefined);
+    const missing: FakeArtifactAnswer = { ok: false, code: "not_found", reason: "not_found", message: "No such artifact." };
+    switch (frame.type) {
+      case "artifact_list": {
+        const limit = typeof frame.limit === "number" ? Math.min(Math.max(frame.limit, 1), 100) : 50;
+        const all = [...scope.artifacts.values()].map((a) => a.record)
+          .filter((a) => (typeof frame.projectId !== "string" || a.projectId === frame.projectId) && (typeof frame.threadId !== "string" || a.threadId === frame.threadId))
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+        const start = typeof frame.cursor === "string" ? Number(frame.cursor) || 0 : 0;
+        const page = all.slice(start, start + limit);
+        return { ok: true, value: { artifactList: { artifacts: page, ...(start + limit < all.length ? { nextCursor: String(start + limit) } : {}) } } };
+      }
+      case "artifact_get": {
+        const a = find(frame.artifactId);
+        if (!a) return missing;
+        return { ok: true, value: { artifactDetail: { artifact: a.record, versions: [...a.versions].reverse().map((v) => v.record) } } };
+      }
+      case "artifact_read_text": {
+        const a = find(frame.artifactId);
+        if (!a) return missing;
+        const v = typeof frame.version === "number" ? a.versions.find((x) => x.record.version === frame.version) : a.versions[a.versions.length - 1];
+        if (!v) return { ok: false, code: "not_found", reason: "not_found", message: "No such version." };
+        return { ok: true, value: { artifactText: { artifact: a.record, version: v.record, text: v.text } } };
+      }
+      case "artifact_create":
+      case "artifact_promote":
+      case "artifact_restore":
+        return this.write(scope, frame);
+      case "artifact_render_open": {
+        const a = find(frame.artifactId);
+        if (!a) return missing;
+        if (a.record.kind !== "html") return { ok: false, code: "invalid_request", reason: "unsupported_kind", message: "Only HTML artifacts render in a frame." };
+        const v = typeof frame.version === "number" ? a.versions.find((x) => x.record.version === frame.version) : a.versions[a.versions.length - 1];
+        if (!v) return { ok: false, code: "not_found", reason: "not_found", message: "No such version." };
+        this.renders += 1;
+        const frameGeneration = this.renders;
+        const record = a.record;
+        return fetch(DEMO_ARTIFACT_RENDER_PATH, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ html: v.text, ancestor: shellOrigin }) })
+          .then((response) => (response.ok ? response.json() as Promise<{ readonly token?: string }> : Promise.reject(new Error(String(response.status)))))
+          .then((body): FakeArtifactAnswer => ({ ok: true, value: { artifactRender: {
+            renderUrl: DEMO_ARTIFACT_RENDER_PATH + "/" + String(body.token) + "/index.html", expiresAt: this.now() + 3_600_000,
+            artifactId: record.artifactId, version: v.record.version, versionId: v.record.versionId, contentSha256: v.record.contentSha256,
+            frameGeneration, capabilities: { storage: false },
+          } } }))
+          .catch((): FakeArtifactAnswer => ({ ok: false, code: "unavailable", reason: "not_available", message: "The demo render route is not served here." }));
+      }
+      default:
+        return null;
+    }
+  }
+
+  private write(scope: Scope, frame: { readonly type: string; readonly clientRequestId?: string } & Record<string, unknown>): FakeArtifactAnswer {
+    const key = frame.clientRequestId ?? "";
+    const args = JSON.stringify({ ...frame, reqId: undefined, clientRequestId: undefined });
+    const prior = key ? scope.ledger.get(key) : undefined;
+    if (prior) {
+      if (prior.args !== args) return { ok: false, code: "conflict", reason: "idempotency_conflict", message: "This request key was used for another write." };
+      const a = scope.artifacts.get(prior.artifactId);
+      const v = a?.versions.find((x) => x.record.version === prior.version);
+      if (a && v) return { ok: true, value: { artifactWrite: { artifact: a.record, version: v.record, replayed: true } } };
+    }
+    const at = this.now();
+    let stored: StoredArtifact;
+    let version: { readonly record: ArtifactVersionRecord; readonly text: string };
+    if (frame.type === "artifact_restore") {
+      const a = typeof frame.artifactId === "string" ? scope.artifacts.get(frame.artifactId) : undefined;
+      if (!a) return { ok: false, code: "not_found", reason: "not_found", message: "No such artifact." };
+      if (frame.expectedVersion !== a.record.latestVersion) return { ok: false, code: "conflict", reason: "version_conflict", message: "The artifact changed; open its latest version and try again." };
+      const from = a.versions.find((x) => x.record.version === frame.version);
+      if (!from) return { ok: false, code: "not_found", reason: "not_found", message: "No such version." };
+      stored = a;
+      version = { text: from.text, record: this.versionRecord(a.record.artifactId, a.record.latestVersion + 1, from.text, "restore", at) };
+      a.versions.push(version);
+    } else {
+      const text = frame.type === "artifact_promote" ? "<!doctype html><html><body><p>" + String(frame.path ?? "") + "</p></body></html>" : String(frame.text ?? "");
+      const artifactId = this.nextId("art");
+      version = { text, record: this.versionRecord(artifactId, 1, text, "create", at) };
+      stored = { record: undefined as unknown as ArtifactRecord, versions: [version] };
+      const title = typeof frame.title === "string" && frame.title.trim() ? frame.title.trim() : "Untitled";
+      stored.record = {
+        artifactId, title, kind: typeof frame.kind === "string" ? frame.kind : "html", status: "active",
+        ...(typeof frame.projectId === "string" ? { projectId: frame.projectId } : {}),
+        ...(typeof frame.threadId === "string" ? { threadId: frame.threadId } : {}),
+        latestVersion: 1, latestVersionId: version.record.versionId,
+        capabilities: { ai: false, storage: false, offlineSnapshot: false, share: false },
+        origin: frame.type === "artifact_promote" ? "imported" : "local", createdAtMs: at, updatedAtMs: at,
+      };
+      scope.artifacts.set(artifactId, stored);
+    }
+    stored.record = { ...stored.record, latestVersion: version.record.version, latestVersionId: version.record.versionId, updatedAtMs: at };
+    if (key) scope.ledger.set(key, { args, artifactId: stored.record.artifactId, version: version.record.version });
+    this.publish(scope, stored.record);
+    return { ok: true, value: { artifactWrite: { artifact: stored.record, version: version.record, replayed: false } } };
+  }
+}
+
+/** Scene "artifacts": a few artifacts on this machine (two with several versions) and one on Mac Studio. */
+export function seedDemoArtifacts(store: FakeArtifacts, nowMs: number) {
+  const hour = 3_600_000;
+  const page = (title: string, body: string) => "<!doctype html><html><head><meta charset=utf-8><title>" + title + "</title><style>body{font:14px system-ui,sans-serif;margin:24px;color:#111}h1{font-size:18px}li{margin:4px 0}</style></head><body>" + body + "</body></html>";
+  store.seed({
+    machine: null, title: "Sidebar flicker report", kind: "html", projectId: "api-server", threadId: "t-billing", createdAtMs: nowMs - 6 * hour,
+    texts: [
+      page("Sidebar flicker report", "<h1 id=t>Sidebar flicker report</h1><p>Rows remount on every switch.</p>"),
+      page("Sidebar flicker report", "<h1 id=t>Sidebar flicker report</h1><p>Rows keep their keys.</p><ul><li>Keyed by thread id</li></ul>"),
+      page("Sidebar flicker report", "<h1 id=t>Sidebar flicker report v3</h1><p>Rows keep their keys.</p><ul><li>Keyed by thread id</li><li>Memoized row renderer</li></ul>"),
+    ],
+  });
+  store.seed({
+    machine: null, title: "Release checklist", kind: "markdown", projectId: "api-server", createdAtMs: nowMs - 26 * hour,
+    texts: ["# Release checklist\n\n- [ ] Tag\n- [ ] Notes\n", "# Release checklist\n\n- [x] Tag\n- [ ] Notes\n- [ ] Announce\n"],
+  });
+  store.seed({
+    machine: null, title: "Deploy flow", kind: "mermaid", projectId: "web-dashboard", createdAtMs: nowMs - 3 * hour,
+    texts: ["flowchart LR\n  A[Build] --> B[Test] --> C[Deploy]\n"],
+  });
+  store.seed({
+    machine: { nodeId: "studio-node", name: "Mac Studio" }, title: "Fleet load dashboard", kind: "html", projectId: "goat", createdAtMs: nowMs - 2 * hour,
+    texts: [page("Fleet load dashboard", "<h1 id=t>Fleet load dashboard</h1><p>Served by Mac Studio.</p>")],
+  });
+}

@@ -23,7 +23,7 @@ mod tests;
 pub use host_diagnostics::{
     AgentMemoryLimitReport, DataDirVolumeProblem, ForgeQuotaBucket, ForgeQuotaDiagnostics,
     ForgeQuotaPause, HostDiagnostics, HostDiagnosticsOptions, HostDiagnosticsSnapshot,
-    MemoryWithdrawalCounts, StallSummary,
+    MemoryWithdrawalCounts, PenNodeProblem, StallSummary,
 };
 pub use host_log::{
     DEFAULT_RING_CAPACITY, HOST_LOG_MAX_BYTES, HOST_LOG_MAX_FILES, HostLogEntry, HostLogLayer,

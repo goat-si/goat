@@ -33,7 +33,7 @@ async fn rig(artifacts: bool) -> Rig {
     let (host, codex, data) = if artifacts {
         make_host_with_artifacts().await
     } else {
-        make_host().await
+        make_host_without_artifacts().await
     };
     codex.set_supports_plan_mode(true);
     // The workspace is its own folder: a thread rooted in the data dir has no workspace root.

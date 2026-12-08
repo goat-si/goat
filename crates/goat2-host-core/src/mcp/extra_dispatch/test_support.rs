@@ -77,6 +77,14 @@ pub async fn make_host_with_forge_in(
     make_host_configured(cua_desk, app_engine, forge, scratch, |_| {}).await
 }
 
+/// [make_host] with the artifact store explicitly switched off.
+pub async fn make_host_without_artifacts() -> (Host, FakeEngine, tempfile::TempDir) {
+    make_host_configured(None, None, None, None, |opts| {
+        opts.artifacts_store_enabled = Some(false);
+    })
+    .await
+}
+
 /// [make_host] with the artifact store switched on (GOAT Artifacts P1-B tests).
 pub async fn make_host_with_artifacts() -> (Host, FakeEngine, tempfile::TempDir) {
     make_host_configured(None, None, None, None, |opts| {

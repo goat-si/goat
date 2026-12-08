@@ -18,6 +18,7 @@ import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { FakeMemory, type MemorySceneKind } from "./fakeMemory.ts";
+import { FakeArtifacts } from "./fakeArtifacts.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
 import { searchFakeThreads } from "./fakeSearch.ts";
 import { createProject, deleteProject, openProjectFolder, updateProject, type ProjectOutcome } from "./fakeProjects.ts";
@@ -31,6 +32,10 @@ import type {
 } from "./wire.ts";
 
 type FakeCommandFrame = Extract<ClientFrame, { reqId: string; clientRequestId: string }>;
+type ArtifactCommandFrame = Extract<FakeCommandFrame, { type: `artifact_${string}` }>;
+function isArtifactFrame(frame: FakeCommandFrame): frame is ArtifactCommandFrame {
+  return frame.type.startsWith("artifact_");
+}
 function isClientSettingsFrame(frame: FakeCommandFrame): frame is Extract<FakeCommandFrame, { type: "client_settings_get" | "client_settings_update" }> {
   const type = (frame as { type: string }).type;
   return type === "client_settings_get" || type === "client_settings_update";
@@ -613,6 +618,14 @@ export class FakeHost implements Transport {
     return this.memory;
   }
   enableDiskUsageScene() { this.setDiskUsageSceneLevel("elevated"); }
+  /** GOAT Artifacts P1-D (scene "artifacts"): host_status.artifacts and remoteArtifacts, the artifact frames and feed
+   * answered from fakeArtifacts.ts. Off until enabled, as on a host without the store. */
+  private artifacts: FakeArtifacts | null = null;
+  enableArtifacts(): FakeArtifacts {
+    this.artifacts = new FakeArtifacts((frame) => this.emit(frame), () => Date.parse(this.opts.now()));
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+    return this.artifacts;
+  }
   setDiskUsageSceneLevel(level: "ok" | "elevated" | "critical") {
     this.diskUsageSceneLevel = level;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
@@ -663,6 +676,7 @@ export class FakeHost implements Transport {
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
       ...(this.lanScene !== null ? { lanConnections: this.lanStatus() } : {}),
       ...(this.fleetProviders !== null ? { remoteSettings: true } : {}),
+      ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
       remoteThreadContext: true } as HostFrame);
   }
   /** Connections on this network as goat2-host reports them (host_status.lanConnections, docs/design/pen-lan-off.md):
@@ -1266,6 +1280,7 @@ export class FakeHost implements Transport {
 
   /** Ends whatever stream a subId names (unsubscribe, or a subscribe that reuses the subId). */
   private dropSubscription(subId: string) {
+    this.artifacts?.unsubscribe(subId);
     this.cleanupSubs.delete(subId);
     this.cardSubs.delete(subId);
     this.threadSubs.delete(subId);
@@ -1507,6 +1522,10 @@ export class FakeHost implements Transport {
       case "permission_guide_reply":
       case "screen_tab_event":
         return;
+      case "subscribe_artifacts":
+        if (this.artifacts) this.artifacts.subscribe(frame.subId, frame.machine ?? null);
+        else this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Artifacts are not turned on on this machine" });
+        return;
       case "subscribe_memory":
         if (this.memory) this.memory.subscribe(frame.subId);
         else this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "memory is not available on this host" });
@@ -1521,6 +1540,24 @@ export class FakeHost implements Transport {
 
   // ------------------------------------------------------------ commands
   private command(frame: FakeCommandFrame) {
+    // GOAT Artifacts P1-D: answered before the dedupe cache like the host (reads are never cached; writes replay from
+    // the store's own request ledger).
+    if (isArtifactFrame(frame)) {
+      const raw = frame as unknown as { readonly type: string; readonly clientRequestId?: string; readonly machine?: MachineRef; readonly shell?: { readonly origin?: string } } & Record<string, unknown>;
+      const answered = this.artifacts?.command(raw, raw.shell?.origin ?? "") ?? null;
+      const reply = (answer: Awaited<NonNullable<typeof answered>> | null) => {
+        if (answer === null) {
+          this.emit({ ...this.unavailable("not_available", "unavailable", "Artifacts are not available in the demo host."), reqId: frame.reqId });
+        } else if (answer.ok) {
+          this.emit({ ...this.ok(answer.value as CommandValue), reqId: frame.reqId } as CommandResult);
+        } else {
+          this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: answer.code as CommandError["code"], reason: answer.reason, message: answer.message, retryable: false } } as CommandResult);
+        }
+      };
+      if (answered instanceof Promise) void answered.then(reply);
+      else reply(answered);
+      return;
+    }
     if (frame.type === "terminal_open") {
       this.openTerminal(frame);
       return;
@@ -1850,7 +1887,7 @@ export class FakeHost implements Transport {
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" } | ArtifactCommandFrame>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     const demo = this.world.forgePullRequests;
     const raw = frame as unknown as { type: string; pullRequest?: { number: number }; input?: { query?: string; assignees?: string[]; assigned?: boolean; milestone?: number | null } };
@@ -3413,9 +3450,6 @@ export class FakeHost implements Transport {
       }
       case "handoff_worktree":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
-      // The demo host keeps no durable artifacts (GOAT Artifacts P1-C renders them from the real host).
-      case "artifact_render_open":
-        return this.unavailable("not_available", "unavailable", "Artifacts are not available in the demo host.");
       // Like the real host's asset service (crates/goat2-host/src/assets), with data: URLs for the demo.
       case "create_asset_url": {
         const t = this.world.threads[frame.threadId];

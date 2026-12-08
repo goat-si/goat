@@ -263,4 +263,120 @@ describe("tool image output in timeline", () => {
     expect(container.textContent).not.toContain(OUTPUT_NOT_KEPT);
     stop();
   });
+
+  // Lane ENG-MEDIA: the output shapes the other engines now give a tool row, as the host stores them
+  // (image blocks with an attachment id). Each row shows its image beside the text it kept.
+  const engineRows: ReadonlyArray<{
+    readonly engine: string;
+    readonly toolName: string;
+    readonly input: unknown;
+    readonly output: (image: Record<string, unknown>) => unknown;
+    readonly text: string;
+  }> = [
+    {
+      // Claude Code Read of an image: the structured result without its bytes, the image beside it.
+      engine: "claude",
+      toolName: "Read",
+      input: { file_path: "/Users/jun/Developer/goat2/docs/shots/sidebar.png" },
+      output: (image) => ({
+        content: [image],
+        structuredContent: { type: "image", file: { type: "image/png", originalSize: 68, dimensions: { originalWidth: 1 } } },
+      }),
+      text: "originalSize",
+    },
+    {
+      // Copilot (ACP) read of a workspace image: its text answer, then the image read from the workspace.
+      engine: "acpRegistry",
+      toolName: "Viewing .../shots/blue.png",
+      input: { path: "/Users/jun/Developer/goat2/shots/blue.png" },
+      output: (image) => [{ type: "text", text: "Viewed image file successfully." }, image],
+      text: "Viewed image file successfully.",
+    },
+    {
+      // OpenCode 1 read of an image: "Image read successfully" and its attached data URL.
+      engine: "opencode",
+      toolName: "read",
+      input: null,
+      output: (image) => [{ type: "text", text: "Image read successfully" }, image],
+      text: "Image read successfully",
+    },
+    {
+      // Cursor generateImage: the saved path and the generated image.
+      engine: "cursor",
+      toolName: "generateImage",
+      input: { description: "a blue square", filePath: "art/blue.png" },
+      output: (image) => [{ type: "text", text: "art/blue.png" }, image],
+      text: "art/blue.png",
+    },
+  ];
+  for (const row of engineRows) {
+    it(`renders a ${row.engine} ${row.toolName} tool image in its row beside the result text`, async () => {
+      const world = demoWorld();
+      const threadId = `thr_${row.engine}_tool_image_ui`;
+      const card = makeCard(threadId);
+      const attachmentId = `timg_${row.engine}`;
+      const image = { type: "image", mimeType: "image/png", attachmentId, sizeBytes: 68 };
+      const engineItem = (output: unknown | null): TurnItem =>
+        ({
+          ...makeItem(threadId, "r-1", "engine-image-1", AT, {
+            type: "dynamic_tool",
+            toolName: row.toolName,
+            input: row.input as never,
+            ...(output === null ? { outputOmitted: true } : { output }),
+          }),
+          title: row.toolName,
+          nativeItemRef: { driver: row.engine, nativeId: "tool-1", strength: "strong" },
+        }) as TurnItem;
+      const lines = [
+        makeLine(1, AT, { type: "run.started", runId: "r-1", inputIds: [], generation: 1, engineRef: null }),
+        makeLine(2, AT, { type: "item.completed", runId: "r-1", engineLocator: null, item: engineItem(null) }),
+        makeLine(3, AT, { type: "run.finished", runId: "r-1", outcome: "completed" }),
+      ];
+      world.threads[threadId] = {
+        card,
+        lines,
+        details: { "engine-image-1": engineItem(row.output(image)) },
+        assets: { [attachmentId]: { mime: "image/png", body: `data:image/png;base64,${PNG_1X1_B64}` } },
+      };
+      const fake = new FakeHost(world, { connect: "open" });
+      const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+      await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+      const stop = client.watchThread(threadId);
+      await vi.waitFor(() => expect(client.getSnapshot().state.threads[threadId]?.caughtUp).toBe(true));
+
+      await act(async () => {
+        root.render(
+          createElement(HostProvider, {
+            value: { client, now: () => new Date(), desktop: false, build: null },
+            children: createElement(V1I18n, {
+              children: createElement(V1ThreadTimeline, { threadId, lines, streaming: {}, onOpenThread: vi.fn() }),
+            }),
+          }),
+        );
+      });
+      await act(async () => {
+        for (const button of container.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) {
+          button.click();
+        }
+      });
+      const rowEl = await vi.waitFor(() => {
+        const el = container.querySelector<HTMLElement>('[data-v2-item-type="dynamic_tool"]');
+        expect(el).toBeTruthy();
+        return el!;
+      });
+      await act(async () => {
+        rowEl.click();
+      });
+      await vi.waitFor(() => {
+        expect(fake.received).toContainEqual(
+          expect.objectContaining({ type: "create_asset_url", threadId, attachmentId }),
+        );
+        const img = container.querySelector<HTMLImageElement>("img");
+        expect(img?.getAttribute("src")).toContain(`data:image/png;base64,${PNG_1X1_B64}`);
+        expect(container.textContent).toContain(row.text);
+      });
+      expect(container.textContent).not.toContain(OUTPUT_NOT_KEPT);
+      stop();
+    });
+  }
 });

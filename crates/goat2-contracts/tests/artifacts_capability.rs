@@ -82,7 +82,7 @@ fn subscribe_artifacts_is_a_closed_client_frame() {
     let frame: ClientFrame =
         serde_json::from_value(serde_json::json!({"type": "subscribe_artifacts", "subId": "a"}))
             .unwrap();
-    assert!(matches!(frame, ClientFrame::SubscribeArtifacts { ref sub_id } if sub_id == "a"));
+    assert!(matches!(frame, ClientFrame::SubscribeArtifacts { ref sub_id, .. } if sub_id == "a"));
     for bad in [
         serde_json::json!({"type": "subscribe_artifacts"}),
         serde_json::json!({"type": "subscribe_artifacts", "subId": ""}),
@@ -93,4 +93,31 @@ fn subscribe_artifacts_is_a_closed_client_frame() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn ui_artifact_commands_are_closed_and_machine_is_optional() {
+    let commands = [
+        serde_json::json!({"type":"artifact_list"}),
+        serde_json::json!({"type":"artifact_get","artifactId":"art_00000000000000000000000000000000"}),
+        serde_json::json!({"type":"artifact_read_text","artifactId":"art_00000000000000000000000000000000"}),
+        serde_json::json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
+        serde_json::json!({"type":"artifact_promote","threadId":"t","path":"a"}),
+        serde_json::json!({"type":"artifact_restore","artifactId":"art_00000000000000000000000000000000","version":1,"expectedVersion":2}),
+    ];
+    for mut command in commands {
+        command["reqId"] = serde_json::json!("r");
+        command["clientRequestId"] = serde_json::json!("k");
+        command["machine"] = serde_json::json!({"nodeId":"node","name":"Node"});
+        assert!(
+            serde_json::from_value::<ClientFrame>(command.clone()).is_ok(),
+            "{command}"
+        );
+        command["extra"] = serde_json::json!(true);
+        assert!(
+            serde_json::from_value::<ClientFrame>(command.clone()).is_err(),
+            "{command}"
+        );
+    }
+    assert!(serde_json::from_value::<ClientFrame>(serde_json::json!({"type":"subscribe_artifacts","subId":"a","machine":{"nodeId":"node","name":"Node"}})).is_ok());
 }

@@ -496,6 +496,25 @@ func TestStatusNamesServiceDial(t *testing.T) {
 	t.Fatalf("features %v lack %s", s.Features, ServiceDialFeature)
 }
 
+// status names the build's version, so a host can tell a node older than the goat2-pen it ships.
+func TestStatusNamesTheVersion(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	old := Version
+	Version = "0.1.0-nightly.20261208.1"
+	defer func() { Version = old }()
+	a := founder(t, ctx, rs, "a", nil)
+	var s Status
+	if err := Call(a.st, Request{Op: "status"}, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Version != "0.1.0-nightly.20261208.1" {
+		t.Fatalf("status version %q, want the build's", s.Version)
+	}
+}
+
 // With both FINs in and the daemon still writing the member's last bytes to a program that stopped reading, a stop and
 // a revoke still end the stream at once (the socket is closed under the blocked write).
 func TestServiceDialEndsAfterBothFinsWithAFullSocket(t *testing.T) {

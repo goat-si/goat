@@ -4,8 +4,13 @@
 // its own entry here so the bot's markdown memory is never mistaken for a file. The parent mounts this only while the
 // Library tab is open, so nothing is projected while Home shows (D6).
 import { useId, useState } from "react";
-import type { LogLine } from "@goat2/contracts-rs";
-import { useHostContext, useHostSelector, useThreadView } from "../host/HostProvider.tsx";
+import type { ArtifactRecord, LogLine } from "@goat2/contracts-rs";
+import { useHostContext, useHostSelector, useOptionalHostClient, useThreadView } from "../host/HostProvider.tsx";
+import { useWebT } from "../i18n/index.ts";
+import { ArtifactKindIcon } from "../artifacts/ArtifactIcons.tsx";
+import { matchesArtifactQuery, threadArtifacts } from "../artifacts/artifactGroups.ts";
+import { openInArtifacts } from "../artifacts/navigation.ts";
+import { useArtifactScopes } from "../artifacts/useArtifacts.ts";
 import { shortTime } from "../lib/format.ts";
 import { classifyLibraryFileType, LibraryFileIcon, MemoryBookIcon, SearchChromeIcon } from "./BotChromeChips.tsx";
 import { fillCopy } from "./copy.ts";
@@ -23,6 +28,33 @@ export interface BotLibraryViewProps {
   readonly online: boolean;
   readonly now: Date;
   readonly onOpenMemory: () => void;
+  /** GOAT Artifacts P1-D: the bot conversation's artifacts; null when the host has none (no Artifacts tab). */
+  readonly artifacts?: { readonly items: readonly ArtifactRecord[]; readonly loading: boolean } | null | undefined;
+  readonly onOpenArtifact?: ((artifact: ArtifactRecord) => void) | undefined;
+}
+
+type LibraryTab = LibraryFilter | "artifacts";
+
+function ArtifactRows(props: { readonly items: readonly ArtifactRecord[]; readonly loading: boolean; readonly query: string; readonly now: Date; readonly onOpen: (artifact: ArtifactRecord) => void }) {
+  const t = useWebT();
+  const shown = props.items.filter((a) => matchesArtifactQuery(a, props.query));
+  if (props.loading && props.items.length === 0) return <div role="status" data-library-state="loading" className="bh-note" style={{ padding: "6px 2px" }}>{t("artifacts.library.loading")}</div>;
+  if (shown.length === 0) return <div data-library-state="empty" className="bh-note" style={{ padding: "6px 2px" }}>{props.items.length === 0 ? t("artifacts.library.empty") : t("artifacts.list.noMatch")}</div>;
+  return (
+    <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+      {shown.map((artifact) => (
+        <li key={artifact.artifactId}>
+          <button type="button" className="bh-file-row" data-library-artifact={artifact.artifactId} onClick={() => props.onOpen(artifact)} style={{ background: "transparent", border: 0, cursor: "pointer", font: "inherit", textAlign: "left", width: "100%" }}>
+            <span className="bh-file-icon"><ArtifactKindIcon kind={artifact.kind} size={15} /></span>
+            <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
+              <span style={{ color: INK, fontSize: 13, fontWeight: 500, lineHeight: "17px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{artifact.title}</span>
+              <span className="bh-tabular" style={{ color: MUTED, fontSize: 12, lineHeight: "16px" }}>{t("artifacts.viewer.version", { version: artifact.latestVersion })} · {shortTime(new Date(artifact.updatedAtMs).toISOString(), props.now)}</span>
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 const GROUP_LABEL: Readonly<Record<LibraryGroup, keyof BotSidebarCopy>> = { today: "libraryToday", week: "libraryThisWeek", older: "libraryOlder" };
@@ -44,10 +76,12 @@ function ItemRow({ item, botName, now, copy }: { readonly item: LibraryItem; rea
   );
 }
 
-export function BotLibraryView({ botName, view, online, now, onOpenMemory }: BotLibraryViewProps) {
+export function BotLibraryView({ botName, view, online, now, onOpenMemory, artifacts = null, onOpenArtifact }: BotLibraryViewProps) {
   const copy = useBotSidebarCopy();
+  const t = useWebT();
   const ids = useId();
-  const [filter, setFilter] = useState<LibraryFilter>("all");
+  const [tab, setFilter] = useState<LibraryTab>("all");
+  const filter: LibraryFilter = tab === "artifacts" ? "all" : tab;
   const [query, setQuery] = useState("");
   const [openGroups, setOpenGroups] = useState<ReadonlySet<LibraryGroup>>(() => new Set());
   // A replay that has not caught up yet is partial: it never reads as an empty chat or as the whole chat.
@@ -94,11 +128,16 @@ export function BotLibraryView({ botName, view, online, now, onOpenMemory }: Bot
     });
   }
 
-  const pills: ReadonlyArray<{ readonly id: LibraryFilter; readonly label: string }> = [
+  const pills: ReadonlyArray<{ readonly id: LibraryTab; readonly label: string }> = [
     { id: "all", label: copy.libraryAll },
     { id: "media", label: copy.libraryMedia },
     { id: "files", label: copy.libraryFiles },
+    ...(artifacts !== null ? [{ id: "artifacts" as const, label: t("artifacts.library.tab") }] : []),
   ];
+  if (tab === "artifacts" && artifacts !== null) {
+    body = <ArtifactRows items={artifacts.items} loading={artifacts.loading} query={query} now={now} onOpen={(a) => onOpenArtifact?.(a)} />;
+  }
+  const showScope = tab !== "artifacts" && !loading;
   return (
     <div data-bot-library="" className="bh-font" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 12, marginInline: -4, minHeight: 0, overflowY: "auto", paddingBottom: 4, paddingInline: 4 }}>
       <section aria-labelledby={ids + "memory"} data-library-memory="" className="bh-memory-card">
@@ -121,11 +160,11 @@ export function BotLibraryView({ botName, view, online, now, onOpenMemory }: Bot
         </div>
         <div role="group" aria-label={copy.libraryFilterLabel} className="bh-segmented" data-library-segmented="true">
           {pills.map((pill) => (
-            <button key={pill.id} type="button" className="bh-pill" aria-pressed={filter === pill.id} data-library-filter={pill.id} onClick={() => setFilter(pill.id)}>{pill.label}</button>
+            <button key={pill.id} type="button" className="bh-pill" aria-pressed={tab === pill.id} data-library-filter={pill.id} onClick={() => setFilter(pill.id)}>{pill.label}</button>
           ))}
         </div>
       </div>
-      {loading ? null : (
+      {!showScope ? null : (
         <p role="note" data-library-scope={partial ? "partial" : "full"} className="bh-note" style={{ margin: 0 }}>
           {partial ? (replaying ? copy.libraryScopeReplaying : copy.libraryScopePartial) : copy.libraryScopeFull}
         </p>
@@ -136,10 +175,17 @@ export function BotLibraryView({ botName, view, online, now, onOpenMemory }: Bot
 }
 
 const NO_CONVERSATION = { lines: [], hasOlder: false, caughtUp: true } as const;
+const LOCAL_ONLY = [null] as const;
 
 /** The Library tab on the live host: the bot conversation's loaded view, read only while this tab is mounted. */
 export function BotLibrary({ threadId, botName, onOpenMemory }: { readonly threadId: string | null; readonly botName: string; readonly onOpenMemory: () => void }) {
   const loaded = useThreadView(threadId);
+  const client = useOptionalHostClient();
+  const feed = useArtifactScopes(client, LOCAL_ONLY);
+  const scope = feed.scopes.local;
+  const artifacts = feed.known && feed.available
+    ? { items: threadId === null ? [] : threadArtifacts(feed, null, threadId), loading: scope?.status !== "ready" }
+    : null;
   const online = useHostSelector((s) => s.connection === "open", Object.is);
   const { now } = useHostContext();
   // A bot with no conversation yet has no files: an empty, complete view, never a load that cannot finish.
@@ -151,6 +197,8 @@ export function BotLibrary({ threadId, botName, onOpenMemory }: { readonly threa
       online={online}
       now={now()}
       onOpenMemory={onOpenMemory}
+      artifacts={artifacts}
+      onOpenArtifact={(artifact) => { openInArtifacts({ artifactId: artifact.artifactId, machine: null }); }}
     />
   );
 }

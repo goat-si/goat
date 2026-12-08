@@ -760,6 +760,86 @@ export const client_frame__artc_artifact_render_open = {
   "version": 2
 } satisfies ClientFrame;
 
+export const client_frame__artd_artifact_create = {
+  "clientRequestId": "c",
+  "kind": "html",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "projectId": "project-1",
+  "reqId": "r",
+  "text": "<p>hello</p>",
+  "threadId": "thread-1",
+  "title": "Page",
+  "type": "artifact_create"
+} satisfies ClientFrame;
+
+export const client_frame__artd_artifact_get = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "type": "artifact_get"
+} satisfies ClientFrame;
+
+export const client_frame__artd_artifact_list = {
+  "clientRequestId": "c",
+  "cursor": "next",
+  "kind": "html",
+  "limit": 10,
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "projectId": "project-1",
+  "reqId": "r",
+  "threadId": "thread-1",
+  "type": "artifact_list"
+} satisfies ClientFrame;
+
+export const client_frame__artd_artifact_promote = {
+  "clientRequestId": "c",
+  "kind": "html",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "path": "/workspace/page.html",
+  "reqId": "r",
+  "threadId": "thread-1",
+  "title": "Page",
+  "type": "artifact_promote"
+} satisfies ClientFrame;
+
+export const client_frame__artd_artifact_read_text = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "type": "artifact_read_text",
+  "version": 1
+} satisfies ClientFrame;
+
+export const client_frame__artd_artifact_restore = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "expectedVersion": 2,
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "type": "artifact_restore",
+  "version": 1
+} satisfies ClientFrame;
+
 export const client_frame__browse_directory = {
   "clientRequestId": "c",
   "cwd": "/Users/demo/Developer/web",

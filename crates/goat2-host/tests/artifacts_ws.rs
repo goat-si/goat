@@ -113,6 +113,10 @@ async fn host_status_advertises_artifacts_only_with_the_store_open() {
         let mut ws = connect(&url).await;
         let status = host_status(&mut ws).await;
         assert_eq!(
+            status.get("remoteArtifacts").cloned(),
+            on.then_some(json!(true))
+        );
+        assert_eq!(
             status.get("artifacts").cloned(),
             on.then_some(json!(true)),
             "{on}"
@@ -196,6 +200,186 @@ async fn subscribers_get_each_committed_change_and_older_clients_get_nothing_new
     assert!(
         frames.iter().all(|f| f["type"] != "artifact_updated"),
         "{frames:?}"
+    );
+    server.abort();
+    host.shutdown().await;
+}
+
+async fn command(ws: &mut Socket, frame: Value) -> Value {
+    let req = frame["reqId"].as_str().unwrap().to_owned();
+    send(ws, frame).await;
+    next_where(ws, |f| f["type"] == "command_result" && f["reqId"] == req).await
+}
+
+#[tokio::test]
+async fn ui_artifact_commands_use_the_store_ledger_and_publish_commits() {
+    let (_dir, host) = open(true).await;
+    host.set_machine(goat2_contracts::MachineRef {
+        node_id: "local".into(),
+        name: "Local".into(),
+    });
+    let (url, server) = serve(&host).await;
+    let mut ws = connect(&url).await;
+    let mut feed = connect(&url).await;
+    send(&mut feed, json!({"type":"subscribe_artifacts","subId":"a","machine":{"nodeId":"local","name":"Local"}})).await;
+    host_status(&mut feed).await;
+    let create = json!({"type":"artifact_create","reqId":"c","clientRequestId":"ui-create","title":"A","kind":"html","text":"old","projectId":"p","threadId":"thr_ws"});
+    let made = command(&mut ws, create.clone()).await;
+    assert_eq!(made["ok"], true, "{made}");
+    let id = made["value"]["artifactWrite"]["artifact"]["artifactId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(made["value"]["artifactWrite"]["artifact"]["projectId"], "p");
+    let update = next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
+    assert_eq!(update["artifact"]["latestVersion"], 1);
+    let replay = command(&mut ws, create.clone()).await;
+    assert_eq!(
+        replay["value"]["artifactWrite"]["replayed"], true,
+        "{replay}"
+    );
+    let mut conflict = create;
+    conflict["text"] = json!("other");
+    let conflict = command(&mut ws, conflict).await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_conflict",
+        "{conflict}"
+    );
+    let list = command(
+        &mut ws,
+        json!({"type":"artifact_list","reqId":"list","clientRequestId":"read-key","projectId":"p","machine":{"nodeId":"local","name":"Local"}}),
+    )
+    .await;
+    assert_eq!(
+        list["value"]["artifactList"]["artifacts"][0]["artifactId"],
+        id
+    );
+    call(
+        &host,
+        "artifact.update",
+        json!({"artifactId":id,"expectedVersion":1,"text":"new","clientRequestId":"mcp-update"}),
+    )
+    .await;
+    let updated = next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
+    assert_eq!(
+        updated["artifact"]["latestVersion"], 2,
+        "replay must not publish"
+    );
+    let detail = command(
+        &mut ws,
+        json!({"type":"artifact_get","reqId":"get","clientRequestId":"read-key","artifactId":id}),
+    )
+    .await;
+    assert_eq!(
+        detail["value"]["artifactDetail"]["versions"][0]["version"], 2,
+        "{detail}"
+    );
+    let restore = json!({"type":"artifact_restore","reqId":"restore","clientRequestId":"ui-restore","artifactId":id,"version":1,"expectedVersion":2});
+    let restored = command(&mut ws, restore.clone()).await;
+    assert_eq!(
+        restored["value"]["artifactWrite"]["version"]["version"], 3,
+        "{restored}"
+    );
+    assert_eq!(
+        restored["value"]["artifactWrite"]["version"]["change"],
+        "restore"
+    );
+    let update = next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
+    assert_eq!(update["artifact"]["latestVersion"], 3);
+    assert_eq!(
+        command(&mut ws, restore.clone()).await["value"]["artifactWrite"]["replayed"],
+        true
+    );
+    let mut stale = restore;
+    stale["clientRequestId"] = json!("stale");
+    let stale = command(&mut ws, stale).await;
+    assert_eq!(stale["error"]["reason"], "version_conflict", "{stale}");
+    let read = command(&mut ws, json!({"type":"artifact_read_text","reqId":"read","clientRequestId":"read-key","artifactId":id})).await;
+    assert_eq!(read["value"]["artifactText"]["text"], "old", "{read}");
+    assert!(
+        drain(&mut feed, Duration::from_millis(300))
+            .await
+            .iter()
+            .all(|f| f["type"] != "artifact_updated")
+    );
+    let remote = command(&mut ws, json!({"type":"artifact_list","reqId":"remote","clientRequestId":"remote","machine":{"nodeId":"other","name":"Other"}})).await;
+    assert_eq!(remote["error"]["reason"], "not_available", "{remote}");
+    send(&mut feed, json!({"type":"subscribe_artifacts","subId":"remote","machine":{"nodeId":"other","name":"Other"}})).await;
+    let refused = next_where(&mut feed, |f| {
+        f["type"] == "error" && f["subId"] == "remote"
+    })
+    .await;
+    assert_eq!(refused["code"], "not_available");
+    server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn ui_artifact_commands_refuse_when_disabled() {
+    let (_dir, host) = open(false).await;
+    let (url, server) = serve(&host).await;
+    let mut ws = connect(&url).await;
+    for mut frame in [
+        json!({"type":"artifact_list"}),
+        json!({"type":"artifact_get","artifactId":"art_00000000000000000000000000000000"}),
+        json!({"type":"artifact_read_text","artifactId":"art_00000000000000000000000000000000"}),
+        json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
+        json!({"type":"artifact_promote","threadId":"t","path":"a"}),
+        json!({"type":"artifact_restore","artifactId":"art_00000000000000000000000000000000","version":1,"expectedVersion":1}),
+    ] {
+        frame["reqId"] = json!("off");
+        frame["clientRequestId"] = json!("off");
+        let result = command(&mut ws, frame).await;
+        assert_eq!(result["error"]["reason"], "artifacts_disabled", "{result}");
+    }
+    server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn ui_promote_uses_the_thread_workspace_boundary() {
+    use goat2_contracts::RuntimeMode;
+    use goat2_host_core::mcp::extra_dispatch::test_support::{
+        make_host_with_artifacts, start_thread_with_options,
+    };
+    let (host, fake, _data) = make_host_with_artifacts().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let (thread, _) = start_thread_with_options(
+        &host,
+        &fake,
+        "artifact",
+        &workspace.path().display().to_string(),
+        RuntimeMode::FullAccess,
+        None,
+        None,
+    )
+    .await;
+    let file = workspace.path().join("report.md");
+    std::fs::write(&file, "hello").unwrap();
+    let (url, server) = serve(&host).await;
+    let mut ws = connect(&url).await;
+    let request = json!({"type":"artifact_promote","reqId":"promote","clientRequestId":"promote","threadId":thread,"path":file.display().to_string()});
+    let made = command(&mut ws, request.clone()).await;
+    assert_eq!(
+        made["value"]["artifactWrite"]["artifact"]["origin"], "imported",
+        "{made}"
+    );
+    assert_eq!(
+        made["value"]["artifactWrite"]["artifact"]["kind"],
+        "markdown"
+    );
+    std::fs::write(&file, "changed").unwrap();
+    let replay = command(&mut ws, request.clone()).await;
+    assert_eq!(
+        replay["value"]["artifactWrite"]["replayed"], true,
+        "{replay}"
+    );
+    let mut conflicting_thread = request;
+    conflicting_thread["threadId"] = json!("other-thread");
+    let refused = command(&mut ws, conflicting_thread).await;
+    assert_eq!(
+        refused["error"]["reason"], "idempotency_conflict",
+        "{refused}"
     );
     server.abort();
     host.shutdown().await;

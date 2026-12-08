@@ -43,14 +43,44 @@ async fn signed_in_cli_is_ready_with_models() {
 }
 
 #[tokio::test]
-async fn signed_out_cli_is_an_error_with_v1_message() {
+async fn signed_out_cli_is_an_error_that_points_at_goats_sign_in() {
     let probe = factory(false).probe().await.unwrap();
     assert_eq!(probe.auth.status, ServerProviderAuthStatus::Unauthenticated);
     assert_eq!(probe.status, ServerProviderState::Error);
     assert_eq!(
         probe.message.as_deref(),
-        Some("Claude Code is not authenticated. Run `claude auth login` and try again.")
+        Some("Claude Code is not signed in for GOAT. Sign in from Settings > Providers > Claude.")
     );
+}
+
+/// GOAT's own Claude home (`CLAUDE_CONFIG_DIR`) is named, so nobody signs in to their own
+/// `~/.claude` from a terminal and wonders why GOAT still reads signed out.
+#[tokio::test]
+async fn signed_out_message_names_goats_claude_home() {
+    let mut options = ClaudeEngineOptions::default();
+    options.launch.binary = PathBuf::from(env!("CARGO_BIN_EXE_goat2-fake-claude"));
+    let home = std::env::temp_dir().join(format!("goat2-claude-probe-home-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    options.launch.env = vec![("CLAUDE_CONFIG_DIR".into(), home.display().to_string())];
+    let probe = ClaudeEngineFactory::new(options).probe().await.unwrap();
+    let message = probe.message.unwrap();
+    assert!(
+        message.starts_with(
+            "Claude Code is not signed in for GOAT. Sign in from Settings > Providers > Claude."
+        ),
+        "{message}"
+    );
+    assert!(
+        message
+            .contains("GOAT keeps this sign-in in this instance's Claude home (CLAUDE_CONFIG_DIR)"),
+        "{message}"
+    );
+    assert!(
+        !message.contains(&home.display().to_string()),
+        "no path in a relayed probe: {message}"
+    );
+    assert!(!message.contains("claude auth login"), "{message}");
+    let _ = std::fs::remove_dir_all(home);
 }
 
 #[tokio::test]

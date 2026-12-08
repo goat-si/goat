@@ -29,6 +29,7 @@ const RIGHT_PANEL_KINDS = [
   "pull-requests",
   "side-chat",
   "agents",
+  "artifact",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -90,7 +91,25 @@ export type RightPanelSurface =
   /** The thread's side chat (`/side`), a hidden thread rendered with the ordinary chat view. */
   | { id: "side-chat"; kind: "side-chat" }
   /** GOAT 2 (P3-T side chat tabs): one tab per side chat, named by its thread title ("Side N"). */
-  | { id: `side-chat:${string}`; kind: "side-chat"; threadId: string; title: string };
+  | { id: `side-chat:${string}`; kind: "side-chat"; threadId: string; title: string }
+  /** GOAT 2 (Artifacts P1-D): one durable artifact; machine null is this machine. */
+  | {
+      id: `artifact:${string}`;
+      kind: "artifact";
+      artifactId: string;
+      machine: { nodeId: string; name: string } | null;
+      title: string;
+    };
+
+/** GOAT 2 (Artifacts P1-D): an artifact's tab, as openArtifact takes it. */
+export interface ArtifactTab {
+  readonly artifactId: string;
+  readonly machine: { readonly nodeId: string; readonly name: string } | null;
+  readonly title: string;
+}
+
+export const artifactSurfaceId = (artifactId: string, machineNodeId: string | null) =>
+  `artifact:${machineNodeId ?? "local"}:${artifactId}` as const;
 
 /** GOAT 2 (P3-T): a side chat's tab, as reconcileSideChatSurfaces and openSideChat take it. */
 export interface SideChatTab {
@@ -144,7 +163,7 @@ interface RightPanelStoreState {
   ) => boolean;
   open: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request">,
+    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact">,
   ) => void;
   openAgents: (ref: ScopedThreadRef, selectedAgentKey?: string) => void;
   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
@@ -204,6 +223,8 @@ interface RightPanelStoreState {
   reconcileFileSurfaces: (ref: ScopedThreadRef, workspaceAvailable: boolean) => void;
   /** GOAT 2 (P3-T): shows the side chat's tab (added at the end when new) and makes it active. */
   openSideChat: (ref: ScopedThreadRef, tab: SideChatTab) => void;
+  /** GOAT 2 (Artifacts P1-D): shows the artifact's tab (added at the end when new) and makes it active. */
+  openArtifact: (ref: ScopedThreadRef, tab: ArtifactTab) => void;
   /**
    * GOAT 2 (P3-T): one tab per live side chat of the thread. `live` (in "Side N" number order) gains missing tabs, each
    * placed before the first existing side chat tab that comes later in `live` (else at the end), so tabs read in number
@@ -222,7 +243,7 @@ interface RightPanelStoreState {
   toggleVisibility: (ref: ScopedThreadRef) => void;
   toggle: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request">,
+    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact">,
   ) => void;
   setThreadPanelOpen: (
     ref: ScopedThreadRef,
@@ -245,7 +266,7 @@ const DEFAULT_THREAD_PANEL_VISIBILITY: ThreadPanelVisibility = {
 };
 
 const singletonSurface = (
-  kind: Exclude<RightPanelKind, "file" | "preview" | "terminal" | "pull-request">,
+  kind: Exclude<RightPanelKind, "file" | "preview" | "terminal" | "pull-request" | "artifact">,
 ): RightPanelSurface => {
   switch (kind) {
     case "agents":
@@ -464,6 +485,23 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                 ? validThreadState.surfaces.flatMap<RightPanelSurface>((surface) => {
                     const kind = (surface as { kind?: string }).kind;
                     if (kind === "plan") return [];
+                    if (kind === "artifact") {
+                      const raw = surface as unknown as Record<string, unknown>;
+                      const machine = raw.machine as Record<string, unknown> | null | undefined;
+                      if (typeof raw.artifactId !== "string" || typeof raw.title !== "string") return [];
+                      const validMachine =
+                        machine && typeof machine.nodeId === "string" && typeof machine.name === "string"
+                          ? { nodeId: machine.nodeId, name: machine.name }
+                          : null;
+                      if (machine && !validMachine) return [];
+                      return [{
+                        id: artifactSurfaceId(raw.artifactId, validMachine?.nodeId ?? null),
+                        kind: "artifact",
+                        artifactId: raw.artifactId,
+                        machine: validMachine,
+                        title: raw.title,
+                      }];
+                    }
                     if (kind === "agents") {
                       if (surface.id !== "agents") return [];
                       return [{ id: "agents", kind: "agents", ...(typeof (surface as { selectedAgentKey?: unknown }).selectedAgentKey === "string" ? { selectedAgentKey: (surface as { selectedAgentKey: string }).selectedAgentKey } : {}) }];
@@ -1046,6 +1084,28 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               return { ...current, isOpen: true, activeSurfaceId: id };
             }
             return upsertSurface(current, { id, kind: "side-chat", threadId: tab.threadId, title: tab.title });
+          }),
+        ),
+      openArtifact: (ref, tab) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const id = artifactSurfaceId(tab.artifactId, tab.machine?.nodeId ?? null);
+            const surface: RightPanelSurface = {
+              id,
+              kind: "artifact",
+              artifactId: tab.artifactId,
+              machine: tab.machine ? { nodeId: tab.machine.nodeId, name: tab.machine.name } : null,
+              title: tab.title,
+            };
+            if (current.surfaces.some((entry) => entry.id === id)) {
+              return {
+                ...current,
+                isOpen: true,
+                activeSurfaceId: id,
+                surfaces: current.surfaces.map((entry) => (entry.id === id ? surface : entry)),
+              };
+            }
+            return upsertSurface(current, surface);
           }),
         ),
       reconcileSideChatSurfaces: (ref, live, gone) =>
