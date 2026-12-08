@@ -102,6 +102,17 @@ def cmd_inner():
     print(f"fields {len(fields)} (cfg(test): 2), visibility {dict(vis)}")
     locks = [f for f in fields if LOCK.search(f[2])]
     print(f"fields whose type names Mutex/RwLock: {len(locks)}; fields naming any sync primitive: {sum(1 for f in fields if SYNC.search(f[2]))}")
+    names = {f[1] for f in fields}
+    fac = {"production": [0, set(), set()], "test": [0, set(), set()]}
+    for p in rg_files("crates/goat2-host/src", "*.rs") + rg_files("crates/goat2-host/tests", "*.rs"):
+        kind = "test" if is_test(p) or p.startswith("crates/goat2-host/tests") else "production"
+        for f in re.findall(r"\binner\.([a-z_][a-z_0-9]*)", open(p).read()):
+            if f in names:
+                fac[kind][0] += 1
+                fac[kind][1].add(f)
+                fac[kind][2].add(p)
+    for kind, (sites, used, files) in fac.items():
+        print(f"goat2-host {kind}: {sites} inner.<field> sites in {len(files)} files naming {len(used)} Inner fields {sorted(used)}")
     cnt = collections.Counter(DOMAIN[f[1]] for f in fields)
     lc = collections.Counter(DOMAIN[f[1]] for f in locks)
     print("domain fields locks")

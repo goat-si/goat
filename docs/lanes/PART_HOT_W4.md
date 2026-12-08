@@ -20,7 +20,7 @@ is stated next to the number.
 
 | Item | Decision | Measured now | Honest target | What it buys |
 |---|---|---|---|---|
-| A0. Narrow `Inner` visibility | **Go** | `Host.inner` and 91 of 156 fields are `pub` (`core/mod.rs:1046`, `:702`); no file in `crates/goat2-host` names an `Inner` field | fields `pub(crate)` or private | the compiler, not review, keeps other crates off `Inner` |
+| A0. Facade stops reading `Inner` fields, then narrow them | **Go** | `Host.inner` and 91 of 156 fields are `pub` (`core/mod.rs:1046`, `:702`); the `goat2-host` facade reads 11 of them at 15 sites in `crates/goat2-host/src/server.rs` and its tests read 14 at 62 sites | `Host` methods for those reads, then every field `pub(crate)` or private; `Host.inner` stays `pub` | the compiler, not review, keeps the facade off `Inner` |
 | A1-A8. Stage A: domain sub-structs inside `Inner` | **Go, serial** | 156 top-level fields, 61 of them a `Mutex`/`RwLock` | 61 top-level fields (53 flat run, engine and lifecycle fields + 8 domain handles) | domain-local locks become private to their module; 0 s compile change |
 | B0. host-core dependency hygiene | **Go** | 40 internal `[dependencies]`; 4 have no production use | 36 | smaller manifest, honest graph; no measurable build change |
 | B1. Stage B: move Host-free leaves below host-core | **Go, small** | 171,232 production lines; about 7.6k movable without a port | about 164k (-4.5%) | estimate 2-3 s less per host-core edit; those modules' tests run without host-core |
@@ -41,9 +41,12 @@ one `Semaphore` as well, 94 fields hold a sync primitive. Service handles (`Arc<
 more locks inside; those are not in the 61.
 
 Growth since W2 (`PART_HOT_W2.md:122`, 108 fields at `513b52078b8`): 50 fields added, 2 removed (`remote_update`,
-`remote_update_executor`, `7fc45fb11ca`), net +48. Mutex fields went from 40 to 61; the 22 added mutexes are mostly the
+`remote_update_executor`, `7fc45fb11ca`), net +48. Mutex fields went from 40 to 61 (22 added, one removed: `remote_update_executor`); the 22 added mutexes are mostly the
 disk/pressure feed, the PR watch state, the computer-use stop clock and wait promotion. Visibility also widened: at W2 both
-`Inner` and `Host.inner` were `pub(crate)`; now both are `pub`. Fields: 91 `pub`, 27 `pub(crate)`, 38 private.
+`Inner` and `Host.inner` were `pub(crate)`; now both are `pub`. Fields: 91 `pub`, 27 `pub(crate)`, 38 private. The only crate that depends on host-core, the `goat2-host` facade, reads 11
+`pub` fields at 15 production sites, all in `crates/goat2-host/src/server.rs` (from `:698`: `remote_links`, `control_plane`,
+`sched`, `identity_alerts`, `pen_links`, `lan`, `settings`, `diagnostics`, `assets`, `uploads`, `ephemeral_scripts`), and its tests
+read 14 fields at 62 sites in 12 files (`PART_HOT_W4_measure.py inner` prints both lists).
 
 ### 1.1 Fields by domain
 
@@ -68,7 +71,7 @@ Process 19); totals and the 61 match. Moving a field between neighbouring bucket
 
 `python3 docs/lanes/PART_HOT_W4_measure.py couple`
 
-189 production files name an `Inner` field (1,729 `inner.<field>` sites; with tests the crate has 2,397 `inner.` sites).
+189 production files name an `Inner` field (1,729 `inner.<field>` sites; with tests the crate has 2,397 lines containing `inner.`).
 55 files touch one domain, 58 two, 39 three, and 37 four or more. 43 of the 44 files with an `impl Host` block touch `Inner`
 (`core/folder_status.rs` does not). Uses per domain: Runs 499, Lifecycle 340, Engines 173, Mesh 151, Secrets 128, Forge 122,
 Bot 107, Screen 89, Files 58, MCP 35, Pressure 27.
@@ -146,8 +149,8 @@ Before -> after, honestly:
 Risks: a slice that turns `inner.x.lock()` into a sub-struct method that locks internally can change how long a guard is
 held. Each slice keeps every guard's scope as it was (`git diff -M` shows moved lines only) and lists every function that
 takes two locks before and after (`PART_HOT_W4_measure.py locks` must print the same pairs, renamed). No sub-struct may hold
-a `Weak<Inner>` or call back into `Host` (that is a cycle in disguise); `secret_requests` already holds only `Weak<Inner>`
-(`core/mod.rs:966-968`) and stays as it is.
+a `Weak<Inner>` or call back into `Host` (that is a cycle in disguise); the `SecretRequests` service behind
+`secret_requests` already keeps only `Weak<Inner>` (comment at `core/mod.rs:966-967`) and stays as it is.
 
 ## 3. Dependencies of `goat2-host-core`
 
@@ -164,8 +167,8 @@ Four `[dependencies]` have no production use in `src/`: `goat2-engine-claude` an
 `cargo tree -e features` show no feature that one of them was turning on for a sibling.
 
 Most remaining feature-crate dependencies (`goat2-host-forge`, `-cua`, `-terminal`, `-device`, `-skills`, `-speech`,
-`-search`, `-secrets`, `-diagnostics`, `-projects`) are named from one module only, and that module is a 3-line
-re-export shim (`pub use goat2_host_x::*`). They stay: `Inner`'s field types come from them. Stage A and Stage B do not
+`-search`, `-secrets`, `-diagnostics`, `-projects`) are named from one host-core module only, mostly a thin re-export
+(`device.rs`, `skills.rs`, `speech.rs` 3 lines, `forge.rs` 9; `diagnostics/mod.rs` is 568). They stay: `Inner`'s field types come from them. Stage A and Stage B do not
 change this count beyond B0; a smaller number needs §4.4.
 
 ## 4. Stage B: what can leave host-core, and what it buys
@@ -187,23 +190,23 @@ split without new ports, and most of it is helper files spread inside `core/` (5
 
 | Module | Prod lines | In files naming Host/core | Inbound refs (from) | Destination | Verdict |
 |---|---|---|---|---|---|
-| `appearance` | 3,976 | 924 | 8 (core) | new `goat2-host-appearance` (L2); the MCP/Host glue stays | go |
-| `cua` (left in core) | 3,181 | 772 | 45 (core 36, mcp 8) | `goat2-host-cua`, which already exists | go for the 2,398 free lines |
+| `appearance` | 3,976 | 933 | 8 (core) | new `goat2-host-appearance` (L2); the MCP/Host glue stays | go |
+| `cua` (left in core) | 3,181 | 783 | 45 (core 36, mcp 8, lifecycle 1) | `goat2-host-cua`, which already exists | go for the 2,398 free lines |
 | `gate_log` | 854 | 0 | 6 (cua 5, core 1) | `goat2-host-kit` or `goat2-host-cua` | go |
 | `code_join`, `identity`, `tailnet` | 971 | 0 | 31 (core, control, code_join) | `goat2-host-mesh` (L3) | go |
 | `git_text_history`, `text_generation_route` | 369 | 0 | 7 (git_text, thread_actions) | `goat2-host-worktree` | go |
 | `channels` | 4,475 | 4,159 (`channels/slack_runtime*.rs`) | 7 | none | no: it is Host glue |
 | `scheduled_tasks` | 3,507 | 3,195 (`runner.rs`, `gate.rs`, `quiet.rs`) | 33 | none | no |
-| `bot`, `mcp`, `worktree`, `control`, `thread_actions` | 74,967 | about 72k | 81-359 each | none in W4 | no (§4.4) |
+| `bot`, `mcp`, `worktree`, `control`, `thread_actions` | 74,967 | 71,638 | bot 359, mcp 236, worktree 203, control 81, thread_actions 69 | none in W4 | no (§4.4) |
 
 B1 total: about **7.6k lines** leave host-core (171k -> about 164k, -4.5%).
 
 ### 4.3 Build and test effect (estimates, not measurements)
 
 No timing was run for this design (`NOT RUN` below). The only measured rate is W2's: 98.8 s for 291k non-test lines on a
-loaded juns-macbook-pro, about 0.34 s per 1k lines of frontend (`PART_HOT_W2.md:148`, `:155`). With that rate:
+loaded juns-macbook-pro, about 0.34 s per 1k lines of whole-lib time, frontend plus codegen (`PART_HOT_W2.md:152`, `:159`). With that rate:
 
-- A host-core edit today: about 58 s of host-core frontend plus the facade and bins. Stage A: unchanged. B1: about 2.6 s
+- A host-core edit today: about 58 s for the host-core lib plus the facade and bins. Stage A: unchanged. B1: about 2.6 s
   less (7.6k x 0.34). An edit inside a moved module still rebuilds host-core, so it gets no faster.
 - Tests are the larger gain. 988 of host-core's 1,485 test functions (67%) sit in the 88 files that build a whole `Host`
   (`Host::open*`, `test_support::start_thread*`; `PART_HOT_W4_measure.py tests`). By module: core 306 of 481, bot 268 of
@@ -241,7 +244,7 @@ The manifest pins GOAT 1 `25cd07b7ba54` (`apps/forge-helper/scripts/check-v1.ts:
 (266), `adapted` (29) or `bridge` (19).
 
 Against `packages/v1/<pkg>/`: **266 files are byte-identical**, 29 adapted files differ by 2,040 changed lines, 19 bridge
-files differ by 2,650 lines, and no file exists only in the helper. The helper's own code (`src/`, `test/`) is 20,248 lines.
+files differ by 2,650 lines, and no file exists only in the helper. The helper's own `.ts` code (`src/`, `test/`) is 20,248 lines.
 
 ### 5.2 Why the copy exists
 
@@ -270,8 +273,8 @@ server side of `packages/v1/source-control-*` (the only other mentions are a com
 
 | Stage | Change | Files | Proof |
 |---|---|---|---|
-| F1 | Move the 48 adapted/bridge versions into `packages/v1/source-control-*/src/server` (and `shared/`), recorded as `adapted:` lines with SHA-256 pins in a new `scripts/v1-lift.d/forge_helper.txt`, so `v1-lift.py --check` owns them. Rebase the 29 adaptations from pin `25cd07b7` onto `916b5ccc` first; diff each against GOAT 1 at both pins. | `packages/v1/source-control-*`, `packages/v1/shared`, `scripts/v1-lift.d/forge_helper.txt` | `python3 scripts/v1-lift.py --check`; `pnpm --filter @goat/source-control-github test` (and siblings) |
-| F2 | Point the helper at the workspace packages: `@goat/source-control-*` and `@goat/shared` as `workspace:*` devDependencies (Vite bundles them; `ssr.external` keeps only effect, platform-node, diff and Node built-ins), aliases to `packages/v1`, regenerated `tsconfig.v1.json` paths (750 lines today). Delete `apps/forge-helper/v1/`. Retire `check-v1.ts` or shrink it to "no file under `v1/`". | `apps/forge-helper/**` only | `pnpm --filter @goat2/forge-helper typecheck test smoke`; `bash scripts/stage-forge-helper.sh <scratch>` still finds one effect copy (`scripts/stage-forge-helper.sh:46`) |
+| F1 | Move the 29 adapted files (all under `src/server/`) into `packages/v1/source-control-*/src/server`, recorded as `adapted:` lines with SHA-256 pins in a new `scripts/v1-lift.d/forge_helper.txt` (`scripts/v1-lift.py` loads every `v1-lift.d/*.txt`), so `v1-lift.py --check` owns them. Rebase them from pin `25cd07b7` onto `916b5ccc` first; diff each against GOAT 1 at both pins. The 19 bridge files are two-line re-exports of the `packages/v1/*/src/shared/` modules themselves (e.g. `v1/packages/source-control-core/src/shared/definition.ts`); they must not be copied anywhere and simply disappear with the copy in F2. | `packages/v1/source-control-*/src/server`, `scripts/v1-lift.d/forge_helper.txt` | `python3 scripts/v1-lift.py --check`; `pnpm --filter @goat/source-control-github test` (and siblings) |
+| F2 | Point the helper at the workspace packages: `@goat/source-control-*` and `@goat/shared` as `workspace:*` devDependencies (Vite bundles them; `ssr.external` keeps only effect, platform-node, diff and Node built-ins), aliases to `packages/v1`, regenerated `tsconfig.v1.json` paths (750 lines today). Delete `apps/forge-helper/v1/`. Retire `check-v1.ts` or shrink it to "no file under `v1/`". | `apps/forge-helper/**` only | `pnpm --filter @goat2/forge-helper typecheck test smoke`; `bash scripts/stage-forge-helper.sh <scratch>` still finds one effect copy (`scripts/stage-forge-helper.sh:43-46`) |
 | F3 | Ratchet `forge-helper-v1-files` from 315 to 0 (§7). | `scripts/ratchets.json` via `--lower` | `pnpm check:ratchets` |
 
 Gains, honestly: 315 files (86,709 lines) leave the repo, one v1 pin instead of two, 266 duplicated files can no longer
@@ -279,8 +282,9 @@ drift, and `check-v1.ts`'s 314-entry manifest goes away. Typecheck and test time
 the same sources, now reached through `packages/v1`, and CI runs the helper only through `pnpm -r typecheck` in the fast TS
 job (`.github/workflows/ci.yml:3`; no job names the helper's tests, which is itself a gap F2 should close).
 
-Risks: F1 changes server code in `packages/v1` that the mobile and web packages build against (only the server folders,
-which neither imports, but `pnpm -r typecheck` covers both); the pin rebase can surface upstream changes between
+Risks: F1 changes server code in `packages/v1` (only `src/server/` folders, which neither web nor mobile imports; the
+`src/shared/` modules that `packages/v1/client-runtime/src/threadPullRequests.ts:1` and the web seam import stay untouched,
+and `pnpm -r typecheck` covers both); the pin rebase can surface upstream changes between
 `25cd07b7` and `916b5ccc` in files the helper keeps verbatim (diff all 266 at both pins before F1, `NOT RUN` today);
 packaging must still produce one `dist/main.js` with no `@goat/` import left (`apps/forge-helper/vite.config.ts` already
 fails the build on one) and the Windows installed-helper check in `.github/workflows/goat2-release.yml:1270` must pass on
@@ -295,7 +299,7 @@ the main project (`apps/web/tsconfig.json:5`, `:8-9`). `src/v1/seam/` is the ada
 files outside `seam/` should not. No ratchet counts any of this (`scripts/ratchets.json` has no v1 key;
 `scripts/check-ratchets.ts:67-74` audits a different seam).
 
-Measured (`.ts`/`.tsx` import statements; `apps/web/src/v1` has 2,343 files and 447,276 lines of `.ts`/`.tsx`):
+Measured (`.ts`/`.tsx` import statements; `apps/web/src/v1` has 2,343 files; its 2,294 `.ts`/`.tsx` files hold 447,276 lines):
 
 - **Inward**, GOAT 2 files importing `src/v1` internals by path: 59 imports in 53 files, 34 of them production. The Grok
   classifier, which also reads CSS `@import`, `import.meta.glob` and type-position `import()`, finds 62 in 54.
@@ -320,7 +324,7 @@ so **W1 adds every new entry in one PR** and the rest only change call sites:
 | W4 | rail and helpers | `ui-state/uiState.ts:4` -> `@v1/rail-prefs` (it must not import `@v1/surfaces`: 52 seam imports of uiState); `bot-home/BotPanelDock.tsx:10`, `bot-home/SplitThreadLayout.tsx:4`, `popup/AnchoredPopup.tsx:9`, `bot-home/VisibleSpin.tsx:5`, `ui-state/shortcuts.ts:7` -> `@v1/ui-helpers` |
 | W5 | forge port types | declare `PrActionScope` and `MilestoneCandidates` beside the host forge types and let `v1/seam/goat2/forge/forgePrActionsPort.ts` import them (`host/client/forge.ts:209`, `:214`, `host/demoPullRequests.ts:49`, `host/fake-host/types.ts:61`) |
 | W6 | single callers | re-export through `@v1/surfaces` or a narrow entry: `app/Workspace.tsx:6`, `threads/ThreadMode.tsx:53`, `threads/thread-mode/ThreadColumn.tsx:47`, `threads/settledLines.tsx:5`, `threads/PressureHoldBanner.tsx:6`, `bot-home/BotModelDock.tsx:35`, `settings/ComputerUseCursorSettingsCard.tsx:18-19`, `settings/ComputerUseSettingsPage.tsx:19`, `settings/projects/AddProjectCard.tsx:6`; `agents/AgentDetail.tsx:11` takes navigation from GOAT 2 instead of the v1 `tanstack-react-router` shim |
-| W7 | outward, lift side | `v1/components/pullRequest/PullRequestCodeTab.tsx:45` and `PullRequestMarkdown.tsx:13` import `useWebT` from `~/seam/goat2/forge/webI18n` (pins `scripts/v1-lift.d/pr_panel.txt:5`, `:18`); move `v1/components/PublishRepositoryDialog.tsx` (not a lift: no `v1-lift.d` line) under `v1/seam/goat2/forge/`; move the six lift-tree tests that import `host/`, `i18n`, `env.d.ts` or `ProjectIconBadge` under `seam/` |
+| W7 | outward, lift side | `v1/components/pullRequest/PullRequestCodeTab.tsx:45` and `PullRequestMarkdown.tsx:13` switch their `useWebT` import from `../../../i18n/index` to `~/seam/goat2/forge/webI18n`, which already re-exports it (pins `scripts/v1-lift.d/pr_panel.txt:5`, `:18`); move `v1/components/PublishRepositoryDialog.tsx` (not a lift: no `v1-lift.d` line) under `v1/seam/goat2/forge/`; move the six lift-tree tests that import `host/`, `i18n`, `env.d.ts` or `ProjectIconBadge` under `seam/` |
 | allow-list | — | `main.tsx:5-6` (the v1 stylesheets), `v1/i18n/locales.ts:1` (`gt.config.json` mirror, `scripts/v1-lift.d/i18n.txt:3`), `v1/components/files/pdf/pdfEngine.ts:11-21` (pdfjs globs) |
 
 Found on the way: `v1/terminal/ghostty/keyCodes.test.ts:2` and `runtimeAbi.test.ts:5` import
@@ -338,12 +342,12 @@ slices never edit `ratchets.json` and never conflict on it.
 |---|---|---|---|
 | `host-core-inner-fields` | fields of `pub struct Inner` in `crates/goat2-host-core/src/core/mod.rs` | 156 | 61 |
 | `host-core-inner-locks` | those fields whose type names `Mutex<` or `RwLock<` | 61 | 29 |
-| `host-core-inner-pub-fields` | those fields declared `pub` (not `pub(crate)`) | 91 | 0 |
+| `host-core-inner-pub-fields` | those fields declared `pub` (not `pub(crate)`) | 91 | 0 once A0 has moved the facade onto methods |
 | `host-core-internal-deps` | `goat2-*` keys under `[dependencies]` of `crates/goat2-host-core/Cargo.toml` | 40 | 36 |
 | `host-core-src-lines` | production lines in `crates/goat2-host-core/src` (the W2 `goat2-host-src-lines` rule, one crate down) | 171,232 (recount with the ratchet's own rule) | about 164k |
 | `forge-helper-v1-files` | files under `apps/forge-helper/v1` | 315 | 0 |
-| `web-v1-inward-imports` | GOAT 2 files under `apps/web/src` importing `src/v1` by path, minus the allow-list | 53 | 0 |
-| `web-v1-lift-outward-imports` | non-seam `src/v1` files importing `apps/web/src` outside v1, minus the allow-list | 10 | 0 |
+| `web-v1-inward-imports` | GOAT 2 files under `apps/web/src` importing `src/v1` by path, minus the allow-list (`main.tsx`) | 52 | 0 |
+| `web-v1-lift-outward-imports` | non-seam `src/v1` files importing `apps/web/src` outside v1, minus the allow-list (`v1/i18n/locales.ts`) | 9 | 0 |
 
 The ratchet code must use one counting rule and the PR states the value it measured; if it differs from this table the PR
 says why (the table's rule is `PART_HOT_W4_measure.py`).
@@ -357,13 +361,13 @@ run at the same time; the column "after" is the only ordering.
 | Lane | Owns | After | Gate |
 |---|---|---|---|
 | R | `scripts/ratchets.json`, `scripts/lib/ratchets.ts` | — | `pnpm check:ratchets` |
-| A0 | field visibility in `core/mod.rs:702-1016`, `:1046` | R | `cargo check --workspace --all-targets --locked` (the facade and its tests must still build) |
+| A0 | `Host` accessor methods for the 11 fields `server.rs` reads and the 14 its tests read (a new `core/facade_access.rs`), `crates/goat2-host/src/server.rs`, the 12 facade test files, then field visibility in `core/mod.rs:702-1016` (`Host.inner` at `:1046` stays `pub`) | R | `cargo check --workspace --all-targets --locked`, `cargo test -p goat2-host` |
 | A1 ... A8 | one sub-struct each: `core/mod.rs`, `core/host_open.rs:414`, the domain's files (§2 table) | A0, then strictly one after another | fmt, clippy `-D warnings` on host-core and goat2-host, `cargo test -p goat2-host-core`, `cargo test -p goat2-host`, the `locks` pair list unchanged apart from renames |
 | B0 | `crates/goat2-host-core/Cargo.toml` | — (parallel with A) | `cargo check -p goat2-host-core --all-targets`, `cargo tree -e features -p goat2-host` diff empty |
 | B1a | `appearance/` free files -> `goat2-host-appearance` | A train idle (it touches `core/mod.rs` imports) | lane gate of PART_HOT §5, layer check |
 | B1b | `gate_log.rs`, the free part of `cua/` -> `goat2-host-cua` | B1a | same |
 | B1c | `code_join.rs`, `identity.rs`, `tailnet.rs` -> `goat2-host-mesh`; `git_text_history.rs`, `text_generation_route.rs` -> `goat2-host-worktree` | B1b | same |
-| F1 | `packages/v1/source-control-*`, `packages/v1/shared`, `scripts/v1-lift.d/forge_helper.txt` | — (parallel with A, B, W) | `python3 scripts/v1-lift.py --check`, package tests, `pnpm -r typecheck` |
+| F1 | `packages/v1/source-control-*/src/server`, `scripts/v1-lift.d/forge_helper.txt` | — (parallel with A, B, W) | `python3 scripts/v1-lift.py --check`, package tests, `pnpm -r typecheck` |
 | F2 | `apps/forge-helper/**` | F1 | helper typecheck, test, smoke; `scripts/stage-forge-helper.sh` |
 | W1 | `apps/web/tsconfig.json`, `apps/web/vite-plugin-v1.ts`, new entry files under `apps/web/src/v1/seam/goat2/` | — | `pnpm --filter @goat2/web typecheck` |
 | W2 ... W6 | the call sites listed in §6, disjoint per slice | W1 | web typecheck and tests |
