@@ -1591,6 +1591,7 @@ fn start_main_bot(
     host.command(
         "configure-main",
         &ClientFrame::UpdateBot {
+            machine: None,
             req_id: "configure-main".into(),
             client_request_id: "configure-main".into(),
             bot_id: bot.clone().into(),

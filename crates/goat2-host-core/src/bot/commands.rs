@@ -968,6 +968,7 @@ mod tests {
         let reply = run_cmd(
             host,
             goat2_contracts::ClientFrame::CreateBot {
+                machine: None,
                 req_id: format!("req-{key}"),
                 client_request_id: format!("cid-{key}"),
                 name: name.into(),
@@ -1004,6 +1005,7 @@ mod tests {
 
         let archive_err = host
             .command(goat2_contracts::ClientFrame::ArchiveBot {
+                machine: None,
                 req_id: "r-main-arch".into(),
                 client_request_id: "c-main-arch".into(),
                 bot_id: main_bot.bot_id.clone(),
@@ -1015,6 +1017,7 @@ mod tests {
 
         let delete_err = host
             .command(goat2_contracts::ClientFrame::DeleteBot {
+                machine: None,
                 req_id: "r-main-del".into(),
                 client_request_id: "c-main-del".into(),
                 bot_id: main_bot.bot_id.clone(),
@@ -1033,6 +1036,7 @@ mod tests {
         // Restoring an already active main bot is an idempotent no-op.
         let restore_ok = host
             .command(goat2_contracts::ClientFrame::RestoreBot {
+                machine: None,
                 req_id: "r-main-rest".into(),
                 client_request_id: "c-main-rest".into(),
                 bot_id: main_bot.bot_id.clone(),
@@ -1048,6 +1052,7 @@ mod tests {
             (
                 "archive",
                 goat2_contracts::ClientFrame::ArchiveBot {
+                    machine: None,
                     req_id: "r-miss-1".into(),
                     client_request_id: "c-miss-1".into(),
                     bot_id: missing.clone(),
@@ -1056,6 +1061,7 @@ mod tests {
             (
                 "restore",
                 goat2_contracts::ClientFrame::RestoreBot {
+                    machine: None,
                     req_id: "r-miss-2".into(),
                     client_request_id: "c-miss-2".into(),
                     bot_id: missing.clone(),
@@ -1064,6 +1070,7 @@ mod tests {
             (
                 "delete",
                 goat2_contracts::ClientFrame::DeleteBot {
+                    machine: None,
                     req_id: "r-miss-3".into(),
                     client_request_id: "c-miss-3".into(),
                     bot_id: missing.clone(),
@@ -1111,6 +1118,7 @@ mod tests {
         let archived_reply = run_cmd(
             &host,
             goat2_contracts::ClientFrame::ArchiveBot {
+                machine: None,
                 req_id: "r-arch-1".into(),
                 client_request_id: "c-arch-1".into(),
                 bot_id: bot_id.clone(),
@@ -1170,6 +1178,7 @@ mod tests {
             (
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
+                    machine: None,
                     tools: None,
                     req_id: "r-upd-arch".into(),
                     client_request_id: "c-upd-arch".into(),
@@ -1332,6 +1341,7 @@ mod tests {
         run_cmd(
             &host,
             goat2_contracts::ClientFrame::ArchiveBot {
+                machine: None,
                 req_id: "r-arch-r".into(),
                 client_request_id: "c-arch-r".into(),
                 bot_id: bot_id.clone(),
@@ -1366,6 +1376,7 @@ mod tests {
         let restored_reply = run_cmd(
             &host,
             goat2_contracts::ClientFrame::RestoreBot {
+                machine: None,
                 req_id: "r-rest-1".into(),
                 client_request_id: "c-rest-1".into(),
                 bot_id: bot_id.clone(),
@@ -1425,6 +1436,7 @@ mod tests {
             (
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
+                    machine: None,
                     tools: None,
                     req_id: "r-upd-restored".into(),
                     client_request_id: "c-upd-restored".into(),
@@ -1537,6 +1549,7 @@ mod tests {
         let direct_delete_err = run_cmd(
             &host,
             goat2_contracts::ClientFrame::DeleteBot {
+                machine: None,
                 req_id: "r-del-active".into(),
                 client_request_id: "c-del-active".into(),
                 bot_id: bot_id.clone(),
@@ -1557,6 +1570,7 @@ mod tests {
         run_cmd(
             &host,
             goat2_contracts::ClientFrame::ArchiveBot {
+                machine: None,
                 req_id: "r-arch-del".into(),
                 client_request_id: "c-arch-del".into(),
                 bot_id: bot_id.clone(),
@@ -1569,6 +1583,7 @@ mod tests {
         let deleted_reply = run_cmd(
             &host,
             goat2_contracts::ClientFrame::DeleteBot {
+                machine: None,
                 req_id: "r-del-1".into(),
                 client_request_id: "c-del-1".into(),
                 bot_id: bot_id.clone(),
@@ -1942,6 +1957,7 @@ mod tests {
 
         let reply = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
+                machine: None,
                 tools: None,
                 req_id: "ub-iso".into(),
                 client_request_id: "ub-iso".into(),
@@ -1972,6 +1988,7 @@ mod tests {
             .policy_generation_for(&member.session_thread_id);
         let updated = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
+                machine: None,
                 tools: None,
                 req_id: "ub-caps".into(),
                 client_request_id: "ub-caps".into(),

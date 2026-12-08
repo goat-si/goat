@@ -128,6 +128,7 @@ async fn start_thread_with_kind(
     let bot_id = if kind == ThreadKind::Bot {
         let created = host
             .command(ClientFrame::CreateBot {
+                machine: None,
                 req_id: format!("bot-{req_id}"),
                 client_request_id: format!("bot-{req_id}"),
                 name: format!("Bot {req_id}"),

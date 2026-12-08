@@ -91,6 +91,8 @@
   "settings.bot.picker.mainBot": "Main bot",
   "settings.bot.picker.memberBot": "Member bot",
   "settings.bot.picker.unsaved": "Unsaved",
+  "settings.bot.remoteOn": "Bots and channels on {machine}, read and changed there.",
+  "settings.bot.remoteUnavailable": "Bots and channels on {machine} can't be opened from here right now: {machine} is offline, or GOAT 2 on this machine needs an update.",
   "settings.bot.save": "Save",
   "settings.bot.saving": "Saving…",
   "settings.bot.subtitle": "Pick a bot to change its look, model, instructions and memory.",
