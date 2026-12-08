@@ -4,20 +4,18 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use goat2_contracts::{
-    AgentSurfaceErrorCode, ClientFrame, CommandError, CommandValue, HostFrame,
-    PullRequestCheckStatus, PullRequestChecksState, PullRequestDetail, PullRequestState, ThreadId,
-    ThreadKind,
+    AgentSurfaceErrorCode, ClientFrame, CommandError, CommandValue, HostFrame, PullRequestDetail,
+    ThreadId, ThreadKind,
 };
 use serde_json::Value;
 
 use super::PullRequestRef;
 use super::github_app::GithubAppError;
 use super::host::{
-    ForgeHost, ForgeHostError, ForgePollCadence, GitRunActionError, GitStatusReadOptions,
-    PullRequestListError, PullRequestListInput, PullRequestSearchInput,
+    ForgeHost, ForgeHostError, GitRunActionError, GitStatusReadOptions, PullRequestListError,
+    PullRequestListInput, PullRequestSearchInput,
 };
 use crate::api::{Reason, WsHost, command_error};
 use crate::worktree::fs_gate::{self, FsGateError};
@@ -1041,31 +1039,12 @@ pub async fn execute_read_scoped(
     }
 }
 
-fn next_poll_interval(detail: Option<&PullRequestDetail>, cadence: ForgePollCadence) -> Duration {
-    let Some(detail) = detail else {
-        return cadence.open_interval;
-    };
-    if detail.summary.state == PullRequestState::Merged {
-        return cadence.merged_interval;
-    }
-    let pending_checks = detail.summary.checks_state == Some(PullRequestChecksState::Pending)
-        || detail.checks.as_ref().is_some_and(|checks| {
-            checks
-                .iter()
-                .any(|c| c.status == PullRequestCheckStatus::Pending)
-        });
-    if pending_checks {
-        cadence.checks_pending_interval
-    } else {
-        cadence.open_interval
-    }
-}
-
 /// Serve one `subscribe_pull_request` subscription until aborted (`unsubscribe` or disconnect).
 ///
-/// Holds a [`super::host::PrSurfaceLease`] for the entire lifetime of the subscription so
-/// dropping/aborting the task closes the `ForgeService` surface immediately and guarantees zero
-/// background polling once closed.
+/// Joins the host's shared poll for this pull request and credential identity
+/// ([`ForgeHost::subscribe_pr_surface`]): every client on the same pull request shares one
+/// fingerprint-first poll and one detail read, and the last subscriber dropping its
+/// subscription (abort on `unsubscribe` or disconnect) closes the lease and stops polling.
 pub async fn serve_pull_request_subscription(
     host: Arc<dyn WsHost>,
     forge: Arc<ForgeHost>,
@@ -1091,8 +1070,8 @@ pub async fn serve_pull_request_subscription(
         repository: pull_request.repository,
         number: pull_request.number,
     };
-    let lease = match forge.open_pr_surface(pr_ref.clone()).await {
-        Ok(lease) => lease,
+    let mut subscription = match forge.subscribe_pr_surface(pr_ref).await {
+        Ok(subscription) => subscription,
         Err(err) => {
             let mapped = map_forge_error(err);
             send_frame(HostFrame::Error {
@@ -1104,12 +1083,9 @@ pub async fn serve_pull_request_subscription(
             return;
         }
     };
-    let mut invalidations = forge.subscribe_invalidations();
-    let cadence = forge.poll_cadence();
     let mut last_sent: Option<PullRequestDetail> = None;
-
-    loop {
-        match lease.read_detail().await {
+    while let Some(update) = subscription.next().await {
+        match update {
             Ok(detail) => {
                 if last_sent.as_ref() != Some(&detail) {
                     send_frame(HostFrame::PullRequestChanged {
@@ -1127,24 +1103,6 @@ pub async fn serve_pull_request_subscription(
                     code: mapped.reason,
                     message: mapped.message,
                 });
-            }
-        }
-
-        let wait = next_poll_interval(last_sent.as_ref(), cadence);
-        let sleep = tokio::time::sleep(wait);
-        tokio::pin!(sleep);
-        loop {
-            tokio::select! {
-                biased;
-                recv = invalidations.recv() => {
-                    match recv {
-                        Ok(ref invalidated) if invalidated == &pr_ref => break,
-                        Ok(_) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                    }
-                }
-                _ = &mut sleep => break,
             }
         }
     }

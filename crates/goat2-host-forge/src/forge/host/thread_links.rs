@@ -98,6 +98,14 @@ impl PrSurfaceLease {
         &self.request
     }
 
+    /// Close the service surface now (aborting a read only this lease waits on); the count of
+    /// active surfaces drops when the lease itself is dropped.
+    pub(super) fn close(&self) {
+        if let (Some(service), Some(id)) = (&self.service, self.surface_id) {
+            service.close_surface(id);
+        }
+    }
+
     pub async fn read_detail(&self) -> Result<PullRequestDetail, ForgeHostError> {
         let Some(service) = &self.service else {
             return Err(ForgeHostError::Disabled(

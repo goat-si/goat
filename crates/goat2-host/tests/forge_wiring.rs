@@ -951,6 +951,15 @@ async fn start_ws_host_with_config(
     data_dir: &Path,
     forge_cfg: Option<ForgeHostConfig>,
 ) -> (Host, Ws, tokio::task::JoinHandle<()>) {
+    let (host, ws, server, _) = start_ws_host_at(data_dir, forge_cfg).await;
+    (host, ws, server)
+}
+
+/// [`start_ws_host_with_config`] plus the listening address, for a second client.
+async fn start_ws_host_at(
+    data_dir: &Path,
+    forge_cfg: Option<ForgeHostConfig>,
+) -> (Host, Ws, tokio::task::JoinHandle<()>, std::net::SocketAddr) {
     let (store, _) = LaneAStore::open(data_dir).unwrap();
     let mut opts = HostOptions::new(
         data_dir.to_path_buf(),
@@ -977,7 +986,7 @@ async fn start_ws_host_with_config(
     let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-secret"))
         .await
         .unwrap();
-    (host, ws, server)
+    (host, ws, server, addr)
 }
 
 async fn start_ws_host(
@@ -2746,6 +2755,101 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
         tokio::task::yield_now().await;
     }
     assert_eq!(host.forge().active_surface_count(), 0);
+
+    host.shutdown().await;
+    server.abort();
+}
+
+/// RL-C5: two clients on one pull request share one host poll: one lease, one detail read, and
+/// the lease closes only when the last of them unsubscribes.
+#[tokio::test]
+async fn two_clients_subscribed_to_one_pull_request_share_one_lease_and_one_read() {
+    let (_repo_dir, _bare, work) = init_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut desktop, server, addr) = start_ws_host_at(
+        data.path(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::new(backend.clone())),
+            pr_driver: Some(MockPrDriver::new()),
+            poll: ForgePollCadence {
+                open_interval: Duration::from_secs(600),
+                checks_pending_interval: Duration::from_secs(600),
+                merged_interval: Duration::from_secs(600),
+            },
+            ..Default::default()
+        }),
+    )
+    .await;
+    let (mut phone, _) =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-secret"))
+            .await
+            .unwrap();
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+    for (ws, sub) in [(&mut desktop, "desk"), (&mut phone, "phone")] {
+        send_json(
+            ws,
+            json!({
+                "type": "subscribe_pull_request",
+                "subId": sub,
+                "cwd": cwd,
+                "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
+                "threadId": thread_id,
+            }),
+        )
+        .await;
+        let first = recv_until(ws, |v| {
+            v["type"] == "pull_request_changed" && v["subId"] == sub
+        })
+        .await;
+        assert_eq!(first["detail"]["summary"]["number"], 42);
+    }
+    assert_eq!(host.forge().active_surface_count(), 1, "one shared lease");
+    assert_eq!(
+        backend.detail_calls.load(Ordering::SeqCst),
+        1,
+        "one detail read for both"
+    );
+
+    send_json(
+        &mut desktop,
+        json!({ "type": "unsubscribe", "subId": "desk" }),
+    )
+    .await;
+    // The phone still holds the group: a push-style invalidation reaches it with one read.
+    backend.set_detail(sample_detail(PullRequestChecksState::Failing, "failure"));
+    // The subscription may hold the folder as sent or canonical: invalidate both spellings.
+    for cwd in [work.clone(), std::fs::canonicalize(&work).unwrap()] {
+        host.forge().invalidate_pr(&PullRequestRef {
+            cwd,
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: NonZeroU32::new(42).unwrap(),
+        });
+    }
+    let updated = recv_until(&mut phone, |v| {
+        v["type"] == "pull_request_changed" && v["detail"]["summary"]["checksState"] == "failing"
+    })
+    .await;
+    assert_eq!(updated["subId"], "phone");
+    assert_eq!(host.forge().active_surface_count(), 1);
+
+    send_json(
+        &mut phone,
+        json!({ "type": "unsubscribe", "subId": "phone" }),
+    )
+    .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while host.forge().active_surface_count() != 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "lease left open after the last unsubscribe"
+        );
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(backend.detail_calls.load(Ordering::SeqCst), 2);
 
     host.shutdown().await;
     server.abort();

@@ -213,32 +213,56 @@ impl ForgeHost {
         &self,
         request: PullRequestRef,
     ) -> Result<PrSurfaceLease, ForgeHostError> {
+        self.open_pr_surface_scoped(request)
+            .await
+            .map(|(lease, _)| lease)
+    }
+
+    /// [`Self::open_pr_surface`] plus the opaque credential scope the surface reads under
+    /// (`None` when the credential could not be read now): surface polls share a group only
+    /// within one scope.
+    pub(super) async fn open_pr_surface_scoped(
+        &self,
+        request: PullRequestRef,
+    ) -> Result<(PrSurfaceLease, Option<String>), ForgeHostError> {
         let Some(service) = &self.service else {
             return Err(ForgeHostError::Disabled(
                 "forge service is not configured on this host".to_owned(),
             ));
         };
-        let surface_id = if service.is_scoped() {
+        let (surface_id, scope) = if service.is_scoped() {
             let (source, _) = self
                 .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
                 .await?;
-            service.open_scoped_surface(
+            let scope = source
+                .snapshot()
+                .await
+                .ok()
+                .map(|snapshot| snapshot.identity().watch_scope_key());
+            let id = service.open_scoped_surface(
                 request.clone(),
                 ExecutionContext {
                     execution: LOCAL_EXECUTION_CONTEXT.to_owned(),
                     operation: ForgeOperation::PullRequestDetail,
                 },
                 source,
-            )?
+            )?;
+            (id, scope)
         } else {
-            service.open_surface(request.clone())
+            (
+                service.open_surface(request.clone()),
+                Some("fake".to_owned()),
+            )
         };
         self.active_surfaces.fetch_add(1, Ordering::SeqCst);
-        Ok(PrSurfaceLease {
-            service: Some(service.clone()),
-            surface_id: Some(surface_id),
-            active_surfaces: self.active_surfaces.clone(),
-            request,
-        })
+        Ok((
+            PrSurfaceLease {
+                service: Some(service.clone()),
+                surface_id: Some(surface_id),
+                active_surfaces: self.active_surfaces.clone(),
+                request,
+            },
+            scope,
+        ))
     }
 }

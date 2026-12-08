@@ -457,6 +457,15 @@ impl Clock for SystemClock {
         Instant::now()
     }
 }
+/// Tests on a paused tokio clock: cache expiry follows simulated time.
+#[cfg(test)]
+struct TokioClock;
+#[cfg(test)]
+impl Clock for TokioClock {
+    fn now(&self) -> Instant {
+        tokio::time::Instant::now().into_std()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ReadScope {
@@ -547,6 +556,12 @@ impl ForgeService {
     /// `read_fresh_scoped`). False for credential-free fake test backends.
     pub fn is_scoped(&self) -> bool {
         matches!(self.backend, Backend::Scoped(_))
+    }
+    /// Tests: stamp and expire cached reads on the (possibly paused) tokio clock.
+    #[cfg(test)]
+    pub(crate) fn on_tokio_clock(mut self) -> Self {
+        self.clock = Arc::new(TokioClock);
+        self
     }
     /// Each credential's quota and pauses as the backend last saw them (host diagnostics).
     pub fn quota_report(&self) -> Vec<helper::QuotaReport> {
@@ -642,6 +657,22 @@ impl ForgeService {
             &self.state,
             |key| matches!(&key.request, RequestKey::Single(r) | RequestKey::PrRead(r, _) if r == request),
         );
+    }
+
+    /// The clock the read cache stamps its entries with ([`Self::evict_cached_before`]).
+    pub(crate) fn cache_now(&self) -> Instant {
+        self.clock.now()
+    }
+
+    /// Drop cached detail and summary reads of exactly `request` (every credential scope) that
+    /// were stored before `cutoff`. Reads in flight are kept, so a concurrent reader still shares
+    /// them; surface polls use this after a fingerprint showed a change.
+    pub(crate) fn evict_cached_before(&self, request: &PullRequestRef, cutoff: Instant) {
+        let mut state = self.state.lock().expect("forge state poisoned");
+        state.cache.retain(|key, entry| {
+            !(matches!(&key.request, RequestKey::Single(r) if r == request)
+                && entry.stored_at < cutoff)
+        });
     }
 
     /// Acquire identity only after lease admission and before consulting cache or flights.

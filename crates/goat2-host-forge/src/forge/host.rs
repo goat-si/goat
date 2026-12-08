@@ -123,6 +123,8 @@ pub struct ForgeHost {
     pr_invalidated: broadcast::Sender<PullRequestRef>,
     pr_refresh_tx: watch::Sender<u64>,
     active_surfaces: Arc<AtomicUsize>,
+    /// Open `subscribe_pull_request` surfaces and their shared poll (surface_polls.rs).
+    surface_polls: surface_polls::SurfacePolls,
     /// Linked pull requests' fingerprints as of their last summary read (linked_refresh.rs).
     linked_seen: Mutex<linked_refresh::LinkedSeen>,
 }
@@ -260,6 +262,7 @@ impl ForgeHost {
             pr_invalidated,
             pr_refresh_tx,
             active_surfaces: Arc::new(AtomicUsize::new(0)),
+            surface_polls: surface_polls::SurfacePolls::default(),
             linked_seen: Mutex::new(HashMap::new()),
         })
     }
@@ -273,6 +276,7 @@ mod origin;
 mod pr_queries;
 mod publish;
 mod state;
+mod surface_polls;
 mod thread_links;
 mod thread_pr;
 mod vcs_status;
@@ -282,10 +286,13 @@ pub use discovery::*;
 pub use gh_cli::*;
 pub(super) use origin::parse_origin;
 use origin::*;
+pub use surface_polls::PrSurfaceSubscription;
 pub use thread_links::*;
 
 #[cfg(test)]
 mod host_config_tests;
+#[cfg(test)]
+mod surface_polls_tests;
 
 #[cfg(test)]
 #[path = "azure_wiring_tests.rs"]
