@@ -1,6 +1,9 @@
 //! task.cancel while the child's actor sits inside begin_run, waiting on the engine's turn start
 //! or on its pre-dispatch preparation. The cancel must answer at once, keep its reason, and the
 //! child must never run the turn afterwards.
+//!
+//! The fixture and helpers are shared with the other cancel entry points' held-start tests (a
+//! peer's cancel_thread, a bot's tools-changed stop).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,15 +23,17 @@ use crate::stall::StallRecorder;
 use crate::store::{LaneAStore, ThreadStore};
 
 /// Only a hang guard: the clock is paused, so it fires as soon as nothing else can run.
-const HANG_GUARD: Duration = Duration::from_secs(600);
-const REASON: &str = "Superseded by a newer task";
+pub(crate) const HANG_GUARD: Duration = Duration::from_secs(600);
+pub(crate) const REASON: &str = "Superseded by a newer task";
 
-struct Fixture {
-    _dir: tempfile::TempDir,
-    host: Host,
-    fake: Arc<FakeEngine>,
-    caller: Caller,
-    child: ThreadId,
+pub(crate) struct Fixture {
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) host: Host,
+    pub(crate) fake: Arc<FakeEngine>,
+    pub(crate) caller: Caller,
+    /// The caller's thread, the child's parent.
+    pub(crate) parent: ThreadId,
+    pub(crate) child: ThreadId,
 }
 
 fn engine(dir: &tempfile::TempDir, kind_model: &str) -> EngineConfig {
@@ -45,7 +50,7 @@ fn engine(dir: &tempfile::TempDir, kind_model: &str) -> EngineConfig {
     }
 }
 
-async fn fixture(configure: impl FnOnce(&mut HostOptions)) -> Fixture {
+pub(crate) async fn fixture(configure: impl FnOnce(&mut HostOptions)) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
     let mut opts = HostOptions::new(
@@ -93,38 +98,49 @@ async fn fixture(configure: impl FnOnce(&mut HostOptions)) -> Fixture {
         run_id: parent_run,
         kind: ThreadKind::User,
     };
-    let child = create_thread(
-        &host,
+    let child = worker_of(&host, &dir, &parent.id, "Child task");
+    Fixture {
+        dir,
+        host,
+        fake,
+        caller,
+        parent: parent.id,
+        child,
+    }
+}
+
+/// A worker thread whose parent is `parent`.
+pub(crate) fn worker_of(
+    host: &Host,
+    dir: &tempfile::TempDir,
+    parent: &ThreadId,
+    title: &str,
+) -> ThreadId {
+    create_thread(
+        host,
         None,
         NewThread {
             project_id: None,
             kind: ThreadKind::Worker,
             side_chat_of: None,
-            title: "Child task".into(),
+            title: title.into(),
             bot_id: None,
             parent: Some(ParentRef {
-                thread_id: parent.id.clone(),
-                by_item_id: ItemId::new("item_child"),
+                thread_id: parent.clone(),
+                by_item_id: ItemId::new(format!("item-{title}")),
             }),
             launched_by: None,
-            engine: engine(&dir, "gpt-5"),
+            engine: engine(dir, "gpt-5"),
             bot_work_kind: None,
         },
     )
     .unwrap()
-    .id;
-    Fixture {
-        _dir: dir,
-        host,
-        fake,
-        caller,
-        child,
-    }
+    .id
 }
 
 /// A hook that reports each call on `entered` and then waits until `release` opens (a dropped
 /// sender opens it too, so a failing test never strands the actor).
-fn gate_hook(
+pub(crate) fn gate_hook(
     entered: tokio::sync::mpsc::UnboundedSender<RunId>,
     release: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> StartDispatchHook {
@@ -139,7 +155,7 @@ fn gate_hook(
     })
 }
 
-async fn send_input(host: &Host, thread: &ThreadId) {
+pub(crate) async fn send_input(host: &Host, thread: &ThreadId) {
     crate::api::WsHost::command(
         host,
         ClientFrame::SendInput {
@@ -181,7 +197,7 @@ fn finished(host: &Host, thread: &ThreadId, run: &RunId) -> Option<RunFinished> 
 }
 
 /// Waits, on card updates, until the run's run.finished is in the child's log.
-async fn run_finished(
+pub(crate) async fn run_finished(
     host: &Host,
     cards: &mut tokio::sync::broadcast::Receiver<crate::api::CardUpdate>,
     thread: &ThreadId,
@@ -223,17 +239,23 @@ async fn assert_cancelled_for_good(fx: &Fixture, done: &RunFinished) {
     assert_eq!(done.outcome, RunOutcome::Interrupted, "{done:?}");
     assert_eq!(done.reason.as_deref(), Some(REASON), "{done:?}");
     assert_eq!(done.stopped_by, None, "{done:?}");
+    assert_nothing_left(&fx.host, &fx.child).await;
+}
+
+/// The thread's actor (asked after every message queued before it, an unawaited cancel's
+/// included) has nothing left to cancel: no run, nothing unheld in the queue.
+pub(crate) async fn assert_nothing_left(host: &Host, thread: &ThreadId) {
     let again = tokio::time::timeout(
         HANG_GUARD,
-        ask(&fx.host, &fx.child, |reply| Msg::CancelTask {
+        ask(host, thread, |reply| Msg::CancelTask {
             reason: None,
             stopped_by: None,
             reply,
         }),
     )
     .await
-    .expect("the child's actor must answer")
-    .expect("the child's actor answers a cancel");
+    .expect("the thread's actor must answer")
+    .expect("the thread's actor answers a cancel");
     assert_eq!(
         again,
         CancelTaskOutcome {
@@ -243,10 +265,9 @@ async fn assert_cancelled_for_good(fx: &Fixture, done: &RunFinished) {
         }
     );
     assert!(
-        fx.host
-            .runtime_of(&fx.child)
+        host.runtime_of(thread)
             .is_none_or(|rt| rt.active_run.is_none()),
-        "the cancelled child must not have a run"
+        "the cancelled thread must not have a run"
     );
 }
 

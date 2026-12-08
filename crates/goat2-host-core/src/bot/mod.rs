@@ -26,6 +26,8 @@ pub mod receipt_lang;
 pub mod registry;
 pub mod routing;
 pub mod tools;
+#[cfg(test)]
+mod tools_cancel_tests;
 pub(crate) mod waits;
 pub mod waits_ssrf;
 pub mod watchdog;
