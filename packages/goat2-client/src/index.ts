@@ -13,6 +13,12 @@ export {
 } from "./backoff.ts";
 export { approvalRequestKind, type ApprovalRequestKind } from "./approvalKind.ts";
 export {
+  BUILT_IN_SKILLS,
+  isBuiltInSkillName,
+  isMessageInvocableBuiltInSkill,
+  type BuiltInSkillSpec,
+} from "./builtInSkills.ts";
+export {
   GOAT2_PUSH_CAPABILITY,
   PHONE_PUSH_COALESCE_MS,
   applyCardCursorCaughtUp,
@@ -110,6 +116,13 @@ export {
   type FleetLiveHeadRow,
   type FleetLiveHeadRowsOptions,
 } from "./fleetLiveHeads.ts";
+export {
+  applyFleetUsageFrame,
+  createFleetUsageState,
+  fleetUsageMachines,
+  type FleetUsageFrame,
+  type FleetUsageState,
+} from "./fleetUsage.ts";
 export {
   LIVE_HEADS_STALE_AFTER_MS,
   applyLiveHeadsFrame,
@@ -240,6 +253,15 @@ export {
   type RemoteHostCapabilityFlag,
 } from "./remoteCaps.ts";
 export { safeHttpUrl } from "./safeHttpUrl.ts";
+export {
+  DEFAULT_HOST_SETTINGS,
+  DEFAULT_TEXT_GENERATION_MODEL_SELECTION,
+  HOST_SETTINGS_ABSENT_BY_DEFAULT,
+  effectiveComputerUseEnabled,
+  isBuiltInSkillDisabled,
+  nextDisabledBuiltInSkills,
+  type UpdateSettingsBody,
+} from "./settings.ts";
 export {
   createSilenceWatchdog,
   type SilenceWatchdog,
