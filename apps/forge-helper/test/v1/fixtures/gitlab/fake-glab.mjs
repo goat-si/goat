@@ -11,7 +11,7 @@ if (args[0] === "--version") { console.log("glab version 9.9.9"); }
 else if (args[0] === "config") {
   if (config.mode === "failure") process.exitCode = 1;
 } else if (args[0] === "auth") {
-  appendFileSync(join(folder, "calls.jsonl"), JSON.stringify({ args, token: process.env.GITLAB_TOKEN, host: process.env.GITLAB_HOST }) + "\n");
+  appendFileSync(join(folder, "calls.jsonl"), JSON.stringify({ args, token: process.env.GITLAB_TOKEN, host: process.env.GITLAB_HOST, cwd: process.cwd(), ceiling: process.env.GIT_CEILING_DIRECTORIES }) + "\n");
   if (config.expired || !config.cliToken) { console.error("invalid_grant"); process.exitCode = 1; }
   else console.log(config.cliToken);
 } else if (args[0] === "api" && process.env.GITLAB_TOKEN?.startsWith("goat-probe-")) {
@@ -32,7 +32,7 @@ else if (args[0] === "config") {
 } else if (args[0] === "api") {
   let stdin = "";
   for await (const chunk of process.stdin) stdin += chunk;
-  appendFileSync(join(folder, "calls.jsonl"), JSON.stringify({ args, token: process.env.GITLAB_TOKEN, access: process.env.GITLAB_ACCESS_TOKEN, oauth: process.env.OAUTH_TOKEN, host: process.env.GITLAB_HOST, stdin, pid: process.pid, home: process.env.HOME, ambient: process.env.GOAT_TEST_CANARY }) + "\n");
+  appendFileSync(join(folder, "calls.jsonl"), JSON.stringify({ args, token: process.env.GITLAB_TOKEN, access: process.env.GITLAB_ACCESS_TOKEN, oauth: process.env.OAUTH_TOKEN, host: process.env.GITLAB_HOST, stdin, pid: process.pid, home: process.env.HOME, ambient: process.env.GOAT_TEST_CANARY, cwd: process.cwd(), ceiling: process.env.GIT_CEILING_DIRECTORIES }) + "\n");
   if (config.stall && args[1].includes("merge_requests/")) await new Promise((done) => setTimeout(done, 30_000));
   if (config.expired) { console.error("invalid_grant: synthetic provider output"); process.exitCode = 1; }
   else if (args[1] === "user") console.log(JSON.stringify({ username: "alice" }));

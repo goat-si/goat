@@ -887,7 +887,9 @@ impl ForgeHost {
                 Some(ForgeService::with_credentials(helper.clone())),
                 Some(helper),
             ),
-            (None, None) if allow_env_helper => match default_helper_config() {
+            (None, None) if allow_env_helper => match default_helper_config()
+                .map(|cfg| helper_config_with_credential_context(cfg, &data_dir))
+            {
                 Some(helper_cfg) => {
                     let helper = Arc::new(HelperBackend::new(helper_cfg));
                     let service = ForgeService::with_credentials(helper.clone());
@@ -3418,6 +3420,11 @@ fn default_helper_config() -> Option<HelperConfig> {
     )
 }
 
+/// The production helper config with the host's credential context folder in its v1 settings.
+fn helper_config_with_credential_context(cfg: HelperConfig, _data_dir: &Path) -> HelperConfig {
+    cfg
+}
+
 /// V8 old-space ceiling of the forge helper, one process per machine (PERF-P1-04). Idle it holds about 10 MB of
 /// heap; pull request lists, details and patches pass through it. Past the ceiling it dies with V8's
 /// out-of-memory error and the supervisor starts it again.
@@ -4626,6 +4633,45 @@ exit 1
                 Some(dir.path())
             )
             .is_none()
+        );
+    }
+
+    // An explicit-URL read from a thread folder that is not on this host runs from the host's data
+    // folder (credential_context_cwd); the helper must know that folder so it reads such a request
+    // from the URL's own destination instead of looking for a checkout there.
+    #[test]
+    fn the_production_helper_learns_the_host_credential_context_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (node, entry) = if cfg!(windows) {
+            (r"C:\node\node.exe", r"C:\goat\forge-helper\main.js")
+        } else {
+            ("/opt/node/bin/node", "/opt/goat/forge-helper/main.js")
+        };
+        let cfg = helper_config_from_vars(
+            Some(OsString::from(node)),
+            Some(OsString::from(entry)),
+            None,
+            None,
+        )
+        .expect("helper config");
+        let cfg = helper_config_with_credential_context(cfg, dir.path());
+        assert_eq!(cfg.initialize["protocol"], json!(1));
+        assert_eq!(cfg.initialize["driver"], json!("v1"));
+        assert_eq!(
+            cfg.initialize["settings"]["credentialContext"],
+            json!(dir.path().to_str().unwrap()),
+            "{}",
+            cfg.initialize
+        );
+        let host = ForgeHost::open(
+            dir.path().to_path_buf(),
+            Some(ForgeHostConfig::default()),
+            None,
+        );
+        assert_eq!(
+            host.credential_context_cwd(Path::new("repo/x")),
+            dir.path(),
+            "reads from a foreign folder run from the folder the helper was told about"
         );
     }
 

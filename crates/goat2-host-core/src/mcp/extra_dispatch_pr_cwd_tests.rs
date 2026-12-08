@@ -636,3 +636,107 @@ async fn a_ui_watch_whose_watch_write_fails_leaves_no_link() {
     assert_nothing_linked_or_watched(&host, &tid, "ui watch");
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn pull_request_link_writes_its_link_file_under_the_watch_lock() {
+    // A watch start takes back its own link file write when its watch write fails; a link whose
+    // file write could land between those two steps would be taken back with it.
+    let forge = Forge::new(PullRequestState::Open);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+    let start = checkout(&dir);
+    let (tid, caller) = thread_in(&host, &codex, "link-under-lock", &start, None).await;
+    let gate = crate::core::pr_watch::write_faults::gate_next(
+        &host.options().data_dir.join(PR_LINKS_FILE),
+    );
+    let link = tokio::spawn({
+        let host = host.clone();
+        let caller = caller.clone();
+        async move {
+            handle_host(&host, &caller, "pull_request.link", json!({ "url": url() }))
+                .await
+                .unwrap()
+        }
+    });
+    let entered = gate.entered;
+    tokio::task::spawn_blocking(move || entered.recv())
+        .await
+        .unwrap()
+        .expect("the link reached its file write");
+    let held = host.inner.pr_watch_lock.try_lock().is_err();
+    gate.release.send(false).unwrap();
+    let res = link.await.unwrap();
+    assert!(res.is_ok(), "{res:?}");
+    assert!(
+        held,
+        "pull_request.link must hold pr_watch_lock while it writes pr-links.json"
+    );
+    assert_eq!(
+        persisted_links(&host)[tid.as_str()]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unlink_while_a_watch_starts_is_never_reversed() {
+    let forge = Forge::new(PullRequestState::Open);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(config(&forge))).await;
+    let start = checkout(&dir);
+    let (tid, caller) = thread_in(&host, &codex, "unlink-during-watch", &start, None).await;
+    // Pause the watch after it decided to add a new link and before it reads the pull request. A
+    // link or unlink while that read is in flight invalidates the read and fails the watch, so
+    // this is the window where a reversed unlink could happen.
+    let (entered, release) = crate::core::pr_watch::write_faults::pause_next(
+        "register.before_snapshot",
+        &host.options().data_dir,
+    );
+    let watch = tokio::spawn({
+        let host = host.clone();
+        let caller = caller.clone();
+        async move {
+            handle_host(
+                &host,
+                &caller,
+                "pull_request.watch",
+                json!({ "url": url() }),
+            )
+            .await
+            .unwrap()
+        }
+    });
+    entered.notified().await;
+    let linked = handle_host(&host, &caller, "pull_request.link", json!({ "url": url() }))
+        .await
+        .unwrap();
+    assert!(linked.is_ok(), "{linked:?}");
+    let parsed = parse_pr_url(&url()).unwrap();
+    let pr = goat2_contracts::PullRequestRef {
+        host: parsed.host.clone(),
+        repository: parsed.repository.clone(),
+        number: parsed.number,
+    };
+    crate::core::pr_watch::unlink_thread_pr_and_unwatch(&host, &tid, &pr)
+        .await
+        .unwrap();
+    assert!(
+        host.forge()
+            .is_pr_dismissed(&tid, &pr.host, &pr.repository, pr.number)
+    );
+    release.notify_one();
+
+    let res = watch.await.unwrap();
+    assert!(
+        matches!(res, SurfaceResult::Error { .. }),
+        "the watch must not start over the newer unlink, got {res:?}"
+    );
+    assert!(
+        host.forge()
+            .is_pr_dismissed(&tid, &pr.host, &pr.repository, pr.number),
+        "the unlink tombstone stays"
+    );
+    assert!(host.forge().linked_thread_prs(&tid).is_empty());
+    assert_eq!(persisted_watches(&host), json!([]));
+    host.shutdown().await;
+}

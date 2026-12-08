@@ -298,3 +298,81 @@ for (const [field, expected] of [["autoMergeEnabled", true], ["autoMergeMethod",
     assert.equal(result[field], expected);
   });
 }
+
+/** A host data folder that happens to sit inside an unrelated checkout. */
+async function contextInsideForeignCheckout(f: { dir: string }) {
+  const outer = join(f.dir, "outer");
+  await mkdir(outer);
+  execFileSync("git", ["init", "--quiet", outer]);
+  execFileSync("git", ["-C", outer, "remote", "add", "origin", "https://other.test/team/elsewhere.git"]);
+  const context = join(outer, "goat-data");
+  await mkdir(context);
+  return { outer, context };
+}
+
+test("reads from the host credential context bind to the URL project without a checkout", async (t) => {
+  const f = await setup(t);
+  const { outer, context } = await contextInsideForeignCheckout(f);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const options = { executable: f.bin, credentialContext: context };
+  const adapter = await makeGitLabAdapter(runtime, options);
+  const a = credential("synthetic-A");
+  assert.equal((await adapter.getPullRequest(key(context), a, signal())).title, "Title A");
+  const detail = await adapter.getPullRequestDetail(key(context), a, signal());
+  assert.equal(detail.summary.number, 7);
+  assert.equal(detail.summary.title, "Title A");
+  const launched = (await f.calls()).filter((c) => c.args[0] === "api");
+  assert.ok(launched.length > 0);
+  for (const c of launched) {
+    assert.equal(c.args.at(-2), "--hostname");
+    assert.equal(c.args.at(-1), "git.example.test:8443");
+    assert.ok(c.args[1] === "graphql" || c.args[1].startsWith("projects/team%2Frepo"), c.args[1]);
+    if (c.stdin) assert.equal(JSON.parse(c.stdin).variables.fullPath, "team/repo");
+    assert.ok(!c.cwd.startsWith(outer), "glab ran inside the unrelated checkout: " + c.cwd);
+    assert.ok(c.ceiling, "git discovery is fenced for glab");
+    assert.ok(c.cwd.startsWith(c.ceiling), "the ceiling stops discovery right above glab's folder");
+  }
+});
+
+test("the credential context relaxes nothing for other folders, real checkouts or writes", async (t) => {
+  const f = await setup(t);
+  const { context } = await contextInsideForeignCheckout(f);
+  const plain = join(f.dir, "plain");
+  await mkdir(plain);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const options = { executable: f.bin, credentialContext: context };
+  const adapter = await makeGitLabAdapter(runtime, options);
+  const a = credential("synthetic-A");
+  const apiCalls = async () => (await f.calls()).filter((c) => c.args[0] === "api").length;
+  const before = await apiCalls();
+  // A folder that is not the context and not a checkout still needs a matching checkout.
+  await assert.rejects(adapter.getPullRequest(key(plain), a, signal()), code("unavailable"));
+  // A real checkout whose remotes name another project is still refused.
+  execFileSync("git", ["-C", f.repo, "remote", "add", "upstream", "https://other.test/team/repo.git"]);
+  await assert.rejects(adapter.getPullRequest(key(f.repo), a, signal()), code("bad_request"));
+  // Writes never run from the context.
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () => { requests++; return new Response("{}", { status: 200 }); });
+  await assert.rejects(adapter.writePullRequest!("pr.comment", key(context), { body: "hello" }, a, signal()), code("unavailable"));
+  assert.equal(requests, 0);
+  assert.equal(await apiCalls(), before);
+});
+
+test("the glab login for the credential context is read in a private folder", async (t) => {
+  const f = await setup(t);
+  const { outer, context } = await contextInsideForeignCheckout(f);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const options = { executable: f.bin, credentialContext: context };
+  const adapter = await makeGitLabAdapter(runtime, options);
+  const identity = await adapter.resolveGitLabCliCredential({ cwd: context, origin: "https://git.example.test:8443", account: "alice" }, signal());
+  assert.equal(identity.account, "alice");
+  const glab = (await f.calls()).filter((c) => c.args[0] === "auth" || c.args[0] === "api");
+  assert.ok(glab.length > 0);
+  for (const c of glab) {
+    assert.ok(!c.cwd.startsWith(outer), "glab ran inside the unrelated checkout: " + c.cwd);
+    assert.ok(c.ceiling, "git discovery is fenced for glab");
+  }
+});
