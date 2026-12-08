@@ -3,13 +3,21 @@ import { createRef, type ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId } from "@goat/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, EnvironmentId } from "@goat/contracts";
 
 const mocks = vi.hoisted(() => ({
   isGoat2: true,
+  canRead: true,
+  readDenied: false,
+  canOperate: true,
+  phoneCaps: {
+    loaded: true,
+    capabilities: ["browser_preview_frames", "live_view_control"] as ReadonlyArray<string>,
+  },
   webViewMounts: 0,
   previewStreamAccessCalls: 0,
   clipboardText: "pasted-from-phone",
+  lastLiveViewParams: null as Record<string, unknown> | null,
   liveView: {
     frame: null as {
       readonly type: "frame";
@@ -32,15 +40,24 @@ const mocks = vi.hoisted(() => ({
     } | null,
     busy: false,
     errorMessage: null as string | null,
-    takeControl: vi.fn(async () => {}),
-    releaseControl: vi.fn(async () => {}),
+    takeControl: vi.fn(async () => ({ ok: true })),
+    releaseControl: vi.fn(async () => ({ ok: true })),
+    cancelAndReleaseControl: vi.fn(async () => ({ ok: true })),
     sendInput: vi.fn(async () => {}),
   },
   reset() {
     this.isGoat2 = true;
+    this.canRead = true;
+    this.readDenied = false;
+    this.canOperate = true;
+    this.phoneCaps = {
+      loaded: true,
+      capabilities: ["browser_preview_frames", "live_view_control"],
+    };
     this.webViewMounts = 0;
     this.previewStreamAccessCalls = 0;
     this.clipboardText = "pasted-from-phone";
+    this.lastLiveViewParams = null;
     this.liveView = {
       frame: {
         type: "frame",
@@ -63,8 +80,9 @@ const mocks = vi.hoisted(() => ({
       },
       busy: false,
       errorMessage: null,
-      takeControl: vi.fn(async () => {}),
-      releaseControl: vi.fn(async () => {}),
+      takeControl: vi.fn(async () => ({ ok: true })),
+      releaseControl: vi.fn(async () => ({ ok: true })),
+      cancelAndReleaseControl: vi.fn(async () => ({ ok: true })),
       sendInput: vi.fn(async () => {}),
     };
   },
@@ -115,11 +133,28 @@ vi.mock("../../state/preview", () => ({
     return { access: null, error: null, refresh: vi.fn(), retryAfter: vi.fn() };
   },
 }));
+vi.mock("../../state/goat2PhoneCapabilities", () => ({
+  GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES: "browser_preview_frames",
+  GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL: "live_view_control",
+  hasGoat2PhoneCapability: (caps: ReadonlyArray<string>, cap: string) => caps.includes(cap),
+  useGoat2PhoneCapabilities: () => mocks.phoneCaps,
+}));
 vi.mock("../../state/session", () => ({
   useEnvironmentIsGoat2Pen: () => mocks.isGoat2,
+  useEnvironmentScope: (_envId: unknown, scope: string) =>
+    scope === AuthOrchestrationReadScope
+      ? mocks.canRead
+      : scope === AuthOrchestrationOperateScope
+        ? mocks.canOperate
+        : false,
+  useEnvironmentScopeDenied: (_envId: unknown, scope: string) =>
+    scope === AuthOrchestrationReadScope ? mocks.readDenied : false,
 }));
 vi.mock("./useGoat2LiveView", () => ({
-  useGoat2LiveView: () => mocks.liveView,
+  useGoat2LiveView: (params: Record<string, unknown>) => {
+    mocks.lastLiveViewParams = params;
+    return mocks.liveView;
+  },
 }));
 vi.mock("../../i18n/safeGT", () => ({
   useSafeGT: () => (source: string) => source,
@@ -215,6 +250,99 @@ describe("PreviewStreamWebView GOAT 2 unification (FA-P0-3)", () => {
       container.querySelector('[data-testid="goat2-preview-stream-unavailable"]')?.textContent,
     ).toContain("A person is in control");
     expect(mocks.previewStreamAccessCalls).toBe(0);
+
+    act(() => root.unmount());
+  });
+
+  it("maps anotherViewer controller accurately and shows honest copy for private, host_unsupported, permission_denied, and windowGone", () => {
+    const onControl = vi.fn();
+    mocks.liveView = {
+      ...mocks.liveView,
+      control: {
+        threadId: "t-1",
+        surface: "browser",
+        tabId: "tab-1",
+        controller: "anotherViewer" as never,
+        canOperate: false,
+        generation: 2,
+      },
+    };
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <PreviewStreamWebView
+          environmentId={EnvironmentId.make("env-goat2")}
+          threadId="t-1"
+          tabId="tab-1"
+          interactive
+          background="#000"
+          onControl={onControl}
+        />,
+      );
+    });
+    expect(onControl).toHaveBeenCalledWith(
+      expect.objectContaining({ controller: "another-viewer", canOperate: false }),
+    );
+
+    const reasonChecks: ReadonlyArray<readonly [string, string]> = [
+      ["private", "Hidden for privacy while sensitive content is on screen."],
+      ["host_unsupported", "Live browser view is not enabled on this host."],
+      ["permission_denied", "This device does not have permission to view live frames."],
+      ["windowGone", "This tab was closed."],
+    ];
+    for (const [reason, expected] of reasonChecks) {
+      mocks.liveView = { ...mocks.liveView, frame: null, unavailableReason: reason };
+      act(() => {
+        root.render(
+          <PreviewStreamWebView
+            environmentId={EnvironmentId.make("env-goat2")}
+            threadId="t-1"
+            tabId="tab-1"
+            interactive={false}
+            background="#000"
+          />,
+        );
+      });
+      expect(
+        container.querySelector('[data-testid="goat2-preview-stream-unavailable"]')?.textContent,
+      ).toContain(expected);
+    }
+
+    act(() => root.unmount());
+  });
+
+  it("refuses imperative takeover/input/paste locally when operate scope or live_view_control is absent", async () => {
+    mocks.canOperate = false;
+    const ref = createRef<PreviewStreamRef>();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <PreviewStreamWebView
+          ref={ref}
+          environmentId={EnvironmentId.make("env-goat2")}
+          threadId="t-1"
+          tabId="tab-1"
+          interactive
+          background="#000"
+        />,
+      );
+    });
+
+    expect(mocks.lastLiveViewParams?.canControl).toBe(false);
+    await act(async () => {
+      ref.current?.command({ type: "takeControl" });
+      ref.current?.command({ type: "reload" });
+      ref.current?.command({ type: "text", text: "blocked" });
+      ref.current?.paste();
+      ref.current?.command({ type: "releaseControl" });
+      await Promise.resolve();
+    });
+
+    expect(mocks.liveView.takeControl).not.toHaveBeenCalled();
+    expect(mocks.liveView.sendInput).not.toHaveBeenCalled();
+    expect(mocks.liveView.releaseControl).toHaveBeenCalledTimes(1);
 
     act(() => root.unmount());
   });

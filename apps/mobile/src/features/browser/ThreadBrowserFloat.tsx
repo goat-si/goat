@@ -1,5 +1,10 @@
 import { useIsFocused } from "@react-navigation/native";
-import type { EnvironmentId, PreviewSessionSnapshot, ThreadId } from "@goat/contracts";
+import {
+  AuthOrchestrationReadScope,
+  type EnvironmentId,
+  type PreviewSessionSnapshot,
+  type ThreadId,
+} from "@goat/contracts";
 import { previewPdfAssetUrl } from "@goat/shared/preview";
 import * as Option from "effect/Option";
 import { useCallback, useState } from "react";
@@ -8,13 +13,18 @@ import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useAppForeground } from "../../lib/appState";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { browserTabTitle } from "./browserTabs";
 import { PreviewStreamWebView } from "./PreviewStreamWebView";
 import { useThreadServerBrowserTabs } from "../../state/preview";
-import { useEnvironmentIsGoat2Pen, usePreparedConnection } from "../../state/session";
+import {
+  useEnvironmentIsGoat2Pen,
+  useEnvironmentScope,
+  usePreparedConnection,
+} from "../../state/session";
 import { useGoat2BrowserOwners } from "../../state/goat2PhoneCapabilities";
 import { useGoat2LiveView } from "./useGoat2LiveView";
 
@@ -47,7 +57,10 @@ function Goat2BrowserFloat(props: {
 }) {
   const gt = useSafeGT();
   const focused = useIsFocused();
+  const foreground = useAppForeground();
   const connected = props.connected !== false;
+  const canRead = useEnvironmentScope(props.environmentId, AuthOrchestrationReadScope);
+  const isRemoteThread = decodeRemoteMachineThreadId(props.threadId) !== null;
   const observed = useGoat2BrowserOwners(props.environmentId, props.threadId, focused && connected);
   const owners = connected ? observed : null;
   const threadKey = `${props.environmentId}\0${props.threadId}`;
@@ -70,7 +83,8 @@ function Goat2BrowserFloat(props: {
             <Goat2FloatCard
               key={tab.tabId}
               environmentId={props.environmentId} threadId={props.threadId} tabId={tab.tabId}
-              machine={owners?.machine} enabled={connected} onOpen={props.onOpen}
+              machine={owners?.machine} enabled={connected && foreground && !isRemoteThread}
+              canStream={canRead} onOpen={props.onOpen}
               cursor={showCursor ? point : undefined}
             />
           );
@@ -85,16 +99,48 @@ function Goat2BrowserFloat(props: {
   );
 }
 
-function Goat2FloatCard(props: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId; readonly tabId: string; readonly machine?: string; readonly enabled: boolean; readonly onOpen: (tabId: string) => void; readonly cursor?: { readonly fx: number; readonly fy: number } }) {
+function Goat2FloatCard(props: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId; readonly tabId: string; readonly machine?: string; readonly enabled: boolean; readonly canStream: boolean; readonly onOpen: (tabId: string) => void; readonly cursor?: { readonly fx: number; readonly fy: number } }) {
   const gt = useSafeGT();
-  const live = useGoat2LiveView({ environmentId: props.environmentId, threadId: props.threadId, surface: "browser", tabId: props.tabId, enabled: props.enabled });
-  const frame = live.unavailableReason === "private" ? null : live.frame;
-  return <Pressable testID="goat2-browser-float-open" accessibilityRole="button" accessibilityLabel={gt("Open live view")} onPress={() => props.onOpen(props.tabId)} className="overflow-hidden rounded-2xl border border-border bg-sheet-solid p-3 active:opacity-80" style={{ minHeight: 112 }}>
-    {frame ? <Image source={{ uri: `data:${frame.mime};base64,${frame.data}` }} resizeMode="contain" style={{ position: "absolute", inset: 0 }} /> : null}
-    <View className="flex-row items-center gap-2"><SymbolView name={live.unavailableReason === "private" ? "lock" : "globe"} size={18} type="monochrome" /><Text numberOfLines={1} className="font-goat-medium text-sm text-foreground">{gt("Browser")}</Text></View>
-    <View className="mt-2 max-w-full flex-row flex-wrap self-start rounded-full border border-border px-2 py-0.5"><Text className="text-xs text-foreground-muted">{gt("in GOAT browser")}</Text>{props.machine ? <Text className="text-xs text-foreground-muted">{" · "}{props.machine}</Text> : null}</View>
-    {props.cursor ? <View pointerEvents="none" style={{ position: "absolute", left: `${props.cursor.fx * 100}%`, top: `${props.cursor.fy * 100}%` }}><SymbolView name="cursorarrow" size={16} type="monochrome" accessibilityLabel={gt("Agent cursor")} /></View> : null}
-  </Pressable>;
+  const live = useGoat2LiveView({
+    environmentId: props.environmentId,
+    threadId: props.threadId,
+    surface: "browser",
+    tabId: props.tabId,
+    enabled: props.enabled,
+    canStream: props.canStream,
+    canControl: false,
+  });
+  const masked =
+    live.unavailableReason === "private" || live.unavailableReason === "permission_denied";
+  const frame = live.unavailableReason !== null ? null : live.frame;
+  return (
+    <View className="overflow-hidden rounded-2xl border border-border bg-sheet-solid">
+      <Pressable testID="goat2-browser-float-open" accessibilityRole="button" accessibilityLabel={gt("Open live view")} onPress={() => props.onOpen(props.tabId)} className="p-3 active:opacity-80" style={{ minHeight: 112 }}>
+        {frame ? <Image source={{ uri: `data:${frame.mime};base64,${frame.data}` }} resizeMode="contain" style={{ position: "absolute", inset: 0 }} /> : null}
+        <View className="flex-row items-center gap-2"><SymbolView name={masked ? "lock" : "globe"} size={18} type="monochrome" /><Text numberOfLines={1} className="font-goat-medium text-sm text-foreground">{gt("Browser")}</Text></View>
+        <View className="mt-2 max-w-full flex-row flex-wrap self-start rounded-full border border-border px-2 py-0.5"><Text className="text-xs text-foreground-muted">{gt("in GOAT browser")}</Text>{props.machine ? <Text className="text-xs text-foreground-muted">{" · "}{props.machine}</Text> : null}</View>
+        {props.cursor ? <View pointerEvents="none" style={{ position: "absolute", left: `${props.cursor.fx * 100}%`, top: `${props.cursor.fy * 100}%` }}><SymbolView name="cursorarrow" size={16} type="monochrome" accessibilityLabel={gt("Agent cursor")} /></View> : null}
+      </Pressable>
+      {live.errorMessage ? (
+        <View testID="goat2-float-error" className="gap-1.5 border-t border-border bg-background/95 px-3 py-2">
+          <Text numberOfLines={2} className="text-xs text-foreground">
+            {live.errorMessage}
+          </Text>
+          <Pressable
+            testID="goat2-float-release"
+            accessibilityRole="button"
+            accessibilityLabel={gt("Release control")}
+            onPress={() => {
+              void live.cancelAndReleaseControl();
+            }}
+            className="min-h-[44px] items-center justify-center rounded-xl border border-border bg-sheet-solid px-2.5 active:opacity-80"
+          >
+            <Text className="font-goat-medium text-xs text-foreground">{gt("Release control")}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
 }
 
 function LegacyBrowserFloat(props: {

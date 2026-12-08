@@ -4,20 +4,58 @@ import * as Option from "effect/Option";
 import { expect, it, vi } from "vite-plus/test";
 import type { ReactNode } from "react";
 
-const data = vi.hoisted(() => ({ state: null as any, tabs: [] as never[] }));
+const data = vi.hoisted(() => ({
+  state: null as any,
+  tabs: [] as never[],
+  foreground: true,
+  canRead: true,
+  liveErrorMessage: null as string | null,
+  cancelAndReleaseControl: vi.fn(async () => ({ ok: true })),
+  liveViewCalls: [] as Array<{
+    readonly threadId: string;
+    readonly tabId: string | null;
+    readonly enabled: boolean;
+    readonly canStream: boolean;
+    readonly canControl: boolean;
+  }>,
+}));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("react-native-reanimated", () => ({ default: { View: (props: { children?: ReactNode }) => <div>{props.children}</div> }, FadeIn: { duration: () => ({ reduceMotion: () => undefined }) }, FadeOut: { duration: () => ({ reduceMotion: () => undefined }) }, ReduceMotion: { System: "system" } }));
-vi.mock("../../lib/appState", () => ({ useAppForeground: () => true }));
+vi.mock("../../lib/appState", () => ({ useAppForeground: () => data.foreground }));
 vi.mock("../../state/preview", () => ({ useThreadServerBrowserTabs: () => ({ tabs: data.tabs, loaded: true }) }));
-vi.mock("../../state/session", () => ({ usePreparedConnection: () => Option.none(), useEnvironmentIsGoat2Pen: () => true }));
+vi.mock("../../state/session", () => ({
+  usePreparedConnection: () => Option.none(),
+  useEnvironmentIsGoat2Pen: () => true,
+  useEnvironmentScope: () => data.canRead,
+}));
 vi.mock("../../state/goat2PhoneCapabilities", () => ({ useGoat2BrowserOwners: () => data.state }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: (props: { name: string }) => <span>{props.name === "cursorarrow" ? "Agent cursor" : ""}</span> }));
 vi.mock("./PreviewStreamWebView", () => ({ PreviewStreamWebView: () => null }));
-vi.mock("./useGoat2LiveView", () => ({ useGoat2LiveView: () => ({ frame: null, unavailableReason: null }) }));
+vi.mock("./useGoat2LiveView", () => ({
+  useGoat2LiveView: (params: {
+    readonly threadId: string;
+    readonly tabId: string | null;
+    readonly enabled: boolean;
+    readonly canStream: boolean;
+    readonly canControl: boolean;
+  }) => {
+    data.liveViewCalls.push(params);
+    return {
+      frame: null,
+      unavailableReason: null,
+      errorMessage: data.liveErrorMessage,
+      cancelAndReleaseControl: data.cancelAndReleaseControl,
+    };
+  },
+}));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({ useAppearancePreferences: () => ({ themeVariables: { "--color-sheet-solid": "white" } }) }));
 
 import { createNativeMemoryHarness, renderNative } from "../../testing/memoryNativeHarness";
-vi.doMock("../../state/session", () => ({ usePreparedConnection: () => Option.none(), useEnvironmentIsGoat2Pen: () => true }));
+vi.doMock("../../state/session", () => ({
+  usePreparedConnection: () => Option.none(),
+  useEnvironmentIsGoat2Pen: () => true,
+  useEnvironmentScope: () => data.canRead,
+}));
 const { ThreadBrowserFloat } = await import("./ThreadBrowserFloat");
 
 const card = (connected = true, hasBrowserWork = true) => <ThreadBrowserFloat environmentId={EnvironmentId.make("env")} threadId={ThreadId.make("t")} enabled={false} top={0} onOpen={() => {}} {...{ connected, hasBrowserWork }} />;
@@ -161,6 +199,104 @@ it("invokes onOpen(tabId) when tapping agent- and person-owned tabs", async () =
     await view.click("Open live view");
     expect(onOpen).toHaveBeenCalledWith(runtimeTabId);
   } finally {
+    await view.unmount();
+    harness.dispose();
+  }
+});
+
+it("never auto-subscribes to remote-machine live frames on the floating card (Rule 5) and pauses when backgrounded", async () => {
+  data.liveViewCalls.length = 0;
+  data.foreground = true;
+  const onOpen = vi.fn();
+  const remoteThreadId = ThreadId.make("goat2-remote:peer-studio:t-remote");
+  data.state = { ...state(true, "agent"), machine: "Mac Studio" };
+  const harness = createNativeMemoryHarness();
+  const view = renderNative(
+    harness,
+    <ThreadBrowserFloat
+      environmentId={EnvironmentId.make("env")}
+      threadId={remoteThreadId}
+      enabled={false}
+      top={0}
+      onOpen={onOpen}
+      connected
+      hasBrowserWork
+    />,
+  );
+  try {
+    await view.render();
+    expect(data.liveViewCalls.some((call) => call.enabled)).toBe(false);
+    expect(view.container.textContent).toContain("in GOAT browser · Mac Studio");
+    await view.click("Open live view");
+    expect(onOpen).toHaveBeenCalledWith(runtimeTabId);
+
+    // Local thread in background must also pass enabled: false.
+    data.liveViewCalls.length = 0;
+    data.foreground = false;
+    await view.rerender(
+      <ThreadBrowserFloat
+        environmentId={EnvironmentId.make("env")}
+        threadId={ThreadId.make("t")}
+        enabled={false}
+        top={0}
+        onOpen={onOpen}
+        connected
+        hasBrowserWork
+      />,
+    );
+    expect(data.liveViewCalls.some((call) => call.enabled)).toBe(false);
+
+    // Missing positive read scope must pass canStream: false and canControl: false.
+    data.liveViewCalls.length = 0;
+    data.foreground = true;
+    data.canRead = false;
+    await view.rerender(
+      <ThreadBrowserFloat
+        environmentId={EnvironmentId.make("env")}
+        threadId={ThreadId.make("t")}
+        enabled={false}
+        top={0}
+        onOpen={onOpen}
+        connected
+        hasBrowserWork
+      />,
+    );
+    expect(data.liveViewCalls.every((call) => !call.canStream && !call.canControl)).toBe(true);
+  } finally {
+    data.foreground = true;
+    data.canRead = true;
+    await view.unmount();
+    harness.dispose();
+  }
+});
+
+it("renders unresolved release error and actionable Release control button on surviving Goat2FloatCard without opening preview", async () => {
+  data.liveErrorMessage = "Host still holds control lock";
+  data.cancelAndReleaseControl.mockClear();
+  const onOpen = vi.fn();
+  data.state = state(true, "person");
+  const harness = createNativeMemoryHarness();
+  const view = renderNative(
+    harness,
+    <ThreadBrowserFloat
+      environmentId={EnvironmentId.make("env")}
+      threadId={ThreadId.make("t")}
+      enabled={false}
+      top={0}
+      onOpen={onOpen}
+      connected
+      hasBrowserWork
+    />,
+  );
+  try {
+    await view.render();
+    expect(view.container.textContent).toContain("Host still holds control lock");
+    expect(view.container.textContent).toContain("Release control");
+    await view.click("Release control");
+    expect(data.cancelAndReleaseControl).toHaveBeenCalledTimes(1);
+    expect(onOpen).not.toHaveBeenCalled();
+  } finally {
+    data.liveErrorMessage = null;
     await view.unmount();
     harness.dispose();
   }
