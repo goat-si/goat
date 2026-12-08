@@ -644,6 +644,15 @@ impl Actor {
             return;
         }
         match &self.owned {
+            Some(owned)
+                if (owned.turn_id == turn_id || owned.host_turn == turn_id)
+                    && (owned.interrupting || owned.pending_finish.is_some()) =>
+            {
+                let _ = reply.send(SteerResult::Declined {
+                    reason: format!("turn {turn_id} is stopping"),
+                });
+                return;
+            }
             // The run's turn id reaches its current Codex turn (a goal continuation included).
             Some(owned) if owned.turn_id == turn_id || owned.host_turn == turn_id => {}
             Some(_) => {

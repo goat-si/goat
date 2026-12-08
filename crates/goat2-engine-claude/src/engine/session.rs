@@ -346,6 +346,7 @@ impl EngineSession for ClaudeSession {
                 if let Some(turn) = state.turn.as_mut() {
                     turn.steers.remove(&uuid);
                 }
+                inner.release_held_result_if_idle(&mut state);
             }
             return result;
         }
@@ -391,7 +392,19 @@ impl EngineSession for ClaudeSession {
                 let pending = inner
                     .state
                     .lock()
-                    .map(|mut state| state.steer_waiters.remove(&uuid).is_some())
+                    .map(|mut state| {
+                        let removed = state.steer_waiters.remove(&uuid).is_some();
+                        if removed {
+                            if let Some(turn) = state.turn.as_mut()
+                                && turn.id == turn_id
+                                && turn.steers.get(&uuid).is_some_and(|steer| !steer.accepted)
+                            {
+                                turn.steers.remove(&uuid);
+                            }
+                            inner.release_held_result_if_idle(&mut state);
+                        }
+                        removed
+                    })
                     .unwrap_or(true);
                 if pending {
                     return SteerResult::Unknown {

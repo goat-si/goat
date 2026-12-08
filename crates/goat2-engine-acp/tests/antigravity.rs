@@ -3865,3 +3865,177 @@ async fn offloaded_tool_media_in_own_brain_folder_becomes_tool_image() {
     }
     run.handle.session.shutdown().await;
 }
+
+#[tokio::test]
+async fn steering_preserves_pre_steer_reply_as_final_answer_without_merging() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release");
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Checking files."}}}),
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "read-1", "title": "Read file", "kind": "read", "status": "completed"}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "First completed reply."}}}),
+            json!({"waitFor": release.to_str().unwrap()}),
+        ],
+    );
+    let mut run = start(
+        &[
+            ("GOAT_ACP_AGENT_VERSION", "1.5.25"),
+            ("GOAT_ACP_STEERS_WITH_PROMPT", "1"),
+            ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+        ],
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    run.handle
+        .session
+        .start_turn(
+            input("start"),
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
+        )
+        .await;
+    let mut pre_events = Vec::new();
+    let turn_id = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = run.handle.events.recv().await.unwrap();
+            let matched = match &ev {
+                EngineEvent::TextDelta { turn_id, text, .. }
+                    if text.contains("First completed reply.") =>
+                {
+                    Some(turn_id.clone())
+                }
+                _ => None,
+            };
+            pre_events.push(ev);
+            if let Some(turn_id) = matched {
+                break turn_id;
+            }
+        }
+    })
+    .await
+    .expect("first completed reply arrives");
+    let steered = run.handle.session.steer(&turn_id, input("also this")).await;
+    assert_eq!(steered, goat2_engine_api::SteerResult::Accepted);
+    let (mut events, outcome) = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut events = pre_events;
+        loop {
+            let event = run.handle.events.recv().await.unwrap();
+            if let EngineEvent::TurnFinished { outcome, .. } = &event {
+                let outcome = outcome.clone();
+                break (events, outcome);
+            }
+            events.push(event);
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(outcome, TurnOutcome::Done);
+    let assistant_msgs: Vec<(String, Option<goat2_contracts::AssistantMessagePhase>)> =
+        completed(&events)
+            .into_iter()
+            .filter_map(|item| match item.body {
+                TurnItemBody::AssistantMessage { text, phase, .. } => Some((text, phase)),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(
+        assistant_msgs,
+        vec![
+            ("Checking files.".to_owned(), None),
+            (
+                "First completed reply.".to_owned(),
+                Some(goat2_contracts::AssistantMessagePhase::FinalAnswer),
+            ),
+            (
+                "steered: also this".to_owned(),
+                Some(goat2_contracts::AssistantMessagePhase::FinalAnswer),
+            ),
+        ],
+        "pre-tool commentary stays unphased while pre-steer and post-steer replies stay separate FinalAnswer items"
+    );
+    events.clear();
+    run.handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn steering_declines_while_permission_request_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"request": "session/request_permission", "params": {
+                "toolCall": {"toolCallId": "perm-1", "title": "Run shell", "kind": "execute"},
+                "options": [
+                    {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "deny", "name": "Reject", "kind": "reject_once"}
+                ]
+            }}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Permission handled."}}}),
+            json!({"respond": {"stopReason": "end_turn"}}),
+        ],
+    );
+    let mut run = start(
+        &[
+            ("GOAT_ACP_AGENT_VERSION", "1.5.25"),
+            ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+        ],
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("run command"),
+            &TurnSettings::new(low(), RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    let TurnStartResult::Accepted { turn_id } = started else {
+        panic!("expected Accepted, got {started:?}");
+    };
+    let req_key = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let EngineEvent::RequestOpened { key, .. } = run.handle.events.recv().await.unwrap()
+            {
+                break key;
+            }
+        }
+    })
+    .await
+    .expect("permission request opens");
+    let steered = run
+        .handle
+        .session
+        .steer(&turn_id, input("wait for me"))
+        .await;
+    assert!(
+        matches!(steered, goat2_engine_api::SteerResult::Declined { .. }),
+        "steer while permission request is open must decline cleanly so host queues it, got {steered:?}"
+    );
+    run.handle
+        .session
+        .answer_request(
+            &req_key,
+            goat2_engine_api::RequestAnswer {
+                outcome: goat2_contracts::RequestOutcome::Accept,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .expect("answer permission");
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let EngineEvent::TurnFinished { outcome, .. } =
+                run.handle.events.recv().await.unwrap()
+            {
+                break outcome;
+            }
+        }
+    })
+    .await
+    .expect("turn finishes cleanly after permission answered");
+    assert_eq!(outcome, TurnOutcome::Done);
+    run.handle.session.shutdown().await;
+}

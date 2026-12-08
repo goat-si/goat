@@ -120,6 +120,7 @@ impl EngineSession for AcpSession {
                 pending_token_usage: None,
                 prompt_aborts: Vec::new(),
                 in_flight_prompts: BTreeSet::new(),
+                active_prompts: BTreeSet::new(),
                 succeeded_prompts: HashSet::new(),
                 prompt_rpc_ids: HashMap::new(),
                 steered_inputs: Vec::new(),
@@ -170,8 +171,15 @@ impl EngineSession for AcpSession {
             None
         };
         let steer_ids: Vec<InputId> = inputs.iter().map(|i| i.input_id.clone()).collect();
-        let prompt_seq = {
+        let mut boundary_events = Vec::new();
+        let (prompt_seq, prev_prompt_seq) = {
             let mut state = shared.state.lock().expect("state");
+            if !state.pending.is_empty() {
+                return SteerResult::Declined {
+                    reason: "the running turn is waiting for a permission or question answer"
+                        .into(),
+                };
+            }
             state.prompt_counter += 1;
             let next = state.prompt_counter;
             match state.turn.as_mut() {
@@ -182,7 +190,17 @@ impl EngineSession for AcpSession {
                         reason: format!("turn {turn_id} is finishing"),
                     };
                 }
-                Some(turn) if turn.turn_id == turn_id && !turn.interrupted => {
+                Some(turn) if turn.turn_id == turn_id && turn.interrupted => {
+                    return SteerResult::Declined {
+                        reason: format!("turn {turn_id} is stopping"),
+                    };
+                }
+                Some(turn) if turn.turn_id == turn_id => {
+                    let prev = turn.prompt_seq;
+                    turn.projector.close_segments_for_prompt_boundary(
+                        &turn.schedule_tool_calls,
+                        &mut boundary_events,
+                    );
                     turn.prompt_seq = next;
                     turn.add_pending_steer(next, steer_ids.clone());
                     turn.permission_decline = None;
@@ -198,7 +216,7 @@ impl EngineSession for AcpSession {
                     if let Some(timer) = turn.transcript_timer.take() {
                         timer.abort();
                     }
-                    next
+                    (next, prev)
                 }
                 Some(_) => {
                     return SteerResult::RefusedUnowned {
@@ -212,6 +230,9 @@ impl EngineSession for AcpSession {
                 }
             }
         };
+        for event in boundary_events {
+            emit(shared, event);
+        }
         // P0-01.8: a steer carries no GOAT memory (no preamble, and the host appends recall
         // only to a turn start's input), so it is written ungated.
         match shared
@@ -224,14 +245,26 @@ impl EngineSession for AcpSession {
                 SteerResult::Accepted
             }
             Err(not_sent) => {
-                let mut state = shared.state.lock().expect("state");
-                if let Some(turn) = state.turn.as_mut()
-                    && turn.turn_id == turn_id
                 {
-                    turn.remove_pending_steer(prompt_seq);
+                    let mut state = shared.state.lock().expect("state");
+                    if let Some(turn) = state.turn.as_mut()
+                        && turn.turn_id == turn_id
+                    {
+                        turn.remove_pending_steer(prompt_seq);
+                        if turn.prompt_seq == prompt_seq {
+                            turn.prompt_seq = prev_prompt_seq;
+                        }
+                    }
                 }
-                SteerResult::Unknown {
-                    reason: not_sent.to_string(),
+                shared.rearm_idle_settlement();
+                shared.rearm_transcript_settlement();
+                match not_sent {
+                    PromptNotSent::Refused | PromptNotSent::NotWritten => SteerResult::Declined {
+                        reason: not_sent.to_string(),
+                    },
+                    PromptNotSent::Failed(_) => SteerResult::Unknown {
+                        reason: not_sent.to_string(),
+                    },
                 }
             }
         }

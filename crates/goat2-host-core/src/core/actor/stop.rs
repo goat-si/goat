@@ -294,7 +294,9 @@ impl Actor {
             // starting work). Inputs stay queued under a hold; a late permit or process start is
             // ignored (phase/pgen fence).
             Phase::WaitingPermit | Phase::Starting(_) => {
-                self.set_held(true);
+                if hold {
+                    self.set_held(true);
+                }
                 // Withdraw a pending slot request: the thread no longer reads as waiting.
                 if let Some(wait) = self.permit_wait.take() {
                     wait.abort();

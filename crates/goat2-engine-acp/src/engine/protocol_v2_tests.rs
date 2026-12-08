@@ -957,3 +957,322 @@ async fn settled_turn_interrupt_clears_background_work_and_carryover_subagents()
     assert!(state.turn.is_none());
     assert!(!state.subagents.blocks_turn("turn-0"));
 }
+
+fn antigravity_steering_shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<EngineEvent>) {
+    let (mut shared, rx) = test_shared();
+    let shared_mut = Arc::get_mut(&mut shared).unwrap();
+    shared_mut.flavor = Arc::new(crate::agents::antigravity::Antigravity::default());
+    shared_mut
+        .init
+        .set(InitializeInfo {
+            protocol_version: 2,
+            agent_version: Some("1.5.25".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    (shared, rx)
+}
+
+fn steer_input(id: &str, text: &str) -> Vec<EngineInput> {
+    vec![EngineInput {
+        input_id: InputId::new(id),
+        text: text.into(),
+        authored_text: None,
+        authored_range: None,
+        attachments: Vec::new(),
+        kind: goat2_engine_api::EngineInputKind::Prompt,
+        source_range: None,
+        native_skills: None,
+    }]
+}
+
+#[tokio::test]
+async fn steer_declines_while_turn_is_interrupted_instead_of_refusing_unowned() {
+    let (shared, _rx) = antigravity_steering_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        let mut turn = active_turn(1, "initial");
+        turn.turn_id = "turn-1".into();
+        turn.interrupted = true;
+        state.turn = Some(turn);
+    }
+    let session = AcpSession {
+        shared: Arc::clone(&shared),
+    };
+    let res = session
+        .steer("turn-1", steer_input("in-2", "after stop"))
+        .await;
+    assert!(
+        matches!(res, SteerResult::Declined { .. }),
+        "steer during interrupt must return Declined (requeue), not RefusedUnowned (drop), got {res:?}"
+    );
+}
+
+#[tokio::test]
+async fn steer_send_failure_rolls_back_prompt_seq_so_original_prompt_still_settles() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 1;
+        let mut turn = active_turn(1, "initial");
+        turn.turn_id = "turn-1".into();
+        turn.prompt_seq = 1;
+        state.turn = Some(turn);
+    }
+    let session = AcpSession {
+        shared: Arc::clone(&shared),
+    };
+    // No conn is set on `shared`, so `send_prompt` returns `Err(PromptNotSent::Failed(..))`.
+    let res = session
+        .steer("turn-1", steer_input("in-2", "cannot send"))
+        .await;
+    assert!(
+        matches!(
+            res,
+            SteerResult::Unknown { .. } | SteerResult::Declined { .. }
+        ),
+        "got {res:?}"
+    );
+    {
+        let state = shared.state.lock().expect("state");
+        assert_eq!(
+            state.turn.as_ref().expect("turn").prompt_seq,
+            1,
+            "prompt_seq must roll back to 1 after send_prompt error"
+        );
+    }
+    assert!(
+        shared.settle("turn-1", 1, Ok(json!({"stopReason": "end_turn"}))),
+        "original prompt seq 1 must still settle the turn after steer send failure"
+    );
+    let mut saw_done = false;
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(
+            ev,
+            EngineEvent::TurnFinished {
+                outcome: TurnOutcome::Done,
+                ..
+            }
+        ) {
+            saw_done = true;
+        }
+    }
+    assert!(saw_done, "original prompt must emit TurnFinished::Done");
+}
+
+#[tokio::test]
+async fn steered_prompt_rpc_error_rolls_back_to_prior_prompt_and_cancels_only_steer() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        let mut turn = active_turn(1, "initial");
+        turn.turn_id = "turn-1".into();
+        turn.prompt_seq = 2;
+        // Simulate stdout probe already clearing in_flight_prompts for prompt 1 & 2,
+        // while prompt 1 has not yet run note_prompt_finished (remains in active_prompts).
+        turn.in_flight_prompts.clear();
+        turn.active_prompts.insert(1);
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+        turn.in_flight_prompts.remove(&2);
+        state.turn = Some(turn);
+    }
+    let settled = shared.settle(
+        "turn-1",
+        2,
+        Err("Can't add this prompt: waiting for permission answer".into()),
+    );
+    assert!(
+        !settled,
+        "steered prompt error while prior prompt is still active must not fail the whole turn"
+    );
+    {
+        let mut state = shared.state.lock().expect("state");
+        let turn = state.turn.as_mut().expect("turn must stay open");
+        assert_eq!(
+            turn.prompt_seq, 1,
+            "prompt_seq must roll back to prior prompt 1"
+        );
+        // Simulate a fast steer-2 settling before its abort handle push, then steer-3 erroring:
+        // rollback must still skip settled seq 2 and return to live seq 1.
+        let dummy2 = tokio::spawn(std::future::pending::<()>());
+        turn.prompt_aborts.push((2, dummy2.abort_handle()));
+        turn.prompt_seq = 3;
+        turn.add_pending_steer(3, vec![InputId::new("in-3")]);
+        turn.mark_steer_sent(3);
+    }
+    assert!(
+        !shared.settle("turn-1", 3, Err("still waiting on permission".into())),
+        "second rejected steer must also stay non-fatal"
+    );
+    {
+        let state = shared.state.lock().expect("state");
+        let turn = state.turn.as_ref().expect("turn must stay open");
+        assert_eq!(
+            turn.prompt_seq, 1,
+            "rollback must ignore settled prompt 2 and return to live prompt 1"
+        );
+    }
+    let mut cancelled = false;
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(
+            ev,
+            EngineEvent::SteerUpdated {
+                ref input_ids,
+                status: SteerStatus::Cancelled { .. },
+                ..
+            } if input_ids == &[InputId::new("in-2")]
+        ) {
+            cancelled = true;
+        }
+        assert!(
+            !matches!(ev, EngineEvent::TurnFinished { .. }),
+            "must not emit TurnFinished on non-fatal steer refusal: {ev:?}"
+        );
+    }
+    assert!(cancelled, "rejected steer must emit SteerStatus::Cancelled");
+    // Prompt 1 still settles the turn cleanly as Done.
+    assert!(shared.settle("turn-1", 1, Ok(json!({"stopReason": "end_turn"}))));
+}
+
+#[test]
+fn transcript_fast_done_is_blocked_while_earlier_prompt_is_still_in_flight() {
+    let (shared, _rx) = antigravity_steering_shared();
+    let policy = Some(crate::flavor::TranscriptSettlementPolicy {
+        settle_delay: Duration::from_millis(50),
+        poll_interval: Duration::from_millis(50),
+        ceiling: Duration::from_secs(5),
+    });
+    let state = shared.state.lock().expect("state");
+    let mut turn = active_turn(1, "initial");
+    turn.prompt_seq = 2;
+    turn.in_flight_prompts.insert(1);
+    turn.in_flight_prompts.insert(2);
+    turn.transcript_baseline = Some(crate::agents::antigravity_transcript::TranscriptBaseline {
+        file_len: 0,
+        last_step_index: None,
+        step_count: 0,
+    });
+    turn.transcript_settle_armed = true;
+    assert!(
+        can_fast_settle_from_transcript(policy, &state, &turn).is_none(),
+        "fast-DONE must be blocked while prompt 1 (< prompt_seq 2) is still in flight"
+    );
+    // Once prompt 1 finishes, only prompt 2 (== prompt_seq) remains in flight -> allowed.
+    turn.in_flight_prompts.remove(&1);
+    assert!(
+        can_fast_settle_from_transcript(policy, &state, &turn).is_some(),
+        "fast-DONE must stay enabled when only current prompt_seq is in flight"
+    );
+}
+
+#[test]
+fn steer_closes_open_assistant_reply_as_final_answer_and_preserves_commentary() {
+    let mut projector = TurnProjector::new(
+        ThreadId::new("thread-1"),
+        "antigravity",
+        "sess-1",
+        "turn-1",
+        0,
+    );
+    let mut out = Vec::new();
+    // 1. Pre-tool commentary must remain phase: None when closed by a tool call.
+    projector.apply(
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Checking files."}}),
+        &mut out,
+    );
+    projector.apply(
+        &json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read", "kind": "read", "status": "completed"}),
+        &mut out,
+    );
+    let commentary = out
+        .iter()
+        .find_map(|ev| match ev {
+            EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                TurnItemBody::AssistantMessage { text, phase, .. } if text == "Checking files." => {
+                    Some(phase.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("commentary assistant item");
+    assert_eq!(commentary, None, "pre-tool commentary must stay unphased");
+
+    // 2. Reply after tool completes, then steer boundary closes it as FinalAnswer.
+    out.clear();
+    projector.apply(
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Here is the answer."}}),
+        &mut out,
+    );
+    let no_ignored = HashSet::new();
+    projector.close_segments_for_prompt_boundary(&no_ignored, &mut out);
+    let reply_phase = out
+        .iter()
+        .find_map(|ev| match ev {
+            EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                TurnItemBody::AssistantMessage { text, phase, .. }
+                    if text == "Here is the answer." =>
+                {
+                    Some(phase.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("steer-boundary reply item");
+    assert_eq!(
+        reply_phase,
+        Some(goat2_contracts::AssistantMessagePhase::FinalAnswer),
+        "completed reply before steer must be stamped FinalAnswer so it is not swallowed into turn-fold"
+    );
+
+    // 3. Unfinished markdown mid-stream stays unphased (never falsely FinalAnswer).
+    out.clear();
+    projector.apply(
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "```rust\nfn x()"}}),
+        &mut out,
+    );
+    projector.close_segments_for_prompt_boundary(&no_ignored, &mut out);
+    let midstream_phase = out
+        .iter()
+        .find_map(|ev| match ev {
+            EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                TurnItemBody::AssistantMessage { phase, .. } => Some(phase.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("mid-stream assistant item");
+    assert_eq!(
+        midstream_phase, None,
+        "unfinished markdown closed at steer boundary must stay unphased"
+    );
+
+    // 4. Final reply on clean finish(Completed) also gets FinalAnswer.
+    out.clear();
+    projector.apply(
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Post-steer final."}}),
+        &mut out,
+    );
+    projector.finish(TurnItemStatus::Completed, &mut out);
+    let final_phase = out
+        .iter()
+        .find_map(|ev| match ev {
+            EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                TurnItemBody::AssistantMessage { text, phase, .. }
+                    if text == "Post-steer final." =>
+                {
+                    Some(phase.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("final assistant item");
+    assert_eq!(
+        final_phase,
+        Some(goat2_contracts::AssistantMessagePhase::FinalAnswer)
+    );
+}

@@ -125,6 +125,7 @@ pub(super) fn active_turn(protocol_version: u64, prompt: &str) -> ActiveTurn {
         pending_token_usage: None,
         prompt_aborts: Vec::new(),
         in_flight_prompts: BTreeSet::new(),
+        active_prompts: BTreeSet::new(),
         succeeded_prompts: HashSet::new(),
         prompt_rpc_ids: HashMap::new(),
         steered_inputs: Vec::new(),

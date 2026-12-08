@@ -63,6 +63,7 @@ impl Actor {
                                     Reason::NotAvailable,
                                     "resource pressure held this start",
                                 );
+                                self.maybe_start();
                             } else {
                                 self.requeue_overflow(permit);
                             }
@@ -177,6 +178,7 @@ impl Actor {
                                 self.workspace_hold = None;
                                 drop(permit);
                                 self.fail_pending_goal_control(Reason::NotAvailable, reason);
+                                self.maybe_start();
                             } else {
                                 self.fail_before_send(permit, &reason).await;
                             }

@@ -44,6 +44,7 @@ impl ActiveTurn {
 
     pub(super) fn note_prompt_finished(&mut self, prompt_seq: u64, succeeded: bool) {
         self.in_flight_prompts.remove(&prompt_seq);
+        self.active_prompts.remove(&prompt_seq);
         if succeeded {
             self.succeeded_prompts.insert(prompt_seq);
         } else {
@@ -55,6 +56,7 @@ impl ActiveTurn {
 
     pub(super) fn add_pending_steer(&mut self, prompt_seq: u64, input_ids: Vec<InputId>) {
         self.in_flight_prompts.insert(prompt_seq);
+        self.active_prompts.insert(prompt_seq);
         if !input_ids.is_empty() {
             self.steered_inputs.push(PendingSteer {
                 prompt_seq,
@@ -75,9 +77,24 @@ impl ActiveTurn {
 
     pub(super) fn remove_pending_steer(&mut self, prompt_seq: u64) {
         self.in_flight_prompts.remove(&prompt_seq);
+        self.active_prompts.remove(&prompt_seq);
         self.prompt_rpc_ids.retain(|_, seq| *seq != prompt_seq);
         self.steered_inputs
             .retain(|steer| steer.prompt_seq != prompt_seq);
+    }
+
+    pub(super) fn has_earlier_in_flight_prompt(&self) -> bool {
+        self.in_flight_prompts
+            .first()
+            .copied()
+            .is_some_and(|first| first < self.prompt_seq)
+    }
+
+    /// Highest prompt sequence strictly older than `prompt_seq` that has not yet passed
+    /// `note_prompt_finished` (registered before `tokio::spawn` and never cleared early by the
+    /// stdout RPC probe).
+    pub(super) fn max_prior_active_prompt(&self, prompt_seq: u64) -> Option<u64> {
+        self.active_prompts.range(..prompt_seq).next_back().copied()
     }
 
     /// Drains unsettled steers proven to have been answered by an assistant reply: no earlier

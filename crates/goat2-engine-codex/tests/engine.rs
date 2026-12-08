@@ -8262,6 +8262,140 @@ async fn accepted_steer_emits_steer_updated_completed_on_user_message_item() {
 }
 
 #[tokio::test]
+async fn turn_completed_racing_in_flight_steer_defers_turn_finished_until_steer_answered() {
+    let t = load("codex-0.167.0/steer.json");
+    let thread = recorded_thread(&t);
+    let recorded_turn_id = recorded_turn(&t);
+
+    // 1) Unread steer: turn/completed arrives BEFORE turn/steer RPC answers.
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/steer"));
+    let steer_rpc_id = match entries.last() {
+        Some(Entry::ExpectOutbound { frame, .. }) => frame["id"].clone(),
+        _ => unreachable!(),
+    };
+    entries.push(turn_completed(&thread, &recorded_turn_id, "completed"));
+    let mut delayed_answer =
+        emit(json!({"id": steer_rpc_id, "result": {"turnId": recorded_turn_id}}));
+    if let Entry::EmitInbound { after_ms, .. } = &mut delayed_answer {
+        *after_ms = Some(50);
+    }
+    entries.push(delayed_answer);
+    let race_unread = synthetic("steer-race-unread-codex", entries);
+    let mut h = start(&race_unread, RuntimeMode::AutoAcceptEdits, None, |_| {}).await;
+    let turn = accepted(
+        h.session
+            .start_turn(
+                input(
+                    "goat-input-1",
+                    "Run the shell command `sleep 6` exactly once, then reply with exactly: DONE",
+                ),
+                &settings(RuntimeMode::AutoAcceptEdits),
+            )
+            .await,
+    );
+    assert_eq!(
+        h.session
+            .steer(
+                &turn,
+                input(
+                    "goat-input-2",
+                    "After that, reply with exactly: DONE STEERED",
+                ),
+            )
+            .await,
+        SteerResult::Accepted
+    );
+    let events = until(&mut h, is_finished).await;
+    let cancelled: Vec<Vec<InputId>> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::SteerUpdated {
+                turn_id,
+                input_ids,
+                status: SteerStatus::Cancelled { .. },
+            } if turn_id == &turn => Some(input_ids.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cancelled,
+        vec![vec![InputId::new("goat-input-2")]],
+        "unread steer racing turn/completed must emit SteerUpdated(Cancelled) before TurnFinished: {events:?}"
+    );
+    finish(h).await;
+
+    // 2) Consumed steer: item/completed(userMessage) + turn/completed arrive BEFORE turn/steer RPC answers.
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/steer"));
+    let steer_rpc_id = match entries.last() {
+        Some(Entry::ExpectOutbound { frame, .. }) => frame["id"].clone(),
+        _ => unreachable!(),
+    };
+    entries.push(emit(json!({
+        "method": "item/completed",
+        "params": {
+            "threadId": thread,
+            "turnId": recorded_turn_id,
+            "item": {
+                "type": "userMessage",
+                "id": "u-2",
+                "clientId": "goat-input-2",
+                "content": [{"type": "text", "text": "After that, reply with exactly: DONE STEERED"}]
+            }
+        }
+    })));
+    entries.push(turn_completed(&thread, &recorded_turn_id, "completed"));
+    let mut delayed_answer =
+        emit(json!({"id": steer_rpc_id, "result": {"turnId": recorded_turn_id}}));
+    if let Entry::EmitInbound { after_ms, .. } = &mut delayed_answer {
+        *after_ms = Some(50);
+    }
+    entries.push(delayed_answer);
+    let race_consumed = synthetic("steer-race-consumed-codex", entries);
+    let mut h = start(&race_consumed, RuntimeMode::AutoAcceptEdits, None, |_| {}).await;
+    let turn = accepted(
+        h.session
+            .start_turn(
+                input(
+                    "goat-input-1",
+                    "Run the shell command `sleep 6` exactly once, then reply with exactly: DONE",
+                ),
+                &settings(RuntimeMode::AutoAcceptEdits),
+            )
+            .await,
+    );
+    assert_eq!(
+        h.session
+            .steer(
+                &turn,
+                input(
+                    "goat-input-2",
+                    "After that, reply with exactly: DONE STEERED",
+                ),
+            )
+            .await,
+        SteerResult::Accepted
+    );
+    let events = until(&mut h, is_finished).await;
+    let completed: Vec<Vec<InputId>> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::SteerUpdated {
+                turn_id,
+                input_ids,
+                status: SteerStatus::Completed,
+            } if turn_id == &turn => Some(input_ids.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        completed,
+        vec![vec![InputId::new("goat-input-2")]],
+        "consumed steer racing turn/completed must emit SteerUpdated(Completed) before TurnFinished: {events:?}"
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
 async fn direct_goal_control_resume_activates_without_turn_start_and_adopts_codex_goal_turn() {
     let recording = load("codex-0.167.0/basic.json");
     let thread = recorded_thread(&recording);

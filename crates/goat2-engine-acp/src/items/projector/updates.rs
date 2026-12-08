@@ -209,7 +209,14 @@ impl TurnProjector {
     /// shown running is closed under its id (v1 `terminalizeOpenRunOwnedItems`,
     /// adapter.ts:6301-6311).
     pub fn finish(&mut self, open_tool_status: TurnItemStatus, out: &mut Vec<EngineEvent>) {
-        self.close_segments(out);
+        self.close_reasoning(out);
+        let final_phase = (open_tool_status == TurnItemStatus::Completed
+            && self
+                .assistant
+                .as_ref()
+                .is_some_and(|segment| segment.held.is_none() && !segment.scan.unfinished()))
+        .then_some(goat2_contracts::AssistantMessagePhase::FinalAnswer);
+        self.close_assistant_with_phase(final_phase, out);
         for index in 0..self.tools.len() {
             self.write_tool(index, Some(open_tool_status.clone()), out);
         }

@@ -677,7 +677,9 @@ impl Shared {
             }
             if let Some(active) = state.turn.as_mut() {
                 if substantive_turn_output {
-                    active.transcript_settle_armed = true;
+                    if !active.has_earlier_in_flight_prompt() {
+                        active.transcript_settle_armed = true;
+                    }
                     if !active.schedule_tool_calls.is_empty() {
                         active.schedule_settle_ready = true;
                     }

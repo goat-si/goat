@@ -343,5 +343,29 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
     for (const fold of [...el.querySelectorAll<HTMLElement>('[data-timeline-row-kind="turn-fold"] button')]) act(() => fold.click());
     expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER", "Late thought", "Answer after"]);
   });
+
+  it("retains a pre-steer final_answer reply visible above the steer without an empty Worked fold", () => {
+    const { transport, client, el } = setup();
+    startRunningThread(transport);
+    textAppend(transport, "m-1", 0, "Answer before the steer");
+    let crid = "";
+    act(() => { crid = client.sendMessage({ threadId: THREAD }, "STEER: follow up", "steer").clientRequestId; });
+    emitLine(transport, { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER: follow up", clientRequestId: crid } as ThreadEvent);
+    emitLine(transport, { type: "input.steering", inputId: "i-s", runId: "r-1" } as ThreadEvent);
+    emitLine(transport, { type: "input.delivered", inputId: "i-s", runId: "r-1", as: "steer", outcome: "accepted" } as ThreadEvent);
+    completed(transport, turnItem("m-1", "assistant_message", { messageId: "m-1", text: "Answer before the steer", streaming: false, phase: "final_answer" }));
+    textAppend(transport, "rs-2", 0, "Late thought", "reasoning_text");
+    completed(transport, turnItem("rs-2", "reasoning", { text: "Late thought", streaming: false }));
+    completed(transport, turnItem("m-2", "assistant_message", { messageId: "m-2", text: "Answer after the steer", streaming: false, phase: "final_answer" }));
+    emitLine(transport, { type: "run.finished", runId: "r-1", outcome: "completed" } as ThreadEvent);
+
+    const rows = [...el.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")].map((row) => {
+      const kind = row.getAttribute("data-timeline-row-kind");
+      const text = row.textContent ?? "";
+      return kind === "message" ? MARKERS.find((m) => text.includes(m)) ?? kind : kind;
+    });
+    // Pre-steer final_answer stays visible with NO empty turn-fold; post-steer reasoning folds under its own turn-fold.
+    expect(rows).toEqual(["Start the work", "Answer before", "STEER", "turn-fold", "Answer after"]);
+  });
 });
 

@@ -1198,6 +1198,109 @@ async fn declined_steer_is_requeued_as_followup_with_the_same_input_id() {
 }
 
 #[tokio::test]
+async fn multiple_declined_steers_drain_losslessly_in_fifo_order_as_followups() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "fifo-declined-steers", Some("first")).await;
+    eventually("running", || running(&t, &id)).await;
+    for reason in ["busy-1", "busy-2", "busy-3"] {
+        t.fake.push_steer_result(
+            &id,
+            SteerResult::Declined {
+                reason: reason.into(),
+            },
+        );
+    }
+    let m1 = send(&t, &id, "fifo-1", "msg-1", InputMode::Steer).await;
+    let m2 = send(&t, &id, "fifo-2", "msg-2", InputMode::Steer).await;
+    let m3 = send(&t, &id, "fifo-3", "msg-3", InputMode::Steer).await;
+    assert!(m1.run_id.is_none() && m2.run_id.is_none() && m3.run_id.is_none());
+    let (id1, id2, id3) = (
+        m1.input_id.unwrap(),
+        m2.input_id.unwrap(),
+        m3.input_id.unwrap(),
+    );
+    let fold = t.host.store().fold(&id).unwrap();
+    let queued_ids: Vec<_> = fold
+        .queued_inputs
+        .iter()
+        .map(|q| q.input_id.clone())
+        .collect();
+    assert_eq!(
+        queued_ids,
+        vec![id1.clone(), id2.clone(), id3.clone()],
+        "multiple declined steers must remain in FIFO order (not LIFO)"
+    );
+    assert!(
+        fold.queued_inputs
+            .iter()
+            .all(|q| q.mode == InputMode::Followup),
+        "declined fresh steers must become Followup so UI does not show ghost steers: {:?}",
+        fold.queued_inputs
+    );
+    // Drain all 3 turns sequentially and confirm lossless FIFO execution.
+    t.fake.finish_turn(&id, "done-0");
+    eventually("turn 2", || turns(&t, &id).len() == 2).await;
+    assert_eq!(turns(&t, &id)[1], vec![id1.to_string()]);
+    t.fake.finish_turn(&id, "done-1");
+    eventually("turn 3", || turns(&t, &id).len() == 3).await;
+    assert_eq!(turns(&t, &id)[2], vec![id2.to_string()]);
+    t.fake.finish_turn(&id, "done-2");
+    eventually("turn 4", || turns(&t, &id).len() == 4).await;
+    assert_eq!(turns(&t, &id)[3], vec![id3.to_string()]);
+    t.fake.finish_turn(&id, "done-3");
+    eventually("all 4 done", || run_finishes(&t, &id).len() == 4).await;
+    assert!(t.host.store().fold(&id).unwrap().queued_inputs.is_empty());
+}
+
+#[tokio::test]
+async fn non_steerable_user_thread_queues_steer_mode_inputs_in_fifo_order_without_calling_steer() {
+    let t = setup(manual()).await;
+    t.fake.without_steering();
+    let id = start_user_thread(&t, "non-steerable-fifo", Some("first")).await;
+    eventually("running", || running(&t, &id)).await;
+    let m1 = send(&t, &id, "ns-1", "msg-1", InputMode::Steer).await;
+    let m2 = send(&t, &id, "ns-2", "msg-2", InputMode::Steer).await;
+    let m3 = send(&t, &id, "ns-3", "msg-3", InputMode::Steer).await;
+    assert!(m1.run_id.is_none() && m2.run_id.is_none() && m3.run_id.is_none());
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Steer { .. })),
+        "non-steerable engine must not receive steer calls"
+    );
+    let (id1, id2, id3) = (
+        m1.input_id.unwrap(),
+        m2.input_id.unwrap(),
+        m3.input_id.unwrap(),
+    );
+    let fold = t.host.store().fold(&id).unwrap();
+    let queued_ids: Vec<_> = fold
+        .queued_inputs
+        .iter()
+        .map(|q| q.input_id.clone())
+        .collect();
+    assert_eq!(queued_ids, vec![id1.clone(), id2.clone(), id3.clone()]);
+    assert!(
+        fold.queued_inputs
+            .iter()
+            .all(|q| q.mode == InputMode::Followup)
+    );
+    t.fake.finish_turn(&id, "done-0");
+    eventually("turn 2", || turns(&t, &id).len() == 2).await;
+    assert_eq!(turns(&t, &id)[1], vec![id1.to_string()]);
+    t.fake.finish_turn(&id, "done-1");
+    eventually("turn 3", || turns(&t, &id).len() == 3).await;
+    assert_eq!(turns(&t, &id)[2], vec![id2.to_string()]);
+    t.fake.finish_turn(&id, "done-2");
+    eventually("turn 4", || turns(&t, &id).len() == 4).await;
+    assert_eq!(turns(&t, &id)[3], vec![id3.to_string()]);
+    t.fake.finish_turn(&id, "done-3");
+    eventually("all 4 done", || run_finishes(&t, &id).len() == 4).await;
+    assert!(t.host.store().fold(&id).unwrap().queued_inputs.is_empty());
+}
+
+#[tokio::test]
 async fn a_stalled_native_skill_discovery_does_not_hold_the_turn() {
     let t = setup(manual()).await;
     t.fake.stall_native_skill_discovery();

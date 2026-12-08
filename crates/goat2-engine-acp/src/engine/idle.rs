@@ -111,6 +111,7 @@ pub(super) fn can_fast_settle_from_transcript(
     if !turn.transcript_settle_armed
         || turn.interrupted
         || turn.prompt_settled.is_some()
+        || turn.has_earlier_in_flight_prompt()
         || !state.pending.is_empty()
         || state.subagents.blocks_turn(&turn.turn_id)
         || turn.projector.has_deferred_background_work()

@@ -504,18 +504,23 @@ impl Inner {
                     let _ = waiter.send(Err(format!("Claude {phase} the message")));
                 }
                 if dropped {
-                    let release = state.turn.as_ref().is_some_and(|turn| {
-                        turn.held_result.is_some() && !Self::steers_outstanding(turn)
-                    });
-                    if release
-                        && let Some(result) = state.turn.as_mut().and_then(|t| t.held_result.take())
-                        && !self.hold_for_interrupt(state, &result)
-                    {
-                        self.finish(state, &result);
-                    }
+                    self.release_held_result_if_idle(state);
                 }
             }
             _ => {}
+        }
+    }
+
+    pub(super) fn release_held_result_if_idle(&self, state: &mut State) {
+        let release = state
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.held_result.is_some() && !Self::steers_outstanding(turn));
+        if release
+            && let Some(result) = state.turn.as_mut().and_then(|t| t.held_result.take())
+            && !self.hold_for_interrupt(state, &result)
+        {
+            self.finish(state, &result);
         }
     }
 

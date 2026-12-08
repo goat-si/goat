@@ -782,7 +782,11 @@ impl Actor {
                 };
                 let answer = match result {
                     Ok(value) => {
-                        if value.get("turnId").and_then(Value::as_str).is_some() {
+                        if value
+                            .get("turnId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| !id.is_empty())
+                        {
                             SteerResult::Accepted
                         } else {
                             // Codex accepted something GOAT cannot confirm (v1 treats it as maybe-taken).
@@ -830,6 +834,27 @@ impl Actor {
                             status: SteerStatus::Completed,
                         });
                     }
+                }
+                if let Some(host_turn) = self
+                    .owned
+                    .as_ref()
+                    .filter(|o| o.pending_finish.is_some())
+                    .map(|o| o.host_turn.clone())
+                    && !self
+                        .steers
+                        .values()
+                        .any(|s| s.start_deadline.is_none() && s.turn_id == host_turn)
+                    && let Some(owned) = self.owned.take()
+                    && let Some(outcome) = owned.pending_finish
+                {
+                    self.cancel_unread_steers(&host_turn, owned.accepted_steers);
+                    self.decline_waiting_steers(&host_turn);
+                    self.last_finished_host_turn = Some(host_turn.clone());
+                    self.emit(EngineEvent::TurnFinished {
+                        turn_id: host_turn,
+                        outcome,
+                    });
+                    self.after_quiet().await;
                 }
             }
         }

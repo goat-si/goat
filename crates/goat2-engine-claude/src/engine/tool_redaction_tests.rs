@@ -22,7 +22,7 @@ fn private_home_is_redacted_from_diagnostics_and_tool_payloads() {
     assert!(!format!("{:?}", events.try_recv().unwrap()).contains(home));
 }
 
-fn test_inner_with_events(
+pub(super) fn test_inner_with_events(
     mcp_token: &str,
     extra_secrets: &[&str],
 ) -> (Inner, mpsc::UnboundedReceiver<EngineEvent>) {

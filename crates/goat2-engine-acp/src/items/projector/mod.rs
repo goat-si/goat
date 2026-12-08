@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use goat2_contracts::{
-    ItemId, MessageId, NativeItemRef, NativeRefStrength, PlanId, PlanStep, ThreadId, TurnItem,
-    TurnItemBody, TurnItemStatus,
+    AssistantMessagePhase, ItemId, MessageId, NativeItemRef, NativeRefStrength, PlanId, PlanStep,
+    ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{EngineEvent, tool_media};
 use serde_json::{Value, json};
@@ -336,7 +336,15 @@ impl TurnProjector {
         }
     }
 
-    fn close_assistant(&mut self, out: &mut Vec<EngineEvent>) {
+    pub(super) fn close_assistant(&mut self, out: &mut Vec<EngineEvent>) {
+        self.close_assistant_with_phase(None, out);
+    }
+
+    pub(super) fn close_assistant_with_phase(
+        &mut self,
+        phase: Option<AssistantMessagePhase>,
+        out: &mut Vec<EngineEvent>,
+    ) {
         if let Some(segment) = self.assistant.take() {
             if segment.text.trim().is_empty() {
                 return;
@@ -355,7 +363,7 @@ impl TurnProjector {
                 None,
                 Some(segment.started_ms),
                 TurnItemBody::AssistantMessage {
-                    phase: None,
+                    phase,
                     delivery: None,
                     message_id,
                     text: segment.text,
@@ -367,7 +375,26 @@ impl TurnProjector {
         }
     }
 
-    fn close_reasoning(&mut self, out: &mut Vec<EngineEvent>) {
+    /// Close open segments at a prompt boundary (before dispatching a mid-turn steer or when a
+    /// superseded prompt ends cleanly). Pre-tool commentary closed earlier stays unphased; an open
+    /// completed reply with no running tools and no unfinished markdown construct is stamped
+    /// `FinalAnswer` so timeline folding keeps it visible above the steer.
+    pub fn close_segments_for_prompt_boundary(
+        &mut self,
+        ignored_tools: &HashSet<String>,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        self.close_reasoning(out);
+        let final_answer = self.assistant.as_ref().is_some_and(|segment| {
+            segment.held.is_none()
+                && !segment.scan.unfinished()
+                && !self.has_running_tools_except(ignored_tools)
+        });
+        let phase = final_answer.then_some(AssistantMessagePhase::FinalAnswer);
+        self.close_assistant_with_phase(phase, out);
+    }
+
+    pub(super) fn close_reasoning(&mut self, out: &mut Vec<EngineEvent>) {
         if let Some(segment) = self.reasoning.take() {
             if segment.text.trim().is_empty() {
                 return;

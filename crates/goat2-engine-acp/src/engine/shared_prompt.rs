@@ -178,6 +178,16 @@ impl Shared {
                 }
             }
         }
+        // Mark the steer sent BEFORE spawning the settlement task so a fast RPC response can
+        // never settle and cancel the steer while `steer.sent` is still `false`.
+        {
+            let mut state = self.state.lock().expect("state");
+            if let Some(turn) = state.turn.as_mut()
+                && turn.turn_id == turn_id
+            {
+                turn.mark_steer_sent(prompt_seq);
+            }
+        }
         let shared = Arc::clone(self);
         let task_turn_id = turn_id.clone();
         let handle = tokio::spawn(async move {
@@ -247,8 +257,8 @@ impl Shared {
         let mut state = self.state.lock().expect("state");
         if let Some(turn) = state.turn.as_mut()
             && turn.turn_id == turn_id
+            && turn.active_prompts.contains(&prompt_seq)
         {
-            turn.mark_steer_sent(prompt_seq);
             turn.prompt_aborts.push((prompt_seq, handle.abort_handle()));
         } else {
             handle.abort();

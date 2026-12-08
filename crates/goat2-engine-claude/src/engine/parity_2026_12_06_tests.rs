@@ -505,3 +505,128 @@ async fn bounded_stdout_reader_drops_oversized_lines_and_handles_invalid_utf8() 
         ]
     );
 }
+
+#[tokio::test]
+async fn steer_ack_timeout_clears_stale_steer_and_releases_held_result() {
+    let (mut inner, mut events) = tool_redaction_tests::test_inner_with_events("tok", &[]);
+    inner.options.steer_ack_timeout = Duration::from_millis(30);
+    let inner = Arc::new(inner);
+    let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Outgoing>();
+    tokio::spawn(async move {
+        while let Some(msg) = writer_rx.recv().await {
+            if let Some(ack) = msg.ack {
+                let _ = ack.send(Ok(()));
+            }
+        }
+    });
+    *inner.writer.lock().unwrap() = Some(writer_tx);
+    {
+        let mut state = inner.state.lock().unwrap();
+        state.lifecycle = Lifecycle::Reported;
+        let mut turn = Turn::new("turn-1".into(), None, Some("prompt-1".into()), None);
+        turn.confirmed = true;
+        turn.prompt_started = true;
+        state.turn = Some(turn);
+    }
+    let session = ClaudeSession {
+        inner: Arc::clone(&inner),
+    };
+    let steer_fut = session.steer(
+        "turn-1",
+        vec![EngineInput {
+            input_id: InputId::new("in-steer"),
+            text: "follow up".into(),
+            authored_text: None,
+            authored_range: None,
+            attachments: Vec::new(),
+            kind: goat2_engine_api::EngineInputKind::Prompt,
+            source_range: None,
+            native_skills: None,
+        }],
+    );
+    // While steer waits for ack, Claude returns result for prompt-1 (which gets held because steer is Sent).
+    let inner_for_result = Arc::clone(&inner);
+    let result_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let mut state = inner_for_result.state.lock().unwrap();
+        inner_for_result.on_result(
+            &mut state,
+            &json!({
+                "type": "result",
+                "subtype": "success",
+                "is_error": false,
+                "user_message_uuids": ["prompt-1"],
+                "result": "Done with prompt 1"
+            }),
+        );
+    });
+    let res = steer_fut.await;
+    result_task.await.unwrap();
+    assert!(
+        matches!(res, SteerResult::Unknown { .. }),
+        "timed-out steer must return Unknown, got {res:?}"
+    );
+    let mut finished = false;
+    while let Ok(ev) = events.try_recv() {
+        if matches!(
+            ev,
+            EngineEvent::TurnFinished {
+                outcome: TurnOutcome::Done,
+                ..
+            }
+        ) {
+            finished = true;
+        }
+    }
+    assert!(
+        finished,
+        "timed-out steer must clean up turn.steers and release held_result instead of stalling forever"
+    );
+}
+
+#[test]
+fn late_aborted_streaming_after_steers_settled_finishes_turn() {
+    let (inner, mut events) = tool_redaction_tests::test_inner_with_events("tok", &[]);
+    {
+        let mut state = inner.state.lock().unwrap();
+        let mut turn = Turn::new("turn-1".into(), None, Some("prompt-1".into()), None);
+        turn.confirmed = true;
+        turn.steered = true;
+        // All steers already consumed (none outstanding).
+        turn.steers.insert(
+            "steer-1".into(),
+            Steer {
+                phase: SteerPhase::Consumed,
+                input_ids: vec![InputId::new("in-2")],
+                accepted: true,
+                completed_sent: true,
+            },
+        );
+        state.turn = Some(turn);
+        inner.on_result(
+            &mut state,
+            &json!({
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": true,
+                "terminal_reason": "aborted_streaming"
+            }),
+        );
+    }
+    let mut saw_interrupted = false;
+    while let Ok(ev) = events.try_recv() {
+        if matches!(
+            ev,
+            EngineEvent::TurnFinished {
+                outcome: TurnOutcome::Interrupted,
+                ..
+            }
+        ) {
+            saw_interrupted = true;
+        }
+    }
+    assert!(
+        saw_interrupted,
+        "aborted_streaming after all steers settled must finish turn as Interrupted instead of stalling"
+    );
+}

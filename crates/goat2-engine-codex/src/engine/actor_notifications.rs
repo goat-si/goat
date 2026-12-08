@@ -66,12 +66,13 @@ impl Actor {
                     Some(owned) if owned.turn_id == turn => {
                         owned.started = true;
                         self.announce();
-                        let ready: Vec<u64> = self
+                        let mut ready: Vec<u64> = self
                             .steers
                             .iter()
                             .filter(|(_, s)| s.start_deadline.is_some() && s.turn_id == turn)
                             .map(|(id, _)| *id)
                             .collect();
+                        ready.sort_unstable();
                         for id in ready {
                             self.send_steer(id);
                         }
@@ -88,12 +89,13 @@ impl Actor {
                             self.turn_aliases.pop_front();
                         }
                         self.announce();
-                        let ready: Vec<u64> = self
+                        let mut ready: Vec<u64> = self
                             .steers
                             .iter()
                             .filter(|(_, s)| s.start_deadline.is_some() && s.turn_id == host_turn)
                             .map(|(id, _)| *id)
                             .collect();
+                        ready.sort_unstable();
                         for id in ready {
                             self.send_steer(id);
                         }
@@ -216,6 +218,15 @@ impl Actor {
                                 Instant::now() + self.options.goal_continuation_grace
                             },
                         ));
+                        self.owned = Some(owned);
+                    } else if self
+                        .steers
+                        .values()
+                        .any(|s| s.start_deadline.is_none() && s.turn_id == host_turn)
+                    {
+                        self.decline_waiting_steers(&host_turn);
+                        let mut owned = owned;
+                        owned.pending_finish = Some(outcome);
                         self.owned = Some(owned);
                     } else {
                         self.cancel_unread_steers(&host_turn, owned.accepted_steers);

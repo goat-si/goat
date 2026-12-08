@@ -2099,6 +2099,9 @@ struct Owned {
     accepted_steers: HashMap<String, Vec<InputId>>,
     /// `clientId` values whose `userMessage` item completed before `turn/steer` RPC returned.
     consumed_client_ids: HashSet<String>,
+    /// Non-hold `TurnCompleted` outcome deferred while one or more in-flight `turn/steer` RPCs
+    /// for this turn are still awaiting an answer, so `SteerUpdated` always precedes `TurnFinished`.
+    pending_finish: Option<TurnOutcome>,
 }
 
 enum DispatchPhase {
