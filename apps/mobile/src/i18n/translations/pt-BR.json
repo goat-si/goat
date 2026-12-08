@@ -2542,5 +2542,7 @@
   "5af45aa8d6764ae9": "último estado agora mesmo",
   "17e06e7e918d80b9": "último estado há {count} min",
   "8e56b5ab2be513ad": "último estado há {count} h",
-  "308ba8369bf20722": "último estado há {count} d"
+  "308ba8369bf20722": "último estado há {count} d",
+  "ce2d6fc7e0cc101a": "Parece um computador com GOAT 2. Endereço e código são para hubs do GOAT 1. Para parear o GOAT 2, abra Configurações › Máquinas › Parear um dispositivo no computador e escaneie o código QR ou cole o link de pareamento abaixo.",
+  "2e091fd9fa3a987f": "Endereço e código pareiam um hub do GOAT 1. Um computador com GOAT 2 pareia com o código QR ou o link de pareamento."
 }

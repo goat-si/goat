@@ -12,6 +12,11 @@
   "settings.devices.decline": "Decline",
   "settings.devices.empty": "No paired devices. Pair a device to use GOAT from your phone.",
   "settings.devices.expiresIn": "Expires in {time}",
+  "settings.devices.lanFailed": "This computer couldn't accept connections on this network: {message}",
+  "settings.devices.lanOfferAction": "Turn on and pair",
+  "settings.devices.lanOfferLine": "Without a GOAT account, your phone connects to this computer directly, over Tailscale or this Wi-Fi. That needs Connections on this network turned on. It stays on so the phone keeps working after pairing; you can turn it off in Settings › Machines.",
+  "settings.devices.lanOfferTitle": "Let your phone reach this computer",
+  "settings.devices.lanTimeout": "This computer didn't start accepting connections on this network in time. Try Pair a device again.",
   "settings.devices.lastSeenAgo": "Last seen {time}",
   "settings.devices.pairDevice": "Pair a device",
   "settings.devices.pairedAgo": "Paired {time}",
@@ -24,5 +29,6 @@
   "settings.devices.scanDetail": "The phone then shows a six-digit code; accept it here if it matches.",
   "settings.devices.scanTitle": "Scan with GOAT on your phone",
   "settings.devices.title": "Devices that can connect",
-  "settings.devices.wantsToConnect": "{name} wants to connect"
+  "settings.devices.wantsToConnect": "{name} wants to connect",
+  "settings.devices.windowsSignIn": "Windows computers connect to phones through a GOAT account. Sign in on this computer to pair a phone."
 }

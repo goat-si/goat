@@ -1,15 +1,15 @@
 // Cloud Sign-In Gate — Recessed Precision / Layered Neutral (7d0d8098a72 + goat2_design_prd_20261206.md).
 // Single-layer tactile card (KEYCAP-DEPTH-01), borderless canonical GOAT 2 emblem (ICON-SYSTEM-01),
 // flat borderless quiet escape hatch (NO 4), and WCAG 2.2 AA contrast in OLED Dark + Pure Carbon Light.
-import { useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import { useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import "./recessedOnboarding.css";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
 import { isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
 import { StatusPill } from "../settings/projects/styles.tsx";
+import { hasDesktopOpener, startSignInFromTap } from "./signInTab.ts";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "../v1/components/solar/index.tsx";
 import {
-  beginCloudSignIn,
   cancelCloudSignIn,
   refreshCloudAccountStatus,
   signOutCloudAccount,
@@ -289,6 +289,10 @@ export function CloudAuthGate({
   const [handoffCode, setHandoffCode] = useState("");
   const [handoffSubmitting, setHandoffSubmitting] = useState(false);
   const [handoffError, setHandoffError] = useState<string | null>(null);
+  // The browser refused the sign-in tab: the waiting state says so and its link opens the page.
+  const [tabBlocked, setTabBlocked] = useState(false);
+  // A sign-in that could not start for a reason the account store does not hold (no host to ask).
+  const [startError, setStartError] = useState<string | null>(null);
 
   if (dismissedAfterUnlock || !shouldShowCloudAuthGate(snap, forceVisible)) {
     return null;
@@ -312,14 +316,15 @@ export function CloudAuthGate({
       onHostedSignIn(provider);
       return;
     }
-    void beginCloudSignIn(provider)
-      .then((flow) => {
-        if (flow?.verificationUrl) {
-          openSafeExternalUrl(flow.verificationUrl, onOpenExternalUrl);
-        }
-      })
-      .catch(() => {});
+    setTabBlocked(false);
+    setStartError(null);
+    void startSignInFromTap(provider, onOpenExternalUrl).then((result) => {
+      if (result === "blocked") setTabBlocked(true);
+      // Every other failure is already the store's loginError, shown below the buttons.
+      if (result === "unavailable") setStartError(tr("authGate.signInUnavailable"));
+    });
   };
+  const loginError = startError ?? snap.loginError;
 
   const handleSkipLocal = () => {
     skipCloudAuthGateLocally();
@@ -516,8 +521,17 @@ export function CloudAuthGate({
           {snap.pendingLogin !== null ? (() => {
             const pending = snap.pendingLogin;
             const browserLaunchUrl = pending.directOAuthUrl ?? pending.verificationUri;
+            const safeLaunchUrl = sanitizeExternalUrl(browserLaunchUrl);
             const isDirectFlow = Boolean(pending.directOAuthUrl);
             const providerLabel = pending.provider === "github" ? "GitHub" : "Google";
+            // A real link: a browser that blocks scripted tabs still opens one the person taps. The desktop app sends
+            // it through its opener instead.
+            const openLaunchUrl = (event: MouseEvent<HTMLAnchorElement>) => {
+              setTabBlocked(false);
+              if (safeLaunchUrl === null || (onOpenExternalUrl === undefined && !hasDesktopOpener())) return;
+              event.preventDefault();
+              openSafeExternalUrl(safeLaunchUrl, onOpenExternalUrl);
+            };
             return (
               <div data-auth-gate-device="" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 {isDirectFlow ? (
@@ -609,9 +623,15 @@ export function CloudAuthGate({
                       : tr("authGate.pollingStatus")}
                 </div>
 
-                {snap.loginError ? (
+                {tabBlocked && !snap.loginExpired && safeLaunchUrl !== null ? (
+                  <div role="alert" data-auth-gate-popup-blocked="" className="goat2-onb-copy" style={ALERT_BOX}>
+                    {tr("authGate.popupBlocked")}
+                  </div>
+                ) : null}
+
+                {loginError ? (
                   <div role="alert" className="goat2-onb-copy" style={ALERT_BOX}>
-                    {snap.loginError}
+                    {loginError}
                   </div>
                 ) : null}
 
@@ -625,21 +645,25 @@ export function CloudAuthGate({
                   >
                     {tr("authGate.generateNewCode")}
                   </button>
-                ) : sanitizeExternalUrl(browserLaunchUrl) !== null ? (
-                  <button
-                    type="button"
+                ) : safeLaunchUrl !== null ? (
+                  <a
+                    href={safeLaunchUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className="goat2-onb-btn-primary"
                     data-auth-gate-open-browser=""
-                    onClick={() => openSafeExternalUrl(browserLaunchUrl, onOpenExternalUrl)}
-                    style={PRIMARY_BTN}
+                    onClick={openLaunchUrl}
+                    style={{ ...PRIMARY_BTN, textDecoration: "none", boxSizing: "border-box" }}
                   >
                     <ExternalLinkIcon size={14} />
                     <span>
-                      {isDirectFlow
-                        ? tr("authGate.openBrowserAgain")
-                        : tr("authGate.openBrowserHost", { host: loginHostLabel })}
+                      {tabBlocked
+                        ? tr("authGate.openSignInPage")
+                        : isDirectFlow
+                          ? tr("authGate.openBrowserAgain")
+                          : tr("authGate.openBrowserHost", { host: loginHostLabel })}
                     </span>
-                  </button>
+                  </a>
                 ) : null}
 
                 <button
@@ -650,6 +674,7 @@ export function CloudAuthGate({
                     setHandoffOpen(false);
                     setHandoffCode("");
                     setHandoffError(null);
+                    setTabBlocked(false);
                     cancelCloudSignIn();
                   }}
                   style={SECONDARY_BTN}
@@ -876,9 +901,9 @@ export function CloudAuthGate({
                 ) : null}
               </div>
 
-              {snap.loginError ? (
+              {loginError ? (
                 <div role="alert" data-auth-gate-login-error="" className="goat2-onb-copy" style={ALERT_BOX}>
-                  {snap.loginError}
+                  {loginError}
                 </div>
               ) : null}
             </div>

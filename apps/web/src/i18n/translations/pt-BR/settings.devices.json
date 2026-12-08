@@ -12,6 +12,11 @@
   "settings.devices.decline": "Recusar",
   "settings.devices.empty": "Nenhum dispositivo pareado. Pareie um dispositivo para usar o GOAT no celular.",
   "settings.devices.expiresIn": "Expira em {time}",
+  "settings.devices.lanFailed": "Este computador não conseguiu aceitar conexões nesta rede: {message}",
+  "settings.devices.lanOfferAction": "Ativar e parear",
+  "settings.devices.lanOfferLine": "Sem uma conta GOAT, seu telefone se conecta diretamente a este computador, pelo Tailscale ou por esta Wi-Fi. Para isso, Conexões nesta rede precisa estar ativado. Ele continua ativado para o telefone seguir funcionando depois do pareamento; você pode desativá-lo em Configurações › Máquinas.",
+  "settings.devices.lanOfferTitle": "Deixe seu telefone alcançar este computador",
+  "settings.devices.lanTimeout": "Este computador não começou a aceitar conexões nesta rede a tempo. Tente parear um dispositivo de novo.",
   "settings.devices.lastSeenAgo": "Visto por último {time}",
   "settings.devices.pairDevice": "Parear um dispositivo",
   "settings.devices.pairedAgo": "Pareado {time}",
@@ -24,5 +29,6 @@
   "settings.devices.scanDetail": "O celular então mostra um código de seis dígitos; aceite-o aqui se for igual.",
   "settings.devices.scanTitle": "Escaneie com o GOAT no celular",
   "settings.devices.title": "Dispositivos que podem se conectar",
-  "settings.devices.wantsToConnect": "{name} quer se conectar"
+  "settings.devices.wantsToConnect": "{name} quer se conectar",
+  "settings.devices.windowsSignIn": "Computadores Windows se conectam a telefones por meio de uma conta GOAT. Entre neste computador para parear um telefone."
 }

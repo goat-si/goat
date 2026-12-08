@@ -447,6 +447,8 @@ export class FakeHost implements Transport {
     stoppedAt: null,
   };
   private settings: HostSettings = defaultFakeHostSettings();
+  /** The settings as the host holds them now (tests read them). */
+  settingsSnapshot(): HostSettings { return this.settings; }
   /** In-memory secret store for FakeHost external MCP servers (never emitted on settings frames). */
   private mcpSecrets = new Map<string, string>();
   private globalSkillsDir = "/demo/.goat/skills";
@@ -538,6 +540,11 @@ export class FakeHost implements Transport {
   /** R-D phones as goat2-host serves them (e2e/fleet.spec.ts): host_status.phones, the list, one live invite, waiting
    * pairings. Off until servePhones(), as on a host without Pen. */
   private phonesServed = false;
+  /** Whether this machine has a relay a phone may dial (signed in). Without one a phone reaches it only over Pen's
+   * direct listener, so with connections on this network off create_phone_invite is refused (phones.rs NoPath). */
+  private phoneRelay = true;
+  /** create_phone_invite calls the host took (tests read them). */
+  phoneInviteCalls = 0;
   private phoneSubs = new Set<string>();
   private phoneList: PhoneRow[] = [];
   private phoneInvite: PhoneInvite | null = null;
@@ -586,8 +593,9 @@ export class FakeHost implements Transport {
     this.touch(w, { status: "running", activeRunId: runId });
     return runId;
   }
-  servePhones() {
+  servePhones(opts: { readonly relay?: boolean } = {}) {
     this.phonesServed = true;
+    this.phoneRelay = opts.relay !== false;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   /** A phone scanned the live QR: it waits for the person with its code. */
@@ -689,10 +697,11 @@ export class FakeHost implements Transport {
   /** Connections on this network as goat2-host reports them (host_status.lanConnections, docs/design/pen-lan-off.md):
    * the person's setting from update_settings, Add a machine leases from lan_lease, Windows relay only, and the
    * relayless reason while the setting is on. Off until serveLanConnections(). */
-  private lanScene: { readonly relayOnly: boolean; readonly relayless: boolean; readonly leases: Set<string> } | null = null;
+  private lanScene: { readonly relayOnly: boolean; readonly relayless: boolean; readonly bindError: string | null; readonly leases: Set<string> } | null = null;
   readonly lanLeaseCalls: Array<{ readonly leaseId: string; readonly release: boolean }> = [];
-  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean } = {}) {
-    this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, leases: new Set() };
+  /** bindError: Pen's listener fails to open (a taken port) whenever the switch wants it on. */
+  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean; readonly bindError?: string } = {}) {
+    this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, bindError: opts.bindError ?? null, leases: new Set() };
     if (opts.setting !== undefined) this.settings = { ...this.settings, lanConnections: opts.setting };
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
@@ -700,13 +709,15 @@ export class FakeHost implements Transport {
     const scene = this.lanScene!;
     const setting = scene.relayOnly ? false : this.settings.lanConnections;
     const leased = !scene.relayOnly && scene.leases.size > 0;
+    const wanted = !scene.relayOnly && (leased || setting !== false);
     return {
       enabled: !scene.relayOnly && (leased || (setting ?? true)),
       ...(setting !== undefined ? { setting } : {}),
       ...(leased ? { leased: true } : {}),
       ...(setting === true && scene.relayless ? { reason: "relayless" } : {}),
       ...(scene.relayOnly ? { relayOnly: true } : {}),
-      direct: !scene.relayOnly && (leased || setting !== false) ? "192.0.2.10:47021" : "off",
+      direct: wanted ? (scene.bindError !== null ? "failed" : "192.0.2.10:47021") : "off",
+      ...(wanted && scene.bindError !== null ? { directError: scene.bindError } : {}),
     };
   }
   private devImportStatus: DevImportStatus | null = null;
@@ -2530,6 +2541,10 @@ export class FakeHost implements Transport {
         return this.fail("not_available", "storage cleanup is not available on this host yet");
       case "create_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
+        this.phoneInviteCalls += 1;
+        if (!this.phoneRelay && (this.lanScene === null || !/:\d+$/.test(this.lanStatus().direct))) {
+          return this.fail("not_available", "this machine has no relay a phone may dial and no private or Tailscale address");
+        }
         this.phoneInvite = { inviteId: `demo-invite-${String(++this.phoneSeq).padStart(4, "0")}`, qr: "goat-pair-demo", expiresAt: new Date(Date.now() + 600_000).toISOString() };
         return this.ok({ phoneInvite: this.phoneInvite });
       case "answer_phone_pairing":

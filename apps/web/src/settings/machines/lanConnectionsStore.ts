@@ -1,0 +1,70 @@
+import { useSyncExternalStore } from "react";
+import type { LanConnectionsStatus } from "@goat2/contracts-rs";
+import type { HostClient } from "../../host/client.ts";
+
+type LanStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => LanConnectionsStatus | null };
+const lanStores = new WeakMap<HostClient, LanStore>();
+const NO_LAN: LanStore = { subscribe: () => () => {}, get: () => null };
+
+/** host_status.lanConnections as an external store per client (as CodeJoinGate reads its capabilities). */
+function lanStore(client: HostClient | null): LanStore {
+  if (client === null) return NO_LAN;
+  const existing = lanStores.get(client);
+  if (existing) return existing;
+  let value: LanConnectionsStatus | null = null;
+  const store: LanStore = {
+    subscribe: (cb) =>
+      client.watchLanConnections((next) => {
+        value = next;
+        cb();
+      }),
+    get: () => value,
+  };
+  lanStores.set(client, store);
+  return store;
+}
+
+/** Connections on this network (docs/design/pen-lan-off.md); null on a host without the switch or before it reports. */
+export function useLanConnections(client: HostClient | null): LanConnectionsStatus | null {
+  const store = lanStore(client);
+  return useSyncExternalStore(store.subscribe, store.get, store.get);
+}
+
+/** How waiting for Pen's direct listener ended: listening, a failed open (with Pen's error), or no answer in time. */
+export type ListenerWait =
+  | { readonly kind: "listening" }
+  | { readonly kind: "failed"; readonly message: string }
+  | { readonly kind: "timeout" };
+
+/** Pen reports its listener as "off", "failed" or the address it listens on; a Pen older than v1.12 reports nothing. */
+function listenerState(lan: LanConnectionsStatus | null): ListenerWait | null {
+  if (lan === null || lan.relayOnly === true || !lan.enabled) return null;
+  if (lan.direct === "failed") return { kind: "failed", message: lan.directError ?? "" };
+  if (lan.direct === "off") return null;
+  return { kind: "listening" };
+}
+
+/**
+ * Waits until Pen listens after the switch was turned on: the host applies the setting with op direct.set a moment
+ * later (crates/goat2-host/src/pen_lan.rs reconcile), and an invite made before that names no address.
+ */
+export function waitForLanListener(client: HostClient, timeoutMs = 15_000): Promise<ListenerWait> {
+  return new Promise((resolve) => {
+    let done = false;
+    let stop: (() => void) | null = null;
+    const finish = (result: ListenerWait) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      stop?.();
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ kind: "timeout" }), timeoutMs);
+    // The feed replays its latest frame at once, possibly before stop is assigned: stop it right after.
+    stop = client.watchLanConnections((lan) => {
+      const state = listenerState(lan);
+      if (state !== null) finish(state);
+    });
+    if (done) stop();
+  });
+}

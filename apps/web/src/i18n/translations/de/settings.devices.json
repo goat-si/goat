@@ -12,6 +12,11 @@
   "settings.devices.decline": "Ablehnen",
   "settings.devices.empty": "Keine gekoppelten Geräte. Koppel ein Gerät, um GOAT von deinem Handy aus zu nutzen.",
   "settings.devices.expiresIn": "Läuft ab in {time}",
+  "settings.devices.lanFailed": "Dieser Computer konnte keine Verbindungen in diesem Netzwerk annehmen: {message}",
+  "settings.devices.lanOfferAction": "Einschalten und koppeln",
+  "settings.devices.lanOfferLine": "Ohne GOAT-Konto verbindet sich dein Telefon direkt mit diesem Computer, über Tailscale oder dieses WLAN. Dafür müssen Verbindungen in diesem Netzwerk eingeschaltet sein. Sie bleiben an, damit das Telefon nach dem Koppeln weiter funktioniert; du kannst sie unter Einstellungen › Maschinen ausschalten.",
+  "settings.devices.lanOfferTitle": "Dein Telefon mit diesem Computer verbinden lassen",
+  "settings.devices.lanTimeout": "Dieser Computer hat nicht rechtzeitig begonnen, Verbindungen in diesem Netzwerk anzunehmen. Versuche erneut, ein Gerät zu koppeln.",
   "settings.devices.lastSeenAgo": "Zuletzt gesehen {time}",
   "settings.devices.pairDevice": "Gerät koppeln",
   "settings.devices.pairedAgo": "Gekoppelt {time}",
@@ -24,5 +29,6 @@
   "settings.devices.scanDetail": "Das Handy zeigt dann einen sechsstelligen Code an. Akzeptiere ihn hier, wenn er übereinstimmt.",
   "settings.devices.scanTitle": "Mit GOAT auf deinem Handy scannen",
   "settings.devices.title": "Geräte, die sich verbinden können",
-  "settings.devices.wantsToConnect": "{name} möchte sich verbinden"
+  "settings.devices.wantsToConnect": "{name} möchte sich verbinden",
+  "settings.devices.windowsSignIn": "Windows-Computer verbinden sich über ein GOAT-Konto mit Telefonen. Melde dich auf diesem Computer an, um ein Telefon zu koppeln."
 }
