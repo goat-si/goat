@@ -193,6 +193,22 @@ pub(super) fn can_pass_through_refusal(
     classify_refusal_tier(raw_code, error.code) == RefusalTier::PassThrough
 }
 
+/// The `nextCall` of a Tier 2 refusal: the driver's structured call projected onto the safe cell
+/// whitelist, else the host guidance's call. For codes where re-reading the window cannot help
+/// (`window_not_key`: a read does not make the window key), the host guidance's call wins.
+fn refusal_next_call(
+    raw_code: &str,
+    envelope: &Value,
+    guidance_next_call: Option<&'static str>,
+) -> Option<&'static str> {
+    let driver_next_call = project_safe_next_call(driver_structured_payload(envelope));
+    if crate::cua::refusal_routing::host_next_call_preferred(raw_code) {
+        guidance_next_call.or(driver_next_call)
+    } else {
+        driver_next_call.or(guidance_next_call)
+    }
+}
+
 /// Builds a non-fatal Tier 2 Pass-Through `AppReply` (`category: "refused"`, `recoverable: true`,
 /// `effect: Effect::NotSent`) carrying a PII-zero `SafeRefusalCode`, host-cataloged static hint,
 /// and optional whitelisted `nextCall` / `playbook` / `retryAfterMs`.
@@ -207,8 +223,7 @@ pub(super) fn refused_app_reply(envelope: &Value, error: &ScreenRunError) -> App
         // Tier 2 Pass-Through never returns `stop` or `ask_user` — continue & adapt by default.
         _ => RecoveryAction::UseDifferentTool,
     };
-    let next_call =
-        project_safe_next_call(driver_structured_payload(envelope)).or(guidance.next_call);
+    let next_call = refusal_next_call(raw_code, envelope, guidance.next_call);
     let refusal_meta = driver_refusal_metadata(envelope);
     let retry_after_ms = driver_retry_after_ms(envelope)
         .or_else(|| refusal_meta.as_ref().and_then(|m| m.retry_after_ms));
@@ -382,8 +397,7 @@ pub(super) fn input_reply_from_result(
                 RecoveryAction::Retry => RecoveryAction::Retry,
                 _ => RecoveryAction::UseDifferentTool,
             };
-            let next_call =
-                project_safe_next_call(driver_structured_payload(reply)).or(guidance.next_call);
+            let next_call = refusal_next_call(raw_code, reply, guidance.next_call);
             let mut refusal = json!({
                 "recoverable": true,
                 "effectStarted": false,

@@ -304,6 +304,7 @@ const CRASH_LOOP_THRESHOLD: u32 = 3;
 /// Default cooldown duration while the crash-loop circuit breaker is open.
 const CRASH_LOOP_COOLDOWN: Duration = Duration::from_secs(15);
 /// Maximum driver respawns permitted within [RESPAWN_CAP_WINDOW] before tripping the breaker.
+/// Only respawns that recover from a driver fault are charged (see [DriverRestartReason]).
 const RESPAWN_CAP_MAX: usize = 6;
 /// Sliding window for the bounded respawn cap.
 const RESPAWN_CAP_WINDOW: Duration = Duration::from_secs(60);
@@ -345,6 +346,35 @@ enum SessionRecoveryOutcome {
     DeferredRecycleInFlight,
 }
 
+/// Why `driver_for_thread` starts a driver. Only starts that may come from a driver fault count
+/// against the bounded respawn cap ([RESPAWN_CAP_MAX] per [RESPAWN_CAP_WINDOW]); the host's own
+/// restart of a healthy driver does not, so approving many apps in a minute never reads as a
+/// crash loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DriverRestartReason {
+    /// No driver is running: the first start, or a start after a crash, a dropped connection, a
+    /// dead session that could not be revived or a failed start. Charged.
+    Start,
+    /// The running driver is not trusted to answer: its connection is lost, a call timed out or
+    /// wedged it (`timeout_suspect`), its session could not be revived
+    /// (`session_recycle_pending`) or a cancelled capture left it unsettled
+    /// (`capture_cancel_dirty`). Charged; the faulty driver is shut down even when the cap
+    /// refuses its replacement.
+    Recover,
+    /// The host restarts a healthy driver on purpose: its capability manifest must admit a newly
+    /// approved app, or new grants / the Esc tap need a fresh process
+    /// (`Inner::reconfigure_restart_pending`). Never charged, so the cap never refuses it and
+    /// never kills the healthy driver; the crash-loop cooldown still refuses it before the
+    /// running driver is touched.
+    Reconfigure,
+}
+
+impl DriverRestartReason {
+    fn charges_respawn_cap(self) -> bool {
+        !matches!(self, Self::Reconfigure)
+    }
+}
+
 /// Live observer invoked whenever host-wide emergency stop state transitions.
 pub type ControlStateObserver = Arc<dyn Fn(goat2_contracts::ComputerUseControlState) + Send + Sync>;
 
@@ -379,6 +409,9 @@ struct Inner {
     crash_loop_cooldown_until: Option<tokio::time::Instant>,
     /// Recent driver respawn timestamps enforcing the bounded respawn cap.
     respawn_timestamps: VecDeque<tokio::time::Instant>,
+    /// The host shut a healthy driver down on purpose (new grants, Esc tap) so the next start
+    /// reconfigures it; that start is not charged to the respawn cap. Consumed by the next start.
+    reconfigure_restart_pending: bool,
     /// Monotonic highest ended `turn_rank` per `session_key` so stale turn-end notices are ignored.
     last_ended_turn_rank: HashMap<String, u64>,
     /// Kill handles of driver processes whose shutdown did not confirm exit yet; recovery cannot
@@ -623,6 +656,9 @@ pub struct CuaAppEngine {
     /// Whether macOS Input Monitoring (physical Esc tap) is currently known to be available
     /// for the process that actually owns the event tap (the helper when using a helper, else host).
     escape_tap_available: Arc<std::sync::atomic::AtomicBool>,
+    /// Through a helper, where `escape_tap_available` comes from: the running helper's overlay
+    /// channel only, never a permission probe (NEW-P1-ESC).
+    helper_escape_tap: Arc<callbacks::HelperEscapeTap>,
     /// Live broadcast of `CuaActivityState` for lifecycle status & NDJSON event stream.
     activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     /// Timeout waiting for fd 3 overlay hide `ack` before screenshot capture (default 250ms).

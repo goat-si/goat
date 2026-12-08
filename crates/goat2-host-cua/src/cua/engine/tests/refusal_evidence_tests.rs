@@ -280,13 +280,13 @@ async fn evidence_pipeline_wires_window_tracker_other_windows_close_guard_confir
             win_reads += 1
             globals()["_win_reads"] = win_reads
             # Initial bind sees window 7 and sibling window 8 (for obs.otherWindows).
-            # After click/verify, window 9 opens so CellWindowTracker / verify report it.
+            # Once a click was sent, window 9 is open so CellWindowTracker / verify report it.
             windows = [
                 {"window_id": 7, "pid": 42, "title": "Doc", "bounds": {"x": 0, "y": 0, "width": 400, "height": 300}, "is_on_screen": True, "layer": 0},
                 {"window_id": 8, "pid": 42, "title": "Inspector", "bounds": {"x": 420, "y": 0, "width": 200, "height": 300}, "is_on_screen": True, "layer": 0}
             ]
             auth_ids = [7, 8]
-            if win_reads >= 2:
+            if globals().get("_clicked", False):
                 windows.append({"window_id": 9, "pid": 42, "title": "Popup", "bounds": {"x": 100, "y": 100, "width": 240, "height": 180}, "is_on_screen": True, "layer": 0})
                 auth_ids.append(9)
             send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
@@ -312,6 +312,7 @@ async fn evidence_pipeline_wires_window_tracker_other_windows_close_guard_confir
             })})
             handled = True
         elif name == "click":
+            globals()["_clicked"] = True
             tok = args.get("element_token")
             if tok == "t1":
                 send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"suspected_noop"})})

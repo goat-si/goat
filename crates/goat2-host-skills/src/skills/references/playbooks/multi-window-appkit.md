@@ -17,8 +17,9 @@ Use this playbook for multi-window macOS AppKit applications such as KakaoTalk, 
 - Bind the newly opened window with `const child = await screen.app({ bundleId, windowId })` and call `await child.observe()` before typing or clicking inside it.
 
 ## 3. Window menu & switching
-- When a target window is behind other windows or on another Space, inspect `app.menu(["Window", "<title>"])` or `screen.discover()` before asking the person to unhide/move it.
-- If a background click or key returns a Tier 2 refusal (`window_not_key`, `driver_refused`, `background_unavailable`), do not stop: re-observe, try a menu invocation, or call `await app.bringToFront()` (releasing with `await app.endForeground()`; never `click(t, { foreground: true })`) when permitted.
+- When a target window is behind other windows or on another Space, call `screen.discover()` and bind it by `{ bundleId, windowId }` before asking the person to unhide/move it.
+- `window_not_key` means the bound window is not the app's key window. The app's menus and keys need the key window too, so a background `app.menu(...)` on that window refuses with the same code: do not retry the menu or the keys there. Call `await app.bringToFront()`, retry the step, then `await app.endForeground()` (never `click(t, { foreground: true })`). Without foreground approval, bind a window listed in the refusal's `candidateWindows` (or from `screen.discover()`) and act there, or use an element number or `setValue`.
+- If a background click or key returns another Tier 2 refusal (`driver_refused`, `background_unavailable`), do not stop: re-observe and switch route (element number, `setValue`, a menu invocation), or call `await app.bringToFront()` and release with `await app.endForeground()` when permitted.
 
 ## 4. Cleanup
 - Close auxiliary windows you opened (`cmd+w`) and leave the person's existing windows untouched.

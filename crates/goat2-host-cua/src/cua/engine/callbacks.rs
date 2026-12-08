@@ -2,9 +2,134 @@
 
 use super::*;
 
+/// Where the helper's physical Esc tap stands (NEW-P1-ESC). The desktop shell drops its bare
+/// global Escape (which also fires on the Esc the driver synthesizes) while
+/// `escape_tap_available` is true, so through a helper that flag must mean a tap that is running
+/// now: the helper's `{"escapeTap": true}` frame on the overlay channel of the current driver
+/// start. The hello's and the probes' `inputMonitoring` is a permission
+/// (`CGPreflightListenEventAccess`) and `CGEvent.tapCreate` can still fail, so they never set it.
+/// A helper older than the frame never reports one, so the flag stays false and the desktop keeps
+/// its bare Escape fallback.
+pub(super) struct HelperEscapeTap {
+    /// The tap state comes from a helper's overlay channel (else the host-process rules apply).
+    helper_mode: std::sync::atomic::AtomicBool,
+    /// The last Input Monitoring permission a helper reported, so a newly granted one arms a single
+    /// driver restart that makes the next helper start its tap.
+    permission: std::sync::atomic::AtomicBool,
+    /// The driver start whose overlay channel may report; an older channel's frames and close are
+    /// ignored. Held while such a report writes `escape_tap_available`, so a closing old channel
+    /// never overwrites a newer channel's report.
+    epoch: std::sync::Mutex<u64>,
+}
+
+impl HelperEscapeTap {
+    pub(super) fn new(helper_mode: bool) -> Self {
+        Self {
+            helper_mode: std::sync::atomic::AtomicBool::new(helper_mode),
+            permission: std::sync::atomic::AtomicBool::new(false),
+            epoch: std::sync::Mutex::new(0),
+        }
+    }
+
+    pub(super) fn helper_mode(&self) -> bool {
+        self.helper_mode.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(super) fn set_helper_mode(&self, through_helper: bool) {
+        self.helper_mode
+            .store(through_helper, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Records a helper's permission without arming a restart (its own start's hello).
+    pub(super) fn record_permission(&self, granted: bool) {
+        self.permission
+            .store(granted, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn epoch(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.epoch.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 impl CuaAppEngine {
+    /// The overlay-channel tap reporter for the driver about to start. Each call begins a new
+    /// channel epoch: through a helper the tap counts as gone until this start's channel reports
+    /// `escapeTap: true`, and an older channel's frames and close no longer count. A report sets
+    /// `escape_tap_available` and publishes it; it never arms a driver restart (the helper that
+    /// reports already runs its tap). The channel's close reports false.
+    pub(super) fn helper_escape_tap_reporter(&self) -> crate::cua::driver::EscapeTapCallback {
+        let state = self.helper_escape_tap.clone();
+        let epoch = {
+            let mut current = state.epoch();
+            *current += 1;
+            if state.helper_mode() {
+                self.escape_tap_available
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            *current
+        };
+        self.publish_activity();
+        let tap = self.escape_tap_available.clone();
+        let activity = self.activity_handle();
+        Arc::new(move |live: bool| {
+            {
+                let current = state.epoch();
+                if *current != epoch {
+                    return;
+                }
+                if live {
+                    // Only a GOAT helper reports a tap, and it made it with Input Monitoring.
+                    state.set_helper_mode(true);
+                    state
+                        .permission
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                } else if !state.helper_mode() {
+                    return;
+                }
+                tap.store(live, std::sync::atomic::Ordering::SeqCst);
+            }
+            tracing::info!(
+                target: "goat2_host::cua::engine",
+                live,
+                "helper escape tap reported"
+            );
+            activity.publish();
+        })
+    }
+
+    /// A helper's Input Monitoring permission from its hello, a grants check or a status probe.
+    /// Permission is no running tap, so it never makes `escape_tap_available` true. A missing
+    /// permission means no tap can run, so the flag drops to false. A newly granted permission
+    /// while no tap runs arms one driver restart so the next helper starts its tap (`DF-705`).
+    pub(super) fn note_helper_input_monitoring(&self, granted: bool) {
+        self.helper_escape_tap.set_helper_mode(true);
+        let prev = self
+            .helper_escape_tap
+            .permission
+            .swap(granted, std::sync::atomic::Ordering::SeqCst);
+        if !granted {
+            {
+                let _epoch = self.helper_escape_tap.epoch();
+                self.escape_tap_available
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            self.publish_activity();
+            return;
+        }
+        if !prev
+            && !self
+                .escape_tap_available
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            self.restart_driver
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.invalidate_readiness();
+        }
+    }
+
     /// Builds the `on_emergency_stop` and `on_human_input` callbacks shared by `McpStdio` helper
-    /// channels and `EmbeddedDaemon` transport paths (`DF-705`, `WL-106`/`WL-207`).
+    /// channels and `EmbeddedDaemon` transport paths (`DF-705`, `WL-106`/`WL-207`), and the
+    /// helper's Esc tap reporter for the driver start they are built for.
     pub(super) fn build_driver_callbacks(&self) -> DriverCallbacks {
         let stop_handle = self.stop_handle();
         let in_flight_calls = self.in_flight_calls.clone();
@@ -85,6 +210,7 @@ impl CuaAppEngine {
         DriverCallbacks {
             on_emergency_stop: Some(on_emergency_stop),
             on_human_input: Some(on_human_input),
+            on_escape_tap: Some(self.helper_escape_tap_reporter()),
         }
     }
 

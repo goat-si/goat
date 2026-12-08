@@ -587,6 +587,10 @@ impl CuaAppEngine {
         } else {
             None
         };
+        // The post-action whole-tree read the refusal check below made, kept so the
+        // `SuspectedNoop` tree confirmation reuses it: a second full read of the same window adds
+        // one more `get_window_state` wait to every refused background `type_text`.
+        let mut readback_envelope: Option<Value> = None;
         if let Some(raw_code) = type_text_refusal_code
             && !hit_close
             && !verify_window_changed
@@ -631,7 +635,11 @@ impl CuaAppEngine {
                     Effect::Unknown,
                 ));
             }
-            if let Some(err) = driver_error(&env.envelope, Some("get_window_state"), None) {
+            let readback_error = driver_error(&env.envelope, Some("get_window_state"), None);
+            if readback_error.is_none() {
+                readback_envelope = Some(env.envelope.clone());
+            }
+            if let Some(err) = readback_error {
                 if err.code == "stopped_by_person" {
                     return Err(AppError::new(
                         "stopped_by_person",
@@ -683,23 +691,37 @@ impl CuaAppEngine {
                 None,
             );
             let tree_wedge = std::sync::atomic::AtomicBool::new(false);
+            let cached_readback = readback_envelope.take();
             let confirmed = confirm_by_tree(
                 result,
                 Some(baseline),
                 || async {
-                    let env = driver
-                        .call_envelope("get_window_state", read_args, ctx.deadline)
-                        .await;
-                    if driver_envelope_wedge_kind(&env.envelope) == DriverWedgeKind::Immediate {
-                        tree_wedge.store(true, std::sync::atomic::Ordering::Release);
-                    }
-                    if self.dispatch_embedded_daemon_signals_for_driver(driver, &env.envelope) {
-                        return Err(fail("stopped_by_person", "Stopped computer use (Esc)."));
-                    }
-                    if let Some(err) = driver_error(&env.envelope, Some("get_window_state"), None) {
+                    let envelope = match cached_readback {
+                        Some(envelope) => envelope,
+                        None => {
+                            let env = driver
+                                .call_envelope("get_window_state", read_args, ctx.deadline)
+                                .await;
+                            if driver_envelope_wedge_kind(&env.envelope)
+                                == DriverWedgeKind::Immediate
+                            {
+                                tree_wedge.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                            if self
+                                .dispatch_embedded_daemon_signals_for_driver(driver, &env.envelope)
+                            {
+                                return Err(fail(
+                                    "stopped_by_person",
+                                    "Stopped computer use (Esc).",
+                                ));
+                            }
+                            env.envelope
+                        }
+                    };
+                    if let Some(err) = driver_error(&envelope, Some("get_window_state"), None) {
                         return Err(err);
                     }
-                    let Some(state) = driver_value(&env.envelope).and_then(Value::as_object) else {
+                    let Some(state) = driver_value(&envelope).and_then(Value::as_object) else {
                         return Ok(None);
                     };
                     let parsed = parse_desktop_tree_state(state, false, None, false);

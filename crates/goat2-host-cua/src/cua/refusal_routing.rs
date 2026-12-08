@@ -144,10 +144,12 @@ pub struct PassThroughGuidance {
 /// Never returns `RecoveryAction::Stop` or `RecoveryAction::AskUser` for Tier 2 codes.
 pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
     match code.trim().to_ascii_lowercase().as_str() {
+        // The app's menus and keys need its key window too (a background `app.menu` refuses with
+        // this same code), so the recovery brings the app forward or moves to another window.
         "window_not_key" | "focused_window_mismatch" => PassThroughGuidance {
             reason: "Target window is not the app's key window; nothing was sent.",
-            next_step: "Switch focus via app.menu(['Window', title]) or target an element in the active window, then re-observe and continue.",
-            next_call: Some("await app.observe()"),
+            next_step: "Menus and keys also need the key window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.",
+            next_call: Some("await app.bringToFront()"),
             playbook: Some("multi-window-appkit"),
             recovery_action: RecoveryAction::UseDifferentTool,
         },
@@ -359,6 +361,16 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             recovery_action: RecoveryAction::UseDifferentTool,
         },
     }
+}
+
+/// Whether the host guidance's `nextCall` wins over a driver-projected read for this code.
+/// Re-reading a window does not make it the app's key window, so the driver's read-first call
+/// for `window_not_key` would lead straight back into the same refusal.
+pub fn host_next_call_preferred(code: &str) -> bool {
+    matches!(
+        code.trim().to_ascii_lowercase().as_str(),
+        "window_not_key" | "focused_window_mismatch"
+    )
 }
 
 /// Projects a driver-supplied structured `next_call: { tool, arguments }` onto a closed
