@@ -43,17 +43,52 @@ toggles between cells and surface independence. GOAT 1 parity was not checked by
 - Screen surfaces: the screen supervisor takes a host-installed surface policy (same pattern as
   the vault policy), read per call, so a toggle applies to the next call of any cell, including
   `code.run` cells. A refused call answers `skill_disabled` with `nothingSent: true` and a next step.
+- Scope reaches past the brief's file list where the real gate lives: the validator in
+  `goat2-host-ports`, `is_code_mode_disabled_live` in `core/mcp_ops.rs`, the refusal message in
+  `goat2-host-mcp` `code_run.rs`, and the per-call hook in `goat2-host-screen` (supervisor, child,
+  cell loop). No forbidden path (`scripts/`, `goat2-phone`, `goat2-cua`, `device/`, `prelude.js`,
+  `packages/`, `apps/`) is touched.
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_c1_6a1_skill_ssot_browser_gate` | C-1 / 6A-1 lane | this entry | pending |
+| `goat2_c1_6a1_skill_ssot_browser_gate` | C-1 / 6A-1 lane | this entry | code `21a3569006` on base `6c49e20b8fe3` (2026-12-09) |
 
 ## Verification Proofs
 
-Pending.
+Red first, observed on base plus the new tests only (2026-12-09):
+
+- `disabled_browser_skill_refuses_tab_calls_and_leaves_other_surfaces_alone`: with browser off,
+  `screen.openTab()` still opened a tab (`code` was null, `opened: true`).
+- `live_capability_mask_counts_the_headless_helper_as_a_browser`: `browser_capable` false on a
+  helper-only host.
+- `disabled_code_mode_skill_turns_code_run_off_live`: `is_code_mode_disabled_live` false with
+  code-mode off.
+- `a_disabled_code_mode_skill_keeps_code_mode_out_of_the_session_prompt`: `<code_mode>` in the
+  prompt with code-mode off.
+- `every_registered_built_in_skill_validates_in_built_in_scope`: "Unknown built-in skill
+  'code-mode'".
+- `skill_list_and_set_enabled_persist_and_are_idempotent` (goat2-host): code-mode without a scope
+  answered `scope: global` and landed in `disabledGlobalSkills`.
+- `every_built_in_skill_is_registered_once_in_the_registry`: did not compile before the registry
+  existed (`is_registered_built_in_skill_name("artifacts")` was false on base).
+
+Green on `21a3569006` (Linux, `RUST_TEST_THREADS=4`): `cargo test` for goat2-host-skills 55,
+goat2-host-ports 124, goat2-host-screen 307, goat2-host-mcp 182, goat2-host-service 483,
+goat2-host-core 1465, all 0 failed; goat2-host 1631 passed, 1 failed:
+`forge_wiring::wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws` (`crates/goat2-host/tests/forge_wiring.rs:4792`), which
+fails identically on base `6c49e20b8fe3` with this change stashed, so it is pre-existing and
+unrelated. `cargo clippy` on those seven crates `--all-targets -- -D warnings` clean,
+`cargo fmt --all --check` clean, `pnpm check:ratchets` pass.
+
+NOT RUN: macOS and Windows builds/tests (Linux machine only); `cargo clippy --workspace` (ran the
+seven affected crates plus their reverse dependent goat2-host); GOAT 1 parity read (v1 checkout on
+the home Mac unreachable from the auditor).
 
 ## Open Gaps
 
-Pending.
+- `tools/list` still lists `goat_run` while code-mode is off (kept frozen for prompt-cache
+  stability); calls are refused with `code_mode_disabled`. Hiding it would need a per-session
+  listing rebuild.
+- The forge_wiring failure above belongs to the forge lane.
