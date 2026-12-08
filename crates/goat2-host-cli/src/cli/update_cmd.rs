@@ -363,7 +363,7 @@ async fn execute_apply(
 }
 
 /// [execute_apply] with the ML-DSA-65 policy already read from the environment.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: execute_apply's arguments plus the policy it read, split so tests pass it
 async fn execute_apply_with_policy(
     data_dir: &Path,
     archive: Option<&Path>,
