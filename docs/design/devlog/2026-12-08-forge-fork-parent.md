@@ -72,3 +72,6 @@ Rebased onto `8d524eb7b6`, preserving the independently added issue-read helper 
 paths in shared interfaces and tests. Parent and issue helper tests passed (four total), contract
 generation passed six tests, round trips passed 44, fake-host/port unit tests passed 54, and
 formatting passed. The host test-target check and remaining refreshed gates are pending.
+On `8d524eb7b6`, workspace typecheck, ratchets, v1-lift, all-target clippy, and the
+host-core/host test-target check passed. The standalone full forge suite passed all 418
+tests and the host wiring suite passed all 71 tests. The picker browser suite passed nine.
