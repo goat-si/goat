@@ -1333,6 +1333,7 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
             ..AppLimits::default()
         },
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        secret_requests: None,
     };
 
     // 1. screenshot: true attaches PNG AppImage, sets imageIncluded: true + imageRef, strips base64.
