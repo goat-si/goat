@@ -98,6 +98,9 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   let remoteMoreThreadCommandsSupported: boolean | null = null;
   /** Host status remoteComputerUse: the paired host lists and revokes a remote thread's computer use apps on its machine. */
   let remoteComputerUseSupported: boolean | null = null;
+  let remoteMemorySupported: boolean | null = null;
+  let remoteArtifactsSupported: boolean | null = null;
+  let remoteWorktreeScriptsSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply model overrides and approved fallbacks; null before a status. */
   let botModelPolicySupported: boolean | null = null;
   /** host_status.slackChannel: the host runs Slack (its phone socket serves it only with the slack_channel capability). */
@@ -150,6 +153,9 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     remoteSideChatForkSupported = null;
     remoteMoreThreadCommandsSupported = null;
     remoteComputerUseSupported = null;
+    remoteMemorySupported = null;
+    remoteArtifactsSupported = null;
+    remoteWorktreeScriptsSupported = null;
     botModelPolicySupported = null;
     slackChannelSupported = null;
     for (const cb of helloWaiters) cb(firstError ?? error);
@@ -214,6 +220,9 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       remoteSideChatForkSupported = frame.remoteSideChatFork === true;
       remoteMoreThreadCommandsSupported = frame.remoteMoreThreadCommands === true;
       remoteComputerUseSupported = frame.remoteComputerUse === true;
+      remoteMemorySupported = frame.remoteMemory === true;
+      remoteArtifactsSupported = frame.remoteArtifacts === true;
+      remoteWorktreeScriptsSupported = frame.remoteWorktreeScripts === true;
       botModelPolicySupported = hostStatusBotModelPolicy(frame);
       slackChannelSupported = frame.slackChannel === true;
     }
@@ -480,7 +489,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     statusWaiters.add(finishWait);
     return Effect.sync(() => { clearTimeout(deadline); statusWaiters.delete(finishWait); });
   });
-  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, liveViewControlChanges, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteThreadWorkspace: () => remoteThreadWorkspaceSupported, remoteRemoveWorktree: () => remoteRemoveWorktreeSupported, remoteMergeAndReceipts: () => remoteMergeAndReceiptsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, remotePreview: () => remotePreviewSupported, remoteSideChatFork: () => remoteSideChatForkSupported, remoteMoreThreadCommands: () => remoteMoreThreadCommandsSupported, remoteComputerUse: () => remoteComputerUseSupported, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, liveViewControlChanges, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteThreadWorkspace: () => remoteThreadWorkspaceSupported, remoteRemoveWorktree: () => remoteRemoveWorktreeSupported, remoteMergeAndReceipts: () => remoteMergeAndReceiptsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, remotePreview: () => remotePreviewSupported, remoteSideChatFork: () => remoteSideChatForkSupported, remoteMoreThreadCommands: () => remoteMoreThreadCommandsSupported, remoteComputerUse: () => remoteComputerUseSupported, remoteMemory: () => remoteMemorySupported, remoteArtifacts: () => remoteArtifactsSupported, remoteWorktreeScripts: () => remoteWorktreeScriptsSupported, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
@@ -520,6 +529,7 @@ const REMOTE_PANEL_TYPES = new Set([
 const WIRE_REMOTE_CAPABILITIES = [
   "remoteThreadCommands", "remoteThreadWorkspace", "remoteRemoveWorktree", "remoteMergeAndReceipts", "remoteSecretAnswers",
   "remoteAssets", "remoteSkills", "remotePreview", "remoteSideChatFork", "remoteMoreThreadCommands", "remoteComputerUse",
+  "remoteMemory", "remoteArtifacts", "remoteWorktreeScripts",
 ] as const satisfies ReadonlyArray<RemoteHostCapability>;
 
 /** What the wire's latest host status says about each forwarded remote op (null before a status or without a wire). */

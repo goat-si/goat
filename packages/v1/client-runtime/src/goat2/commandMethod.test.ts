@@ -1583,8 +1583,11 @@ describe("remote ops behind remoteSideChatFork, remoteMoreThreadCommands and rem
     { flag: "remoteComputerUse", body: { type: "revoke_computer_use_app", threadId: remoteId, app: "com.apple.Safari" } },
     { flag: "remoteMergeAndReceipts", body: { type: "merge_back", threadId: remoteId, targetThreadId: "goat2-remote:peer-1:origin-1" } },
     { flag: "remoteRemoveWorktree", body: { type: "remove_worktree", threadId: remoteId } },
+    { flag: "remoteMemory", body: { type: "memory_search", threadId: remoteId, query: "term" } },
+    { flag: "remoteArtifacts", body: { type: "artifact_list", threadId: remoteId } },
+    { flag: "remoteWorktreeScripts", body: { type: "approve_worktree_script", threadId: remoteId, expectedRunId: "run", expectedDigest: "ab" } },
   ] as const;
-  const allFlags = { remoteSideChatFork: true, remoteMoreThreadCommands: true, remoteComputerUse: true, remoteMergeAndReceipts: true, remoteRemoveWorktree: true };
+  const allFlags = { remoteSideChatFork: true, remoteMoreThreadCommands: true, remoteComputerUse: true, remoteMergeAndReceipts: true, remoteRemoveWorktree: true, remoteMemory: true, remoteArtifacts: true, remoteWorktreeScripts: true };
 
   it("keeps every remote capability flag from host_status and drops it when a later status omits it", async () => {
     const result = await run(scoped((host, wire) => Effect.gen(function* () {

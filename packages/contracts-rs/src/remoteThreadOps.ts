@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts";
+export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts" | "remoteMemory";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -133,7 +133,7 @@ export const REMOTE_THREAD_OPS = {
   // The thread's machine answers its allowed apps (MESH_CAP_UI_REMOTE_COMPUTER_USE; goat2-host-core ws/remote_settings.rs).
   list_computer_use_apps: { remote: "owner", since: "remoteComputerUse", what: "Listing computer use apps of" }, list_desktop_apps: no("Listing desktop apps for"),
   revoke_computer_use_app: { remote: "owner", since: "remoteComputerUse", what: "Revoking computer use apps of" }, rescan_global_skills: { remote: "owner", since: "remoteSkills", what: "Reading the skills of" },
-  memory_search: { remote: "local", why: "Memory is shared across machines (memory_sync/1); this host searches its copy." },
+  memory_search: { remote: "owner", since: "remoteMemory", what: "Searching memory of" },
 } as const satisfies { readonly [T in ThreadScopedFrameType]: OpFor<T> };
 
 /** Frames that can carry the machine but that the host still refuses for another machine (see the entries' comments). */
