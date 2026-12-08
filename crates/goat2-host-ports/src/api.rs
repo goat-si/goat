@@ -522,6 +522,16 @@ pub trait WsHost: Send + Sync + 'static {
     fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
         None
     }
+    /// This machine's live heads announcement (Plane ①), carried on `/mesh/host_status`; its `nodeId` is
+    /// [WsHost::this_machine]'s. None until the heads are seeded and the machine is known.
+    fn live_heads_poke(&self) -> Option<goat2_mesh::live_heads::LiveHeadPoke> {
+        None
+    }
+    /// This machine's whole live heads digest, served on `/mesh/live_heads` and the `live_heads` mux op. None as
+    /// for [WsHost::live_heads_poke].
+    fn live_heads_digest(&self) -> Option<goat2_mesh::live_heads::LiveHeadDigest> {
+        None
+    }
     /// The providers list as it is now, without subscribing (subscribing starts the initial
     /// probes).
     fn current_providers(&self) -> crate::providers::ProviderList {

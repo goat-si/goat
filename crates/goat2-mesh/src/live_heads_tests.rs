@@ -471,3 +471,47 @@ fn oversized_or_duplicated_deltas_are_refused_before_anything_changes() {
     assert_eq!(dir.machine("m1").unwrap(), &before);
     dir.apply_delta(&good).unwrap();
 }
+
+#[test]
+fn a_reset_that_finds_the_same_heads_changes_nothing_and_a_real_change_is_one_applicable_delta() {
+    let cards = vec![
+        card("t-a", "running", "Alpha", T0),
+        card("t-b", "needs_you", "Beta", T0 + 5),
+        card("t-c", "idle", "Gamma", T0),
+    ];
+    let mut tracker = LiveHeadTracker::new("node-a", 7, 64);
+    let first = tracker.reset(cards.iter()).expect("two live heads publish");
+    let mut dir = LiveHeadDirectory::new(8);
+    dir.apply_digest(tracker.digest()).unwrap();
+    let (seq, hash) = (tracker.digest_seq(), tracker.content_hash());
+    assert_eq!(first.added_or_updated.len(), 2);
+    // a rebuild over the same store (token streaming moved updatedAt inside the bucket) is silent
+    let mut streamed = cards.clone();
+    streamed[0].updated_at = at(T0 + 20);
+    assert!(tracker.reset(streamed.iter()).is_none());
+    assert_eq!((tracker.digest_seq(), tracker.content_hash()), (seq, hash));
+    // a thread finishing is one delta the hub applies in order
+    streamed[0].status = goat2_contracts::ThreadStatus::Idle;
+    let delta = tracker
+        .reset(streamed.iter())
+        .expect("t-a left the live set");
+    assert_eq!(delta.removed_ids, vec!["t-a".to_owned()]);
+    dir.apply_delta(&delta).unwrap();
+    assert!(!dir.needs_pull("node-a", &tracker.content_hash()));
+}
+
+#[test]
+fn held_heads_project_to_the_fleet_contract_with_the_same_json() {
+    let mut tracker = LiveHeadTracker::new("node-a", 7, 64);
+    tracker.card_changed(&card("t-b", "needs_you", "Beta", T0));
+    let mut dir = LiveHeadDirectory::new(8);
+    dir.apply_digest(tracker.digest()).unwrap();
+    let fleet = dir.machine("node-a").unwrap().to_fleet();
+    let digest = serde_json::to_value(tracker.digest()).unwrap();
+    let wire = serde_json::to_value(&fleet).unwrap();
+    assert_eq!(wire["heads"], digest["heads"]);
+    assert_eq!(wire["contentHash"], digest["contentHash"]);
+    assert_eq!(wire["digestSeq"], 1);
+    let back: goat2_contracts::FleetLiveHeads = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, fleet);
+}

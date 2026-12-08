@@ -424,6 +424,7 @@ impl Host {
                 pressure_feed: Mutex::new(()),
                 disk_reader: disk_reader::DiskService::new(opts.disk_reader.clone()),
                 fleet_work: Mutex::new(None),
+                live_heads: Mutex::new(None),
                 remote_links: OnceLock::new(),
                 pen_service: OnceLock::new(),
                 control_plane: OnceLock::new(),

@@ -23,6 +23,24 @@ fn sample_machine_summary(node_id: &str, name: &str, running: u32) -> FleetMachi
         last_seen_at: Some("2026-12-01T12:00:00Z".into()),
         version: Some("0.9.0".into()),
         counters: None,
+        live_heads: Some(goat2_contracts::FleetLiveHeads {
+            store_epoch: 1_796_688_000_000,
+            digest_seq: 3,
+            heads: vec![goat2_contracts::FleetLiveHead {
+                thread_id: "thr_1".into(),
+                title_short: "Fix the build".into(),
+                status: goat2_contracts::FleetLiveHeadStatus::NeedsYou,
+                provider_instance_id: "codex".into(),
+                parent_thread_id: None,
+                launched_by_node_id: None,
+                needs_you_kind: Some("approval".into()),
+                request_hash: Some("0123456789abcdef".into()),
+                activity_bucket_30s: 59_889_600,
+                unread_attention: true,
+            }],
+            overflow: 0,
+            content_hash: "ab".repeat(32),
+        }),
     }
 }
 
@@ -115,6 +133,7 @@ fn fleet_machine_summary_roundtrips_and_omits_optional_none_fields() {
         last_seen_at: None,
         version: None,
         counters: None,
+        live_heads: None,
     };
     let min_val = serde_json::to_value(&minimal).unwrap();
     assert!(validator.is_valid(&min_val));

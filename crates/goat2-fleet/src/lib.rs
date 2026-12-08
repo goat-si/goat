@@ -164,6 +164,8 @@ pub fn this_device(
             sample,
             cached: None,
             work,
+            // remote machines only: this machine's own threads reach its clients as cards
+            live_heads: None,
         }],
         // host-raised alerts (identity) are added by the host (R-D)
         alerts: Vec::new(),

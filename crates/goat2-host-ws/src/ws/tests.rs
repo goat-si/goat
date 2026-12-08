@@ -8269,6 +8269,7 @@ fn test_fleet_machine(
             },
             counters: None,
         }),
+        live_heads: None,
     }
 }
 
