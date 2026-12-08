@@ -3005,8 +3005,14 @@ for line in sys.stdin:
             .unwrap();
         assert_eq!(rest.sessions[0].session_id, "a-256");
 
-        // The same engine serving another instance never reads instance A's pages: the token
-        // reaches B's agent as a cursor it does not know.
+        // The same engine serving another instance never reads instance A's pages, even once B
+        // holds pages of its own: the token reaches B's agent as a cursor it does not know.
+        let first_b = engine
+            .list_sessions(&target("inst-b"), cwd, None)
+            .await
+            .unwrap();
+        assert_eq!(first_b.sessions[0].session_id, "b-0");
+        assert_ne!(first_b.next_cursor.as_deref(), Some(token.as_str()));
         let other = engine
             .list_sessions(&target("inst-b"), cwd, Some(&token))
             .await;
@@ -3014,14 +3020,15 @@ for line in sys.stdin:
             matches!(&other, Err(ListSessionsError::Agent(detail)) if detail.contains("unknown cursor")),
             "{other:?}"
         );
-        let first_b = engine
-            .list_sessions(&target("inst-b"), cwd, None)
+
+        // Instance A under other settings starts over: its old token is not served, even once
+        // the new store holds pages.
+        source.factory_for_instance("inst-a", None, &config("a2"));
+        let restarted = engine
+            .list_sessions(&target("inst-a"), cwd, None)
             .await
             .unwrap();
-        assert_eq!(first_b.sessions[0].session_id, "b-0");
-
-        // Instance A under other settings starts over: its old token is not served.
-        source.factory_for_instance("inst-a", None, &config("a2"));
+        assert_eq!(restarted.sessions[0].session_id, "a2-0");
         let changed = engine
             .list_sessions(&target("inst-a"), cwd, Some(&token))
             .await;
