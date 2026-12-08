@@ -159,9 +159,10 @@ fn spawn_managed_with(
                     sup.stop().await;
                 }
             } else if supervisor.is_none()
+                && fresh_install_settled(lan.as_ref(), fresh)
                 && let Some(mut config) = (pen.config)(&data_dir)
             {
-                config.spawn_env = lan_spawn_env(lan.clone(), node.channel, fresh);
+                config.spawn_env = lan_spawn_env(lan.clone(), node.channel);
                 config.node_report = diagnostics.clone().map(|d| {
                     crate::pen_supervisor::NodeReport(Arc::new(move |p| d.report_pen_node(p)))
                 });
@@ -202,26 +203,29 @@ async fn wake_when_healthy(
     }
 }
 
+/// A host run that found no node starts its first Pen only once connections on this network are stored (off), trying
+/// to store it again each time: a Pen started while the setting is undecided would listen, now or after a restart that
+/// no longer looks fresh. True when that is settled or this is no fresh install.
+fn fresh_install_settled(lan: Option<&crate::pen_lan::LanParts>, fresh: bool) -> bool {
+    match lan {
+        Some(lan) if fresh => {
+            lan.settle_fresh_install(false);
+            lan.settings.get().lan_connections.is_some()
+        }
+        _ => true,
+    }
+}
+
 /// GOAT2_PEN_DIRECT for a Pen the host starts: nothing while the switch is not live (lan None), so Pen gets it as the
-/// host inherited it (slice 2a review r1 P1); when live, read at every spawn, so a restart follows the setting. A host
-/// run that found no node (fresh) passes off while the setting is undecided, also when storing it off failed, so a
-/// fresh install's Pen never listens before the person turns it on.
+/// host inherited it (slice 2a review r1 P1); when live, read at every spawn, so a restart follows the setting.
 fn lan_spawn_env(
     lan: Option<crate::pen_lan::LanParts>,
     channel: goat2_mesh::pen::PenChannel,
-    fresh: bool,
 ) -> Option<crate::pen_supervisor::SpawnEnv> {
-    if lan.is_none() && !fresh {
-        return None;
-    }
-    Some(crate::pen_supervisor::SpawnEnv(Arc::new(
-        move || match &lan {
-            Some(lan) if !fresh || lan.settings.get().lan_connections.is_some() => {
-                vec![lan.spawn_env(channel)]
-            }
-            _ => vec![(channel.direct_env().to_owned(), "off".to_owned())],
-        },
-    )))
+    let lan = lan?;
+    Some(crate::pen_supervisor::SpawnEnv(Arc::new(move || {
+        vec![lan.spawn_env(channel)]
+    })))
 }
 
 /// What a run needs to link the other members' cards (R-D S16).
@@ -1106,33 +1110,16 @@ mod tests {
     // inherited); when live, every spawn reads the current setting.
     #[test]
     fn the_spawn_environment_is_untouched_until_the_switch_is_live_and_read_at_every_spawn() {
-        assert!(lan_spawn_env(None, PenChannel::Release, false).is_none());
+        assert!(lan_spawn_env(None, PenChannel::Release).is_none());
         let dir = tempfile::tempdir().unwrap();
         let lan = crate::pen_lan::LanParts {
             switch: Arc::new(goat2_host_kit::lan_switch::LanSwitch::new(false)),
             settings: Arc::new(goat2_host_kit::settings::SettingsStore::open(dir.path())),
         };
-        // A fresh install whose setting could not be stored (still undecided) starts its Pen off, never Pen's default.
-        let off = vec![("GOAT2_PEN_DIRECT".to_owned(), "off".to_owned())];
-        let fresh = lan_spawn_env(Some(lan.clone()), PenChannel::Release, true).unwrap();
-        assert_eq!(lan.settings.get().lan_connections, None);
-        assert_eq!((fresh.0)(), off);
-        assert_eq!(
-            lan_spawn_env(None, PenChannel::Release, true).map(|e| (e.0)()),
-            Some(off)
-        );
-        assert_eq!(
-            (lan_spawn_env(Some(lan.clone()), PenChannel::Release, false)
-                .unwrap()
-                .0)()[0]
-                .1,
-            "lan",
-            "an existing node migrating listens as before"
-        );
         lan.settings
             .update(|s| s.lan_connections = Some(false))
             .unwrap();
-        let env = lan_spawn_env(Some(lan.clone()), PenChannel::Dev, false).expect("live switch");
+        let env = lan_spawn_env(Some(lan.clone()), PenChannel::Dev).expect("live switch");
         assert_eq!(
             (env.0)(),
             vec![("GOAT2_DEV_PEN_DIRECT".to_owned(), "off".to_owned())]
@@ -1145,11 +1132,34 @@ mod tests {
             "off",
             "the next spawn follows the changed setting"
         );
-        assert_ne!(
-            (fresh.0)()[0].1,
-            "off",
-            "a fresh install turned on by the person"
+    }
+
+    // Review r2 P1: a fresh install whose off cannot be stored (a frozen settings file) starts no Pen, which would
+    // listen now or after the next host run; once stored, or for an existing node, the start goes ahead.
+    #[test]
+    fn a_fresh_install_starts_pen_only_once_its_lan_setting_is_stored() {
+        let parts = |frozen: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            if frozen {
+                std::fs::write(dir.path().join("settings.json"), r#"{"version":999}"#).unwrap();
+            }
+            let lan = crate::pen_lan::LanParts {
+                switch: Arc::new(goat2_host_kit::lan_switch::LanSwitch::new(false)),
+                settings: Arc::new(goat2_host_kit::settings::SettingsStore::open(dir.path())),
+            };
+            (dir, lan)
+        };
+        let (_frozen_dir, frozen) = parts(true);
+        assert!(!fresh_install_settled(Some(&frozen), true));
+        assert_eq!(frozen.settings.get().lan_connections, None);
+        assert!(
+            fresh_install_settled(Some(&frozen), false),
+            "an existing node migrates as before"
         );
+        let (_dir, ok) = parts(false);
+        assert!(fresh_install_settled(Some(&ok), true));
+        assert_eq!(ok.settings.get().lan_connections, Some(false));
+        assert!(fresh_install_settled(None, true), "the switch is not live");
     }
 
     #[test]

@@ -64,11 +64,22 @@ mod tests {
     // record never start one.
     #[test]
     fn only_this_channels_node_or_a_fresh_install_is_supervised() {
-        let root = std::env::temp_dir().join(format!(
-            "goat2-host-peer-supervise-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-        ));
+        // Numeric names only (a Debug SystemTime has colons, which Windows refuses); removed even when a check fails.
+        struct Root(std::path::PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Root(std::env::temp_dir().join(format!(
+            "goat2-host-peer-supervise-{}-{nanos}",
+            std::process::id()
+        )));
+        let root = &root.0;
         let case = |name: &str, files: &[(&str, &str)]| {
             let data = root.join(name);
             std::fs::create_dir_all(&data).unwrap();
@@ -109,6 +120,5 @@ mod tests {
             "ours-down",
             &[("channel", "release\n"), ("down", "")]
         ));
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }
