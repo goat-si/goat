@@ -526,7 +526,7 @@ async fn handle_bot_create(host: &Host, caller: &Caller, args: Value) -> Surface
 /// A runtime mode is approval UX, never a way up: an agent may give a bot at most the mode its own
 /// thread runs with (as `task.create` refuses a broader child), and an unknown one never (#4407).
 /// Runs before the bot.write approval card opens and again in the handler.
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
 fn check_bot_update_runtime_mode(
     host: &Host,
     caller: &Caller,

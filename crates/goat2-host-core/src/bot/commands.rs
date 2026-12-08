@@ -521,7 +521,7 @@ pub(crate) fn backups_refused(why: &str) -> String {
 
 /// A bot's runtime mode must be one this host knows: an unknown one has no approval policy, so it
 /// is refused before anything changes (a thread created by this host never runs one).
-#[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
+#[allow(clippy::result_large_err)] // reason: the contracts CommandError, as core/commands.rs change()
 pub(crate) fn check_bot_runtime_mode(
     mode: Option<&goat2_contracts::RuntimeMode>,
 ) -> Result<(), crate::api::CommandError> {
