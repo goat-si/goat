@@ -551,132 +551,6 @@ impl ForgeHost {
         matches!(error, ForgeHostError::Precondition(message) if message == OPERATION_NOT_PERMITTED)
     }
 
-    /// Read bounded GitHub watch fingerprints under separately verified credential snapshots.
-    /// Other forges answer `NotOffered`; missing aliases, stale credentials and batch errors answer
-    /// `Missing` per PR. A rate limit or quota refusal fails the whole call, so the caller stops
-    /// its sweep.
-    pub async fn pull_request_watch_fingerprints(
-        &self,
-        targets: &[(PathBuf, goat2_contracts::PullRequestRef)],
-    ) -> Result<Vec<super::super::protocol::WatchFingerprintRead>, ForgeHostError> {
-        use super::super::protocol::{PullRequestWatchFingerprint, WatchFingerprintRead};
-        use sha2::{Digest, Sha256};
-        type Prepared = (
-            usize,
-            PullRequestRef,
-            Arc<dyn super::super::credentials::CredentialSource>,
-            CredentialSnapshot,
-        );
-        let mut output = vec![WatchFingerprintRead::NotOffered; targets.len()];
-        let mut prepared: Vec<Prepared> = Vec::new();
-        for (index, (cwd, pr)) in targets.iter().enumerate() {
-            let Ok((_, request, source, snapshot)) =
-                self.pr_write_context(cwd.clone(), pr.clone()).await
-            else {
-                continue;
-            };
-            if snapshot.identity().provider() != "github"
-                || request.number.get() > i32::MAX as u32
-                || !valid_repository(&request.repository)
-                || !request_matches_origin(&request.host, snapshot.identity().origin())
-            {
-                continue;
-            }
-            output[index] = WatchFingerprintRead::Missing;
-            prepared.push((index, request, source, snapshot));
-        }
-        let scopes: Vec<_> = prepared
-            .iter()
-            .map(|entry| (entry.1.host.clone(), entry.3.identity().clone()))
-            .collect();
-        for group in watch_scope_batches(&scopes) {
-            let chunk: Vec<_> = group.iter().map(|index| &prepared[*index]).collect();
-            let identity = chunk[0].3.identity().clone();
-            let mut current = Vec::new();
-            for entry in chunk {
-                if entry
-                    .2
-                    .snapshot()
-                    .await
-                    .is_ok_and(|fresh| fresh.identity() == entry.3.identity())
-                {
-                    current.push(entry);
-                }
-            }
-            let Some(first) = current.first() else {
-                continue;
-            };
-            let Some(service) = self.service.as_ref() else {
-                continue;
-            };
-            let items: Vec<_> = current.iter().map(|entry| serde_json::json!({"repository": entry.1.repository, "number": entry.1.number.get()})).collect();
-            let value = match service
-                .dispatch_pr_write(
-                    &first.1,
-                    &first.3,
-                    "pr.watch_fingerprints",
-                    &serde_json::json!({"items": items}),
-                )
-                .await
-            {
-                Ok(value) => value,
-                Err(ForgeError::RateLimited { retry_at }) => {
-                    return Err(ForgeHostError::RateLimited { retry_at });
-                }
-                Err(_) => continue,
-            };
-            #[derive(serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Reply {
-                fingerprints: Vec<Option<PullRequestWatchFingerprint>>,
-            }
-            let Ok(reply) = serde_json::from_value::<Reply>(value) else {
-                continue;
-            };
-            if reply.fingerprints.len() != current.len() {
-                continue;
-            }
-            let scope = identity.watch_scope_key();
-            let digest = |value: &str| -> Option<String> {
-                (value.len() == 64
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
-                .then(|| {
-                    format!(
-                        "{:x}",
-                        Sha256::digest(format!("{scope}:{value}").as_bytes())
-                    )
-                })
-            };
-            for (entry, fingerprint) in current.into_iter().zip(reply.fingerprints) {
-                let Some((status, remarks, updated)) = fingerprint.and_then(|value| {
-                    Some((
-                        digest(&value.status)?,
-                        digest(&value.remarks)?,
-                        digest(&value.updated)?,
-                    ))
-                }) else {
-                    continue;
-                };
-                if !entry
-                    .2
-                    .snapshot()
-                    .await
-                    .is_ok_and(|fresh| fresh.identity() == entry.3.identity())
-                {
-                    continue;
-                }
-                output[entry.0] = WatchFingerprintRead::Found(PullRequestWatchFingerprint {
-                    status,
-                    remarks,
-                    updated,
-                });
-            }
-        }
-        Ok(output)
-    }
-
     pub async fn pull_request_capabilities(
         &self,
         cwd: PathBuf,
@@ -1648,6 +1522,10 @@ fn authorize(
     };
     if allowed { Ok(()) } else { Err(deny()) }
 }
+
+#[path = "watch_fingerprints.rs"]
+mod watch_fingerprints;
+pub(crate) use watch_fingerprints::{FingerprintCache, FingerprintUse, ScopedPr};
 
 #[cfg(test)]
 #[path = "pr_writes_tests.rs"]

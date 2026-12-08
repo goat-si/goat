@@ -1,7 +1,8 @@
 //! Which forge reads a pull request watch sweep makes, ported from GOAT 1 / v1
 //! PullRequestWatchReactor.ts (`planRead`, `readGroup`, `pass`). Every watch of one pull request
 //! shares one read; one batched fingerprint request ([ForgeHost::pull_request_watch_fingerprints])
-//! tells which pull requests changed; detail is read only when the status part changed (or a checks
+//! tells which pull requests changed (a fingerprint a linked refresh fetched under the same
+//! credential in the last minute answers without a request); detail is read only when the status part changed (or a checks
 //! deadline is due) and activity only when the remarks part changed or
 //! [FINGERPRINT_REREAD_MS] passed; at most [GROUP_READS] pull requests are read at once; and a rate
 //! limit stops the sweep until its reset. When GitHub gives no fingerprint (a null alias or a failed
@@ -157,6 +158,10 @@ fn readable(watch: &Watch) -> bool {
         .is_some_and(|p| p.ended || p.batch.is_some() || p.base.is_none())
 }
 
+/// One pull request's watches share one read. That keeps credentials apart: the forge resolves a
+/// read's credential from the forge host alone (`ForgeHost::resolve_credential_source`), so every
+/// watch of one pull request reads under the same credential, and the fingerprint call resolves
+/// and checks it per target before batching or reusing anything.
 fn group_key(watch: &Watch) -> (String, String, u32) {
     (
         watch.pr.host.to_ascii_lowercase(),
@@ -249,7 +254,11 @@ pub(crate) async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
             .iter()
             .map(|group| (group[0].cwd.clone(), group[0].pr.clone()))
             .collect();
-        match host.forge().pull_request_watch_fingerprints(&targets).await {
+        match host
+            .forge()
+            .pull_request_watch_sweep_fingerprints(&targets)
+            .await
+        {
             Err(ForgeHostError::RateLimited { retry_at }) => pause(host, retry_at, now),
             result => {
                 let fingerprints =

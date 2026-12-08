@@ -3,8 +3,15 @@
 //! for its PR chip, list and card. Merged pull requests are kept as linked (they never change
 //! again), and closed ones too unless the caller asks to see a reopen (an explicit refresh). The
 //! rest are asked through the batched watch fingerprint
-//! ([ForgeHost::pull_request_watch_fingerprints]) and read only when it changed since that
-//! thread's last read of them. Forges without fingerprints read as before.
+//! ([ForgeHost::pull_request_watch_fingerprints]) and read only when it changed since the last
+//! read under the same credential. Forges without fingerprints read as before.
+//!
+//! The host`s PR sync refreshes every due thread in one [ForgeHost::refresh_linked_batch]: the
+//! same pull request under the same credential takes one fingerprint slot and at most one summary
+//! read, whose answer goes to every thread linking it. T3 Code groups linked pull requests the
+//! same way, per project and pull request across threads
+//! (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:558-566` @ e4cf750abd).
+use super::pr_writes::{FingerprintUse, ScopedPr};
 use super::{ForgeHost, ForgeHostError, THREAD_PR_FETCH_CONCURRENCY};
 use crate::forge::credentials::CredentialIdentity;
 use crate::forge::helper::{QuotaBucket, QuotaReport, Refusal};
@@ -14,14 +21,22 @@ use goat2_contracts::{PullRequestRef, PullRequestState, PullRequestSummary, Thre
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// Fingerprints (status, updated) of each thread's linked pull requests as of that thread's last
-/// summary read: each thread keeps its own copy of the summary. The digests are scoped to the
-/// credential that read them, so another credential never matches.
-/// Each entry keeps the summary that read returned: a thread whose saved copy differs (its caller
-/// never stored the read) gets it again instead of keeping a stale one.
-pub(super) type LinkedSeen =
-    HashMap<(String, String, String, u32), ((String, String), PullRequestSummary)>;
+/// Fingerprints (status, updated) of linked pull requests as of their last summary read, by
+/// credential scope and pull request. Each entry keeps the summary that read returned: a thread
+/// whose saved copy differs (another thread read it, or its caller never stored the read) gets it
+/// without another read.
+pub(super) type LinkedSeen = HashMap<ScopedPr, ((String, String), PullRequestSummary)>;
 const LINKED_SEEN_MAX: usize = 4096;
+
+/// One thread's linked pull requests in a host-wide refresh ([ForgeHost::refresh_linked_batch]).
+#[derive(Clone, Debug)]
+pub struct LinkedRefreshRequest {
+    pub thread: ThreadId,
+    /// (checkout, cached summary).
+    pub entries: Vec<(PathBuf, PullRequestSummary)>,
+    /// A person or agent asked: every open and closed one is read past the caches.
+    pub explicit: bool,
+}
 
 /// What one linked pull request refresh did.
 #[derive(Debug)]
@@ -32,9 +47,9 @@ pub enum LinkedRefresh {
     Read(Result<PullRequestSummary, ForgeHostError>),
 }
 
-fn key(thread: &ThreadId, summary: &PullRequestSummary) -> (String, String, String, u32) {
+fn key(scope: &str, summary: &PullRequestSummary) -> ScopedPr {
     (
-        thread.as_str().to_owned(),
+        scope.to_owned(),
         summary.host.to_ascii_lowercase(),
         summary.repository.to_ascii_lowercase(),
         summary.number.get(),
@@ -54,6 +69,24 @@ fn pr_ref(summary: &PullRequestSummary) -> PullRequestRef {
         repository: summary.repository.clone(),
         number: summary.number,
     }
+}
+
+/// What a batch does with one asked pull request of one thread.
+enum Plan {
+    /// Read (shared by every thread linking it under the same credential).
+    Read(usize),
+    /// Unchanged since a read this thread's copy does not have yet.
+    Known(Box<PullRequestSummary>),
+}
+
+/// One summary read of a batch.
+struct Read {
+    cwd: PathBuf,
+    pr: PullRequestRef,
+    /// Past the summary cache: explicit, or a first or changed fingerprint.
+    fresh: bool,
+    /// The fingerprint to record once the read succeeded.
+    found: Option<(ScopedPr, (String, String))>,
 }
 
 /// One credential's forge quota and pauses as the host last saw them (host diagnostics).
@@ -85,102 +118,167 @@ impl ForgeHost {
         entries: Vec<(PathBuf, PullRequestSummary)>,
         explicit: bool,
     ) -> Vec<LinkedRefresh> {
-        let asked = |state: &PullRequestState| {
+        self.refresh_linked_batch(vec![LinkedRefreshRequest {
+            thread: thread.clone(),
+            entries,
+            explicit,
+        }])
+        .await
+        .pop()
+        .unwrap_or_default()
+    }
+
+    /// Refreshes many threads' linked pull requests at once; one answer list per request, in
+    /// order. Fingerprints are asked in batches per forge host and credential (at most ten pull
+    /// requests per request), each pull request once per credential; a changed or first-seen one
+    /// is read once past the summary cache and the read goes to every thread that links it. A rate
+    /// limit reads nothing. Nothing is recorded as seen until its summary read succeeded, so a
+    /// refusal or a cancelled call leaves the last state in place.
+    pub async fn refresh_linked_batch(
+        &self,
+        requests: Vec<LinkedRefreshRequest>,
+    ) -> Vec<Vec<LinkedRefresh>> {
+        let asked = |state: &PullRequestState, explicit: bool| {
             *state == PullRequestState::Open || (explicit && *state == PullRequestState::Closed)
         };
-        let open: Vec<usize> = (0..entries.len())
-            .filter(|index| asked(&entries[*index].1.state))
-            .collect();
-        let targets: Vec<_> = open
+        // (request, entry) of every pull request asked about.
+        let slots: Vec<(usize, usize)> = requests
             .iter()
-            .map(|index| (entries[*index].0.clone(), pr_ref(&entries[*index].1)))
+            .enumerate()
+            .flat_map(|(r, request)| {
+                (0..request.entries.len())
+                    .filter(|e| asked(&request.entries[*e].1.state, request.explicit))
+                    .map(move |e| (r, e))
+            })
+            .collect();
+        let targets: Vec<_> = slots
+            .iter()
+            .map(|(r, e)| {
+                let (cwd, summary) = &requests[*r].entries[*e];
+                (cwd.clone(), pr_ref(summary))
+            })
             .collect();
         let fingerprints = if targets.is_empty() {
             Vec::new()
         } else {
-            match self.pull_request_watch_fingerprints(&targets).await {
+            match self
+                .scoped_watch_fingerprints(&targets, Some(FingerprintUse::Linked))
+                .await
+            {
                 Ok(fingerprints) => fingerprints,
                 // A rate limit reads nothing: every open pull request keeps its cached summary.
                 Err(ForgeHostError::RateLimited { retry_at }) => {
-                    return entries
+                    return requests
                         .into_iter()
-                        .map(|(_, summary)| {
-                            if asked(&summary.state) {
-                                LinkedRefresh::Read(Err(ForgeHostError::RateLimited { retry_at }))
-                            } else {
-                                LinkedRefresh::Kept(summary)
-                            }
+                        .map(|request| {
+                            request
+                                .entries
+                                .into_iter()
+                                .map(|(_, summary)| {
+                                    if asked(&summary.state, request.explicit) {
+                                        LinkedRefresh::Read(Err(ForgeHostError::RateLimited {
+                                            retry_at,
+                                        }))
+                                    } else {
+                                        LinkedRefresh::Kept(summary)
+                                    }
+                                })
+                                .collect()
                         })
                         .collect();
                 }
-                Err(_) => vec![WatchFingerprintRead::Missing; targets.len()],
+                Err(_) => vec![(WatchFingerprintRead::Missing, None); targets.len()],
             }
         };
-        let mut found: HashMap<usize, (String, String)> = HashMap::new();
-        // Summaries already read for this fingerprint that the thread's copy does not have yet.
-        let mut known: HashMap<usize, PullRequestSummary> = HashMap::new();
-        // (entry, read past the summary cache: GitHub showed a change since the last read).
-        let mut reads: Vec<(usize, bool)> = Vec::new();
+        let mut reads: Vec<Read> = Vec::new();
+        let mut plans: HashMap<(usize, usize), Plan> = HashMap::new();
         {
+            // One read per pull request and credential.
+            let mut unique: HashMap<ScopedPr, usize> = HashMap::new();
             let seen = self.linked_seen.lock().expect("linked seen");
-            for (slot, index) in open.iter().enumerate() {
-                let mut fresh = explicit;
-                if let Some(WatchFingerprintRead::Found(fingerprint)) = fingerprints.get(slot) {
-                    let now = (fingerprint.status.clone(), fingerprint.updated.clone());
-                    // A first or changed fingerprint is paired with a read past the summary cache,
-                    // which may predate what GitHub just reported.
-                    match seen.get(&key(thread, &entries[*index].1)) {
-                        Some((last, read)) if *last == now && !explicit => {
-                            if !same_summary(&entries[*index].1, read) {
-                                known.insert(*index, read.clone());
-                            }
-                            continue;
-                        }
-                        _ => fresh = true,
+            for (slot, (r, e)) in slots.iter().enumerate() {
+                let (explicit, cached) = (requests[*r].explicit, &requests[*r].entries[*e].1);
+                let (fingerprint, scope) = &fingerprints[slot];
+                let key = scope.as_deref().map(|scope| key(scope, cached));
+                let found = match (fingerprint, &key) {
+                    (WatchFingerprintRead::Found(fingerprint), Some(key)) => Some((
+                        key.clone(),
+                        (fingerprint.status.clone(), fingerprint.updated.clone()),
+                    )),
+                    _ => None,
+                };
+                if let Some((key, now)) = &found
+                    && !explicit
+                    && let Some((last, read)) = seen.get(key)
+                    && last == now
+                {
+                    if !same_summary(cached, read) {
+                        plans.insert((*r, *e), Plan::Known(Box::new(read.clone())));
                     }
-                    found.insert(*index, now);
+                    continue;
                 }
-                reads.push((*index, fresh));
+                let index = match key.as_ref().and_then(|key| unique.get(key)) {
+                    Some(index) => *index,
+                    None => {
+                        if let Some(key) = key {
+                            unique.insert(key, reads.len());
+                        }
+                        reads.push(Read {
+                            cwd: requests[*r].entries[*e].0.clone(),
+                            pr: pr_ref(cached),
+                            fresh: false,
+                            found: None,
+                        });
+                        reads.len() - 1
+                    }
+                };
+                // A first or changed fingerprint is paired with a read past the summary cache,
+                // which may predate what GitHub just reported.
+                reads[index].fresh |= explicit || found.is_some();
+                if reads[index].found.is_none() {
+                    reads[index].found = found;
+                }
+                plans.insert((*r, *e), Plan::Read(index));
             }
         }
-        let fetched: HashMap<usize, Result<PullRequestSummary, ForgeHostError>> =
-            stream::iter(reads.into_iter().map(|(index, fresh)| {
-                let (cwd, summary) = (entries[index].0.clone(), pr_ref(&entries[index].1));
-                async move {
-                    let result = self
-                        .pull_request_get(cwd, summary, false, fresh)
-                        .await
-                        .map(|(summary, _)| summary);
-                    (index, result)
-                }
+        let jobs: Vec<_> = reads
+            .iter()
+            .map(|read| (read.cwd.clone(), read.pr.clone(), read.fresh))
+            .collect();
+        let fetched: Vec<Result<PullRequestSummary, ForgeHostError>> =
+            stream::iter(jobs.into_iter().map(|(cwd, pr, fresh)| async move {
+                self.pull_request_get(cwd, pr, false, fresh)
+                    .await
+                    .map(|(summary, _)| summary)
             }))
             .buffered(THREAD_PR_FETCH_CONCURRENCY)
             .collect()
             .await;
         {
             let mut seen = self.linked_seen.lock().expect("linked seen");
-            for (index, result) in &fetched {
-                if let (Ok(read), Some(fingerprint)) = (result, found.get(index)) {
+            for (read, result) in reads.iter().zip(&fetched) {
+                if let (Ok(summary), Some((key, fingerprint))) = (result, &read.found) {
                     if seen.len() >= LINKED_SEEN_MAX {
                         seen.clear();
                     }
-                    seen.insert(
-                        key(thread, &entries[*index].1),
-                        (fingerprint.clone(), read.clone()),
-                    );
+                    seen.insert(key.clone(), (fingerprint.clone(), summary.clone()));
                 }
             }
         }
-        let mut fetched = fetched;
-        entries
+        requests
             .into_iter()
             .enumerate()
-            .map(|(index, (_, summary))| match fetched.remove(&index) {
-                Some(result) => LinkedRefresh::Read(result),
-                None => match known.remove(&index) {
-                    Some(read) => LinkedRefresh::Read(Ok(read)),
-                    None => LinkedRefresh::Kept(summary),
-                },
+            .map(|(r, request)| {
+                request
+                    .entries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(e, (_, summary))| match plans.remove(&(r, e)) {
+                        Some(Plan::Read(index)) => LinkedRefresh::Read(fetched[index].clone()),
+                        Some(Plan::Known(read)) => LinkedRefresh::Read(Ok(*read)),
+                        None => LinkedRefresh::Kept(summary),
+                    })
+                    .collect()
             })
             .collect()
     }
