@@ -1,4 +1,4 @@
-import type { FleetMachineWork } from "@goat2/contracts-rs";
+import type { FleetMachine, FleetMachineWork } from "@goat2/contracts-rs";
 
 /**
  * Plane ① machine counters of the 3-Plane Fleet/Card Sync design (FLEET-P1-CLIENT-MONOTONIC-COUNTERS).
@@ -210,8 +210,11 @@ export function createMachineCounterStore(): MachineCounterStore {
       const held = applyMachineCounterUpdate(prev, next);
       if (held === prev) return held;
       const left = prev?.counts.storeEpoch;
-      if (left !== undefined && left !== held.counts.storeEpoch) {
-        const kept = [...(retired ?? []).filter((epoch) => epoch !== held.counts.storeEpoch), left];
+      const entered = held.counts.storeEpoch;
+      // Only a move to another present epoch retires the old one: a legacy update without an epoch in between says
+      // nothing about the host's store, and retiring there would freeze the counts when the epoch carries on.
+      if (left !== undefined && entered !== undefined && left !== entered) {
+        const kept = [...(retired ?? []).filter((epoch) => epoch !== entered), left];
         retiredByKey.set(key, kept.slice(-RETIRED_EPOCHS_KEPT));
       }
       byKey.set(key, held);
@@ -224,4 +227,37 @@ export function createMachineCounterStore(): MachineCounterStore {
     },
     entries: () => byKey.entries(),
   };
+}
+
+/**
+ * Passes every machine's `work` of one fleet update through `store` (keyed by node id) as the update arrives, and
+ * returns the machines with each work holding the counts the store kept: an out-of-order update shows the newer
+ * counts it lost to. Run it on every feed frame before the fleet is published, so a burst of frames between two
+ * renders is still ordered. A machine whose work was accepted keeps its object; nodes no longer listed are dropped.
+ */
+export function orderFleetMachines(
+  store: MachineCounterStore,
+  machines: ReadonlyArray<FleetMachine>,
+  nowMs: number,
+): ReadonlyArray<FleetMachine> {
+  const listed = new Set(machines.map(({ status }) => status.machine.nodeId));
+  for (const [key] of [...store.entries()]) {
+    if (!listed.has(key)) store.delete(key);
+  }
+  let changed = false;
+  const ordered = machines.map((machine) => {
+    const { status, work } = machine;
+    if (work === undefined) return machine;
+    const next: MachineCounterEntry = {
+      nodeId: status.machine.nodeId,
+      counts: machineCountsOfWork(work),
+      receivedAtMs: nowMs,
+      offline: status.state !== "online",
+    };
+    const held = store.apply(status.machine.nodeId, next);
+    if (held === next) return machine;
+    changed = true;
+    return { ...machine, work: { ...held.counts, agents: work.agents } };
+  });
+  return changed ? ordered : machines;
 }

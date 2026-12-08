@@ -47,6 +47,13 @@ Baseline `9b5825bc41` (`goat2_fleet_p0a_summary_work_fix`, PR #4487, which carri
   - P2: a delayed frame of an older epoch was adopted as a "new" epoch. The store keeps the last
     `RETIRED_EPOCHS_KEPT` (8) epochs per key and rejects them; this assumes the host never reuses an epoch id.
   - P2: the session store kept every key forever. `fleetSnapshotEnvironments` drops keys no snapshot lists.
+- Review round 2 (same reviewer, 2 new P1, both fixed; red cases committed first in `0ed32b313b`):
+  - P1: a legacy update without an epoch between two updates of one epoch retired that epoch and froze the counts.
+    Only a move to another present epoch retires the old one now.
+  - P1: reducing at render missed bursts: `FleetInterestSession` replaces its snapshot on every frame, so seq 10
+    then a stale seq 7 before one render left only seq 7. `orderFleetMachines` now orders every frame inside
+    `FleetInterestSession.update` (packages/v1/client-runtime/src/goat2/fleetInterest.ts) before it publishes, for
+    both the compact and the whole-fleet feed; the render-time reducer in Mobile stays as the per-row store.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |

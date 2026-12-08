@@ -1,4 +1,4 @@
-import type { FleetMachineWork } from "@goat2/contracts-rs";
+import type { FleetMachine, FleetMachineWork } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import {
   COUNTER_LIVE_MS,
@@ -8,6 +8,7 @@ import {
   counterFreshness,
   createMachineCounterStore,
   machineCountsOfWork,
+  orderFleetMachines,
   resolveAuthoritativeMachineCounts,
   type MachineCounterEntry,
   type MachineThreadCounts,
@@ -245,5 +246,30 @@ describe("createMachineCounterStore", () => {
     expect(running({ running: 0, attention: 0 })).toBe(0);
     expect(running({ running: 2, attention: 0, storeEpoch: "e1", counterSeq: 11 })).toBe(2);
     expect(running({ running: 3, attention: 0, storeEpoch: "e1", counterSeq: 12 })).toBe(3);
+  });
+});
+
+describe("orderFleetMachines", () => {
+  const machine = (nodeId: string, work?: Record<string, unknown>) =>
+    ({
+      status: { machine: { nodeId, name: nodeId }, state: "online" },
+      ...(work ? { work: { agents: [], ...work } } : {}),
+    }) as FleetMachine;
+
+  it("keeps accepted machines as they are and shows the held counts for an out-of-order one", () => {
+    const store = createMachineCounterStore();
+    const first = [machine("a", { running: 0, attention: 0, storeEpoch: "e", counterSeq: 10 }), machine("b")];
+    expect(orderFleetMachines(store, first, 0)).toBe(first);
+    const stale = [machine("a", { running: 1, attention: 1, storeEpoch: "e", counterSeq: 7 }), machine("b")];
+    const ordered = orderFleetMachines(store, stale, 1);
+    expect(ordered[0]?.work).toEqual({ running: 0, attention: 0, storeEpoch: "e", counterSeq: 10, agents: [] });
+    expect(ordered[1]).toBe(stale[1]);
+  });
+
+  it("drops the counters of nodes the update no longer lists", () => {
+    const store = createMachineCounterStore();
+    orderFleetMachines(store, [machine("a", { running: 1, attention: 0 }), machine("b", { running: 1, attention: 0 })], 0);
+    orderFleetMachines(store, [machine("a", { running: 1, attention: 0 })], 1);
+    expect([...store.entries()].map(([key]) => key)).toEqual(["a"]);
   });
 });

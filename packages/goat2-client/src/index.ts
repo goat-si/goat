@@ -69,6 +69,7 @@ export {
   isCurrentCounterUpdate,
   machineCounterFields,
   machineCountsOfWork,
+  orderFleetMachines,
   resolveAuthoritativeMachineCounts,
   type CounterFreshness,
   type FleetCounterAggregate,
