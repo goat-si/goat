@@ -33,7 +33,7 @@ records the store target before every confirmation and stops if it changed, and 
 the store at a target that refuses everything (a test proves this host's routes are never called). Two-round cap: no
 round 3.
 
-## Not in this slice
+## Not in this slice (done in the follow-up, devlog `2026-12-08-remote-fleet-proxy-routing.md`)
 
 The Tailscale proxy and CLI proxy toggles of the Routing tab read this host's Tailscale probe inside
 `goat2-host-ws` (`fleet_routing_http.rs`); the peer executor in `goat2-host-core` cannot reach it. Serving them for

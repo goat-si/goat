@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Fleet > Routing: Remote MCP Connect of another machine of the fleet. With host_status.remoteFleetRouting, choosing that
+// Fleet > Routing of another machine of the fleet (its Remote MCP Connect here; its proxy routing in the section test). With host_status.remoteFleetRouting, choosing that
 // machine reads and changes its Remote MCP Connect through this host (fleet_routing with machine); an older home host shows
 // a notice for it and sends nothing.
 import { act, createElement } from "react";
@@ -10,7 +10,9 @@ import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
-import { RemoteMcpMachineScope } from "./RemoteMcpMachineScope.tsx";
+import { RoutingMachineScope } from "./RoutingMachineScope.tsx";
+import { TailscaleProxyRoutingSection } from "./TailscaleProxyRoutingSection.tsx";
+import { __resetFleetRuntimeStoreForTests } from "./fleetRuntimeClient.ts";
 import { __resetRemoteMcpStoreForTests, disconnectAndRevokeAllRemoteMcp } from "./remoteMcpClient.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -24,6 +26,12 @@ const FLEET: FleetSnapshot = {
   ],
 };
 const flush = async () => { for (let i = 0; i < 30; i += 1) await Promise.resolve(); };
+const B_RUNTIME = {
+  managedRelay: { allowProxy: false, endpoint: "https://relay.trygoat.ai" },
+  tailscale: { state: "running", statusReason: "running", tailnetIpv4: "100.101.102.103", magicDnsName: "mac-b.tail1234.ts.net", httpsServeEnabled: false, proxyRoutingEnabled: true },
+  openCodex: { tier: "primary", role: "home", healthy: true, envIsolated: true },
+  cliProxy: { tier: "secondary", enabled: false, configured: false, endpoint: null, routeClass: "none", healthy: null },
+};
 const B_STATUS = { enabled: true, state: "connected", gatewayUrl: "https://mcp.trygoat.ai", mcpEndpoint: "https://mcp.trygoat.ai/m/node-mac-b/mcp", defaultScope: "mcp:read", encryptionNotice: "tls_not_e2ee", grants: [] };
 
 function makeHost(remoteFleetRouting: boolean, opts: { readonly hold?: boolean } = {}) {
@@ -56,7 +64,9 @@ function makeHost(remoteFleetRouting: boolean, opts: { readonly hold?: boolean }
         return;
       }
       if (frame.type === "fleet_routing" && (frame as { machine?: MachineRef }).machine?.nodeId === MAC_B.nodeId) {
-        const answer = () => emit({ type: "command_result", reqId, ok: true, value: { fleetRouting: B_STATUS } } as unknown as HostFrame);
+        const kind = (frame as { request?: { kind?: string } }).request?.kind;
+        const value = kind === "runtimeStatus" || kind === "routingSettings" ? B_RUNTIME : B_STATUS;
+        const answer = () => emit({ type: "command_result", reqId, ok: true, value: { fleetRouting: value } } as unknown as HostFrame);
         if (opts.hold) held.push(answer);
         else queueMicrotask(answer);
       }
@@ -67,9 +77,13 @@ function makeHost(remoteFleetRouting: boolean, opts: { readonly hold?: boolean }
 }
 
 const mounted: Array<() => Promise<void>> = [];
-afterEach(async () => { for (const end of mounted.splice(0)) await end(); __resetRemoteMcpStoreForTests({ config: null }); });
+afterEach(async () => {
+  for (const end of mounted.splice(0)) await end();
+  __resetRemoteMcpStoreForTests({ config: null });
+  __resetFleetRuntimeStoreForTests({ config: null });
+});
 
-async function mountAndPickB(remoteFleetRouting: boolean, opts: { readonly hold?: boolean; readonly homeFetch?: typeof fetch } = {}) {
+async function mountAndPickB(remoteFleetRouting: boolean, opts: { readonly hold?: boolean; readonly homeFetch?: typeof fetch; readonly section?: boolean } = {}) {
   // This host's own Remote MCP routes are not reachable in the test: only Mac B answers.
   __resetRemoteMcpStoreForTests(opts.homeFetch ? { config: { baseUrl: "http://home.test", token: "t" }, fetchImpl: opts.homeFetch } : { config: null });
   const { client, transport, sent, emit, held } = makeHost(remoteFleetRouting, opts);
@@ -79,11 +93,13 @@ async function mountAndPickB(remoteFleetRouting: boolean, opts: { readonly hold?
   await act(async () => {
     root.render(createElement(HostProvider, {
       value: { client, now: () => new Date("2026-12-08T00:00:00.000Z"), send: (f: ClientFrame) => transport.send(f), transport, rawTransport: transport },
-      children: createElement(RemoteMcpMachineScope, { isRemoteSession: false }),
+      children: opts.section
+        ? createElement(TailscaleProxyRoutingSection, { isRemoteSession: false })
+        : createElement(RoutingMachineScope, { isRemoteSession: false, render: (band: unknown) => band as never }),
     } as never));
     await flush();
   });
-  const select = container.querySelector<HTMLSelectElement>("[data-remote-mcp-machine]");
+  const select = container.querySelector<HTMLSelectElement>("[data-routing-machine]");
   expect(select).not.toBeNull();
   await act(async () => {
     select!.value = MAC_B.nodeId;
@@ -98,7 +114,7 @@ async function mountAndPickB(remoteFleetRouting: boolean, opts: { readonly hold?
 describe("Fleet > Routing: Remote MCP Connect on another machine", () => {
   it("reads Mac B's Remote MCP Connect through this host when Mac B is chosen", async () => {
     const { container, sent } = await mountAndPickB(true);
-    expect(container.querySelector("[data-remote-mcp-on]")?.textContent).toContain("Mac B");
+    expect(container.querySelector("[data-routing-on]")?.textContent).toContain("Mac B");
     const routed = sent.filter((f) => f.type === "fleet_routing");
     expect(routed.length).toBeGreaterThan(0);
     expect(routed.every((f) => (f as { machine?: MachineRef }).machine?.nodeId === MAC_B.nodeId)).toBe(true);
@@ -112,8 +128,8 @@ describe("Fleet > Routing: Remote MCP Connect on another machine", () => {
       emit({ type: "fleet", subId: fleetSub, snapshot: { machines: [FLEET.machines[0]!] } } as unknown as HostFrame);
       await flush();
     });
-    expect(container.querySelector("[data-remote-mcp-unavailable]")).not.toBeNull();
-    expect(container.querySelector("[data-remote-mcp-on]")).toBeNull();
+    expect(container.querySelector("[data-routing-unavailable]")).not.toBeNull();
+    expect(container.querySelector("[data-routing-on]")).toBeNull();
     expect(container.textContent).not.toContain("Create Client Token");
   });
 
@@ -141,9 +157,18 @@ describe("Fleet > Routing: Remote MCP Connect on another machine", () => {
     expect(container.textContent).not.toContain("node-mac-b");
   });
 
+  it("reads Mac B's proxy routing in the whole Routing section when Mac B is chosen", async () => {
+    __resetFleetRuntimeStoreForTests({ config: null });
+    const { container, sent } = await mountAndPickB(true, { section: true });
+    const runtime = sent.filter((f) => f.type === "fleet_routing" && (f as { request?: { kind?: string } }).request?.kind === "runtimeStatus");
+    expect(runtime.length).toBeGreaterThan(0);
+    expect(runtime.every((f) => (f as { machine?: MachineRef }).machine?.nodeId === MAC_B.nodeId)).toBe(true);
+    expect(container.textContent).toContain("mac-b.tail1234.ts.net");
+  });
+
   it("an older home host shows a notice for Mac B and sends nothing for it", async () => {
     const { container, sent } = await mountAndPickB(false);
-    expect(container.querySelector("[data-remote-mcp-unavailable]")?.textContent).toContain("Mac B");
+    expect(container.querySelector("[data-routing-unavailable]")?.textContent).toContain("Mac B");
     expect(sent.filter((f) => f.type === "fleet_routing")).toHaveLength(0);
   });
 });

@@ -1255,6 +1255,47 @@ async fn peer_fleet_routing(
     request: goat2_contracts::FleetRoutingRequest,
 ) -> Result<Value, CommandError> {
     use goat2_contracts::FleetRoutingRequest as R;
+    use goat2_host_kit::fleet_routing::{
+        OpenCodexInputs, UpdateRoutingSettingsBody, apply_routing_update, build_runtime_status,
+    };
+    // This machine's routing: the same checks as its own routes, with its own Tailscale read.
+    if matches!(request, R::RuntimeStatus | R::RoutingSettings { .. }) {
+        let tailscale = tokio::task::spawn_blocking(goat2_fleet::naming::read_tailscale)
+            .await
+            .unwrap_or_else(|_| goat2_fleet::naming::TailscaleRead::missing());
+        let providers = WsHost::current_providers(host);
+        let codex = OpenCodexInputs {
+            providers_known: providers.is_some(),
+            has_enabled_codex: providers
+                .as_ref()
+                .is_some_and(|list| list.iter().any(|p| p.driver == "codex" && p.enabled)),
+            follows_home: WsHost::auto_update_state(host).map(|auto| auto.follows_home.is_some()),
+        };
+        let settings = match request {
+            R::RoutingSettings {
+                tailscale_proxy_routing,
+                cli_proxy_enabled,
+                cli_proxy_endpoint,
+            } => {
+                let patch = UpdateRoutingSettingsBody {
+                    tailscale_proxy_routing,
+                    cli_proxy_enabled,
+                    cli_proxy_endpoint: cli_proxy_endpoint.map(Some),
+                };
+                apply_routing_update(&host.inner.settings, patch, &tailscale).map_err(|err| {
+                    let reason = if err.status == 409 {
+                        Reason::NotAvailable
+                    } else {
+                        Reason::InvalidRequest
+                    };
+                    command_error(reason, err.message)
+                })?
+            }
+            _ => host.inner.settings.get(),
+        };
+        return serde_json::to_value(build_runtime_status(&codex, &settings, &tailscale))
+            .map_err(|e| command_error(Reason::Internal, e.to_string()));
+    }
     let out = match request {
         R::RemoteMcpStatus => WsHost::remote_mcp_status(host).await,
         R::RemoteMcpSettings {
@@ -1284,6 +1325,11 @@ async fn peer_fleet_routing(
         }
         R::RemoteMcpRevoke { grant_id } => WsHost::remote_mcp_revoke_grant(host, &grant_id).await,
         R::RemoteMcpRevokeAll => WsHost::remote_mcp_revoke_all(host).await,
+        R::RuntimeStatus | R::RoutingSettings { .. } => Err(crate::api::RemoteMcpHttpError::new(
+            500,
+            "internal",
+            "routing is answered above",
+        )),
     };
     out.map_err(|err| {
         let reason = match err.status {
