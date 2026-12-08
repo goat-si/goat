@@ -420,6 +420,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 sub_id: String,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// List memory files in the local memory store.
             MemoryListFiles {
@@ -435,6 +445,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 include_conflicts: Option<bool>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Read one memory file document, optionally with revision history.
             MemoryReadFile {
@@ -448,6 +468,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 include_history: Option<bool>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Write or update a memory file with optimistic concurrency and shrink protection.
             MemoryWriteFile {
@@ -465,6 +495,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 allow_shrink: Option<bool>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Search memory files with optional scope, project, thread, and result limit filters.
             MemorySearch {
@@ -487,6 +527,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 limit: Option<u32>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Forget matching memory entries and emit a replicated tombstone.
             MemoryForget {
@@ -508,6 +558,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 path: Option<String>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Trigger an immediate Pen memory sync round with all peers or one target device.
             MemorySyncNow {
@@ -520,6 +580,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 device_id: Option<String>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Compact the memory history, sync journal, and inbox storage.
             MemoryCompact {
@@ -529,6 +599,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Rebuild the derived memory FTS search index from disk.
             MemoryRebuildIndex {
@@ -538,6 +618,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Trigger an immediate memory consolidation (dreaming) run, optionally as a dry run.
             MemoryDreamNow {
@@ -550,6 +640,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 dry_run: Option<bool>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Cancel an in-flight memory consolidation (dreaming) run.
             MemoryCancelDream {
@@ -559,6 +659,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Read the staged MEMORY.md dreaming proposal awaiting review.
             MemoryDreamPending {
@@ -568,6 +678,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Approve or dismiss the staged MEMORY.md dreaming proposal.
             MemoryDreamResolve {
@@ -581,6 +701,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 expected_run_id: Option<String>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Read one turn's structured memory receipt.
             #[serde(deserialize_with = "closed_memory_turn_receipt")]
@@ -643,6 +773,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 kind: Option<MemoryHistoryRunKind>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Revert a recorded memory history run, optionally scoped to a single file path.
             MemoryRevertRun {
@@ -656,6 +796,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 path: Option<String>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Remove a memory page revertibly: its pre-image is pinned in `.history/` and a revertible
             /// `remove` run is recorded (Permanent Forget is `memory_forget`). `baseRevision`, when given,
@@ -671,6 +821,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 base_revision: Option<String>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Run a local semantic memory lifecycle action.
             MemorySemanticAction {
@@ -681,6 +841,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
                 action: String,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Preview the effective memory prompt assembled for the host or a specific bot.
             MemoryEffectivePrompt {
@@ -693,6 +863,16 @@ macro_rules! client_frame_thread_edits_memory {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 bot_id: Option<String>,
+                /// Settings > Memory for another Pen-linked machine (only sent when
+                /// `host_status.remoteMemory`): that machine's memory store answers.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
         }
     };

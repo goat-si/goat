@@ -13144,6 +13144,10 @@
     {
       "description": "Subscribe to live memory subsystem and Pen memory sync status snapshots.",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
@@ -13173,6 +13177,10 @@
             "boolean",
             "null"
           ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
         },
         "prefix": {
           "type": [
@@ -13210,6 +13218,10 @@
             "boolean",
             "null"
           ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
         },
         "path": {
           "type": "string"
@@ -13255,6 +13267,10 @@
         "content": {
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
         "path": {
           "type": "string"
         },
@@ -13293,6 +13309,10 @@
             "integer",
             "null"
           ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
         },
         "projectKey": {
           "type": [
@@ -13349,6 +13369,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
         "memoryId": {
           "type": [
             "string",
@@ -13404,6 +13428,10 @@
             "null"
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -13429,6 +13457,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -13453,6 +13485,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
         },
         "reqId": {
           "maxLength": 256,
@@ -13485,6 +13521,10 @@
             "null"
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -13510,6 +13550,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -13534,6 +13578,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
         },
         "reqId": {
           "maxLength": 256,
@@ -13568,6 +13616,10 @@
             "string",
             "null"
           ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
         },
         "reqId": {
           "maxLength": 256,
@@ -13716,6 +13768,10 @@
             "null"
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -13740,6 +13796,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
         },
         "path": {
           "type": [
@@ -13782,6 +13842,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
         "path": {
           "type": "string"
         },
@@ -13814,6 +13878,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -13845,6 +13913,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
         },
         "reqId": {
           "maxLength": 256,

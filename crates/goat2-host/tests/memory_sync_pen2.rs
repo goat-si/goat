@@ -132,6 +132,7 @@ async fn three_hosts_converge_via_pen2_relay_and_keep_private_paths_local() {
     // Host A writes a synced page, a thread-private page, and a local-* project page.
     host_a
         .command(ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "a1".into(),
             client_request_id: "a1".into(),
             path: "concepts/shared.md".into(),
@@ -143,6 +144,7 @@ async fn three_hosts_converge_via_pen2_relay_and_keep_private_paths_local() {
         .unwrap();
     host_a
         .command(ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "a2".into(),
             client_request_id: "a2".into(),
             path: "threads/private-thread-1.md".into(),
@@ -154,6 +156,7 @@ async fn three_hosts_converge_via_pen2_relay_and_keep_private_paths_local() {
         .unwrap();
     host_a
         .command(ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "a3".into(),
             client_request_id: "a3".into(),
             path: "projects/local-scratch.md".into(),
@@ -181,6 +184,7 @@ async fn three_hosts_converge_via_pen2_relay_and_keep_private_paths_local() {
     // Forgetting a thread-private file must NOT leak its path or sentence to peers!
     host_a
         .command(ClientFrame::MemoryForget {
+            machine: None,
             req_id: "a4".into(),
             client_request_id: "a4".into(),
             memory_id: None,
@@ -194,6 +198,7 @@ async fn three_hosts_converge_via_pen2_relay_and_keep_private_paths_local() {
     // Host C writes a concurrent conflicting version of `concepts/shared.md` and another page.
     host_c
         .command(ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "c1".into(),
             client_request_id: "c1".into(),
             path: "concepts/shared.md".into(),
@@ -205,6 +210,7 @@ async fn three_hosts_converge_via_pen2_relay_and_keep_private_paths_local() {
         .unwrap();
     host_c
         .command(ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "c2".into(),
             client_request_id: "c2".into(),
             path: "people/jun.md".into(),

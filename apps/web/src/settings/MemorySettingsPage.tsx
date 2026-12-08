@@ -15,6 +15,8 @@ import { useWebT } from "../i18n/index.ts";
 import { SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
 import { useSettingsMachineScope } from "./settingsScope.tsx";
 import { fanOutRemoteMemorySettings, isRemoteOrUnavailableMemoryScope, MemoryRemoteScopeView } from "./memory/MemoryScopedView.tsx";
+import type { RemoteMemoryClient } from "../host/remoteMemoryClient.ts";
+import { RemoteMemoryScope, useRemoteMemoryMachine } from "./memory/RemoteMemoryScope.tsx";
 import { MemoryConfigureTab } from "./memory/MemoryConfigureTab.tsx";
 import type { MemoryEditConflict } from "./memory/MemoryEditor.tsx";
 import { MemoryEffectivePromptDrawer } from "./memory/MemoryEffectivePromptDrawer.tsx";
@@ -49,17 +51,23 @@ export interface MemorySettingsMainProps {
 
 export function MemorySettingsMain(props: MemorySettingsMainProps = {}) {
   const scopeCtx = useSettingsMachineScope();
+  // Another machine whose memory this home host can open there: the full page, scoped to it.
+  const machine = useRemoteMemoryMachine(scopeCtx);
+  if (machine) {
+    return <RemoteMemoryScope key={machine.nodeId} machine={machine}>{(remote) => <LocalMemorySettingsMain {...props} remote={remote} />}</RemoteMemoryScope>;
+  }
   if (isRemoteOrUnavailableMemoryScope(scopeCtx)) return <MemoryRemoteScopeView />;
   return <LocalMemorySettingsMain {...props} />;
 }
 
-function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview" }: MemorySettingsMainProps) {
+function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote = null }: MemorySettingsMainProps & { readonly remote?: RemoteMemoryClient | null }) {
   const scopeCtx = useSettingsMachineScope();
   const webT = useWebT();
   const hostCtx = useHostContext();
-  const { client } = hostCtx;
+  // This machine's memory, or another machine's through its scoped client.
+  const client = remote ?? hostCtx.client;
   const memoryTransport = hostCtx.rawTransport ?? hostCtx.transport ?? null;
-  const dreamReview = useMemoryDreamReview();
+  const dreamReview = useMemoryDreamReview(remote);
   const nowDate = hostCtx.now();
   const nowMs = nowDate.getTime();
   const nowIso = nowDate.toISOString();
@@ -169,7 +177,8 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview" }: Memo
   const detail = status
     ? mergeDetailWithOverrides(status.updatedAt, readMemoryStatusDetail(status), detailOverrides)
     : null;
-  const botsList = deriveBotsList(botsRecord, botExclusionOverrides);
+  // This window's bots run on this machine; another machine's memory page lists none of them.
+  const botsList = remote ? [] : deriveBotsList(botsRecord, botExclusionOverrides);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Load memory file listing from host when memory status becomes ready or refreshes.
   useEffect(() => {
@@ -312,7 +321,8 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview" }: Memo
   const handleOpenFolder = () => {
     const rootPath = detail?.memoryRootPath;
     if (!rootPath) return;
-    const desktopBridge = typeof window !== "undefined" ? window.goat2Desktop : undefined;
+    // Another machine's folder is not on this disk: copy its path instead of revealing it here.
+    const desktopBridge = typeof window !== "undefined" && !remote ? window.goat2Desktop : undefined;
     if (typeof desktopBridge?.revealInFinder === "function") {
       setHeaderError(null);
       void desktopBridge.revealInFinder(rootPath).catch((err: unknown) => {
@@ -709,6 +719,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview" }: Memo
   };
 
   const desktopRevealAvailable =
+    !remote &&
     typeof window !== "undefined" &&
     typeof window.goat2Desktop?.revealInFinder === "function" &&
     Boolean(detail?.memoryRootPath);

@@ -2095,6 +2095,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_devices: bool,
+        /// This host also routes the memory frames (`subscribe_memory` and the memory commands) with
+        /// `machine` to the named Pen peer (Settings > Memory for another machine: its files, history,
+        /// search, dreams and maintenance). Clients send `machine` on them only when this is true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_memory: bool,
         /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
         /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
         /// the named Pen peer. Clients send those frames with `machine` only

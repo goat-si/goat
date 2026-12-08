@@ -552,6 +552,7 @@ async fn ui_wire_commands_and_subscription_match_contract() {
     // 1. memory_write_file
     let written = host
         .command(ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "r1".into(),
             client_request_id: "c1".into(),
             path: "MEMORY.md".into(),
@@ -566,6 +567,7 @@ async fn ui_wire_commands_and_subscription_match_contract() {
     // 2. memory_list_files
     let listed = host
         .command(ClientFrame::MemoryListFiles {
+            machine: None,
             req_id: "r2".into(),
             client_request_id: "c2".into(),
             prefix: None,
@@ -584,6 +586,7 @@ async fn ui_wire_commands_and_subscription_match_contract() {
     // 3. memory_read_file
     let read = host
         .command(ClientFrame::MemoryReadFile {
+            machine: None,
             req_id: "r3".into(),
             client_request_id: "c3".into(),
             path: "MEMORY.md".into(),
@@ -598,6 +601,7 @@ async fn ui_wire_commands_and_subscription_match_contract() {
     // 4. memory_search
     let searched = host
         .command(ClientFrame::MemorySearch {
+            machine: None,
             req_id: "r4".into(),
             client_request_id: "c4".into(),
             query: "UI editor test".into(),
@@ -613,6 +617,7 @@ async fn ui_wire_commands_and_subscription_match_contract() {
     // 5. memory_sync_now
     let synced = host
         .command(ClientFrame::MemorySyncNow {
+            machine: None,
             req_id: "r5".into(),
             client_request_id: "c5".into(),
             device_id: None,
@@ -624,6 +629,7 @@ async fn ui_wire_commands_and_subscription_match_contract() {
     // 6. memory_compact
     let compacted = host
         .command(ClientFrame::MemoryCompact {
+            machine: None,
             req_id: "r6".into(),
             client_request_id: "c6".into(),
         })
@@ -634,6 +640,7 @@ async fn ui_wire_commands_and_subscription_match_contract() {
     // 7. memory_rebuild_index
     let rebuilt = host
         .command(ClientFrame::MemoryRebuildIndex {
+            machine: None,
             req_id: "r7".into(),
             client_request_id: "c7".into(),
         })
@@ -644,6 +651,7 @@ async fn ui_wire_commands_and_subscription_match_contract() {
     // 8. memory_forget
     let forgot = host
         .command(ClientFrame::MemoryForget {
+            machine: None,
             req_id: "r8".into(),
             client_request_id: "c8".into(),
             memory_id: None,

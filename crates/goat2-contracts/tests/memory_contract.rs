@@ -551,6 +551,7 @@ fn all_memory_and_sync_root_types_roundtrip_and_validate() {
 #[test]
 fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
     let sub = ClientFrame::SubscribeMemory {
+        machine: None,
         sub_id: "sub-1".into(),
     };
     assert_eq!(sub.client_request_id(), None);
@@ -558,18 +559,21 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
 
     let commands = [
         ClientFrame::MemoryListFiles {
+            machine: None,
             req_id: "r1".into(),
             client_request_id: "c1".into(),
             prefix: Some("l1/".into()),
             include_conflicts: Some(true),
         },
         ClientFrame::MemoryReadFile {
+            machine: None,
             req_id: "r2".into(),
             client_request_id: "c2".into(),
             path: "l1/profile.md".into(),
             include_history: Some(true),
         },
         ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "r3".into(),
             client_request_id: "c3".into(),
             path: "l1/profile.md".into(),
@@ -578,6 +582,7 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
             allow_shrink: Some(false),
         },
         ClientFrame::MemorySearch {
+            machine: None,
             req_id: "r4".into(),
             client_request_id: "c4".into(),
             query: "Profile".into(),
@@ -587,6 +592,7 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
             limit: Some(20),
         },
         ClientFrame::MemoryForget {
+            machine: None,
             req_id: "r5".into(),
             client_request_id: "c5".into(),
             memory_id: Some("mem-1".into()),
@@ -595,15 +601,18 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
             path: Some("l1/profile.md".into()),
         },
         ClientFrame::MemorySyncNow {
+            machine: None,
             req_id: "r6".into(),
             client_request_id: "c6".into(),
             device_id: Some("dev-mbp".into()),
         },
         ClientFrame::MemoryCompact {
+            machine: None,
             req_id: "r7".into(),
             client_request_id: "c7".into(),
         },
         ClientFrame::MemoryRebuildIndex {
+            machine: None,
             req_id: "r8".into(),
             client_request_id: "c8".into(),
         },

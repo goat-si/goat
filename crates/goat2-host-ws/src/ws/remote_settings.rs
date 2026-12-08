@@ -211,6 +211,24 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ListComputerUseApps { .. }
             | ClientFrame::RevokeComputerUseApp { .. }
             | ClientFrame::DeviceSettings { .. }
+            | ClientFrame::SubscribeMemory { .. }
+            | ClientFrame::MemoryListFiles { .. }
+            | ClientFrame::MemoryReadFile { .. }
+            | ClientFrame::MemoryWriteFile { .. }
+            | ClientFrame::MemorySearch { .. }
+            | ClientFrame::MemoryForget { .. }
+            | ClientFrame::MemorySyncNow { .. }
+            | ClientFrame::MemoryCompact { .. }
+            | ClientFrame::MemoryRebuildIndex { .. }
+            | ClientFrame::MemoryDreamNow { .. }
+            | ClientFrame::MemoryCancelDream { .. }
+            | ClientFrame::MemoryDreamPending { .. }
+            | ClientFrame::MemoryDreamResolve { .. }
+            | ClientFrame::MemoryListHistoryRuns { .. }
+            | ClientFrame::MemoryRevertRun { .. }
+            | ClientFrame::MemoryRemoveFile { .. }
+            | ClientFrame::MemorySemanticAction { .. }
+            | ClientFrame::MemoryEffectivePrompt { .. }
     ) || is_provider_flow_frame(frame)
 }
 
@@ -377,6 +395,40 @@ pub(in crate::ws) fn handle_ui_frame(
             subs.insert(sub_id, Sub::new(handle, None, live));
             None
         }
+        // Settings > Memory for another machine: its memory status, read as filtered snapshots.
+        ClientFrame::SubscribeMemory { sub_id, .. } => {
+            let Some(generation) = conn.reserve_slot(&sub_id) else {
+                error(
+                    &tx.unbounded(),
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "too many remote settings subscriptions on this connection",
+                );
+                return None;
+            };
+            conn.providers_subs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&sub_id);
+            subs.remove(&sub_id);
+            let guard = SubCleanupGuard {
+                sub_id: sub_id.clone(),
+                generation,
+                active_subs: conn.active_subs.clone(),
+                providers_subs: conn.providers_subs.clone(),
+            };
+            let sub_tx = tx.for_subscription();
+            let live = sub_tx.live.clone();
+            let host = host.clone();
+            let id = sub_id.clone();
+            let handle = goat2_host_mesh::caller_authority::spawn(async move {
+                let _guard = guard;
+                super::remote_storage::forward_memory_status(host, sub_tx, machine, id).await;
+            });
+            subs.insert(sub_id, Sub::new(handle, None, live));
+            None
+        }
         // Delete now on another machine: the run it starts is followed on that machine's feed.
         ClientFrame::RunStorageCleanup { ref req_id, .. } => {
             let req_id = req_id.clone();
@@ -414,6 +466,23 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::ListComputerUseApps { req_id, .. }
                 | ClientFrame::RevokeComputerUseApp { req_id, .. }
                 | ClientFrame::DeviceSettings { req_id, .. }
+                | ClientFrame::MemoryListFiles { req_id, .. }
+                | ClientFrame::MemoryReadFile { req_id, .. }
+                | ClientFrame::MemoryWriteFile { req_id, .. }
+                | ClientFrame::MemorySearch { req_id, .. }
+                | ClientFrame::MemoryForget { req_id, .. }
+                | ClientFrame::MemorySyncNow { req_id, .. }
+                | ClientFrame::MemoryCompact { req_id, .. }
+                | ClientFrame::MemoryRebuildIndex { req_id, .. }
+                | ClientFrame::MemoryDreamNow { req_id, .. }
+                | ClientFrame::MemoryCancelDream { req_id, .. }
+                | ClientFrame::MemoryDreamPending { req_id, .. }
+                | ClientFrame::MemoryDreamResolve { req_id, .. }
+                | ClientFrame::MemoryListHistoryRuns { req_id, .. }
+                | ClientFrame::MemoryRevertRun { req_id, .. }
+                | ClientFrame::MemoryRemoveFile { req_id, .. }
+                | ClientFrame::MemorySemanticAction { req_id, .. }
+                | ClientFrame::MemoryEffectivePrompt { req_id, .. }
                 | ClientFrame::RemoveMcpServer { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };

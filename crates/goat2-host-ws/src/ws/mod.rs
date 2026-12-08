@@ -1946,7 +1946,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     None => error(&tx,Some(sub_id),None,"not_available","storage cleanup is not available on this host yet"),
                                 }
                             }
-                            ClientFrame::SubscribeMemory { sub_id } => {
+                            ClientFrame::SubscribeMemory { sub_id, .. } => {
                                 subs.remove(&sub_id);
                                 match app.host.watch_memory_status() {
                                     Some(rx) => {

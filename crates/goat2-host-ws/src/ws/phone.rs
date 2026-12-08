@@ -1031,6 +1031,26 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         }
         // Settings > Devices is desktop-only, here and for another machine.
         | ClientFrame::DeviceSettings { .. } => PhoneFramePolicy::LocalUiOnly,
+        // Another machine's memory (Settings > Memory) is desktop-only: a phone reaches every machine
+        // itself (1-hop) and never pivots through a host to another.
+        ClientFrame::SubscribeMemory { machine: Some(_), .. }
+        | ClientFrame::MemoryListFiles { machine: Some(_), .. }
+        | ClientFrame::MemoryReadFile { machine: Some(_), .. }
+        | ClientFrame::MemoryWriteFile { machine: Some(_), .. }
+        | ClientFrame::MemorySearch { machine: Some(_), .. }
+        | ClientFrame::MemoryForget { machine: Some(_), .. }
+        | ClientFrame::MemorySyncNow { machine: Some(_), .. }
+        | ClientFrame::MemoryCompact { machine: Some(_), .. }
+        | ClientFrame::MemoryRebuildIndex { machine: Some(_), .. }
+        | ClientFrame::MemoryDreamNow { machine: Some(_), .. }
+        | ClientFrame::MemoryCancelDream { machine: Some(_), .. }
+        | ClientFrame::MemoryDreamPending { machine: Some(_), .. }
+        | ClientFrame::MemoryDreamResolve { machine: Some(_), .. }
+        | ClientFrame::MemoryListHistoryRuns { machine: Some(_), .. }
+        | ClientFrame::MemoryRevertRun { machine: Some(_), .. }
+        | ClientFrame::MemoryRemoveFile { machine: Some(_), .. }
+        | ClientFrame::MemorySemanticAction { machine: Some(_), .. }
+        | ClientFrame::MemoryEffectivePrompt { machine: Some(_), .. } => PhoneFramePolicy::LocalUiOnly,
 
         // orchestration:read (includes remote-thread reads routed to bound peers)
         ClientFrame::SubscribeThread { .. }

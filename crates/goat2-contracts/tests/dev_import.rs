@@ -101,6 +101,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_source_control: false,
         remote_computer_use: false,
         remote_devices: false,
+        remote_memory: false,
         keybindings: false,
         storage_measure: false,
         keep_awake_while_agents_work: false,

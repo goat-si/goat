@@ -41,6 +41,7 @@ async fn caps_secret_refusal_shrink_gate_and_index_rebuild() {
     // 1. L1 8 KiB cap refused cleanly.
     let err_l1 = host
         .command(ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "b1".into(),
             client_request_id: "b1".into(),
             path: "MEMORY.md".into(),
@@ -55,6 +56,7 @@ async fn caps_secret_refusal_shrink_gate_and_index_rebuild() {
     // 2. Topic page 64 KiB cap refused cleanly.
     let err_page = host
         .command(ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "b2".into(),
             client_request_id: "b2".into(),
             path: "concepts/huge.md".into(),
@@ -70,6 +72,7 @@ async fn caps_secret_refusal_shrink_gate_and_index_rebuild() {
     let fake_token = ["ghp", "_1234567890abcdef1234567890abcdef1234"].concat();
     let err_secret = host
         .command(ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "b3".into(),
             client_request_id: "b3".into(),
             path: "concepts/token.md".into(),
@@ -87,6 +90,7 @@ async fn caps_secret_refusal_shrink_gate_and_index_rebuild() {
     assert!(large_body.len() > 4 * 1024);
     let initial = host
         .command(ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "b4".into(),
             client_request_id: "b4".into(),
             path: "concepts/shrink.md".into(),
@@ -100,6 +104,7 @@ async fn caps_secret_refusal_shrink_gate_and_index_rebuild() {
 
     let err_shrink = host
         .command(ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "b5".into(),
             client_request_id: "b5".into(),
             path: "concepts/shrink.md".into(),
@@ -113,6 +118,7 @@ async fn caps_secret_refusal_shrink_gate_and_index_rebuild() {
 
     let ok_shrink = host
         .command(ClientFrame::MemoryWriteFile {
+            machine: None,
             req_id: "b6".into(),
             client_request_id: "b6".into(),
             path: "concepts/shrink.md".into(),
@@ -131,6 +137,7 @@ async fn caps_secret_refusal_shrink_gate_and_index_rebuild() {
     }
     let rebuilt = host
         .command(ClientFrame::MemoryRebuildIndex {
+            machine: None,
             req_id: "b7".into(),
             client_request_id: "b7".into(),
         })
@@ -143,6 +150,7 @@ async fn caps_secret_refusal_shrink_gate_and_index_rebuild() {
 
     let search = host
         .command(ClientFrame::MemorySearch {
+            machine: None,
             req_id: "b8".into(),
             client_request_id: "b8".into(),
             query: "Tiny".into(),
@@ -163,6 +171,7 @@ async fn caps_secret_refusal_shrink_gate_and_index_rebuild() {
     // 6. Compact succeeds and returns live budget telemetry.
     let compact = host
         .command(ClientFrame::MemoryCompact {
+            machine: None,
             req_id: "b9".into(),
             client_request_id: "b9".into(),
         })
