@@ -542,34 +542,38 @@ impl TakenRead {
 /// Extract a read-only forge/git frame, or return any other frame untouched.
 #[allow(clippy::result_large_err)]
 pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
-    if !matches!(
-        frame,
-        ClientFrame::GitStatus { .. }
-            | ClientFrame::VcsRefreshUpstream { .. }
-            | ClientFrame::ForgeProviders { .. }
-            | ClientFrame::ForgeGithubApp { .. }
-            | ClientFrame::PullRequestList { .. }
-            | ClientFrame::PullRequestSearch { .. }
-            | ClientFrame::PullRequestGet { .. }
-            | ClientFrame::PullRequestCapabilities { .. }
-            | ClientFrame::PullRequestReviewerCandidates { .. }
-            | ClientFrame::PullRequestLabelCandidates { .. }
-            | ClientFrame::PullRequestBaseCandidates { .. }
-            | ClientFrame::PullRequestMilestoneCandidates { .. }
-            | ClientFrame::PullRequestAssigneeCandidates { .. }
-            | ClientFrame::PullRequestCheckLog { .. }
-            | ClientFrame::IssueGet { .. }
-            | ClientFrame::IssueComments { .. }
-            | ClientFrame::IssueSearch { .. }
-            | ClientFrame::PullRequestWorkflowRuns { .. }
-            | ClientFrame::PullRequestDeployments { .. }
-            | ClientFrame::PullRequestTimeline { .. }
-            | ClientFrame::PullRequestViewedFiles { .. }
-            | ClientFrame::PullRequestDiff { .. }
-            | ClientFrame::PullRequestDiffFileContents { .. }
-            | ClientFrame::PullRequestLinkedThreads { .. }
-            | ClientFrame::ThreadPullRequest { .. }
-    ) {
+    let issue_read =
+        matches!(&frame, ClientFrame::IssueWrite { input, .. } if !input.is_mutation());
+    if !issue_read
+        && !matches!(
+            frame,
+            ClientFrame::GitStatus { .. }
+                | ClientFrame::VcsRefreshUpstream { .. }
+                | ClientFrame::ForgeProviders { .. }
+                | ClientFrame::ForgeGithubApp { .. }
+                | ClientFrame::PullRequestList { .. }
+                | ClientFrame::PullRequestSearch { .. }
+                | ClientFrame::PullRequestGet { .. }
+                | ClientFrame::PullRequestCapabilities { .. }
+                | ClientFrame::PullRequestReviewerCandidates { .. }
+                | ClientFrame::PullRequestLabelCandidates { .. }
+                | ClientFrame::PullRequestBaseCandidates { .. }
+                | ClientFrame::PullRequestMilestoneCandidates { .. }
+                | ClientFrame::PullRequestAssigneeCandidates { .. }
+                | ClientFrame::PullRequestCheckLog { .. }
+                | ClientFrame::IssueGet { .. }
+                | ClientFrame::IssueComments { .. }
+                | ClientFrame::IssueSearch { .. }
+                | ClientFrame::PullRequestWorkflowRuns { .. }
+                | ClientFrame::PullRequestDeployments { .. }
+                | ClientFrame::PullRequestTimeline { .. }
+                | ClientFrame::PullRequestViewedFiles { .. }
+                | ClientFrame::PullRequestDiff { .. }
+                | ClientFrame::PullRequestDiffFileContents { .. }
+                | ClientFrame::PullRequestLinkedThreads { .. }
+                | ClientFrame::ThreadPullRequest { .. }
+        )
+    {
         return Err(frame);
     }
     let mut args = serde_json::to_value(&frame).unwrap_or(Value::Null);

@@ -542,6 +542,7 @@ export class HostClient {
     "issue_get",
     "issue_comments",
     "issue_search",
+    "issue_write",
     "pull_request_timeline",
     "pull_request_viewed_files",
     "pull_request_diff",
@@ -5018,6 +5019,11 @@ export class HostClient {
   issueSearch(input: Omit<CommandBody<"issue_search">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "issue_search", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+  issueWrite(input: Omit<CommandBody<"issue_write">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    const readOnly = input.input.kind === "capabilities" || input.input.kind === "candidates";
+    return this.command({ type: "issue_write", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly });
   }
   pullRequestWorkflowRuns(input: Omit<CommandBody<"pull_request_workflow_runs">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;

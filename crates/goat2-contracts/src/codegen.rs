@@ -28,7 +28,9 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 276] = [
+pub const ROOTS: [&str; 278] = [
+    "IssueWriteInput",
+    "IssueWriteResult",
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -509,6 +511,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestClosingIssue>(&cfg)?;
         export::<PullRequestClosingIssues>(&cfg)?;
         export::<PullRequestPermissionsResult>(&cfg)?;
+        export::<IssueWriteInput>(&cfg)?;
+        export::<IssueWriteResult>(&cfg)?;
         export::<PullRequestActionInput>(&cfg)?;
         export::<PullRequestUpdateInput>(&cfg)?;
         export::<PullRequestCommentInput>(&cfg)?;
@@ -1047,6 +1051,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestClosingIssue>(&mut files, "PullRequestClosingIssue");
     schema_file::<PullRequestClosingIssues>(&mut files, "PullRequestClosingIssues");
     schema_file::<PullRequestPermissionsResult>(&mut files, "PullRequestPermissionsResult");
+    schema_file::<IssueWriteInput>(&mut files, "IssueWriteInput");
+    schema_file::<IssueWriteResult>(&mut files, "IssueWriteResult");
     schema_file::<PullRequestActionInput>(&mut files, "PullRequestActionInput");
     schema_file::<PullRequestUpdateInput>(&mut files, "PullRequestUpdateInput");
     schema_file::<PullRequestCommentInput>(&mut files, "PullRequestCommentInput");
@@ -1368,6 +1374,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "provider_usage_snapshot",
         "usage_ledger_snapshot",
         "pull_request_permissions_result",
+        "issue_write_input",
+        "issue_write_result",
         "pull_request_action_input",
         "pull_request_update_input",
         "pull_request_comment_input",

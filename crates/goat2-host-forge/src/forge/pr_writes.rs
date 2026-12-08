@@ -19,6 +19,99 @@ const WRITE_OUTCOME_UNKNOWN: &str =
     "The pull request write may have been applied; refresh before trying again.";
 const HEAD_CHANGED: &str = "Pull request head changed.";
 const OPERATION_NOT_PERMITTED: &str = "Pull request operation is not permitted.";
+const ISSUE_OUTCOME_UNKNOWN: &str =
+    "The issue write may have been applied; refresh before trying again.";
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IssuePermissions {
+    account_id: String,
+    create: bool,
+    comment: bool,
+    update: bool,
+    close: bool,
+    reopen: bool,
+    metadata: bool,
+}
+
+fn issue_input_valid(method: &str, input: &Value) -> bool {
+    let Some(map) = input.as_object() else {
+        return false;
+    };
+    let text = |name: &str, limit: usize, required: bool| match map.get(name) {
+        None => !required,
+        Some(Value::String(value)) => {
+            value.encode_utf16().count() <= limit && (!required || !value.trim().is_empty())
+        }
+        _ => false,
+    };
+    let names = |name: &str, limit: usize| match map.get(name) {
+        None => true,
+        Some(Value::Array(items)) if items.len() <= 30 => {
+            let mut seen = std::collections::HashSet::new();
+            items.iter().all(|item| {
+                item.as_str().is_some_and(|value| {
+                    !value.is_empty()
+                        && value.trim() == value
+                        && value.encode_utf16().count() <= limit
+                        && !value.chars().any(char::is_control)
+                        && seen.insert(value.to_lowercase())
+                })
+            })
+        }
+        _ => false,
+    };
+    let keys = |allowed: &[&str]| map.keys().all(|key| allowed.contains(&key.as_str()));
+    match method {
+        "issue.capabilities" => map.is_empty(),
+        "issue.candidates" => {
+            keys(&["query"])
+                && text("query", 100, false)
+                && map.get("query").is_none_or(|value| {
+                    value
+                        .as_str()
+                        .is_some_and(|q| !q.is_empty() && q.trim() == q)
+                })
+        }
+        "issue.create" => {
+            keys(&["title", "body", "labels", "assignees"])
+                && text("title", 1024, true)
+                && map.contains_key("body")
+                && text("body", 65536, false)
+                && names("labels", 256)
+                && names("assignees", 100)
+        }
+        "issue.comment" => keys(&["body"]) && text("body", 65536, true),
+        "issue.update" => {
+            keys(&["title", "body", "labels", "assignees"])
+                && !map.is_empty()
+                && text("title", 1024, false)
+                && map
+                    .get("title")
+                    .is_none_or(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                && text("body", 65536, false)
+                && names("labels", 256)
+                && names("assignees", 100)
+        }
+        "issue.state" => {
+            keys(&["state", "stateReason"])
+                && match (
+                    map.get("state").and_then(Value::as_str),
+                    map.get("stateReason"),
+                ) {
+                    (Some("open"), None | Some(Value::String(_))) => map
+                        .get("stateReason")
+                        .is_none_or(|v| v.as_str() == Some("reopened")),
+                    (Some("closed"), None) => true,
+                    (Some("closed"), Some(Value::String(reason))) => {
+                        matches!(reason.as_str(), "completed" | "not_planned")
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
 
 /// Split the same host and credential scope into bounded batches.
 fn watch_scope_batches<T: Eq + std::hash::Hash + Clone>(scopes: &[(String, T)]) -> Vec<Vec<usize>> {
@@ -184,7 +277,216 @@ impl ForgeHost {
     /// The wiring layer maps this distinct failure to a non-retryable unknown-outcome code.
     pub fn is_pull_request_write_outcome_unknown(error: &ForgeHostError) -> bool {
         matches!(error, ForgeHostError::Failed(message) if message == WRITE_OUTCOME_UNKNOWN)
+            || matches!(error, ForgeHostError::Failed(message) if message == ISSUE_OUTCOME_UNKNOWN)
             || matches!(error, ForgeHostError::PartialRerunUnknown { .. })
+    }
+
+    /// Issue mutations use their own freshly read GitHub permissions and repository identity.
+    pub async fn issue_write(
+        &self,
+        cwd: PathBuf,
+        issue: goat2_contracts::PullRequestRef,
+        method: &str,
+        mut input: Value,
+    ) -> Result<Value, ForgeHostError> {
+        let expected_account = input
+            .as_object_mut()
+            .and_then(|map| map.remove("expectedAccountId"));
+        if !issue_input_valid(method, &input) {
+            return Err(ForgeHostError::InvalidRequest(
+                "Invalid issue request.".into(),
+            ));
+        }
+        let (service, request, source, snapshot) = self.pr_write_context(cwd, issue).await?;
+        if snapshot.identity().provider() != "github"
+            || !valid_repository(&request.repository)
+            || !request_matches_origin(&request.host, snapshot.identity().origin())
+        {
+            return Err(ForgeHostError::Precondition(
+                "Issue writes require the configured GitHub repository.".into(),
+            ));
+        }
+        let origin = self
+            .git
+            .stdout(
+                "issue.write_origin",
+                &request.cwd,
+                &["config", "--local", "--get", "remote.origin.url"],
+            )
+            .await
+            .map_err(|_| ForgeHostError::Precondition("Issue repository is unavailable.".into()))?;
+        let (host, repository) = super::parse_origin(&origin).ok_or_else(|| {
+            ForgeHostError::Precondition("Issue repository is unavailable.".into())
+        })?;
+        if !host.eq_ignore_ascii_case(&request.host)
+            || !repository.eq_ignore_ascii_case(&request.repository)
+        {
+            return Err(ForgeHostError::Precondition(
+                "Issue repository does not match the checkout.".into(),
+            ));
+        }
+        let raw = service
+            .dispatch_pr_write(
+                &request,
+                &snapshot,
+                "issue.capabilities",
+                &serde_json::json!({}),
+            )
+            .await?;
+        let capabilities: IssuePermissions = serde_json::from_value(raw.clone())
+            .map_err(|_| ForgeHostError::Failed("Invalid issue permissions.".into()))?;
+        if capabilities.account_id.is_empty()
+            || capabilities.account_id.trim() != capabilities.account_id
+            || capabilities.account_id.encode_utf16().count() > 512
+            || capabilities.account_id.chars().any(char::is_control)
+        {
+            return Err(ForgeHostError::Failed("Invalid issue permissions.".into()));
+        }
+        if method == "issue.capabilities" {
+            return Ok(raw);
+        }
+        if expected_account.as_ref().and_then(Value::as_str)
+            != Some(capabilities.account_id.as_str())
+        {
+            return Err(ForgeHostError::Precondition(
+                "The signed-in account changed.".into(),
+            ));
+        }
+        let allowed = match method {
+            "issue.candidates" => capabilities.metadata,
+            "issue.create" => capabilities.create,
+            "issue.comment" => capabilities.comment,
+            "issue.update" => capabilities.update,
+            "issue.state" if input.get("state").and_then(Value::as_str) == Some("closed") => {
+                capabilities.close
+            }
+            "issue.state" => capabilities.reopen,
+            _ => false,
+        };
+        if !allowed
+            || ((input.get("labels").is_some() || input.get("assignees").is_some())
+                && !capabilities.metadata)
+        {
+            return Err(ForgeHostError::Precondition(
+                "Issue operation is not permitted.".into(),
+            ));
+        }
+        for (field, candidate_field) in [("labels", "labels"), ("assignees", "assignees")] {
+            if let Some(items) = input.get(field).and_then(Value::as_array) {
+                for name in items.iter().filter_map(Value::as_str) {
+                    let candidates = service
+                        .dispatch_pr_write(
+                            &request,
+                            &snapshot,
+                            "issue.candidates",
+                            &serde_json::json!({"query": name}),
+                        )
+                        .await
+                        .map_err(|_| {
+                            ForgeHostError::Precondition("Issue candidates are unavailable.".into())
+                        })?;
+                    if !candidates
+                        .get(candidate_field)
+                        .and_then(Value::as_array)
+                        .is_some_and(|values| {
+                            values.iter().any(|candidate| {
+                                candidate
+                                    .as_str()
+                                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name))
+                            })
+                        })
+                    {
+                        return Err(ForgeHostError::Precondition(
+                            "Issue metadata is not an available candidate.".into(),
+                        ));
+                    }
+                }
+            }
+        }
+        let fresh = source
+            .snapshot()
+            .await
+            .map_err(|_| ForgeHostError::Unavailable("forge credential unavailable".into()))?;
+        if fresh.identity() != snapshot.identity() {
+            return Err(ForgeHostError::Precondition(
+                "Forge credential changed.".into(),
+            ));
+        }
+        let mutation = method != "issue.candidates";
+        let _invalidate = mutation.then(|| InvalidateAfterDispatch {
+            host: self,
+            request: &request,
+        });
+        let result = service
+            .dispatch_pr_write(&request, &snapshot, method, &input)
+            .await
+            .map_err(|error| {
+                if matches!(error, ForgeError::WritePrecondition) {
+                    ForgeHostError::Precondition("Issue operation is not permitted.".into())
+                } else if mutation {
+                    ForgeHostError::Failed(ISSUE_OUTCOME_UNKNOWN.into())
+                } else {
+                    error.into()
+                }
+            })?;
+        let valid = match method {
+            "issue.create" => {
+                let number = result
+                    .get("number")
+                    .and_then(Value::as_u64)
+                    .filter(|number| *number > 0 && *number <= i32::MAX as u64);
+                let url = result
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .and_then(|value| url::Url::parse(value).ok());
+                let origin = url::Url::parse(&format!("https://{}", request.host)).ok();
+                result.as_object().is_some_and(|object| object.len() == 2)
+                    && number
+                        .zip(url)
+                        .zip(origin)
+                        .is_some_and(|((number, url), origin)| {
+                            url.scheme() == "https"
+                                && url.username().is_empty()
+                                && url.password().is_none()
+                                && url.query().is_none()
+                                && url.fragment().is_none()
+                                && url.origin() == origin.origin()
+                                && url.path().eq_ignore_ascii_case(&format!(
+                                    "/{}/issues/{number}",
+                                    request.repository
+                                ))
+                        })
+            }
+            "issue.candidates" => {
+                result.as_object().is_some_and(|object| object.len() == 3)
+                    && ["labels", "assignees"].iter().all(|key| {
+                        result
+                            .get(*key)
+                            .and_then(Value::as_array)
+                            .is_some_and(|items| {
+                                items.len() <= 30
+                                    && items.iter().all(|v| {
+                                        v.as_str().is_some_and(|s| {
+                                            !s.is_empty() && s.encode_utf16().count() <= 256
+                                        })
+                                    })
+                            })
+                    })
+                    && result.get("truncated").and_then(Value::as_bool).is_some()
+            }
+            _ => result.as_object().is_some_and(|object| object.is_empty()),
+        };
+        if !valid {
+            return Err(ForgeHostError::Failed(
+                if mutation {
+                    ISSUE_OUTCOME_UNKNOWN
+                } else {
+                    "Invalid issue candidates."
+                }
+                .into(),
+            ));
+        }
+        Ok(result)
     }
 
     /// The pull request's head moved away from the head the write was bound to; nothing was written.

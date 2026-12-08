@@ -31,3 +31,21 @@ test("issue pages reject invalid input and foreign response identities", async (
   assert.equal((replies.find((v) => v.id === 4)?.error as { code: string }).code, "bad_request");
   await server.close();
 });
+
+test("issue re-check accepts only a bounded account-pinned viewer search", async () => {
+  const replies: Array<Record<string, unknown>> = []; const requests: unknown[] = [];
+  const { body: _body, ...issueRow } = issue;
+  const server = createServer({ makeDriver: () => ({ getPullRequest: async () => { throw Error("unexpected"); }, searchIssues: async (input) => { requests.push(input); return { items: [{ ...issueRow, state: "closed" as const, updatedAt: "2026-12-08T12:01:00Z" }], hasMore: false, incomplete: false }; } }), write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+  server.handleLine(JSON.stringify({ id: 1, method: "initialize", params: { protocol: 1, driver: "fake" } })); await tick();
+  const params = { cwd: "/repo", host: "github.com", repository: "acme/web", number: 7, credential: { provider: "github", origin: "https://github.com", account: null, sourceFingerprint: "fixture", value: "fixture-token" }, page: 1, state: "open", query: "", labels: [], assignedToMe: false, createdSince: "2026-12-08T12:00:00Z", expectedAccountId: "viewer-1" };
+  server.handleLine(JSON.stringify({ id: 2, method: "issue.search", params }));
+  server.handleLine(JSON.stringify({ id: 3, method: "issue.search", params: { ...params, createdSince: "2026-12-08T12:00:00Z repo:evil/repo" } }));
+  server.handleLine(JSON.stringify({ id: 4, method: "issue.search", params: { ...params, page: 2 } }));
+  server.handleLine(JSON.stringify({ id: 5, method: "issue.search", params: { ...params, expectedAccountId: "" } }));
+  await tick(); await tick();
+  assert.equal((replies.find((reply) => reply.id === 2)?.result as { items: Array<{ state: string }> }).items[0]?.state, "closed");
+  for (const id of [3, 4, 5]) assert.equal((replies.find((reply) => reply.id === id)?.error as { code: string }).code, "bad_request");
+  assert.equal(requests.length, 1);
+  await server.close();
+});

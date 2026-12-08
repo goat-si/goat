@@ -163,7 +163,7 @@ impl ForgeBackend for MockForgeBackend {
         Ok(match params {
             PrReadParams::Issue => ForgeRead::Issue(Box::new(serde_json::from_value(json!({"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":"open","stateReason":null,"author":null,"labels":[],"assignees":[],"body":"Body","commentCount":0})).unwrap())),
             PrReadParams::IssueComments { page } => ForgeRead::IssueComments(Box::new(serde_json::from_value(json!({"items":[{"id":1,"url":"https://github.com/owner/repo/issues/42#issuecomment-1","body":"Fixture comment","createdAt":"2026-12-01T00:00:00Z","author":null}],"hasOlder":true,"page":if *page == 0 { 2 } else { *page }})).unwrap())),
-            PrReadParams::IssueSearch { input } => { assert_eq!(input.query, "cache"); assert_eq!(input.labels, ["bug"]); assert!(input.assigned_to_me); let mut response = json!({"items":[{"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":"open","stateReason":null,"author":null,"labels":[],"assignees":[],"commentCount":0,"updatedAt":"2026-12-01T00:00:00Z"}],"hasMore":input.page == 34,"incomplete":false}); if input.page == 34 { response["nextPage"] = 35.into(); } ForgeRead::IssueSearch(Box::new(serde_json::from_value(response).unwrap())) },
+            PrReadParams::IssueSearch { input } => { if input.created_since.is_some() { assert_eq!(input.expected_account_id.as_deref(), Some("viewer-1")); } else { assert_eq!(input.query, "cache"); assert_eq!(input.labels, ["bug"]); assert!(input.assigned_to_me); } let state = if input.created_since.is_some() { "closed" } else { "open" }; let mut response = json!({"items":[{"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":state,"stateReason":null,"author":null,"labels":[],"assignees":[],"commentCount":0,"updatedAt":"2026-12-01T00:00:00Z"}],"hasMore":input.page == 34,"incomplete":false}); if input.page == 34 { response["nextPage"] = 35.into(); } ForgeRead::IssueSearch(Box::new(serde_json::from_value(response).unwrap())) },
             PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
             PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: Some("fixture log".into()), detail: None }),
             PrReadParams::WorkflowRuns { include_workflows, .. } => ForgeRead::WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns { runs: vec![], jobs: vec![], truncated: false, workflows: include_workflows.then(|| vec![serde_json::from_value(json!({"id":9,"name":"Deploy","inputs":[{"name":"target","description":"Target","type":"choice","required":true,"options":["prod"]}]})).unwrap()]) }),
@@ -212,11 +212,15 @@ impl ForgeBackend for MockForgeBackend {
 
 #[tokio::test]
 async fn pr_checkout_is_idempotent_and_confines_cwd() {
-    let root = PathBuf::from(std::env::var_os("HOME").unwrap())
-        .join(".cache/goat2/scratch/pr_host_methods/checkout_host");
-    if root.exists() {
-        std::fs::remove_dir_all(&root).unwrap();
-    }
+    let scratch = PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pr_host_methods");
+    std::fs::create_dir_all(&scratch).unwrap();
+    // Other lanes run this suite concurrently, so never reuse their checkout directory.
+    let checkout_dir = tempfile::Builder::new()
+        .prefix("checkout-host-")
+        .tempdir_in(scratch)
+        .unwrap();
+    let root = checkout_dir.path();
     let bare = root.join("origin.git");
     let work = root.join("work");
     let data = root.join("data");
@@ -2847,6 +2851,23 @@ async fn issue_search_is_scoped_to_workspace_repository() {
         response["value"]["issueSearch"]["items"][0]["repository"],
         "owner/repo"
     );
+    let mut recheck = frame.clone();
+    recheck["reqId"] = "recheck".into();
+    recheck["clientRequestId"] = "recheck".into();
+    recheck["input"] = json!({"state":"open","query":"","labels":[],"assignedToMe":false,"page":1,"createdSince":"2026-12-08T12:00:00Z","expectedAccountId":"viewer-1","expectedHost":"github.com","expectedRepository":"owner/repo"});
+    send_json(&mut ws, recheck.clone()).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "recheck").await;
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(
+        response["value"]["issueSearch"]["items"][0]["state"],
+        "closed"
+    );
+    recheck["reqId"] = "wrong-origin".into();
+    recheck["clientRequestId"] = "wrong-origin".into();
+    recheck["input"]["expectedRepository"] = "other/repo".into();
+    send_json(&mut ws, recheck).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "wrong-origin").await;
+    assert_eq!(response["ok"], false, "{response}");
     let mut over_bound = frame.clone();
     over_bound["reqId"] = "over-bound".into();
     over_bound["clientRequestId"] = "over-bound".into();

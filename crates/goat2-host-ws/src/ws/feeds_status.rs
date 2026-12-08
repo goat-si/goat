@@ -444,6 +444,7 @@ pub(super) async fn host_status(
                                 "pull_request_workflow_runs",
                                 "pull_request_deployments",
                                 "issue_get",
+                                "issue_write",
                                 "pull_request_timeline",
                                 "pull_request_viewed_files",
                                 "pull_request_diff",

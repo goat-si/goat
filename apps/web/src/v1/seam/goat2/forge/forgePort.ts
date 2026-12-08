@@ -16,6 +16,7 @@ import { webT } from "../../../../i18n/index";
 import { useSyncExternalStore } from "react";
 import { readFreshLru, writeLru, type CacheEntry } from "./forgeCache.ts";
 import { createPrActionsPort, type PrActionsPort, type PrActionMethod, type PrActionScope } from "./forgePrActionsPort.ts";
+import { dispatchIssueWrite } from "./issueWriteDispatch.ts";
 import type { PrTemplateChoice } from "./PrTemplatePicker.tsx";
 import type {
   ForgeProviderStatus,
@@ -170,6 +171,8 @@ export interface ForgePort extends PrActionsPort {
   getIssueComments?(input: Omit<CommandBody<"issue_comments">, "type">): Promise<import("@goat2/contracts-rs").IssueCommentPage>;
   supportsIssueSearch?(): boolean;
   searchIssues?(input: Omit<CommandBody<"issue_search">, "type">): Promise<import("@goat2/contracts-rs").IssueSearchPage>;
+  supportsIssueWrite?(): boolean;
+  issueWrite?(input: Omit<CommandBody<"issue_write">, "type">): Promise<import("@goat2/contracts-rs").IssueWriteResult>;
   supportsPullRequestTimeline?(): boolean;
   supportsPullRequestWorkflowRuns?(): boolean;
   supportsPullRequestDeployments?(): boolean;
@@ -742,6 +745,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       });
     },
     supportsIssueGet: () => enabled && prWriteMethods.has("issue_get"),
+    supportsIssueWrite: () => enabled && prWriteMethods.has("issue_write"),
+    async issueWrite(input) { if (!enabled || !prWriteMethods.has("issue_write")) throw unavailableError(); return dispatchIssueWrite(client, input, toForgeReadError); },
     async getIssue(input) {
       if (!enabled || !prWriteMethods.has("issue_get")) throw unavailableError();
       const result = await client.issueGet(input);

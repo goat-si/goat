@@ -336,6 +336,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
       }
     }
     else switch (write.method) {
+      case "issue.capabilities": case "issue.candidates": case "issue.create": case "issue.comment": case "issue.update": case "issue.state": throw new ForgeError("unavailable");
       case "pr.watch_fingerprints": throw new ForgeError("unavailable");
       case "pr.assignee_candidates":
       case "pr.set_assignees": throw new ForgeError("unavailable");
