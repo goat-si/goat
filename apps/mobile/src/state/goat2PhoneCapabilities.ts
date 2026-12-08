@@ -16,11 +16,20 @@ import { useAtomCommand } from "./use-atom-command";
 export const GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP = "computer_use_stop" as const;
 export const GOAT2_PHONE_CAPABILITY_HOST_MEMORY = "host_memory" as const;
 export const GOAT2_PHONE_CAPABILITY_USAGE_LEDGER = "usage_ledger" as const;
+export const GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES = "preview_frames" as const;
+export const GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES = "browser_preview_frames" as const;
+export const GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL = "live_view_control" as const;
+export const GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL =
+  "desktop_live_view_control" as const;
 
 export type Goat2PhoneCapability =
   | typeof GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP
   | typeof GOAT2_PHONE_CAPABILITY_HOST_MEMORY
-  | typeof GOAT2_PHONE_CAPABILITY_USAGE_LEDGER;
+  | typeof GOAT2_PHONE_CAPABILITY_USAGE_LEDGER
+  | typeof GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES
+  | typeof GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES
+  | typeof GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL
+  | typeof GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL;
 
 type DynamicClient = Record<
   string,
@@ -65,17 +74,92 @@ export interface Goat2PhoneCapabilitiesState {
 
 const EMPTY_CAPABILITIES: ReadonlyArray<string> = [];
 
-/** Reads the connected host's advertised phone capabilities from `phone_hello` (0 wire frames). */
+const UNLOADED_CAPABILITIES_STATE: Goat2PhoneCapabilitiesState = {
+  loaded: false,
+  capabilities: EMPTY_CAPABILITIES,
+};
+
+export function createGoat2PhoneCapabilitiesStream(
+  sessionRef: SubscriptionRef.SubscriptionRef<Option.Option<{ readonly client: unknown }>>,
+): Stream.Stream<Goat2PhoneCapabilitiesState, never> {
+  return SubscriptionRef.changes(sessionRef).pipe(
+    Stream.switchMap((sessionOption) => {
+      if (Option.isNone(sessionOption)) {
+        return Stream.succeed(UNLOADED_CAPABILITIES_STATE);
+      }
+      const client = sessionOption.value.client as unknown as DynamicClient;
+      const method = client["goat2.phoneCapabilities"];
+      if (typeof method !== "function") {
+        return Stream.succeed<Goat2PhoneCapabilitiesState>({
+          loaded: true,
+          capabilities: EMPTY_CAPABILITIES,
+        });
+      }
+      return Stream.fromEffect(
+        method(undefined).pipe(
+          Effect.map(
+            (value): Goat2PhoneCapabilitiesState => ({
+              loaded: true,
+              capabilities: Array.isArray(value)
+                ? value.filter((item): item is string => typeof item === "string")
+                : EMPTY_CAPABILITIES,
+            }),
+          ),
+          Effect.catch(() =>
+            Effect.succeed<Goat2PhoneCapabilitiesState>({
+              loaded: true,
+              capabilities: EMPTY_CAPABILITIES,
+            }),
+          ),
+        ),
+      );
+    }),
+  );
+}
+
+const phoneCapabilitiesAtomFamily = Atom.family((environmentId: EnvironmentId) =>
+  connectionAtomRuntime.atom(
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        return registry.runStream(
+          environmentId,
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+              return createGoat2PhoneCapabilitiesStream(
+                supervisor.session as unknown as SubscriptionRef.SubscriptionRef<
+                  Option.Option<{ readonly client: unknown }>
+                >,
+              );
+            }),
+          ),
+        );
+      }),
+    ),
+  ),
+);
+
+/**
+ * Reads the connected host's advertised phone capabilities from `phone_hello` (0 wire frames)
+ * and automatically refreshes when the session disconnects or reconnects to an updated host.
+ */
 export function useGoat2PhoneCapabilities(
   environmentId: EnvironmentId | null,
   enabled: boolean,
 ): Goat2PhoneCapabilitiesState {
+  const canSubscribeReactive =
+    typeof (connectionAtomRuntime as { atom?: unknown })?.atom === "function" &&
+    typeof (appAtomRegistry as { subscribe?: unknown })?.subscribe === "function";
   const readCaps = useAtomCommand(readGoat2PhoneCapabilitiesCommand, { reportFailure: false });
   const readCapsRef = useRef(readCaps);
   const seqRef = useRef(0);
-  const [state, setState] = useState<Goat2PhoneCapabilitiesState>({
-    loaded: false,
-    capabilities: EMPTY_CAPABILITIES,
+  const [state, setState] = useState<{
+    readonly envId: EnvironmentId | null;
+    readonly value: Goat2PhoneCapabilitiesState;
+  }>({
+    envId: null,
+    value: UNLOADED_CAPABILITIES_STATE,
   });
 
   useEffect(() => {
@@ -85,26 +169,55 @@ export function useGoat2PhoneCapabilities(
   useEffect(() => {
     const seq = ++seqRef.current;
     if (environmentId === null || !enabled) {
-      setState({ loaded: false, capabilities: EMPTY_CAPABILITIES });
+      setState({ envId: null, value: UNLOADED_CAPABILITIES_STATE });
       return;
     }
-    setState({ loaded: false, capabilities: EMPTY_CAPABILITIES });
+    if (canSubscribeReactive) {
+      let active = true;
+      const atom = phoneCapabilitiesAtomFamily(environmentId);
+      const apply = (result: AsyncResult.AsyncResult<Goat2PhoneCapabilitiesState, unknown>) => {
+        if (!active) return;
+        if (AsyncResult.isSuccess(result)) {
+          setState({ envId: environmentId, value: result.value });
+        } else if (AsyncResult.isFailure(result)) {
+          setState({
+            envId: environmentId,
+            value: { loaded: true, capabilities: EMPTY_CAPABILITIES },
+          });
+        }
+      };
+      apply(appAtomRegistry.get(atom));
+      const unsubscribe = appAtomRegistry.subscribe(atom, apply);
+      return () => {
+        active = false;
+        unsubscribe();
+      };
+    }
+    setState({ envId: environmentId, value: UNLOADED_CAPABILITIES_STATE });
     void readCapsRef
       .current({ environmentId, input: {} })
       .then((result) => {
         if (seqRef.current !== seq) return;
         setState({
-          loaded: true,
-          capabilities: AsyncResult.isSuccess(result) ? result.value : EMPTY_CAPABILITIES,
+          envId: environmentId,
+          value: {
+            loaded: true,
+            capabilities: AsyncResult.isSuccess(result) ? result.value : EMPTY_CAPABILITIES,
+          },
         });
       })
       .catch(() => {
         if (seqRef.current !== seq) return;
-        setState({ loaded: true, capabilities: EMPTY_CAPABILITIES });
+        setState({
+          envId: environmentId,
+          value: { loaded: true, capabilities: EMPTY_CAPABILITIES },
+        });
       });
-  }, [environmentId, enabled]);
+  }, [environmentId, enabled, canSubscribeReactive]);
 
-  return state;
+  return enabled && environmentId !== null && state.envId === environmentId
+    ? state.value
+    : UNLOADED_CAPABILITIES_STATE;
 }
 
 export interface HostComputerUseControlState {

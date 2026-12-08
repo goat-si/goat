@@ -1,21 +1,48 @@
 // @vitest-environment jsdom
+import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
+import { AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@goat/contracts";
+
+const commandTokens = vi.hoisted(() => ({
+  interruptTurn: { label: "interrupt turn" },
+  stopComputerUse: { label: "stop computer use" },
+}));
 
 const mocks = vi.hoisted(() => ({
   goBack: vi.fn(),
   isGoat2: true,
+  canRead: true,
+  readDenied: false,
+  canOperate: true,
+  operateDenied: false,
+  phoneCaps: {
+    loaded: true,
+    capabilities: [
+      "preview_frames",
+      "browser_preview_frames",
+      "live_view_control",
+      "desktop_live_view_control",
+      "computer_use_stop",
+    ] as ReadonlyArray<string>,
+  },
+  hostComputerUseState: null as { readonly emergencyStopped: boolean; readonly reason?: string | null } | null,
   owners: null as Record<string, unknown> | null,
+  lastLiveViewParams: null as Record<string, unknown> | null,
+  interruptTurn: vi.fn(async () => AsyncResult.success(undefined) as AsyncResult.AsyncResult<unknown, unknown>),
+  stopComputerUse: vi.fn(async () => AsyncResult.success({ stopped: true }) as AsyncResult.AsyncResult<unknown, unknown>),
   liveView: {
     frame: null as Record<string, unknown> | null,
     unavailableReason: null as string | null,
     control: null as Record<string, unknown> | null,
     busy: false,
     errorMessage: null as string | null,
-    takeControl: vi.fn(async () => {}),
-    releaseControl: vi.fn(async () => {}),
+    takeControl: vi.fn(async () => ({ ok: true }) as { readonly ok: boolean; readonly errorMessage?: string }),
+    releaseControl: vi.fn(async () => ({ ok: true }) as { readonly ok: boolean; readonly errorMessage?: string }),
+    cancelAndReleaseControl: vi.fn(async () => ({ ok: true }) as { readonly ok: boolean; readonly errorMessage?: string }),
     sendInput: vi.fn(async () => {}),
   },
 }));
@@ -49,11 +76,13 @@ vi.mock("react-native", () => ({
   TextInput: (props: {
     testID?: string;
     value?: string;
+    placeholder?: string;
     onChangeText?: (value: string) => void;
   }) => (
     <input
       data-testid={props.testID}
       value={props.value ?? ""}
+      placeholder={props.placeholder}
       onChange={(e) => props.onChangeText?.(e.target.value)}
     />
   ),
@@ -77,7 +106,11 @@ vi.mock("../../components/ui/SheetHeader", () => ({
   SheetHeader: (props: { title: string }) => <div data-testid="sheet-header">{props.title}</div>,
 }));
 vi.mock("../../components/ui/AppBar", () => ({
-  AppBar: (props: { title: string }) => <div data-testid="app-bar">{props.title}</div>,
+  AppBar: (props: { title: string; menus?: ReadonlyArray<{ readonly items: ReadonlyArray<{ readonly id: string; readonly title: string }> }> }) => (
+    <div data-testid="app-bar" data-tabs={JSON.stringify(props.menus?.[0]?.items.map((i) => ({ id: i.id, title: i.title })) ?? [])}>
+      {props.title}
+    </div>
+  ),
 }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <span data-testid="spinner" />,
@@ -115,9 +148,40 @@ vi.mock("../../state/preview", () => ({
 vi.mock("../../state/session", () => ({
   usePreparedConnection: () => Option.none(),
   useEnvironmentIsGoat2Pen: () => mocks.isGoat2,
+  useEnvironmentScope: (_envId: unknown, scope: string) =>
+    scope === AuthOrchestrationReadScope
+      ? mocks.canRead
+      : scope === AuthOrchestrationOperateScope
+        ? mocks.canOperate
+        : false,
+  useEnvironmentScopeDenied: (_envId: unknown, scope: string) =>
+    scope === AuthOrchestrationReadScope
+      ? mocks.readDenied
+      : scope === AuthOrchestrationOperateScope
+        ? mocks.operateDenied
+        : false,
 }));
 vi.mock("../../state/goat2PhoneCapabilities", () => ({
+  GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP: "computer_use_stop",
+  hasGoat2PhoneCapability: (caps: ReadonlyArray<string>, cap: string) => caps.includes(cap),
   useGoat2BrowserOwners: () => mocks.owners,
+  useGoat2PhoneCapabilities: () => mocks.phoneCaps,
+  useHostComputerUseState: () => mocks.hostComputerUseState,
+}));
+vi.mock("../../state/threads", () => ({
+  threadEnvironment: {
+    interruptTurn: commandTokens.interruptTurn,
+  },
+}));
+vi.mock("../threads/MobileComputerUseEmergencyStop", () => ({
+  stopHostComputerUseCommand: commandTokens.stopComputerUse,
+}));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (cmd: unknown) => {
+    if (cmd === commandTokens.interruptTurn) return mocks.interruptTurn;
+    if (cmd === commandTokens.stopComputerUse) return mocks.stopComputerUse;
+    return vi.fn();
+  },
 }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
@@ -135,10 +199,19 @@ vi.mock("./useGoat2LiveView", () => ({
     vw: number,
     vh: number,
   ) => (lw > 0 && lh > 0 ? { x: Math.round((x / lw) * vw), y: Math.round((y / lh) * vh) } : null),
-  useGoat2LiveView: () => mocks.liveView,
+  useGoat2LiveView: (params: Record<string, unknown>) => {
+    mocks.lastLiveViewParams = params;
+    return mocks.liveView;
+  },
 }));
 vi.mock("../../i18n/safeGT", () => ({
-  useSafeGT: () => (source: string) => source,
+  useSafeGT: () => (source: string, vars?: Record<string, string>) => {
+    if (!vars) return source;
+    return Object.entries(vars).reduce(
+      (acc, [key, value]) => acc.replace(`{${key}}`, value),
+      source,
+    );
+  },
 }));
 
 import { BrowserPreviewRouteScreen } from "./BrowserPreviewRouteScreen";
@@ -146,9 +219,27 @@ import { liveViewCursorPosition, mapLiveViewTouchToPoint } from "./liveViewCoord
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2)", () => {
+describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
   beforeEach(() => {
     mocks.isGoat2 = true;
+    mocks.canRead = true;
+    mocks.readDenied = false;
+    mocks.canOperate = true;
+    mocks.operateDenied = false;
+    mocks.phoneCaps = {
+      loaded: true,
+      capabilities: [
+        "preview_frames",
+        "browser_preview_frames",
+        "live_view_control",
+        "desktop_live_view_control",
+        "computer_use_stop",
+      ],
+    };
+    mocks.hostComputerUseState = null;
+    mocks.lastLiveViewParams = null;
+    mocks.interruptTurn.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+    mocks.stopComputerUse.mockReset().mockResolvedValue(AsyncResult.success({ stopped: true }));
     mocks.owners = {
       ready: true,
       epoch: "ep-1",
@@ -182,8 +273,9 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2)", () => {
       control: null,
       busy: false,
       errorMessage: null,
-      takeControl: vi.fn(async () => {}),
-      releaseControl: vi.fn(async () => {}),
+      takeControl: vi.fn(async () => ({ ok: true })),
+      releaseControl: vi.fn(async () => ({ ok: true })),
+      cancelAndReleaseControl: vi.fn(async () => ({ ok: true })),
       sendInput: vi.fn(async () => {}),
     };
   });
@@ -192,7 +284,6 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2)", () => {
     expect(mapLiveViewTouchToPoint(100, 50, 200, 100, 1280, 800)).toEqual({ x: 640, y: 400 });
     expect(mapLiveViewTouchToPoint(-10, 500, 200, 100, 1280, 800)).toEqual({ x: 0, y: 800 });
     expect(mapLiveViewTouchToPoint(10, 10, 0, 100, 1280, 800)).toBeNull();
-    // Portrait frame (600x1200) pillarboxed inside a 400x400 height-clamped container -> rendered rect x=[100..300], width=200.
     expect(mapLiveViewTouchToPoint(100, 200, 400, 400, 600, 1200, 600, 1200)).toEqual({
       x: 0,
       y: 600,
@@ -201,7 +292,6 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2)", () => {
       x: 450,
       y: 300,
     });
-    // Agent cursor overlay uses the same contain rect so letterboxing never shifts the cursor (R4B-P2-1).
     expect(liveViewCursorPosition(0, 0.5, 400, 400, 600, 1200)).toEqual({ left: 100, top: 200 });
     expect(liveViewCursorPosition(0.75, 0.25, 400, 400, 600, 1200)).toEqual({
       left: 250,
@@ -213,7 +303,7 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2)", () => {
     });
   });
 
-  it("streams GOAT 2 live frames without leaking page URL/title and wires Take/Release control + browser navigation", async () => {
+  it("streams GOAT 2 live frames without leaking page URL/title, shows You are controlling banner, and wires Take/Release + nav", async () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     const route = {
@@ -228,20 +318,19 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2)", () => {
 
     const img = container.querySelector('[data-testid="goat2-live-view-image"]') as HTMLImageElement | null;
     expect(img?.getAttribute("src")).toBe("data:image/jpeg;base64,AAECAw==");
-    // Rule 6: never render page title or URL on phone live view.
     expect(container.textContent).not.toContain("Private Page Title");
     expect(container.textContent).not.toContain("secret.example.test");
+    expect(container.querySelector('[data-testid="goat2-live-view-controlling-banner"]')).toBeNull();
 
     const takeBtn = container.querySelector(
       '[data-testid="goat2-live-view-take-control"]',
     ) as HTMLButtonElement | null;
-    expect(takeBtn).not.toBeNull();
+    expect(takeBtn?.disabled).toBe(false);
     await act(async () => {
       takeBtn?.click();
     });
     expect(mocks.liveView.takeControl).toHaveBeenCalledTimes(1);
 
-    // Once host grants control ("you"), Back/Forward/Reload & Release control become interactive.
     mocks.liveView = {
       ...mocks.liveView,
       control: {
@@ -256,6 +345,14 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2)", () => {
     act(() => {
       root.render(<BrowserPreviewRouteScreen route={route} />);
     });
+
+    expect(
+      container.querySelector('[data-testid="goat2-live-view-controlling-banner"]')?.textContent,
+    ).toContain("You are controlling");
+    const input = container.querySelector(
+      '[data-testid="goat2-live-view-text-input"]',
+    ) as HTMLInputElement | null;
+    expect(input?.placeholder).toBe("Type into the browser...");
 
     const backBtn = container.querySelector('button[aria-label="Back"]') as HTMLButtonElement | null;
     const reloadBtn = container.querySelector(
@@ -279,30 +376,343 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2)", () => {
     act(() => root.unmount());
   });
 
-  it("renders a quiet masked notice when live view reports unavailable", () => {
+  it("renders honest localized notices for private, paused, windowGone, host_unsupported, remote_unsupported, and permission_denied", () => {
+    const cases: ReadonlyArray<readonly [string, "browser" | "desktop", string]> = [
+      ["private", "browser", "Hidden for privacy while sensitive content is on screen."],
+      ["paused", "browser", "A person is in control"],
+      ["person_in_control", "desktop", "A person is in control"],
+      ["windowGone", "browser", "This tab was closed."],
+      ["windowUnknown", "browser", "Waiting for browser tab..."],
+      ["screenRecordingNotGranted", "desktop", "Allow Screen Recording on the host to view live frames."],
+      ["appNotApproved", "desktop", "This app is not approved for the agent."],
+      ["remote_unsupported", "browser", "Update the paired host to view live frames from remote machines."],
+      ["permission_denied", "browser", "This device does not have permission to view live frames."],
+    ];
+
+    for (const [reason, surface, expected] of cases) {
+      mocks.liveView = { ...mocks.liveView, frame: null, unavailableReason: reason };
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      act(() => {
+        root.render(
+          <BrowserPreviewRouteScreen
+            route={
+              {
+                key: `r-${reason}`,
+                name: "ThreadBrowserPreview",
+                params: { environmentId: "env-goat2", threadId: "t-1", surface },
+              } as never
+            }
+          />,
+        );
+      });
+      expect(
+        container.querySelector('[data-testid="goat2-live-view-unavailable"]')?.textContent,
+      ).toContain(expected);
+      act(() => root.unmount());
+    }
+  });
+
+  it("honestly gates unsupported host capabilities, denied scopes, unverified scopes, and anotherViewer", () => {
+    const route = {
+      key: "r-caps",
+      name: "ThreadBrowserPreview",
+      params: { environmentId: "env-goat2", threadId: "t-1", tabId: "tab-1", surface: "browser" as const },
+    } as never;
+
+    // 1. Host does not advertise browser_preview_frames (e.g. GOAT2_MOBILE_LIVE_VIEW off)
+    mocks.phoneCaps = { loaded: true, capabilities: ["computer_use_stop"] };
+    const c1 = document.createElement("div");
+    const r1 = createRoot(c1);
+    act(() => r1.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(mocks.lastLiveViewParams?.canStream).toBe(false);
+    expect(mocks.lastLiveViewParams?.canControl).toBe(false);
+    expect(c1.querySelector('[data-testid="goat2-live-view-unavailable"]')?.textContent).toContain(
+      "Live browser view is not enabled on this host.",
+    );
+    expect(
+      (c1.querySelector('[data-testid="goat2-live-view-take-control"]') as HTMLButtonElement)?.disabled,
+    ).toBe(true);
+    act(() => r1.unmount());
+
+    // 2. Host streams frames but lacks live_view_control -> read-only notice & disabled Take control
+    mocks.phoneCaps = { loaded: true, capabilities: ["browser_preview_frames"] };
+    const c2 = document.createElement("div");
+    const r2 = createRoot(c2);
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(c2.querySelector('[data-testid="goat2-live-view-image"]')).not.toBeNull();
+    expect(c2.querySelector('[data-testid="goat2-live-view-status-notice"]')?.textContent).toContain(
+      "Live control is not enabled on this host.",
+    );
+    expect(
+      (c2.querySelector('[data-testid="goat2-live-view-take-control"]') as HTMLButtonElement)?.disabled,
+    ).toBe(true);
+    act(() => r2.unmount());
+
+    // 3. Session lacks orchestration:operate (unverified / denied) -> fails closed
+    mocks.phoneCaps = {
+      loaded: true,
+      capabilities: ["browser_preview_frames", "live_view_control"],
+    };
+    mocks.canOperate = false;
+    mocks.operateDenied = true;
+    const c3 = document.createElement("div");
+    const r3 = createRoot(c3);
+    act(() => r3.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(mocks.lastLiveViewParams?.canControl).toBe(false);
+    expect(c3.querySelector('[data-testid="goat2-live-view-status-notice"]')?.textContent).toContain(
+      "This device does not have permission to take control.",
+    );
+    expect(c3.querySelector('[data-testid="goat2-live-view-stop"]')).toBeNull();
+    act(() => r3.unmount());
+
+    // 4. Another viewer holds control
+    mocks.canOperate = true;
+    mocks.operateDenied = false;
     mocks.liveView = {
       ...mocks.liveView,
-      frame: null,
-      unavailableReason: "person_in_control",
+      control: {
+        threadId: "t-1",
+        surface: "browser",
+        tabId: "tab-1",
+        controller: "anotherViewer",
+        canOperate: false,
+        generation: 2,
+      },
     };
+    const c4 = document.createElement("div");
+    const r4 = createRoot(c4);
+    act(() => r4.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(c4.querySelector('[data-testid="goat2-live-view-status-notice"]')?.textContent).toContain(
+      "Another viewer is in control.",
+    );
+    expect(
+      (c4.querySelector('[data-testid="goat2-live-view-take-control"]') as HTMLButtonElement)?.disabled,
+    ).toBe(true);
+    act(() => r4.unmount());
+  });
+
+  it("executes browser Stop immediately without blocking on cancelAndReleaseControl failure and surfaces warnings/errors honestly", async () => {
+    mocks.liveView = {
+      ...mocks.liveView,
+      control: {
+        threadId: "t-1",
+        surface: "browser",
+        tabId: "tab-1",
+        controller: "you",
+        canOperate: true,
+        generation: 1,
+      },
+      cancelAndReleaseControl: vi.fn(async () => ({
+        ok: false,
+        errorMessage: "Release timed out",
+      })),
+    };
+    const route = {
+      key: "r-stop-browser",
+      name: "ThreadBrowserPreview",
+      params: { environmentId: "env-goat2", threadId: "t-1", tabId: "tab-1", surface: "browser" as const },
+    } as never;
+
     const container = document.createElement("div");
     const root = createRoot(container);
-    act(() => {
-      root.render(
-        <BrowserPreviewRouteScreen
-          route={
-            {
-              key: "r2",
-              name: "ThreadBrowserPreview",
-              params: { environmentId: "env-goat2", threadId: "t-1", surface: "desktop" as const },
-            } as never
-          }
-        />,
-      );
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+
+    const stopBtn = container.querySelector('[data-testid="goat2-live-view-stop"]') as HTMLButtonElement | null;
+    expect(stopBtn).not.toBeNull();
+    await act(async () => {
+      stopBtn?.click();
+      await Promise.resolve();
     });
-    expect(container.querySelector('[data-testid="goat2-live-view-unavailable"]')?.textContent).toContain(
-      "A person is in control",
+
+    expect(mocks.interruptTurn).toHaveBeenCalledWith({
+      environmentId: "env-goat2",
+      input: { threadId: "t-1" },
+    });
+    expect(mocks.liveView.cancelAndReleaseControl).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[data-testid="goat2-live-view-stopped-status"]')?.textContent,
+    ).toContain("Stopped");
+    expect(container.querySelector('[data-testid="goat2-live-view-error"]')?.textContent).toContain(
+      "Release timed out",
     );
+
+    // If stop itself fails, never falsely report Stopped.
+    mocks.interruptTurn.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Host unreachable"))),
+    );
+    const c2 = document.createElement("div");
+    const r2 = createRoot(c2);
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    const stopBtn2 = c2.querySelector('[data-testid="goat2-live-view-stop"]') as HTMLButtonElement | null;
+    await act(async () => {
+      stopBtn2?.click();
+      await Promise.resolve();
+    });
+    expect(c2.querySelector('[data-testid="goat2-live-view-stopped-status"]')).toBeNull();
+    expect(c2.querySelector('[data-testid="goat2-live-view-error"]')?.textContent).toContain(
+      "Host unreachable",
+    );
+
+    act(() => {
+      root.unmount();
+      r2.unmount();
+    });
+  });
+
+  it("keeps desktop machine-wide stop disclosure visible alongside anotherViewer, forwards remote target, and recovers when desktop resumes", async () => {
+    const remoteTid = "goat2-remote:peer-studio:t-99";
+    mocks.owners = { ready: true, epoch: "e", machine: "Mac Studio", tabs: {}, cursors: {} };
+    mocks.liveView = {
+      ...mocks.liveView,
+      control: {
+        threadId: remoteTid,
+        surface: "desktop",
+        controller: "anotherViewer",
+        canOperate: false,
+        generation: 1,
+      },
+    };
+    const route = {
+      key: "r-stop-desktop",
+      name: "ThreadBrowserPreview",
+      params: { environmentId: "env-goat2", threadId: remoteTid, surface: "desktop" as const },
+    } as never;
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+
+    // Both status notice (anotherViewer) and persistent machine-wide stop disclosure render together.
+    expect(
+      container.querySelector('[data-testid="goat2-live-view-status-notice"]')?.textContent,
+    ).toContain("Another viewer is in control.");
+    expect(
+      container.querySelector('[data-testid="goat2-live-view-desktop-stop-notice"]')?.textContent,
+    ).toContain("Stop pauses desktop control on Mac Studio immediately. Resume on desktop.");
+
+    const stopBtn = container.querySelector('[data-testid="goat2-live-view-stop"]') as HTMLButtonElement | null;
+    await act(async () => {
+      stopBtn?.click();
+      await Promise.resolve();
+    });
+
+    expect(mocks.stopComputerUse).toHaveBeenCalledWith({
+      environmentId: "env-goat2",
+      input: {
+        reason: "Emergency stop requested from mobile live view",
+        machine: { nodeId: "peer-studio", name: "Mac Studio" },
+        threadId: remoteTid,
+      },
+    });
+    expect(
+      container.querySelector('[data-testid="goat2-live-view-unavailable"]')?.textContent,
+    ).toContain("Computer use stopped");
+    expect(
+      container.querySelector('[data-testid="goat2-live-view-unavailable"]')?.textContent,
+    ).toContain("Resume on desktop");
+    expect(container.querySelector('[data-testid="goat2-live-view-stop"]')).toBeNull();
+    expect(container.textContent).not.toContain("Resume computer use");
+
+    // Local desktop recovers cleanly when authoritative host state broadcasts stopped -> resumed,
+    // and NEVER clears prematurely when an in-flight pre-stop frame arrives after Stop acks.
+    const localRoute = {
+      key: "r-stop-desktop-local",
+      name: "ThreadBrowserPreview",
+      params: { environmentId: "env-goat2", threadId: "t-local", surface: "desktop" as const },
+    } as never;
+    mocks.liveView = { ...mocks.liveView, control: null };
+    mocks.hostComputerUseState = { emergencyStopped: false };
+    const cLocal = document.createElement("div");
+    const rLocal = createRoot(cLocal);
+    act(() => rLocal.render(<BrowserPreviewRouteScreen route={localRoute} />));
+    const localStopBtn = cLocal.querySelector('[data-testid="goat2-live-view-stop"]') as HTMLButtonElement | null;
+    await act(async () => {
+      localStopBtn?.click();
+      await Promise.resolve();
+    });
+    expect(cLocal.querySelector('[data-testid="goat2-live-view-unavailable"]')?.textContent).toContain(
+      "Computer use stopped",
+    );
+
+    // An in-flight pre-stop frame with higher seq must NOT clear the local desktop stopped state.
+    mocks.liveView = {
+      ...mocks.liveView,
+      frame: {
+        ...(mocks.liveView.frame as Record<string, unknown>),
+        seq: 2,
+        capturedAt: Date.now() - 5_000,
+      },
+    };
+    act(() => rLocal.render(<BrowserPreviewRouteScreen route={localRoute} />));
+    expect(cLocal.querySelector('[data-testid="goat2-live-view-unavailable"]')?.textContent).toContain(
+      "Computer use stopped",
+    );
+    expect(
+      (cLocal.querySelector('[data-testid="goat2-live-view-take-control"]') as HTMLButtonElement)?.disabled,
+    ).toBe(true);
+
+    mocks.hostComputerUseState = { emergencyStopped: true };
+    act(() => rLocal.render(<BrowserPreviewRouteScreen route={localRoute} />));
+    mocks.hostComputerUseState = { emergencyStopped: false };
+    act(() => rLocal.render(<BrowserPreviewRouteScreen route={localRoute} />));
+
+    // After desktop resumes, the live frame renders again instead of staying stuck on Stopped.
+    expect(cLocal.querySelector('[data-testid="goat2-live-view-image"]')).not.toBeNull();
+    expect(cLocal.querySelector('[data-testid="goat2-live-view-unavailable"]')).toBeNull();
+
+    act(() => {
+      root.unmount();
+      rLocal.unmount();
+    });
+  });
+
+  it("falls back deterministically when initial tabId closes while keeping person-owned tabs selectable without leaking title/URL", () => {
+    mocks.owners = {
+      ready: true,
+      epoch: "ep-1",
+      machine: "Mac",
+      tabs: {
+        "tab-person": {
+          type: "browser_tab_owner",
+          threadId: "t-1",
+          tabId: "tab-person",
+          owner: "person",
+          sequence: 2,
+          generation: 1,
+          title: "Top Secret Portal",
+          url: "https://topsecret.example.test/",
+        },
+        "tab-person-2": {
+          type: "browser_tab_owner",
+          threadId: "t-1",
+          tabId: "tab-person-2",
+          owner: "person",
+          sequence: 3,
+          generation: 1,
+          title: "Another Secret",
+          url: "https://another.example.test/",
+        },
+      },
+      cursors: {},
+    };
+    const route = {
+      key: "r-closed-tab",
+      name: "ThreadBrowserPreview",
+      params: { environmentId: "env-goat2", threadId: "t-1", tabId: "tab-gone", surface: "browser" as const },
+    } as never;
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+
+    expect(mocks.lastLiveViewParams?.tabId).toBe("tab-person");
+    expect(container.textContent).not.toContain("Top Secret Portal");
+    expect(container.textContent).not.toContain("topsecret.example.test");
+    const tabsAttr = container.querySelector('[data-testid="app-bar"]')?.getAttribute("data-tabs");
+    expect(tabsAttr).toContain("tab-person");
+    expect(tabsAttr).toContain("tab-person-2");
+
     act(() => root.unmount());
   });
 });
