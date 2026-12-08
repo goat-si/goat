@@ -148,7 +148,8 @@ it("a steer sent from the bottom of a long running thread keeps the timeline at 
   lineOf({ type: "input.steering", inputId: "i-s", runId: "r-live" });
   lineOf({ type: "input.delivered", inputId: "i-s", runId: "r-live", as: "steer", outcome: "accepted" });
   for (let n = 0; n < 10; n += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    // The work after the steer arrives a few frames apart, as the host streams it.
+    for (let f = 0; f < 4; f += 1) await frame();
     lineOf({ type: "item.completed", runId: "r-live", item: command("ax-" + n, "r-live", "after " + n) });
   }
   for (let n = 0; n < 10; n += 1) await frame();
