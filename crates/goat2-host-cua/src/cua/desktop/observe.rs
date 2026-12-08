@@ -965,8 +965,10 @@ pub async fn run_observe(
     let other_windows: Vec<Value> = if capture {
         Vec::new()
     } else {
-        let fresh = if call.deadline_ms - driver.now_ms() - CELL_RESERVE_MS >= MIN_CALL_MS {
-            listed_windows(driver, bound.pid, call.deadline_ms).await?
+        // Optional: bounded so it never spends the reserve the rest of the cell needs.
+        let list_deadline_ms = call.deadline_ms - CELL_RESERVE_MS;
+        let fresh = if list_deadline_ms - driver.now_ms() >= MIN_CALL_MS {
+            listed_windows(driver, bound.pid, list_deadline_ms).await?
         } else {
             None
         };

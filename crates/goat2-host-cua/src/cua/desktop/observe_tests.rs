@@ -21,6 +21,7 @@ struct Fake {
     windows: Mutex<Option<Value>>,
     windows_seq: Mutex<VecDeque<Value>>,
     sent: Mutex<Vec<Value>>,
+    list_deadlines: Mutex<Vec<i64>>,
     image: Option<SizedImage>,
     now: AtomicI64,
 }
@@ -32,6 +33,7 @@ impl Default for Fake {
             windows: Mutex::default(),
             windows_seq: Mutex::default(),
             sent: Mutex::default(),
+            list_deadlines: Mutex::default(),
             image: None,
             now: AtomicI64::new(1_000),
         }
@@ -85,8 +87,9 @@ impl ObserveDriver for Fake {
     async fn list_windows(
         &self,
         _pid: u64,
-        _deadline_ms: i64,
+        deadline_ms: i64,
     ) -> Result<EnvelopeReply, Box<ScreenRunError>> {
+        self.list_deadlines.lock().unwrap().push(deadline_ms);
         let windows = if let Some(next) = self.windows_seq.lock().unwrap().pop_front() {
             next
         } else {
@@ -310,6 +313,32 @@ async fn other_windows_list_a_front_modal_without_a_cell_listing() {
         json!([{"window_id": 55, "title": ""}, {"window_id": 56, "title": "Share ETA"}]),
         "{}",
         out.value
+    );
+}
+
+// The optional window listing after a read leaves the cell's reserve alone: a slow list_windows
+// can never use up the time the rest of the cell needs.
+#[tokio::test]
+async fn other_windows_listing_keeps_the_cell_reserve() {
+    let fake = Fake::new(vec![state(7, json!({}))]).with_windows(front_modal_listing());
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "Maps".into());
+    observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut 1,
+        false,
+        json!({}),
+    )
+    .await
+    .unwrap();
+    let deadlines = fake.list_deadlines.lock().unwrap().clone();
+    assert!(!deadlines.is_empty(), "the read lists the app's windows");
+    let limit = call(false).deadline_ms - super::observe::CELL_RESERVE_MS;
+    assert!(
+        deadlines.iter().all(|d| *d <= limit),
+        "list_windows deadlines {deadlines:?} must keep the cell reserve (<= {limit})"
     );
 }
 
