@@ -76,8 +76,14 @@ export function TurnArtifactCardsRow({ row }: { readonly row: Extract<MessagesTi
   const onResolved = (key: string, artifactId: string, version: number) => {
     setResolved((current) => (current[key]?.artifactId === artifactId && current[key]?.version === version ? current : { ...current, [key]: { artifactId, version } }));
   };
-  const shown = showAll ? row.targets : row.targets.slice(0, VISIBLE_CARDS);
-  const hidden = row.targets.length - shown.length;
+  // One chip per artifact before the first three are picked, so a winner is never behind "+N more" while its
+  // duplicate shows, and the count counts artifacts (review r2).
+  const distinct = row.targets.filter((target) => {
+    const artifactId = target.artifactId ?? resolved[target.key]?.artifactId ?? null;
+    return artifactId === null || (winners.get(artifactId) ?? target.key) === target.key;
+  });
+  const shown = showAll ? distinct : distinct.slice(0, VISIBLE_CARDS);
+  const hidden = distinct.length - shown.length;
   return (
     <div className="chat-content-lane flex flex-col gap-1.5" data-turn-artifact-cards="">
       {shown.map((target) => (
