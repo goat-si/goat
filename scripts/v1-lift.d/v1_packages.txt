@@ -1,0 +1,4 @@
+# GOAT 2 edits packages/v1 lanes made to auto-lifted shared modules. The web uses packages/v1/shared in place (devlog
+# 2026-12-08-v1-packages-mirror-cleanup-phase2), so these adaptations are the web's too; the lift checks them by hash.
+adapted:packages/shared/src/projectSettings.ts cc796e9eee8440cd07f75ef3a1ce035953a2f71a85fca975d1bf85f8e6c00876  # GOAT 2 967deac896: resolveHostProviderEnabledForProject (phone host provider enablement)
+adapted:packages/shared/src/usageMerge.ts 3caf4f959f7218edf3f03d788604f8841a8eddc1b5c0fe89b120089f3de93612  # GOAT 2 1db2bfc686 (L2 S9 usage days): period model totals kept apart from day cells

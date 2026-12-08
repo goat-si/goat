@@ -342,12 +342,12 @@ mobile_gate() {
 # The lifted v1 files must stay GOAT 1's bytes at V1_REF or their recorded adaptation (scripts/v1-lift.py --check, CI
 # Repo Hygiene "v1 lift check"). 475aaf1945c landed a change to a lifted file because this gate did not run it. Runs
 # when the candidate changes the lifted tree, the seam, the lift lists or a workspace package the lift uses in place
-# (packages/v1/provider-*, source-control-*); GOAT 1 comes from ~/Developer/goat (the
+# (packages/v1/contracts, shared, provider-*, source-control-*); GOAT 1 comes from ~/Developer/goat (the
 # script's default) or, when that lacks V1_REF, from this repository after fetching the pinned commit as CI does.
 # Returns 2 when GOAT 1 at V1_REF is on neither: the machine cannot run the check, which is not a squash's fault.
 v1_lift_gate() {
   [ -f scripts/v1-lift.py ] || return 0
-  grep -Eq '^(apps/web/src/v1/|scripts/v1-lift|packages/v1/(provider|source-control)-)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
+  grep -Eq '^(apps/web/src/v1/|scripts/v1-lift|packages/v1/(contracts/|shared/|provider-|source-control-))' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
   local ref full tried src="${GOAT_V1_LIFT_SOURCE:-$HOME/Developer/goat}"
   tried="$src"
   ref="$(sed -n 's/^V1_REF = "\([0-9a-f]*\)"$/\1/p' scripts/v1-lift.py)"

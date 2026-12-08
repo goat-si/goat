@@ -22,7 +22,7 @@ import { webT } from "../../../../i18n/index.ts";
 import * as Schema from "effect/Schema";
 import type { ContentStreamKind, LineOf, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
 import { askAnswer } from "../../../../host/askAnswer.ts";
-import { upgradeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacy.ts";
+import { upgradeLegacyContextMessage } from "../../../../../../../packages/v1/shared/src/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
 import { createBotNotifyDeduper, createBotResultWatermarks, type BotResultWatermarkSeed } from "../../../../host/botNotifyDedup.ts";

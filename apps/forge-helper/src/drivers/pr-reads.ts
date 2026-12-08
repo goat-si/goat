@@ -1,6 +1,6 @@
 // Adapted from v1 apps/server/src/pullRequest/PullRequestService.ts:1520-1632,3590-3651
 // and withListedCommit.ts:8-58. All provider calls use the adapter's credential-bound executor.
-import type { PullRequestThreadCommentsResult } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
+import type { PullRequestThreadCommentsResult } from "../../../../packages/v1/contracts/src/pullRequest.ts";
 import type * as Effect from "effect/Effect";
 import type { PullRequestProviderApi, PullRequestProviderError } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
 import { parseDiffFilePaths } from "../../v1/packages/source-control-core/src/server/diffFileRevisions.ts";

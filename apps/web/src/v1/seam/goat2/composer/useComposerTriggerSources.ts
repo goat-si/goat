@@ -50,7 +50,7 @@ import type { ProviderSkillSourceKind } from "../../../packages/client-runtime/s
 import type {
   ServerProviderSkill,
   ServerProviderSlashCommand,
-} from "../../../packages/contracts/src/server.ts";
+} from "../../../../../../../packages/v1/contracts/src/server.ts";
 import { useGoat2BrowserTabsStore, type Goat2BrowserTab } from "../../previewStateStore.ts";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { __resetGlobalSkillsFeedForTests } from "../globalSkillsFeed.ts";

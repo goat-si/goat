@@ -1,4 +1,4 @@
-import type { ServerSettings } from "../../../web/src/v1/packages/contracts/src/settings.ts";
+import type { ServerSettings } from "../../../../packages/v1/contracts/src/settings.ts";
 import { ForgeError, hasOnlyKeys, isObject, type ForgeDriver, type ForgeProviderStatus } from "../protocol.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderAdapter, ProviderAdapterFactory } from "./types.ts";

@@ -6,8 +6,11 @@
   scripts/v1-lift.py --check    fail if a lifted file differs from v1 or its recorded adaptation, or an import is unresolved
 
 Source: ~/Developer/goat at V1_REF (read with git show). Layout: apps/web/src/v1/<v1 repo path>.
-v1 provider-* and source-control-* package files live once, in the workspace package packages/v1/<pkg> (mobile and the
-providers build and test them there): the lift checks them in place and never copies or writes them.
+v1 contracts, shared, provider-* and source-control-* package files live once, in the workspace package packages/v1/<pkg>
+(mobile and the providers build and test them there): the lift checks them in place and never copies or writes them. A
+module of such a package the web answers from the seam ("bridge:" line) gets no re-export file inside the package: the
+lift lists it in apps/web/src/v1/workspace-bridges.json and apps/web/vite-plugin-v1.ts hands the seam module to every
+import of it, the package's own relative imports included.
 GOAT_V1_LIFT_SOURCE=<git dir> reads V1_REF from another checkout instead (CI: the workspace itself, after fetching V1_REF).
 Every import of a lifted file is classified LIFT (target lifted), BRIDGE (seam module apps/web/src/v1/seam/<v1 path>,
 reached through a one-line re-export at the mirrored path or an alias) or EXTERNAL (npm package, v1 lock version).
@@ -51,8 +54,10 @@ def read_lists():
     """Lift lists live in scripts/v1-lift.d/*.txt, one file per owning lane (timeline.txt = lane F,
     providers.txt = goat2_providers_ui). One v1 path per line; "dir:<path>" lifts a whole directory,
     "pkg:@goat/<pkg>/<subpath>" lifts a package export; "adapted:<path> <sha256>"
-    verifies a checked-in adaptation instead of copying it; "#" starts a comment."""
-    files, dirs, pkgs, adapted = [], [], set(), {}
+    verifies a checked-in adaptation instead of copying it; "bridge:<path>" never lifts that module (not even when a
+    lifted file imports it or a pkg: line names it) and answers it from the seam module apps/web/src/v1/seam/<path>;
+    "#" starts a comment."""
+    files, dirs, pkgs, adapted, bridged = [], [], set(), {}, set()
     for name in sorted(os.listdir(LIFT_D)):
         if not name.endswith(".txt"): continue
         for line in open(os.path.join(LIFT_D, name)):
@@ -60,19 +65,20 @@ def read_lists():
             if not line: continue
             if line.startswith("dir:"): dirs.append(line[4:].strip())
             elif line.startswith("pkg:"): pkgs.add(line[4:].strip())
+            elif line.startswith("bridge:"): bridged.add(line[len("bridge:"):].strip())
             elif line.startswith("adapted:"):
                 path, digest = line.removeprefix("adapted:").split()
                 files.append(path)
                 adapted[path] = digest
             else: files.append(line)
-    return files, dirs, pkgs, adapted
+    return files, dirs, pkgs, adapted, bridged
 
-LIFT, LIFT_DIRS, LIFT_PKG, ADAPTED = read_lists()
+LIFT, LIFT_DIRS, LIFT_PKG, ADAPTED, BRIDGED = read_lists()
 
 # v1 packages whose lifted files the web uses in place from packages/v1/<pkg> instead of a copy under
-# apps/web/src/v1/packages/ (devlog 2026-12-08-v1-packages-mirror-cleanup-phase1). They are checked like any lifted file
-# (v1 bytes or an adapted: record) but never written, so packages/v1 stays owned by its own lanes and tests.
-WORKSPACE_PKG_RE = re.compile(r"^packages/((?:provider|source-control)-[a-z-]+)/")
+# apps/web/src/v1/packages/ (devlogs 2026-12-08-v1-packages-mirror-cleanup-phase1 and -phase2). They are checked like any
+# lifted file (v1 bytes or an adapted: record) but never written, so packages/v1 stays owned by its own lanes and tests.
+WORKSPACE_PKG_RE = re.compile(r"^packages/((?:provider|source-control)-[a-z-]+|contracts|shared)/")
 
 def workspace_pkg(p):
     m = WORKSPACE_PKG_RE.match(p)
@@ -91,6 +97,11 @@ def mirror(p):
 def repo_path(p):
     """Repository-relative GOAT 2 path of lifted v1 file p (the alias map's target)."""
     return "packages/v1/" + p[len("packages/"):] if workspace_pkg(p) else "apps/web/src/v1/" + mirror(p)
+
+def seam_rel(p):
+    """Seam module path (under apps/web/src/v1/seam/) answering v1 module p: v1 packages keep their v1 layout
+    (seam/packages/<pkg>/...), app files their mirrored one."""
+    return p if p.startswith("packages/") else mirror(p)
 
 def git(*a):
     return subprocess.run(["git", "-C", V1, *a], capture_output=True, text=True, check=True).stdout
@@ -240,7 +251,7 @@ def lift_set():
     for spec in LIFT_PKG:
         p = resolve_pkg(spec)
         if p: s.add(p)
-    return s
+    return s - BRIDGED
 
 def lock_version(pkg):
     lock = show("pnpm-lock.yaml").decode()
@@ -261,13 +272,16 @@ def expand(lifted):
                 tgt = None
                 if spec.startswith("~/") or spec.startswith("."): tgt = resolve_local(f, spec)
                 elif spec.startswith("@goat/"): tgt = resolve_pkg(spec)
-                if tgt and tgt not in lifted and auto_lift(tgt):
+                if tgt and tgt not in lifted and tgt not in BRIDGED and auto_lift(tgt):
                     lifted.add(tgt); changed = True
     return lifted
 
 def main(check):
     lifted = expand(lift_set())
-    rows, aliases, bridges, problems = [], {}, {}, []
+    rows, aliases, bridges, problems, workspace_bridges = [], {}, {}, [], {}
+    for p in sorted(BRIDGED):
+        if p not in FILES: problems.append(f"bridge: line names no v1 file at {V1_REF}: {p}")
+        if p in ADAPTED: problems.append(f"bridge: and adapted: lines both name {p}: a bridged module is never lifted")
     externals = {}
     for f in sorted(lifted):
         src = lift_source(f)
@@ -304,7 +318,7 @@ def main(check):
                 tgt = resolve_pkg(spec)
                 if tgt is None: problems.append(f"unresolved package export {spec} in {f}"); continue
                 kind = "LIFT" if tgt in lifted else "BRIDGE"
-                aliases[spec] = repo_path(tgt) if kind == "LIFT" else ("apps/web/src/v1/seam/" + mirror(tgt))
+                aliases[spec] = repo_path(tgt) if kind == "LIFT" else ("apps/web/src/v1/seam/" + seam_rel(tgt))
                 if kind == "BRIDGE": bridges.setdefault(tgt, set()).add(f)
                 rows.append((f, spec, kind, tgt))
             elif spec in ("tailwindcss",) or spec.startswith("tailwindcss/"):
@@ -328,14 +342,18 @@ def main(check):
     # mirrored re-export files for relative/~ bridges; --check compares them with what write mode would write
     mirrors = {}
     for tgt in sorted(bridges):
-        if workspace_pkg(tgt):  # its GOAT 2 file exists in packages/v1, and a re-export there would edit that package
-            problems.append(f"bridge into a workspace package: {tgt} (used by {', '.join(sorted(bridges[tgt]))}): lift it, "
-                            "or answer the import in seam/npm-aliases.json"); continue
-        seam_file = os.path.join(SEAM, mirror(tgt))
+        seam_file = os.path.join(SEAM, seam_rel(tgt))
+        if workspace_pkg(tgt):
+            # Its GOAT 2 file exists in packages/v1 and a re-export there would edit that package: the resolver hands the
+            # seam module to every import of it instead (workspace-bridges.json, read by apps/web/vite-plugin-v1.ts).
+            if not os.path.exists(seam_file):
+                problems.append(f"bridge not implemented: seam/{seam_rel(tgt)} (used by {', '.join(sorted(bridges[tgt]))})")
+            else: workspace_bridges[repo_path(tgt)] = "apps/web/src/v1/seam/" + seam_rel(tgt)
+            continue
         if not os.path.exists(seam_file) and not tgt.startswith("packages/"):
-            problems.append(f"bridge not implemented: seam/{mirror(tgt)} (used by {', '.join(sorted(bridges[tgt]))})")
+            problems.append(f"bridge not implemented: seam/{seam_rel(tgt)} (used by {', '.join(sorted(bridges[tgt]))})")
         if tgt.startswith("packages/"):
-            if not os.path.exists(seam_file): problems.append(f"bridge not implemented: seam/{mirror(tgt)}")
+            if not os.path.exists(seam_file): problems.append(f"bridge not implemented: seam/{seam_rel(tgt)}")
             # Lifted package files reach sibling bridges by relative path (./state/runtime.ts), which the alias map
             # does not cover, so package bridges get the same mirrored re-export as app bridges.
         mirror_path = os.path.join(OUT, mirror(tgt))
@@ -381,6 +399,10 @@ def main(check):
     inventory += ["| " + " | ".join(r) + " |\n" for r in rows]
     # Every generated file: --check compares it with the tree, write mode writes it.
     generated = {os.path.join(OUT, "aliases.json"): json.dumps(dict(sorted(aliases.items())), indent=2) + "\n", INVENTORY: "".join(inventory)}
+    generated[os.path.join(OUT, "workspace-bridges.json")] = json.dumps(
+        {"//": "GENERATED by scripts/v1-lift.py: modules of the workspace packages the lift uses in place that the web answers "
+               "from the seam, for every import of them (apps/web/vite-plugin-v1.ts); do not edit.",
+         **dict(sorted(workspace_bridges.items()))}, indent=2) + "\n"
     generated.update({os.path.join(WEB, name): body for name, body in tsconfigs(aliases).items()})
     for path, body in generated.items():
         if check:

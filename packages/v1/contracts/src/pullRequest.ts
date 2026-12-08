@@ -181,6 +181,9 @@ export const PullRequestThreadComment = Schema.Struct({
   reviewUrl: Schema.optional(Schema.NullOr(Schema.String)),
   reactions: Schema.optional(Schema.Array(PullRequestReaction)),
   canEdit: Schema.optional(Schema.Boolean),
+  diffHunk: Schema.optional(Schema.String),
+  originalStartLine: Schema.optional(PositiveInt),
+  originalLine: Schema.optional(PositiveInt),
 });
 export type PullRequestThreadComment = typeof PullRequestThreadComment.Type;
 

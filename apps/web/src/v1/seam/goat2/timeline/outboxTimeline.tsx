@@ -5,7 +5,7 @@ import type { MessagesTimelineRow } from "../../../components/chat/MessagesTimel
 import type { ChatMessage } from "../../../types.ts";
 import type { OutboxStatus } from "../../../../host/outbox.ts";
 import { webT, type WebLocale } from "../../../../i18n/index.ts";
-import { upgradeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacy.ts";
+import { upgradeLegacyContextMessage } from "../../../../../../../packages/v1/shared/src/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 
 import { USER_REQUEST_MESSAGE_ID_PREFIX, userMessageIdForRequest } from "../../../../host/botNotifyDedup.ts";

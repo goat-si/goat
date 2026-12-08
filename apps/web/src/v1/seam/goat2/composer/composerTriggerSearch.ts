@@ -2,11 +2,11 @@
 // `searchRanking.ts` (`scoreQueryMatch`, `normalizeSearchQuery`) and `providerSkillSearch.ts`
 // (`scoreProviderSkill`), plus prompt-position slash filtering (`composerSlashCommandSearch.ts` @916b5ccc1b2).
 import type { ServerProviderSkill } from "@goat/contracts";
-import { formatProviderSkillDisplayName } from "../../../packages/shared/src/inlineSkills.ts";
+import { formatProviderSkillDisplayName } from "../../../../../../../packages/v1/shared/src/inlineSkills.ts";
 import {
   normalizeSearchQuery,
   scoreQueryMatch,
-} from "../../../packages/shared/src/searchRanking.ts";
+} from "../../../../../../../packages/v1/shared/src/searchRanking.ts";
 import { scoreProviderSkill } from "../../../providerSkillSearch.ts";
 
 /** Strips leading Unicode currency symbols (`$`, `€`, `£`, `¥`, `₹`, `₩`, `₿`, etc.) from skill queries. */

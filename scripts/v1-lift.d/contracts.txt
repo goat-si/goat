@@ -53,7 +53,7 @@ packages/contracts/src/agentSurface/entries/workflow.ts
 packages/contracts/src/agentSurface/entries/workspace.ts
 packages/contracts/src/agentSurface/entries/worktree.ts
 packages/contracts/src/agentSurface/entry.ts
-packages/contracts/src/agentSurface/envelope.ts
+adapted:packages/contracts/src/agentSurface/envelope.ts 378a828405f4e97e0559ef566b25acbfe9e764b2eb2da5fcec32ef2b95f5ce10  # GOAT 2 b7d871cd14 (SOTA-7A): optional requestId and approvalDigest on the bot session envelope; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
 packages/contracts/src/agentSurface/eval.ts
 packages/contracts/src/agentSurface/html.ts
 packages/contracts/src/agentSurface/idempotencyReasons.ts
@@ -81,7 +81,7 @@ packages/contracts/src/backgroundActivitySettings.ts
 packages/contracts/src/baseSchemas.ts
 packages/contracts/src/blockedBrowserHosts.ts
 packages/contracts/src/botPackage.ts
-packages/contracts/src/botProfile.ts
+adapted:packages/contracts/src/botProfile.ts 0ebc392721355de6816fea938cabd892f6ed5fec7afb35781d035a92fe33a31e  # GOAT 2 ab50b64a3e (bot settings S2f): optional excludeSharedMemory; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
 packages/contracts/src/browserClaims.ts
 packages/contracts/src/browserClaimsRpc.ts
 packages/contracts/src/browserImport.ts
@@ -97,7 +97,7 @@ packages/contracts/src/channelChildWork.ts
 packages/contracts/src/channelCommon.ts
 packages/contracts/src/channelDeliverableRetry.ts
 packages/contracts/src/channelDeliverables.ts
-packages/contracts/src/channelGateway.ts
+adapted:packages/contracts/src/channelGateway.ts 705fa50a3a9b5b45e562a90650be4e340909504f2c7b65a3a60a660d54a58da6  # GOAT 2 ab50b64a3e (bot settings S2f): optional excludeSharedMemory on channel.updateBot; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
 packages/contracts/src/channelLedger.ts
 packages/contracts/src/channelReception.ts
 packages/contracts/src/channelRpc.ts
@@ -146,14 +146,14 @@ packages/contracts/src/desktopWindowMaterial.ts
 packages/contracts/src/device.ts
 packages/contracts/src/disposableMachines.ts
 packages/contracts/src/editor.ts
-packages/contracts/src/environment.ts
+adapted:packages/contracts/src/environment.ts 6abc6120d8f3666cff5f9c9b2e2138a7375ddac21a43fcfb0ff40331798674b3  # GOAT 2 ab50b64a3e + 967deac896: optional goatBotMemoryIsolation and hostProviderEnablement capabilities; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
 packages/contracts/src/environmentHttp.ts
 packages/contracts/src/environmentSpeechHttp.ts
 packages/contracts/src/filesystem.ts
 packages/contracts/src/fleetGoal.ts
 packages/contracts/src/fleetHealth.ts
 packages/contracts/src/fleetResources.ts
-packages/contracts/src/git.ts
+adapted:packages/contracts/src/git.ts 919ce473fecb5824aebe074e7a7154d8d46e318e69982bc7a0d905d8e605f2fe  # GOAT 2 9d37699aad (PR checkout): optional threadId on two git inputs; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
 packages/contracts/src/globalSkills.ts
 packages/contracts/src/globalSkillsRpc.ts
 packages/contracts/src/goalCommand.ts
@@ -211,7 +211,7 @@ packages/contracts/src/opencodexLinkTraffic.ts
 packages/contracts/src/opencodexRpc.ts
 packages/contracts/src/orchestrationDispatch.ts
 packages/contracts/src/orchestrationProject.ts
-packages/contracts/src/orchestrationV2.ts
+adapted:packages/contracts/src/orchestrationV2.ts 7e3ab4bec0bf487776f8ad33219836b7986c43eab7700d34eb593d494ac45460  # GOAT 2 phone/bot lanes (53b868b4a3, 0650c927b0, 222798c7c3, ...): optional thread-card, run and command fields (providerWait, botWorkKind, remote card hints, wokeAt, skipSetup, ...); packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
 packages/contracts/src/orchestrationV2Attribution.ts
 packages/contracts/src/orchestrationV2HeldTurn.ts
 packages/contracts/src/orchestrationV2IdTable.ts
@@ -347,7 +347,7 @@ packages/contracts/src/threadSearch.ts
 packages/contracts/src/threadTitle.ts
 packages/contracts/src/toolCallVisibility.ts
 packages/contracts/src/turnMemory.ts
-packages/contracts/src/usage.ts
+adapted:packages/contracts/src/usage.ts ee0834923ce15df5492e482d2b5f0b4d47320ef752a21882f54fbe57f8271908  # GOAT 2 1db2bfc686 (L2 S9 usage days): UsagePeriodModel and optional summary periodModels; packages/v1 (used in place, devlog 2026-12-08-v1-packages-mirror-cleanup-phase2)
 packages/contracts/src/usageLimitSourceId.ts
 packages/contracts/src/vcs.ts
 packages/contracts/src/vcsStatusRpc.ts

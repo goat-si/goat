@@ -35,8 +35,8 @@ for (const name of ["TestSourceControlHost", "fakeSourceControlDriver"]) {
 for (const name of ["HostProcess", "collectStreamText", "diffCutLines", "gitPatchPath", "randomUuid", "shell", "testing/symlinks"]) {
   aliases[`@goat/shared/${name}`] = `v1/packages/shared/src/${name}.ts`;
 }
-// The web lift has this file, but its browser alias map does not need this export.
-aliases["@goat/shared/schemaJson"] = "../web/src/v1/packages/shared/src/schemaJson.ts";
+// The web lift has this file (in place in packages/v1/shared), but its browser alias map does not need this export.
+aliases["@goat/shared/schemaJson"] = "../../packages/v1/shared/src/schemaJson.ts";
 
 export const v1Aliases: Readonly<Record<string, string>> = Object.freeze(aliases);
 
