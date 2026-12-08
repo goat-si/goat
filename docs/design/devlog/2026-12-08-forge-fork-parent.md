@@ -118,3 +118,10 @@ all-target clippy and the host-core/host test-target check passed. The full forg
 fixture and WebSocket test now exercise template and parent reads in the same frame; contract
 generation (six), public forge contracts (six), round trips (44), that focused host test and
 contracts TypeScript checking passed.
+
+Restacked onto integration `2786d14097`. On this parent tree, workspace typecheck,
+ratchets, v1-lift, host test-target check and strict all-target Clippy passed. The forge,
+host-port and host wiring suites passed 438, 116 and 73 tests; the fake-host/forge-port
+unit suite passed 57, the picker browser suite passed 9, and the repository-parent helper
+suite passed 3. `pnpm check:v1` in the forge helper reports drift in three upstream GitHub
+vendor files unchanged by this slice; the repository's `v1-lift.py --check` passes.
