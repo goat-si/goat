@@ -47,7 +47,7 @@ pickers) and shown again, without forgetting them. #4437 (full decommission) sta
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_feat_4438_fleet_drain_forget | #4438 lane | Rust host + catalog + web Fleet | (not pushed yet) |
+| goat2_feat_4438_fleet_drain_forget | #4438 lane | Rust host + catalog + web and mobile Fleet | 520bf76f85 code tip (pushed 2026-12-08); PR held by the goat2 release freeze |
 
 ## Verification Proofs
 Observed on the working tree over base 3d5b73bc3f (2026-12-08, Linux VM):
@@ -87,6 +87,11 @@ Observed on the working tree over base 3d5b73bc3f (2026-12-08, Linux VM):
   observer only on a change); the web shows a local_kept notice. Tests: fleet_drain::a_no_op_change_still_moves_the_fence_so_an_older_reversal_cannot_pass
   (red with the no-op advance disabled) and fleet_drain::fenced_changes_racing_local_ones_never_both_pass_on_one_fence
   (8 threads, no two fenced changes pass on one fence); 8 of 8 fleet_drain tests pass.
+- At 520bf76f85: Linux cargo clippy --workspace --all-targets --locked -- -D warnings exit 0; Windows clippy on
+  DESKTOP-7ITA50E, same command, exit 0, no warnings; cargo test --no-fail-fast -p goat2-host-core -p goat2-host-peer
+  -p goat2-host -p goat2-host-mcp 3193 passed, 1 failed (service_cli, systemd user manager missing on the VM);
+  apps/web fleet vitest 123 passed, typecheck passed; cargo fmt --check clean; check-discipline 0 findings;
+  check:ratchets passed. Terra verification of the fence fix: all earlier P1/P2 resolved, no new P0/P1.
 - Windows clippy on DESKTOP-7ITA50E at 7e0dd1770a: cargo clippy --workspace --all-targets --locked -- -D warnings exit 0.
 - Windows clippy on DESKTOP-7ITA50E at a6bf2fc4e4 found clippy::large_enum_variant (MachineDrainAnswer); fixed by
   boxing; Linux cargo clippy --workspace --all-targets --locked -D warnings then passed.
