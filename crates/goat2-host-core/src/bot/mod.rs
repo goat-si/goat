@@ -25,6 +25,8 @@ pub mod proposals;
 pub mod receipt_lang;
 pub mod registry;
 pub mod routing;
+#[cfg(test)]
+mod runtime_mode_tests;
 pub mod tools;
 #[cfg(test)]
 mod tools_cancel_tests;

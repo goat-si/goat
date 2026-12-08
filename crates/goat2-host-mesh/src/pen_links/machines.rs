@@ -141,6 +141,42 @@ impl PenLinks {
         self.bindings.machine_enabled(device_id)
     }
 
+    /// Whether a bound device is hidden from this hub's fleet views (#4438): left out of `thread.list` with
+    /// `allHosts`, `host.status`, placement and machine pickers. False for an unknown device.
+    pub fn machine_hidden(&self, device_id: &str) -> bool {
+        self.bindings.machine_hidden(device_id) == Some(true)
+    }
+
+    /// Whether the device bound to this Pen node is hidden (#4438). False for an unbound node.
+    pub fn node_hidden(&self, pen_node_id: &str) -> bool {
+        self.bindings
+            .device_of(pen_node_id)
+            .is_some_and(|device| self.machine_hidden(&device))
+    }
+
+    /// Every hidden bound device id, sorted (#4438).
+    pub fn hidden_devices(&self) -> Vec<String> {
+        let mut devices = self.bindings.hidden_devices();
+        devices.sort();
+        devices
+    }
+
+    /// Hide or show a bound machine on this hub (#4438). Persisted before it is published; the link, binding and
+    /// cached cards stay, so unhiding shows the machine as it was.
+    pub fn set_machine_hidden(
+        self: &Arc<Self>,
+        device_id: &str,
+        hidden: bool,
+    ) -> Result<(), MachineEnableError> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err(MachineEnableError::NotFound);
+        }
+        if self.bindings.set_hidden(device_id, hidden)? {
+            self.notify_change();
+        }
+        Ok(())
+    }
+
     /// Persist the switch before publishing it and reconcile all links immediately.
     pub fn set_machine_enabled(
         self: &Arc<Self>,
@@ -405,7 +441,9 @@ impl PenLinks {
     }
 
     /// `open_machine`: authorize `device_id`, record it in `conn_id`'s recently opened list, connect or
-    /// reuse its authenticated Pen 2 peer link, and wait (bounded) for it to transition to connected.
+    /// reuse its authenticated Pen 2 peer link, and wait (bounded) for it to transition to connected. Once
+    /// connected it reads the peer's host status when none is cached, and fails with
+    /// [MachineOpError::StatusUnavailable] when that read fails.
     pub async fn open_machine(
         self: &Arc<Self>,
         conn_id: u64,
@@ -439,8 +477,8 @@ impl PenLinks {
         // Already connected -> reuse the authenticated link immediately; fetch status if missing.
         if self.is_member_connected(&pen_node_id) {
             if self.cached_status(&pen_node_id).is_none() {
-                let _ = self
-                    .fetch_host_status_for_member(&pen_node_id, device_id)
+                return self
+                    .read_status_after_connect(&pen_node_id, device_id)
                     .await;
             }
             return Ok(());
@@ -458,11 +496,11 @@ impl PenLinks {
                 return Ok(());
             }
             if self.is_member_connected(&pen_node_id) {
-                let _ = self
-                    .fetch_host_status_for_member(&pen_node_id, device_id)
+                let read = self
+                    .read_status_after_connect(&pen_node_id, device_id)
                     .await;
                 self.notify_change();
-                return Ok(());
+                return read;
             }
             if self.alerts.claimed(&pen_node_id).is_some() {
                 return Err(MachineOpError::IdentityMismatch);
@@ -482,6 +520,26 @@ impl PenLinks {
                     return Err(MachineOpError::Unreachable);
                 }
             }
+        }
+    }
+
+    /// Read the host status of a peer whose link is up, so the caller of `open_machine` has a sample to show. A
+    /// failed read is reported unless an earlier status is cached (the machine still has something to show);
+    /// identity and version refusals keep their own errors.
+    async fn read_status_after_connect(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+    ) -> Result<(), MachineOpError> {
+        match self
+            .fetch_host_status_for_member(pen_node_id, device_id)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(PeerStatusError::IdentityMismatch) => Err(MachineOpError::IdentityMismatch),
+            Err(PeerStatusError::VersionMismatch) => Err(MachineOpError::VersionMismatch),
+            Err(_) if self.cached_status(pen_node_id).is_some() => Ok(()),
+            Err(_) => Err(MachineOpError::StatusUnavailable),
         }
     }
 

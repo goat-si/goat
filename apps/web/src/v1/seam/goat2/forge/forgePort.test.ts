@@ -8,10 +8,8 @@ import type {
   PullRequestSummary,
 } from "@goat2/contracts-rs";
 import { HostCapabilityFeed } from "../../../../host/computerUsePermissions.ts";
-import { HostClient } from "../../../../host/client.ts";
-import { memoryStorage } from "../../../../host/outbox.ts";
-import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import { createHostForgePort, resolveThreadPullRequests } from "./forgePort.ts";
+import { makeHarness } from "./forgePortTestHarness.ts";
 import { getWorkspaceMutationRevision } from "../files/hostFiles.ts";
 
 const SAMPLE_PR: PullRequestSummary = {
@@ -71,25 +69,6 @@ const SAMPLE_GIT_ACTION: GitActionResult = {
   pr: { status: "created", number: 7712, url: SAMPLE_PR.url, summary: SAMPLE_PR },
 };
 
-function makeHarness() {
-  const sent: ClientFrame[] = [];
-  let frameCb: ((frame: HostFrame) => void) | null = null;
-  let stateCb: ((state: ConnectionState) => void) | null = null;
-  const transport: Transport = {
-    send(frame) { sent.push(frame); },
-    onFrame(cb) { frameCb = cb; return () => { frameCb = null; }; },
-    onState(cb) { stateCb = cb; return () => { stateCb = null; }; },
-    close() {},
-  };
-  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null });
-  return {
-    client,
-    sent,
-    open: () => stateCb?.("open"),
-    close: () => stateCb?.("closed"),
-    emit: (frame: HostFrame) => frameCb?.(frame),
-  };
-}
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
   it("gates issue reads and routes the issue identity to the host", async () => {
@@ -109,6 +88,24 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     const detail = { ...issue, url: "https://github.com/acme/web/issues/7", title: "Example", state: "open" as const, stateReason: null, body: "", commentCount: 0, author: null, labels: [], assignees: [] };
     h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { issue: detail } });
     await expect(pending).resolves.toEqual(detail); stop();
+  });
+  it("requests the repository parent only from a supporting host", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const status = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (status?.type !== "subscribe_host_status") throw new Error("missing status");
+    h.emit({ type: "host_status", subId: status.subId, forge: true, pullRequestMethods: [] } as HostFrame);
+    await expect(port.getRepositoryParent!({ cwd: "/repo", threadId: "t1" })).rejects.toThrow();
+    expect(h.sent.some((frame) => frame.type === "git_status")).toBe(false);
+    h.emit({ type: "host_status", subId: status.subId, forge: true, pullRequestMethods: ["git_repository_parent"] } as HostFrame);
+    const pending = port.getRepositoryParent!({ cwd: "/repo", threadId: "t1" });
+    const frame = h.sent.find((entry) => entry.type === "git_status");
+    if (frame?.type !== "git_status") throw new Error("missing parent request");
+    expect(frame.includeRepositoryParent).toBe(true);
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitStatus: { ...SAMPLE_GIT_STATUS, repositoryParent: ["fork/project", "upstream/project"] } } });
+    await expect(pending).resolves.toEqual({ repository: "fork/project", parent: "upstream/project" });
+    stop();
   });
   it("never sends new involvement values to an unknown peer or older host", async () => {
     const h = makeHarness(); h.open();
@@ -183,8 +180,18 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     const frame = h.sent.find((entry) => entry.type === "git_status");
     if (frame?.type !== "git_status") throw new Error("missing template read");
     expect(frame.prTemplatesBase).toBe("main");
+    expect(frame.prTemplatesTargetParent).toBeUndefined();
     h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitStatus: { ...SAMPLE_GIT_STATUS, prTemplates: [[".github/pull_request_template.md", "Body"]] } } });
     await expect(pending).resolves.toEqual([{ path: ".github/pull_request_template.md", body: "Body" }]);
+    await expect(port.getPrTemplates?.({ cwd: "/repo", targetParent: true })).rejects.toThrow();
+    expect(h.sent.filter((entry) => entry.type === "git_status")).toHaveLength(1);
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, pullRequestMethods: ["git_create_pr_templates", "git_create_pr_fork"] } as HostFrame);
+    const parent = port.getPrTemplates?.({ cwd: "/repo", targetParent: true });
+    const parentFrame = h.sent.filter((entry) => entry.type === "git_status").at(-1);
+    if (parentFrame?.type !== "git_status") throw new Error("missing parent template read");
+    expect(parentFrame).toMatchObject({ prTemplatesBase: "", prTemplatesTargetParent: true });
+    h.emit({ type: "command_result", reqId: parentFrame.reqId, ok: true, value: { gitStatus: { ...SAMPLE_GIT_STATUS, prTemplates: [] } } });
+    await expect(parent).resolves.toEqual([]);
     stop();
   });
   it("does not let an old PR detail read overwrite a live update", async () => {

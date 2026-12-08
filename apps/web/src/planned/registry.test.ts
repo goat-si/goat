@@ -53,7 +53,10 @@ describe("planned/registry.ts consistency", () => {
       expect(keys.has(liveKey)).toBe(false);
     }
 
-    const threadMode = readFileSync(join(SRC_ROOT, "threads/ThreadMode.tsx"), "utf8");
+    const threadModeDir = join(SRC_ROOT, "threads/thread-mode");
+    const threadMode = [join(SRC_ROOT, "threads/ThreadMode.tsx"), ...readdirSync(threadModeDir).map((name) => join(threadModeDir, name))]
+      .map((file) => readFileSync(file, "utf8"))
+      .join("\n");
     const threadFrame = readFileSync(join(SRC_ROOT, "threads/ThreadFrame.tsx"), "utf8");
     expect(threadMode).not.toContain('plannedProps("thread-details")');
     expect(threadFrame).not.toContain("{...menu}");
@@ -68,7 +71,10 @@ describe("planned/registry.ts consistency", () => {
   });
 
   it("omits the empty Machines placeholder section from the bot Overview panel", () => {
-    const app = readFileSync(join(SRC_ROOT, "App.tsx"), "utf8");
+    // The app shell is App.tsx and the modules it re-exports from src/app/.
+    const app = [join(SRC_ROOT, "App.tsx"), ...readdirSync(join(SRC_ROOT, "app")).filter((f) => f.endsWith(".tsx")).map((f) => join(SRC_ROOT, "app", f))]
+      .map((file) => readFileSync(file, "utf8"))
+      .join("\n");
     expect(app).not.toContain('<P.PanelSection label="Machines"');
   });
 

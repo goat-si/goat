@@ -547,6 +547,7 @@ impl Shared {
             let mut updated_tool_id: Option<String> = None;
             let mut user_wake_text: Option<String> = None;
             let mut substantive_turn_output = false;
+            let mut assistant_message_output = false;
             {
                 let mut turn = state.turn.as_mut().map(|t| TurnRef {
                     turn_id: &t.turn_id,
@@ -661,6 +662,7 @@ impl Shared {
                         }
                         "agent_message_chunk" | "agent_message" => {
                             substantive_turn_output = true;
+                            assistant_message_output = true;
                             if let Some(turn) = turn.as_mut() {
                                 turn.projector.apply(update, &mut out);
                             }
@@ -678,6 +680,22 @@ impl Shared {
                     active.transcript_settle_armed = true;
                     if !active.schedule_tool_calls.is_empty() {
                         active.schedule_settle_ready = true;
+                    }
+                }
+                // NEW-P1-STEER: assistant reply text arriving after every prior prompt RPC
+                // finished proves the agent read and answered the steer (without violating
+                // STEER-01 when a tool_call/echo precedes a silent permission refusal).
+                if assistant_message_output
+                    && !active.interrupted
+                    && active.permission_decline_without_reply().is_none()
+                {
+                    let completed_steers = active.take_steers_consumed_by_reply();
+                    if !completed_steers.is_empty() {
+                        out.push(EngineEvent::SteerUpdated {
+                            turn_id: active.turn_id.clone(),
+                            input_ids: completed_steers,
+                            status: SteerStatus::Completed,
+                        });
                     }
                 }
                 if let Some(text) = user_wake_text.as_deref() {

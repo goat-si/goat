@@ -1,6 +1,7 @@
 // Adapted from v1 apps/web/src/components/device/DevicePanel.tsx @ 916b5ccc1b2:
-// Stage 1 focuses on Local Mac iOS Simulators, adds a safe 2-step Erase simulator action
-// (never creating simulators), and keeps devices docked (GOAT 2 has no mini player).
+// Supports iOS simulators, Android emulators, and physical iOS/Android devices,
+// adds a safe 2-step Erase simulator action for iOS simulators only (never creating
+// simulators), and keeps devices docked (GOAT 2 has no mini player).
 import { useWebT } from "~/seam/goat2/device/webI18n";
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
 import { AuthSettingsWriteScope } from "@goat/contracts";
@@ -89,6 +90,7 @@ export function DevicePanel(props: {
   const pause = useAtomCommand(deviceEnvironment.physicalPause, { reportFailure: false });
   const resume = useAtomCommand(deviceEnvironment.physicalResume, { reportFailure: false });
   const resumeAndroid = useAtomCommand(deviceEnvironment.androidResume, { reportFailure: false });
+  const resumeDevice = useAtomCommand(deviceEnvironment.resume, { reportFailure: false });
   const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const [runtimeAuthPending, setRuntimeAuthPending] = useState<"resume" | "takeover" | "stop" | null>(null);
   const [runtimeAuthError, setRuntimeAuthError] = useState<string | null>(null);
@@ -271,6 +273,7 @@ export function DevicePanel(props: {
   };
 
   const eraseDevice = async (device: DeviceSummary) => {
+    if (device.physical || device.platform !== "ios") return;
     setStopError(undefined);
     setConfirmEraseKey(null);
     const key = stoppingKey(device);
@@ -584,7 +587,7 @@ export function DevicePanel(props: {
                                   <span className="truncate text-xs text-muted-foreground">
                                     {`${state.hosts.find((host) => host.id === device.hostId)?.label ?? "This machine"} · ${device.version} · ${t(device.booted ? "deviceUi.running" : "deviceUi.stopped")}`}
                                   </span>
-                                  {device.physical ? <span className="inline-flex self-start items-center gap-1 rounded-full border px-2 py-0.5 text-xs">{t("deviceUi.physical")}{meta.transport ? ` · ${meta.transport === "usb" ? "USB" : "Wi-Fi"}` : ""}{device.platform === "android" && meta.paused === true ? ` · ${t("settings.deviceSettings.devicePaused")}` : ""}</span> : null}
+                                  {device.physical ? <span className="inline-flex self-start items-center gap-1 rounded-full border px-2 py-0.5 text-xs">{t("deviceUi.physical")}{meta.transport ? ` · ${meta.transport === "usb" ? "USB" : "Wi-Fi"}` : ""}{meta.paused === true ? ` · ${t("settings.deviceSettings.devicePaused")}` : ""}</span> : meta.paused === true ? <span className="inline-flex self-start items-center gap-1 rounded-full border px-2 py-0.5 text-xs">{t("settings.deviceSettings.devicePaused")}</span> : null}
                                   <DeviceOwnership
                                     environmentId={environmentId}
                                     threadId={threadId}
@@ -613,6 +616,30 @@ export function DevicePanel(props: {
                                   </div>
                                 ) : (
                                   <>
+                                    {!device.physical && meta.paused === true ? (
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={!canConfigure || busyRow || physicalPending.has(key)}
+                                        onClick={() =>
+                                          void runPhysicalAction(device, async () => {
+                                            const result = await resumeDevice({
+                                              environmentId,
+                                              input: { deviceId: device.id, hostId: device.hostId },
+                                            });
+                                            if (result._tag === "Failure") {
+                                              toastManager.add({
+                                                type: "error",
+                                                title: t("deviceUi.resumeFailed", { device: device.name }),
+                                                description: formatEnvironmentQueryError(result.cause),
+                                              });
+                                            }
+                                          })
+                                        }
+                                      >
+                                        {t("deviceUi.resume")}
+                                      </Button>
+                                    ) : null}
                                     {device.physical && device.platform === "android" && meta.paused === true ? (
                                       <Button
                                         variant="outline"
@@ -691,7 +718,7 @@ export function DevicePanel(props: {
                                         </Tooltip>
                                       )
                                     ) : null}
-                                    {!device.physical ? (
+                                    {!device.physical && device.platform === "ios" ? (
                                       <Tooltip>
                                         <TooltipTrigger
                                           render={

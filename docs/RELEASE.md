@@ -152,8 +152,9 @@ Matching v1 `.github/workflows/goat-nightly.yml:9-15`, stable promotion builds f
 Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `prepare` job (before scheduling any build runner) enforce gates fail-closed with no bypass flag:
 
 1. **Ancestry on `goat2`**: `<sha>` resolves to a 40-character commit on `origin/goat2` (`compare/goat2...<sha>` is `behind` or `identical` with `ahead_by == 0`, plus local `git merge-base --is-ancestor` in `scripts/goat2-release.ts`).
-2. **Exact-commit green full GitHub Actions `CI` run**: A completed, successful `ci.yml` workflow run on `goat-si/goat` for the exact `<sha>` where all 6 required jobs passed (`status == "completed"` and `conclusion == "success"`). Push and pull-request runs carry only the fast checks and never have these jobs, so only a dispatched `lane=full` run satisfies this gate (see [Full CI before a release](#0-full-ci-before-a-release)):
+2. **Exact-commit green full GitHub Actions `CI` run**: A completed, successful `ci.yml` workflow run on `goat-si/goat` for the exact `<sha>` where all 7 required jobs passed (`status == "completed"` and `conclusion == "success"`). Push and pull-request runs carry only the fast checks and never have these jobs, so only a dispatched `lane=full` run satisfies this gate (see [Full CI before a release](#0-full-ci-before-a-release)):
    - `Rust`
+   - `Cross-platform` (Windows cross-lint, Windows unit tests, macOS lint & tests)
    - `Pen (Go)`
    - `Web & Desktop`
    - `Web browser`
@@ -204,13 +205,25 @@ macOS Developer ID signing and Apple notarization run exclusively on the self-ho
     - **`goat2-release-assemble`**: deployment tags `goat2-v*` and `goat2-dryrun-v*`; holds `GOAT2_RELEASE_ED25519_PRIVATE_KEY` as an environment secret.
     - **`goat2-release-publish`**: deployment tags strictly `goat2-v*` (never `goat2-dryrun-v*`). (`GOAT_RELEASES_APP_ID` and `GOAT_RELEASES_APP_PRIVATE_KEY` remain repository-level secrets because v1 release workflows also read them.)
 
+## iOS TestFlight: Simulator Boot Gate
+
+The iOS app ships through TestFlight separately from the desktop release (runbook:
+[`docs/operations/mobile-testflight-goat2.md`](./operations/mobile-testflight-goat2.md)). Before any
+TestFlight upload, the same head must pass the simulator boot gate:
+`node scripts/mobile-testflight.ts --simulator` builds the Hermes Release bundle as an unsigned
+simulator app, which is installed and launched on `GOAT Dev iPhone` (or `iPhone 17e`). It must get past
+the splash screen into the live UI with 0 JS errors, and its screenshot is kept as evidence. A failed or
+skipped gate blocks the upload: Build 29945313 crashed on the splash screen because of a Hermes-only
+`Intl.PluralRules` path (#4433). Mobile PRs also carry a simulator screenshot (the PR Evidence check
+enforces it).
+
 ## Step-by-Step Release Commands
 
 Always run from a clean checkout at the exact commit you are releasing (`git fetch origin && git checkout <sha>`).
 
 ### 0. Full CI before a release
 
-A push to `goat2` runs only the fast CI checks (Repo Hygiene, `Fast TypeScript checks`: `pnpm -r typecheck` and `pnpm check:ratchets`, `Fast Rust check`: `cargo fmt --check` and `cargo check --workspace --all-targets --locked`). Before a release (nightly, dry run or stable), dispatch the full suite on the candidate SHA and wait for it to be green:
+A PR merge to `goat2` runs no CI job (force pushes and direct pushes/branch merges run the fast subset; each PR already passed the fast CI checks on its exact head: Repo Hygiene, `Fast TypeScript checks`: `pnpm -r typecheck` and `pnpm check:ratchets`, `Fast Rust check`: `cargo fmt --check` and `cargo check --workspace --all-targets --locked`). Before a release (nightly, dry run or stable), dispatch the full suite on the candidate SHA and wait for it to be green:
 
 ```bash
 scripts/ci-full.sh <40-char-sha>        # pushes ci/full-<sha12> at that commit, then dispatches ci.yml lane=full there

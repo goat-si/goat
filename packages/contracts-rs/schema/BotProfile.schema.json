@@ -232,6 +232,22 @@
       ],
       "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
     },
+    "RuntimeMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
@@ -294,6 +310,17 @@
     },
     "role": {
       "$ref": "#/$defs/BotRole"
+    },
+    "runtimeMode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RuntimeMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The runtime mode this bot's own `bot` thread runs with (Settings > Bots & Channels, the\nbot chat's runtime mode picker, `bot.update`). Absent = the host default\n(full-access, docs/DECISIONS.md). It controls only how the bot's tool calls are\napproved; it never widens the bot's capabilities, tools or memory isolation."
     },
     "sessionThreadId": {
       "$ref": "#/$defs/ThreadId",

@@ -40,6 +40,17 @@ const SETTINGS_WRITE_SCOPE: &str = "settings.write";
 const MACHINE_FORGET_SCOPE: &str = "machine.forget";
 const BOT_WRITE_SCOPE: &str = "bot.write";
 
+/// The runtime mode as the composer picker names it.
+fn runtime_mode_label(mode: &goat2_contracts::RuntimeMode) -> &'static str {
+    match mode {
+        goat2_contracts::RuntimeMode::ApprovalRequired => "Supervised",
+        goat2_contracts::RuntimeMode::AutoAcceptEdits => "Auto-accept edits",
+        goat2_contracts::RuntimeMode::Auto => "Auto",
+        goat2_contracts::RuntimeMode::FullAccess => "Full access",
+        goat2_contracts::RuntimeMode::Unknown(_) => "an unknown mode",
+    }
+}
+
 #[derive(Debug, Clone)]
 struct GatePolicy {
     scope: String,
@@ -91,13 +102,43 @@ impl GatePolicy {
                         false,
                     ));
                 }
+                // #4407: a runtime mode rides after the digest (`<digest>@<mode>`) so the card
+                // names the approval policy the person grants the bot.
+                let mode = match digest.split_once('@') {
+                    Some((_, mode)) => {
+                        match serde_json::from_value::<goat2_contracts::RuntimeMode>(
+                            serde_json::Value::String(mode.to_owned()),
+                        )
+                        .unwrap_or_else(|_| goat2_contracts::RuntimeMode::Unknown(mode.to_owned()))
+                        {
+                            goat2_contracts::RuntimeMode::Unknown(_) => {
+                                return Err(SurfaceResult::err(
+                                    ErrorCode::InvalidRequest,
+                                    "invalid_request",
+                                    "bot.update names an unknown runtime mode.",
+                                    false,
+                                ));
+                            }
+                            known => Some(known),
+                        }
+                    }
+                    None => None,
+                };
+                let mode_detail = mode
+                    .map(|mode| {
+                        format!(
+                            " It also sets the bot's runtime mode to {}: how its tool calls are approved from now on.",
+                            runtime_mode_label(&mode)
+                        )
+                    })
+                    .unwrap_or_default();
                 Ok(Self {
                     scope: format!("{BOT_WRITE_SCOPE}:update:{bot_id}:{digest}"),
                     full_access_bypass: false,
                     allow_session: false,
                     summary: "Allow this agent to update bot configuration?".to_owned(),
                     detail: format!(
-                        "The agent wants to modify bot '{bot_id}' via bot.update (including any name, purpose, model, face, or instructions changes). Approve only if you verified the requested changes."
+                        "The agent wants to modify bot '{bot_id}' via bot.update (including any name, purpose, model, face, instructions, or runtime mode changes).{mode_detail} Approve only if you verified the requested changes."
                     ),
                     handoff_title: format!(
                         "Updating bot '{bot_id}' always requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer."
@@ -186,6 +227,18 @@ impl GatePolicy {
                     ),
                 })
             }
+            "machine.hide" | "machine.unhide" => Ok(Self {
+                scope: SETTINGS_WRITE_SCOPE.to_owned(),
+                full_access_bypass: true,
+                allow_session: true,
+                summary: "Allow this agent to hide or show a machine?".to_owned(),
+                detail: format!(
+                    "The agent wants to run {path} to change whether a bound machine shows in this host's fleet views."
+                ),
+                handoff_title: format!(
+                    "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                ),
+            }),
             _ => {
                 if let Some((node_id, label)) = target
                     .and_then(|t| t.strip_prefix("host:"))

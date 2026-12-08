@@ -370,6 +370,21 @@ describe("GOAT 2 bot frames and channel bot methods", () => {
     expect(res.sent[2]).not.toHaveProperty("excludeSharedMemory");
   });
 
+  it("preserves and sends a bot runtime mode", async () => {
+    expect(toV1BotProfile({ ...MEMBER_BOT, runtimeMode: "auto" }, "machine")).toHaveProperty("runtimeMode", "auto");
+    const result = await run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({ command: (frame) => frame.type === "update_bot"
+        ? { type: "command_result", ok: true, value: { bot: { ...MEMBER_BOT, ...(frame.runtimeMode !== undefined ? { runtimeMode: frame.runtimeMode } : {}) } } }
+        : { type: "command_result", ok: true } });
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* wire.hello;
+      const updated = yield* updateGoat2Bot(wire, { botId: BotId.make("bot-ops"), runtimeMode: "auto" });
+      return { updated, sent: host.sent };
+    })));
+    expect(result.sent).toContainEqual(expect.objectContaining({ type: "update_bot", runtimeMode: "auto" }));
+    expect(result.updated.bot.runtimeMode).toBe("auto");
+  });
+
   it("maps archivedAt to state: 'deleted' and wires channel.deleteBot / channel.restoreBot to archive_bot / restore_bot", async () => {
     const active = toV1BotProfile(MEMBER_BOT, "machine");
     expect(active.state).toBe("active");

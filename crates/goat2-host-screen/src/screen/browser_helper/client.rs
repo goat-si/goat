@@ -1,0 +1,477 @@
+//! The public [BrowserHelperClient], its generation state machine types and its call API.
+
+use super::*;
+
+/// Lazily spawned client supervising a single `@goat2/browser-helper` Node process at a time.
+pub struct BrowserHelperClient {
+    pub(super) inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for BrowserHelperClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserHelperClient")
+            .field("readiness", &self.readiness())
+            .finish_non_exhaustive()
+    }
+}
+
+pub(super) struct InitBackoff {
+    pub(super) failed_until: Option<Instant>,
+    pub(super) duration: Duration,
+}
+
+pub(super) struct BrowserProbeCache {
+    pub(super) readiness: Option<BrowserHelperReadiness>,
+    pub(super) verified: bool,
+    pub(super) checked_at: Instant,
+    pub(super) ttl: Duration,
+}
+
+pub(super) struct Inner {
+    pub(super) config: BrowserHelperConfig,
+    /// Random per client instance (16 lowercase hex, not secret): request ids name it so a
+    /// restarted host never reuses an id in the helper's receipt ledger.
+    pub(super) start: String,
+    pub(super) closed: AtomicBool,
+    pub(super) machine: Mutex<Machine>,
+    pub(super) gen_counter: AtomicU64,
+    pub(super) changed: watch::Sender<u64>,
+    pub(super) init_backoff: Mutex<InitBackoff>,
+    pub(super) browser_probe: Mutex<BrowserProbeCache>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let Ok(machine) = self.machine.get_mut()
+            && let Machine::Starting(g) | Machine::Ready(g) | Machine::Stopping(g) = machine
+        {
+            g.retire();
+        }
+    }
+}
+
+pub(super) enum Machine {
+    Stopped,
+    Starting(Arc<Generation>),
+    Ready(Arc<Generation>),
+    Stopping(Arc<Generation>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GenStatus {
+    Starting,
+    Ready,
+    Dead,
+}
+
+pub(super) enum ReadyError {
+    Deadline,
+    Unavailable,
+}
+
+pub(super) enum PendingReply {
+    Rpc(Result<Value, RpcError>),
+    NotSent,
+}
+
+pub(super) enum RpcError {
+    BrowserNotInstalled,
+    Remote,
+}
+
+pub(super) struct CancelNotice {
+    pub(super) wire_id: u64,
+    pub(super) request_id: Option<ScreenRelayRequestId>,
+}
+
+pub(super) struct PendingCall {
+    pub(super) answer: oneshot::Sender<PendingReply>,
+    pub(super) deadline: Instant,
+    pub(super) written: bool,
+    pub(super) is_shutdown: bool,
+    pub(super) request_id: Option<ScreenRelayRequestId>,
+}
+
+pub(super) enum OutboundPayload {
+    Raw {
+        method: &'static str,
+        params: Value,
+    },
+    TabRequest {
+        request_id: ScreenRelayRequestId,
+        thread_key: ScreenRelayThreadKey,
+        request: Box<ScreenTabRequest>,
+        allowed_upload_roots: Vec<String>,
+    },
+}
+
+pub(super) struct OutboundFrame {
+    pub(super) wire_id: u64,
+    pub(super) deadline: Instant,
+    pub(super) payload: OutboundPayload,
+}
+
+pub(super) struct Generation {
+    pub(super) owner: Weak<Inner>,
+    pub(super) gen_seq: u64,
+    pub(super) epoch: OnceLock<ScreenRelayEpoch>,
+    pub(super) next_wire_id: AtomicU64,
+    pub(super) next_req_seq: AtomicU64,
+    pub(super) pending: Mutex<HashMap<u64, PendingCall>>,
+    pub(super) writer: mpsc::Sender<OutboundFrame>,
+    pub(super) cancel_writer: mpsc::UnboundedSender<CancelNotice>,
+    pub(super) status: watch::Sender<GenStatus>,
+    pub(super) stop: watch::Sender<bool>,
+    pub(super) reader_done: watch::Sender<bool>,
+    pub(super) retired: AtomicBool,
+    pub(super) closing: AtomicBool,
+}
+
+pub(super) struct PendingGuard<'a> {
+    pub(super) generation: &'a Generation,
+    pub(super) wire_id: u64,
+}
+
+impl PendingGuard<'_> {
+    pub(super) fn take_with_cancel(&self, cancel_if_written: bool) -> Option<bool> {
+        let removed = {
+            let mut pending = self
+                .generation
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.remove(&self.wire_id)
+        };
+        let call = removed?;
+        if call.written
+            && cancel_if_written
+            && call.request_id.is_some()
+            && !self.generation.retired.load(Ordering::SeqCst)
+        {
+            let _ = self.generation.cancel_writer.send(CancelNotice {
+                wire_id: self.wire_id,
+                request_id: call.request_id,
+            });
+        }
+        Some(call.written)
+    }
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.take_with_cancel(true);
+    }
+}
+
+pub(super) type SpawnedGeneration = (
+    Arc<Generation>,
+    Child,
+    ChildStdin,
+    ChildStdout,
+    mpsc::Receiver<OutboundFrame>,
+    mpsc::UnboundedReceiver<CancelNotice>,
+);
+
+impl BrowserHelperClient {
+    /// Creates a browser helper client; no child process is started until the first [Self::send]
+    /// or [Self::probe].
+    pub fn new(config: BrowserHelperConfig) -> Self {
+        use rand::RngCore;
+        let start = format!("{:016x}", rand::rng().next_u64());
+        let (changed, _) = watch::channel(0);
+        Self {
+            inner: Arc::new(Inner {
+                config,
+                start,
+                closed: AtomicBool::new(false),
+                machine: Mutex::new(Machine::Stopped),
+                gen_counter: AtomicU64::new(0),
+                changed,
+                init_backoff: Mutex::new(InitBackoff {
+                    failed_until: None,
+                    duration: INIT_FAILURE_BACKOFF,
+                }),
+                browser_probe: Mutex::new(BrowserProbeCache {
+                    readiness: None,
+                    verified: false,
+                    checked_at: Instant::now(),
+                    ttl: BINARY_PROBE_TTL,
+                }),
+            }),
+        }
+    }
+
+    /// Returns whether [Self::shutdown] has permanently closed this client.
+    pub fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_init_failure_backoff(&self, duration: Duration) {
+        self.inner
+            .init_backoff
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .duration = duration;
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_init_backoff_deadline_for_test(&self, until: Instant) {
+        self.inner
+            .init_backoff
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .failed_until = Some(until);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_binary_probe_ttl(&self, ttl: Duration) {
+        self.inner
+            .browser_probe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ttl = ttl;
+    }
+
+    /// Fast synchronous readiness check for truthful `tabs_ready` reporting.
+    ///
+    /// Returns `HelperUnavailable` if shut down or backed off after a spawn/`initialize` failure.
+    /// Otherwise returns the cached authoritative or disk-probed status, re-checking disk once the
+    /// probe TTL expires (including after a previous `BrowserNotInstalled` result so a newly
+    /// installed Chromium binary is picked up without restarting the host).
+    pub fn readiness(&self) -> BrowserHelperReadiness {
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return BrowserHelperReadiness::HelperUnavailable;
+        }
+        if self.inner.is_init_backed_off() {
+            return BrowserHelperReadiness::HelperUnavailable;
+        }
+        let now = Instant::now();
+        {
+            let cache = self
+                .inner
+                .browser_probe
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(readiness) = cache.readiness {
+                let still_fresh = (cache.verified && readiness == BrowserHelperReadiness::Ready)
+                    || now.saturating_duration_since(cache.checked_at) < cache.ttl;
+                if still_fresh {
+                    return readiness;
+                }
+            }
+        }
+        let probed = if !self.inner.config.helper_files_present() {
+            BrowserHelperReadiness::HelperUnavailable
+        } else if self.inner.config.has_browser_binary() {
+            BrowserHelperReadiness::Ready
+        } else {
+            BrowserHelperReadiness::BrowserNotInstalled
+        };
+        let mut cache = self
+            .inner
+            .browser_probe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !(cache.verified && cache.checked_at > now) {
+            cache.readiness = Some(probed);
+            cache.verified = false;
+            cache.checked_at = Instant::now();
+        }
+        probed
+    }
+
+    /// Sends one tab request to the headless browser helper, lazily spawning it if needed.
+    pub async fn send(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+    ) -> TabSend {
+        self.send_with_upload_roots(thread_key, request, deadline, &[])
+            .await
+    }
+
+    /// Sends one tab request with authorized local upload roots for defense-in-depth containment.
+    pub async fn send_with_upload_roots(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+        upload_roots: &[PathBuf],
+    ) -> TabSend {
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return TabSend::Unavailable;
+        }
+        if Instant::now() >= deadline {
+            return TabSend::NotSent;
+        }
+        let generation = match self.inner.ready(deadline).await {
+            Ok(gen_arc) => gen_arc,
+            Err(ReadyError::Deadline) => return TabSend::NotSent,
+            Err(ReadyError::Unavailable) => return TabSend::Unavailable,
+        };
+        let Some(epoch) = generation.epoch.get() else {
+            return TabSend::Unavailable;
+        };
+        let req_seq = generation.next_req_seq.fetch_add(1, Ordering::Relaxed);
+        if req_seq == 0 || req_seq > SEQ_MAX {
+            return TabSend::Unavailable;
+        }
+        let Some(req_id) = ScreenRelayRequestId::new(format!(
+            "{}.host{}-{}:{}",
+            epoch.as_str(),
+            self.inner.start,
+            generation.gen_seq,
+            req_seq
+        )) else {
+            return TabSend::Unavailable;
+        };
+        let expected_receipt_for = match &request {
+            ScreenTabRequest::Receipt { request_id } => request_id.as_str().to_owned(),
+            _ => req_id.as_str().to_owned(),
+        };
+        let allowed_upload_roots: Vec<String> = upload_roots
+            .iter()
+            .filter_map(|p| p.to_str().filter(|s| !s.is_empty()).map(str::to_owned))
+            .collect();
+        let payload = OutboundPayload::TabRequest {
+            request_id: req_id,
+            thread_key: thread_key.clone(),
+            request: Box::new(request),
+            allowed_upload_roots,
+        };
+        match generation.call_payload(payload, deadline, false).await {
+            CallOutcome::NotSent => TabSend::NotSent,
+            CallOutcome::NoAnswer => TabSend::NoAnswer,
+            CallOutcome::BrowserNotInstalled => {
+                self.inner.record_verified_browser(false);
+                TabSend::Answered(ScreenTabOutcome::Refused {
+                    reason: ScreenTabRefusalReason::Unavailable,
+                    receipt: None,
+                })
+            }
+            CallOutcome::Answered(result) => {
+                let Some(outcome_value) = result.get("outcome") else {
+                    generation.retire();
+                    return TabSend::NoAnswer;
+                };
+                let Ok(outcome) = serde_json::from_value::<ScreenTabOutcome>(outcome_value.clone())
+                else {
+                    generation.retire();
+                    return TabSend::NoAnswer;
+                };
+                let receipt = match &outcome {
+                    ScreenTabOutcome::Ok { receipt, .. }
+                    | ScreenTabOutcome::Refused { receipt, .. } => receipt.as_ref(),
+                    _ => None,
+                };
+                let outcome =
+                    if receipt.is_some_and(|r| r.request_id.as_str() != expected_receipt_for) {
+                        ScreenTabOutcome::Unknown {
+                            reason: ScreenTabUnknownReason::NotInLedger,
+                        }
+                    } else {
+                        outcome
+                    };
+                TabSend::Answered(outcome)
+            }
+        }
+    }
+
+    /// Queries the helper's `probe` method and refreshes cached browser availability.
+    pub async fn probe(&self, deadline: Instant) -> BrowserHelperReadiness {
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return BrowserHelperReadiness::HelperUnavailable;
+        }
+        if Instant::now() >= deadline {
+            return BrowserHelperReadiness::HelperUnavailable;
+        }
+        let Ok(generation) = self.inner.ready(deadline).await else {
+            return BrowserHelperReadiness::HelperUnavailable;
+        };
+        match generation
+            .call_payload(
+                OutboundPayload::Raw {
+                    method: "probe",
+                    params: json!({}),
+                },
+                deadline,
+                false,
+            )
+            .await
+        {
+            CallOutcome::Answered(result) => {
+                let Some(available) = result.get("browserAvailable").and_then(Value::as_bool)
+                else {
+                    generation.retire();
+                    return BrowserHelperReadiness::HelperUnavailable;
+                };
+                self.inner.record_verified_browser(available);
+                if available {
+                    BrowserHelperReadiness::Ready
+                } else {
+                    BrowserHelperReadiness::BrowserNotInstalled
+                }
+            }
+            CallOutcome::BrowserNotInstalled => {
+                self.inner.record_verified_browser(false);
+                BrowserHelperReadiness::BrowserNotInstalled
+            }
+            CallOutcome::NotSent | CallOutcome::NoAnswer => {
+                BrowserHelperReadiness::HelperUnavailable
+            }
+        }
+    }
+
+    /// Gracefully shuts down any running helper generation, closing stdin and reaping the child
+    /// process group. Permanently closes the client so no subsequent request can respawn a child.
+    pub async fn shutdown(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
+        let generation = {
+            let mut machine = self.inner.machine.lock().unwrap_or_else(|e| e.into_inner());
+            let generation = match &*machine {
+                Machine::Starting(g) | Machine::Ready(g) | Machine::Stopping(g) => Some(g.clone()),
+                Machine::Stopped => None,
+            };
+            if let Some(g) = &generation {
+                g.closing.store(true, Ordering::SeqCst);
+                *machine = Machine::Stopping(g.clone());
+            }
+            self.inner.notify();
+            generation
+        };
+        let Some(generation) = generation else {
+            return;
+        };
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        if !generation.retired.load(Ordering::SeqCst) {
+            let _ = generation
+                .call_payload(
+                    OutboundPayload::Raw {
+                        method: "shutdown",
+                        params: json!({}),
+                    },
+                    deadline,
+                    true,
+                )
+                .await;
+        }
+        generation.retire();
+        let mut changed = self.inner.changed.subscribe();
+        let _ = tokio::time::timeout_at(deadline, async {
+            loop {
+                if matches!(
+                    *self.inner.machine.lock().unwrap_or_else(|e| e.into_inner()),
+                    Machine::Stopped
+                ) {
+                    break;
+                }
+                if changed.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+}

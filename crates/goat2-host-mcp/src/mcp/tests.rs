@@ -305,6 +305,14 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("machine.complete_drain");
         SurfaceResult::ok(json!({}))
     }
+    async fn machine_hide(&self, _: &api::Caller, _: api::MachineHideArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.hide");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn machine_unhide(&self, _: &api::Caller, _: api::MachineHideArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.unhide");
+        SurfaceResult::ok(json!({}))
+    }
     async fn machine_placement(
         &self,
         _: &api::Caller,
@@ -2107,6 +2115,9 @@ fn registry_examples_decode() {
                 "machine.complete_drain" => {
                     serde_json::from_value::<api::MachineCompleteDrainArgs>(a).map(|_| ())
                 }
+                "machine.hide" | "machine.unhide" => {
+                    serde_json::from_value::<api::MachineHideArgs>(a).map(|_| ())
+                }
                 "machine.placement" => {
                     serde_json::from_value::<api::MachinePlacementArgs>(a).map(|_| ())
                 }
@@ -2775,6 +2786,7 @@ fn registry_schema_fields_match_structs() {
             "machine.uncordon" => fields::<api::MachineUncordonArgs>(e),
             "machine.drain" => fields::<api::MachineDrainArgs>(e),
             "machine.complete_drain" => fields::<api::MachineCompleteDrainArgs>(e),
+            "machine.hide" | "machine.unhide" => fields::<api::MachineHideArgs>(e),
             "machine.placement" => fields::<api::MachinePlacementArgs>(e),
             "thread.report_result" => fields::<api::ReportResultArgs>(e),
             "user.send" => fields::<api::UserSendArgs>(e),
@@ -3212,6 +3224,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "machine.uncordon"
                 | "machine.drain"
                 | "machine.complete_drain"
+                | "machine.hide"
+                | "machine.unhide"
                 | "machine.placement"
                 | "memory.search"
                 | "memory.read"
@@ -4963,6 +4977,8 @@ async fn control_plane_paths_are_discoverable_via_describe() {
         "machine.uncordon",
         "machine.drain",
         "machine.complete_drain",
+        "machine.hide",
+        "machine.unhide",
         "machine.placement",
     ];
     for chunk in expected.chunks(10) {
@@ -5000,6 +5016,8 @@ async fn control_plane_paths_are_discoverable_via_describe() {
                 "machine.uncordon",
                 "machine.drain",
                 "machine.complete_drain",
+                "machine.hide",
+                "machine.unhide",
                 "machine.placement",
                 "machine.color_set",
             ],
@@ -5196,6 +5214,16 @@ async fn control_plane_pre_validation_refuses_invalid_inputs_before_caller() {
         (
             "machine.complete_drain",
             json!({"nodeId": " ", "clientRequestId": "k10"}),
+        ),
+        // #4438: a drain call names its machine by nodeId or host; neither, or a blank host, is refused.
+        ("machine.drain", json!({"clientRequestId": "k11"})),
+        (
+            "machine.cordon",
+            json!({"host": "  ", "clientRequestId": "k12"}),
+        ),
+        (
+            "machine.hide",
+            json!({"nodeId": " ", "clientRequestId": "k13"}),
         ),
         ("machine.placement", json!({"platform": "   "})),
     ] {

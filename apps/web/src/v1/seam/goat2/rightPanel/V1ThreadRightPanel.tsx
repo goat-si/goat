@@ -694,7 +694,7 @@ function PresentRightPanel(
         </div>
       )
       : null
-  ) : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} />
+  ) : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} />
   : worktreeNotice !== null &&
     (activeSurface.kind === "files" ||
       activeSurface.kind === "file" ||

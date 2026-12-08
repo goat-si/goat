@@ -11,8 +11,6 @@ import {
 
 export interface UiState {
   mode: "bots" | "threads" | "settings" | "inbox" | "fleet" | "usage" | "routines" | "pulls" | "artifacts";
-  /** The artifact open in the Artifacts destination (GOAT Artifacts P1-D); machine null: this machine. */
-  artifact?: { readonly artifactId: string; readonly machine: { readonly nodeId: string; readonly name: string } | null } | null;
   /** Fleet's tab (Table, Devices, Routing, Analysis); Table by default. */
   fleetTab?: "table" | "devices" | "routing" | "analysis";
   botId: string;

@@ -3,7 +3,6 @@
   "planned.aria": "Geplant: {what}",
   "planned.files-archive": "Listen Sie auf, was in Zip-Archiven und SQLite-Dateien enthalten ist",
   "planned.files-office": "Vorschau von Word-, Excel- und PowerPoint-Dateien",
-  "planned.machines": "Wählen Sie die Maschinen aus, auf denen Ihre Bots laufen, und aktivieren Sie sie",
   "planned.machines-add": "Fügen Sie eine Maschine über SSH oder einen Pairing-Link hinzu",
   "planned.machines-connect": "Lassen Sie Telefone und Computer mit diesem Gerät koppeln",
   "planned.machines-pairing": "Geräte koppeln und widerrufen",
@@ -11,7 +10,6 @@
   "planned.machines-run-agents": "Wählen Sie aus, ob auf diesem Computer Agenten ausgeführt werden sollen",
   "planned.panel-pull-requests": "Pull Requests des Threads",
   "planned.pull-requests": "Pull Requests, die Ihre Bots geöffnet oder geprüft haben",
-  "planned.routines": "Zeitpläne und Auslöser, die Bots starten",
   "planned.tooltip": "{what} · noch nicht verfügbar",
   "planned.undecided": "Noch offen"
 }

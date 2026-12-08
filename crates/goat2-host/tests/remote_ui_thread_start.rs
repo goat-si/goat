@@ -503,6 +503,11 @@ async fn remote_options_return_peer_projects_and_enabled_providers() {
     let actual = result.machine_new_thread_options.expect("options value");
     assert_eq!(serde_json::to_value(&actual).unwrap()["prTemplates"], true);
     assert_eq!(
+        serde_json::to_value(&actual).unwrap()["repositoryParent"],
+        true
+    );
+    assert_eq!(serde_json::to_value(&actual).unwrap()["createPrFork"], true);
+    assert_eq!(
         actual.projects,
         b.host.watch_projects().unwrap().borrow().clone()
     );

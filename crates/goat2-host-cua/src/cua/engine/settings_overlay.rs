@@ -23,35 +23,36 @@ impl CuaAppEngine {
         }
     }
 
-    /// Formats the `computer_use_driver_missing` error with an honest diagnostic when the host
-    /// executable runs outside a GOAT 2 `.app` bundle (for example a standalone or service binary
-    /// such as `~/.local/bin/goat2-host`).
+    /// Why this engine's host has no driver (#4147): the typed cause for a real host (it has a
+    /// data dir), [crate::cua::driver_setup::DriverMissingCause::Unknown] for a test engine.
+    pub(crate) fn driver_missing_cause(&self) -> crate::cua::driver_setup::DriverMissingCause {
+        crate::cua::driver_setup::DriverMissingCause::for_this_host(self.data_dir.is_some())
+    }
+
+    /// Formats the `computer_use_driver_missing` error for the host at `host_exe` with its typed
+    /// cause (#4147): a macOS host outside the GOAT 2 app, a packaged Windows build with an
+    /// incomplete bundle, a Linux or unpackaged host that can run the verified installer, ... Each
+    /// cause has its own message and a next step that works for that install; nothing is sent.
     pub(crate) fn missing_driver_error(
         host_exe: Option<&std::path::Path>,
         diagnostic_reason: Option<&str>,
         has_data_dir: bool,
     ) -> AppError {
+        use crate::cua::driver_setup::{DRIVER_MISSING_CODE, DriverMissingCause};
+        let cause = if has_data_dir {
+            DriverMissingCause::classify(host_exe, crate::cua::provision::TargetPlatform::current())
+        } else {
+            DriverMissingCause::Unknown
+        };
         if let Some(reason) = diagnostic_reason.map(str::trim).filter(|s| !s.is_empty()) {
             tracing::warn!(
                 target: "goat2_host::cua::engine",
+                cause = cause.as_str(),
                 diagnostic_reason = reason,
                 "computer use driver resolution failed"
             );
         }
-        if has_data_dir
-            && host_exe.is_some_and(|exe| crate::cua::driver::enclosing_bundle(exe).is_none())
-        {
-            return not_sent(
-                "computer_use_driver_missing",
-                "goat2-host is running outside a GOAT 2 app bundle, so no bundled Computer Use helper or driver is available.",
-                "Launch the bundled GOAT 2 app (or stop the standalone/service goat2-host so GOAT 2 starts its bundled host), or configure GOAT2_CUA_HELPER / GOAT2_CUA_DRIVER.",
-            );
-        }
-        not_sent(
-            "computer_use_driver_missing",
-            "This build has no computer use driver.",
-            "Install a GOAT 2 build that includes computer use.",
-        )
+        not_sent(DRIVER_MISSING_CODE, cause.message(), cause.next_step())
     }
 
     /// Resolves the probe launch target dynamically for real hosts.

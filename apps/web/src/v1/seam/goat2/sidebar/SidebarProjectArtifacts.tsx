@@ -1,7 +1,7 @@
 // GOAT Artifacts P1-D: a project's collapsible "Artifacts (N)" row in the thread sidebar's Projects view. It lists this
 // machine's artifacts of the project's member projects and other machines' artifacts made by threads the group shows,
-// newest first. A row opens the artifact in the active thread's right panel, or in the Artifacts destination when no
-// thread is open. Collapsed by default, remembered per project group like the groups themselves.
+// newest first. A row opens the artifact in the active thread's right panel, or in the Artifacts page's own right panel
+// when no thread is open (ART-UX). Collapsed by default, remembered per project group like the groups themselves.
 import { useState } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../../host/client.ts";
@@ -72,7 +72,7 @@ export function openSidebarArtifact(entry: SidebarArtifactEntry, activeThreadId:
     });
     return;
   }
-  openInArtifacts({ artifactId: entry.artifact.artifactId, machine: entry.machine });
+  openInArtifacts({ artifactId: entry.artifact.artifactId, machine: entry.machine, title: entry.artifact.title });
 }
 
 export function SidebarProjectArtifacts(props: {

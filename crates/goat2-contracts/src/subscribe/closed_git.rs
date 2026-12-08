@@ -134,6 +134,8 @@ pub(super) type GitStatusFields = (
     Option<bool>,
     Option<bool>,
     Option<String>,
+    Option<bool>,
+    Option<bool>,
     Option<crate::MachineRef>,
 );
 pub(super) fn closed_git_status<'de, D: serde::Deserializer<'de>>(
@@ -157,6 +159,10 @@ pub(super) fn closed_git_status<'de, D: serde::Deserializer<'de>>(
         refresh_upstream: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         pr_templates_base: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        pr_templates_target_parent: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_repository_parent: Option<bool>,
         #[serde(default, deserialize_with = "closed_optional_machine_ref")]
         machine: Option<crate::MachineRef>,
     }
@@ -176,6 +182,8 @@ pub(super) fn closed_git_status<'de, D: serde::Deserializer<'de>>(
         r.include_branch_changes,
         r.refresh_upstream,
         r.pr_templates_base,
+        r.pr_templates_target_parent,
+        r.include_repository_parent,
         r.machine,
     ))
 }
@@ -237,6 +245,7 @@ pub(super) type GitRunActionFields = (
     Option<String>,
     Option<String>,
     Option<bool>,
+    Option<bool>,
     Option<ThreadId>,
     Option<crate::GitCwdOnlyIntent>,
     Option<crate::MachineRef>,
@@ -269,6 +278,8 @@ pub(super) fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
         pr_base_branch: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         pr_template_path: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        pr_target_parent: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         pr_draft: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
@@ -343,6 +354,7 @@ pub(super) fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
         pr_body,
         pr_base_branch,
         pr_template_path,
+        r.pr_target_parent,
         r.pr_draft,
         r.thread_id,
         r.cwd_only_intent,

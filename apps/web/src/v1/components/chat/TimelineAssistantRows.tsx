@@ -49,6 +49,7 @@ import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { ChatMarkdownVisualScopeContext } from "../../seam/components/chat/chatMarkdownVisualScope";
+import { SavedArtifactChip } from "../../seam/components/chat/TurnArtifactCards";
 
 export function AssistantTimelineRow({
   row,
@@ -538,6 +539,7 @@ export function HtmlRenderTimelineRow({
         threadRef={ctx.threadRef ?? undefined}
         onFullscreenChange={onFullscreenChange}
       />
+      <SavedArtifactChip threadId={ctx.threadRef ? String(ctx.threadRef.threadId) : null} sourceKey={row.htmlRender.attachmentId} />
     </div>
   );
 }

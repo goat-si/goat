@@ -1953,7 +1953,8 @@ pub async fn provision_driver(
         Err(cache_err) => {
             if !request.auto_install {
                 return Err(ProvisionError::NotProvisioned(format!(
-                    "{cache_err}; set {AUTO_INSTALL_ENV}=1 or run scripts/fetch-cua-driver.sh to install pinned cua-driver {}",
+                    "{cache_err}; run `{}` on this host (or set {AUTO_INSTALL_ENV}=1) to install pinned cua-driver {}",
+                    super::driver_setup::INSTALL_DRIVER_COMMAND,
                     pin::DRIVER_VERSION
                 )));
             }

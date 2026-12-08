@@ -3618,3 +3618,122 @@ async fn thousand_lru_and_work_grace_evictions_detach_without_losing_a_card_or_a
     );
     pen.stop();
 }
+
+/// A peer whose every dial is refused: a card link never comes up on its own and every host status read fails.
+fn status_refusing_links() -> Arc<PenLinks> {
+    let transport = Arc::new(ScriptedStatusTransport {
+        device: "device-a".into(),
+        calls: Mutex::new(std::collections::VecDeque::new()),
+        fallback_outcome: None,
+    });
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        transport,
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen
+}
+
+fn current_link_gen(pen: &PenLinks) -> u64 {
+    pen.members.lock().unwrap().get(A).unwrap().link_gen
+}
+
+/// Spawns `open_machine` for `conn_id` and returns once it has recorded the open and parked on its connect wait.
+/// The test runtime is single threaded, so the spawned task runs without a break from its start to its first
+/// pending await; seeing the recorded open therefore proves it is waiting for the link.
+async fn spawn_open_and_wait_until_parked(
+    pen: &Arc<PenLinks>,
+    conn_id: u64,
+) -> tokio::task::JoinHandle<Result<(), MachineOpError>> {
+    let opener = pen.clone();
+    let task = tokio::spawn(async move { opener.open_machine(conn_id, None, "device-a").await });
+    let ready_by = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let recorded = pen
+            .interests
+            .lock()
+            .unwrap()
+            .opened_by_conn
+            .get(&conn_id)
+            .is_some_and(|opened| opened.iter().any(|d| d == "device-a"));
+        if recorded {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < ready_by,
+            "open_machine never recorded the open"
+        );
+        tokio::task::yield_now().await;
+    }
+    task
+}
+
+#[tokio::test]
+async fn open_machine_reports_a_failed_status_read_after_the_link_comes_up() {
+    let pen = status_refusing_links();
+    let opening = spawn_open_and_wait_until_parked(&pen, 1).await;
+    assert!(
+        !pen.is_member_connected(A),
+        "the refused card dial must not connect"
+    );
+
+    pen.on_link_connected(A, "device-a", current_link_gen(&pen), hello("device-a"))
+        .expect("link connected");
+    let result = tokio::time::timeout(Duration::from_secs(30), opening)
+        .await
+        .expect("open_machine settles once the link is up")
+        .unwrap();
+    assert_eq!(
+        result,
+        Err(MachineOpError::StatusUnavailable),
+        "a connected peer whose status could not be read must not answer Ok"
+    );
+    assert!(pen.cached_status(A).is_none());
+    pen.stop();
+}
+
+#[tokio::test]
+async fn open_machine_on_a_connected_peer_without_status_reports_a_failed_status_read() {
+    let pen = status_refusing_links();
+    pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+        .unwrap();
+    pen.on_link_connected(A, "device-a", current_link_gen(&pen), hello("device-a"))
+        .expect("link connected");
+    assert!(pen.cached_status(A).is_none());
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(30),
+        pen.open_machine(2, None, "device-a"),
+    )
+    .await
+    .expect("open_machine settles");
+    assert_eq!(result, Err(MachineOpError::StatusUnavailable));
+    pen.stop();
+}
+
+#[tokio::test]
+async fn open_machine_keeps_ok_when_the_status_read_fails_but_an_earlier_status_is_cached() {
+    let pen = status_refusing_links();
+    pen.members.lock().unwrap().get_mut(A).unwrap().last_status =
+        Some(sample_peer_status("device-a", "2026-12-08T00:00:00Z"));
+    let opening = spawn_open_and_wait_until_parked(&pen, 1).await;
+
+    pen.on_link_connected(A, "device-a", current_link_gen(&pen), hello("device-a"))
+        .expect("link connected");
+    let result = tokio::time::timeout(Duration::from_secs(30), opening)
+        .await
+        .expect("open_machine settles once the link is up")
+        .unwrap();
+    assert_eq!(
+        result,
+        Ok(()),
+        "the cached status still gives the machine something to show"
+    );
+    pen.stop();
+}

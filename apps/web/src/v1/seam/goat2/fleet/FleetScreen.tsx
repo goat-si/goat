@@ -218,6 +218,10 @@ export interface FleetScreenProps {
   readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
   /** Optional host drain toggle callback (finish active runs then pause). */
   readonly onDrainMachine?: ((machineId: string, draining: boolean) => void | Promise<void>) | undefined;
+  readonly onHideMachine?: ((machineId: string, hidden: boolean) => void | Promise<void>) | undefined;
+  readonly fallbackNotices?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Optional host finish-drain callback (draining -> drained); rejects with the host's reason while runs remain. */
+  readonly onCompleteDrainMachine?: ((machineId: string) => void | Promise<void>) | undefined;
   /** Optional override for host-reported Raft/control-plane health metadata. */
   readonly controlPlane?: HostControlPlaneMetadata | null | undefined;
   /** Optional retry/refresh action for the Raft control-plane recovery banner. */
@@ -298,6 +302,8 @@ export function FleetScreen(props: FleetScreenProps) {
   const webT = useWebT();
   const live = props.live && props.unavailable === null;
   const view = useGoat2FleetView(props.snapshot, props.live, props.unavailable !== null);
+  // Hidden machines (#4438) leave the graph and analysis (the React Compiler memoizes this).
+  const visibleView = view === null ? null : { ...view, snapshot: { ...view.snapshot, machines: view.snapshot.machines.filter((m) => !view.records.get(m.id)?.status?.hidden) } };
   const hostCards = useOptionalHostCards(props.cards === undefined);
   const cards = props.cards ?? hostCards;
   const sharedCheck = useSharedFleetUpdateCheck(props.updateCheck === undefined);
@@ -335,6 +341,7 @@ export function FleetScreen(props: FleetScreenProps) {
     overrideRef: PendingHostControlOverrides[string],
     label: string,
     err: unknown,
+    errorKey: "fleet.controls.errorMutation" | "fleet.controls.errorFinishDrain" = "fleet.controls.errorMutation",
   ) => {
     setPendingOverrides((current) => {
       if (current[machineId] !== overrideRef) return current;
@@ -343,7 +350,7 @@ export function FleetScreen(props: FleetScreenProps) {
       return next;
     });
     setStatusNoticeIsError(true);
-    setStatusNotice(webT("fleet.controls.errorMutation", { label, reason: errorMessageOf(err) }));
+    setStatusNotice(webT(errorKey, { label, reason: errorMessageOf(err) }));
   };
 
   const handleToggleCordon = (machineId: string) => {
@@ -414,6 +421,33 @@ export function FleetScreen(props: FleetScreenProps) {
   const cordonHandler = props.onCordonMachine ? handleToggleCordon : undefined;
   const drainHandler = props.onDrainMachine ? handleToggleDrain : undefined;
 
+  const handleFinishDrain = (machineId: string) => {
+    if (!props.onCompleteDrainMachine) return;
+    const label = view?.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
+    const overrideEntry = {
+      mode: "drained" as const,
+      baseline: view?.drainStates.get(machineId),
+      snapshotRef: props.snapshot,
+    };
+    setPendingOverrides((current) => ({
+      ...current,
+      [machineId]: overrideEntry,
+    }));
+    setStatusNoticeIsError(false);
+    setStatusNotice(tr("fleet.controls.noticeDrainFinished", { label }));
+    try {
+      const result = props.onCompleteDrainMachine(machineId);
+      if (result !== undefined) {
+        void Promise.resolve(result).catch((err: unknown) =>
+          rollbackOverride(machineId, overrideEntry, label, err, "fleet.controls.errorFinishDrain"),
+        );
+      }
+    } catch (err: unknown) {
+      rollbackOverride(machineId, overrideEntry, label, err, "fleet.controls.errorFinishDrain");
+    }
+  };
+  const finishDrainHandler = props.onCompleteDrainMachine ? handleFinishDrain : undefined;
+
   const { cordoned: cordonedCount, draining: drainingCount, drained: drainedCount } =
     countHostControlModes(hostControls);
 
@@ -440,7 +474,7 @@ export function FleetScreen(props: FleetScreenProps) {
         }}
       >
         <FleetAnalysis
-          view={view}
+          view={visibleView ?? view}
           live={live}
           unavailable={props.unavailable}
           alerts={props.alerts}
@@ -459,6 +493,7 @@ export function FleetScreen(props: FleetScreenProps) {
           statusNoticeIsError={statusNoticeIsError}
           onToggleCordon={cordonHandler}
           onToggleDrain={drainHandler}
+          onFinishDrain={finishDrainHandler}
           onOpenSettings={props.onOpenSettings}
         />
       </div>
@@ -551,7 +586,7 @@ export function FleetScreen(props: FleetScreenProps) {
             {raftBanner}
             {props.alerts}
             <FleetGraphCard
-              view={view}
+              view={visibleView ?? view}
               live={live}
               unavailable={props.unavailable}
               selected={props.selectedMachineId}
@@ -593,6 +628,9 @@ export function FleetScreen(props: FleetScreenProps) {
               onOpenSettings={props.onOpenSettings}
               onToggleCordon={cordonHandler}
               onToggleDrain={drainHandler}
+              onHideMachine={props.onHideMachine ? (id, hidden) => { void Promise.resolve(props.onHideMachine?.(id, hidden)).catch((err: unknown) => { setStatusNoticeIsError(true); setStatusNotice(errorMessageOf(err)); }); } : undefined}
+              fallbackNotices={props.fallbackNotices}
+              onFinishDrain={finishDrainHandler}
               dotOf={dotOf}
               machineLine={(v, m, isLive) => machineLine(v, m, isLive, tr)}
             />
@@ -622,7 +660,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
   const view = useGoat2FleetView(props.snapshot, props.live, (props.unavailable ?? null) !== null);
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
-  const machines = (view?.snapshot.machines ?? []).filter((m) => q === "" || m.label.toLowerCase().includes(q));
+  const machines = (view?.snapshot.machines ?? []).filter((m) => !view?.records.get(m.id)?.status?.hidden && (q === "" || m.label.toLowerCase().includes(q)));
   const current = machines.filter((m) => m.id === view?.currentMachineId);
   const others = machines.filter((m) => m.id !== view?.currentMachineId);
   const attention = overviewAttention(view) ?? 0;

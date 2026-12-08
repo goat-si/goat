@@ -181,6 +181,12 @@ fn input_for(
             if let Some(offset) = search.offset {
                 input["offset"] = json!(offset);
             }
+            if let Some(created_since) = &search.created_since {
+                input["createdSince"] = json!(created_since);
+            }
+            if let Some(account_id) = &search.expected_account_id {
+                input["expectedAccountId"] = json!(account_id);
+            }
             input["state"] = json!(search.state);
             input["query"] = json!(search.query);
             input["labels"] = json!(search.labels);
@@ -497,6 +503,8 @@ mod tests {
             closing: AtomicBool::new(false),
             timeout: Duration::from_secs(10),
             restored: Mutex::new(std::collections::HashSet::new()),
+            refusal_sequences: Mutex::new(std::collections::HashMap::new()),
+            snapshot_revisions: Mutex::new(std::collections::HashMap::new()),
         });
         let backend = HelperBackend::new(HelperConfig {
             program: "unused".into(),
@@ -595,6 +603,8 @@ mod tests {
             closing: AtomicBool::new(false),
             timeout: Duration::from_secs(10),
             restored: Mutex::new(std::collections::HashSet::new()),
+            refusal_sequences: Mutex::new(std::collections::HashMap::new()),
+            snapshot_revisions: Mutex::new(std::collections::HashMap::new()),
         });
         let backend = HelperBackend::new(HelperConfig {
             program: "unused".into(),

@@ -29,14 +29,15 @@ Baseline `origin/goat2` at `6198134b1d` (2026-12-08). The audit cited line numbe
 
 ## Verification Proofs
 
-Observed on the integration branch at `a9d0f6837e`, the code head this entry describes (macOS):
+Observed on the integration branch after merging `origin/goat2` at `025fedd378` (macOS):
 
+- The `origin/goat2` merge ported this branch's changes onto upstream's split of `forge/host.rs`, `mcp/remote_dispatch.rs` and the CUA engine module, and carried a stop taken during the pre-run checkpoint onto the start's second registration with its own cause (`Host::carry_start_stop`).
 - Red-first: every slice's test commit failed on the unfixed code (failing assertions recorded by the lanes), and the fix commits turn them green.
 - `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` on goat2-host-core, goat2-host-cua, goat2-host-forge, goat2-host-engines, goat2-host-mcp-catalog, goat2-engine-api: clean.
-- `cargo test -p goat2-host-core --lib`: 1411 passed, 0 failed, 3 ignored, in two consecutive runs. `cargo test -p goat2-host --lib`: 111 passed; `--test core_behaviour`: 299 passed.
-- `cargo test -p goat2-host-cua`: 649 passed, 7 ignored (ignored on base too). goat2-host-forge 437, goat2-host-mcp 182, goat2-host-mcp-catalog 8, goat2-engine-api 76 (+ its integration tests): all passed.
-- `cargo test -p goat2-host` integration tests `run_stop_and_start_hold` 5, `pr_card_state` 5, `remote_dispatch_pen2` 105, `pen_links_two_hosts` 29; `--lib mcp::extra_dispatch` 2: all passed.
-- `apps/forge-helper` (TypeScript unchanged since the round that added it): `pnpm typecheck` exit 0; `pnpm test` 212 + 292 passed.
+- `cargo test -p goat2-host-core --lib`: 1450 passed, 0 failed, 3 ignored. `cargo test -p goat2-host --lib`: 112 passed; `--test core_behaviour`: 299 passed.
+- `cargo test -p goat2-host-cua`: 659 passed, 7 ignored (ignored on base too). goat2-host-forge 454, goat2-host-mcp 182, goat2-host-mcp-catalog 8, goat2-engine-api 76 (+ its integration tests): all passed.
+- `cargo test -p goat2-host` integration tests `run_stop_and_start_hold` 5, `pr_card_state` 7, `remote_dispatch_pen2` 107, `pen_links_two_hosts` 37; `--lib mcp::extra_dispatch` 2: all passed.
+- `apps/forge-helper`: `pnpm typecheck` exit 0; `pnpm test` 231 + 309 passed.
 - `python3 scripts/check-layers.py --manifests`: ok. `node scripts/check-discipline.ts 6198134b1d HEAD`: 0 findings. 0 `.dSYM` in `target/debug/deps`.
 - Intermittent, unrelated: `goat2-host-cua` `concurrent_unrelated_spawns_never_inherit_overlay_socket_or_pipes` failed once in a full run and passed on 5 isolated and 2 full reruns; the branch does not touch the CUA driver.
 - Pre-existing, unrelated: `cargo test -p goat2-host-engines --lib` fails 14 usage-ledger tests (123 passed) both here and in a checkout whose goat2-host-engines is byte-identical to `6198134b1d`.

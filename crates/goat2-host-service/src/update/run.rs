@@ -1,0 +1,416 @@
+//! The `update` command flow: publish, switch launchers and restart the server when approved.
+use super::*;
+
+/// Install a release and, when explicitly approved, update its running service.
+/// With `--stage-only`, verifies and publishes into `<prefix>/versions/<version>` without
+/// touching launchers or restarting any running service.
+pub fn run(options: &Options) -> Result<String, String> {
+    let StagedRelease { version, target } = stage_and_publish(options)?;
+    if options.stage_only {
+        return Ok(format!(
+            "Staged {version} at {}; launchers and service unchanged.",
+            target.display()
+        ));
+    }
+    if let Some(go) = &options.go_file {
+        wait_for_go(|| go.exists(), std::thread::sleep);
+    }
+    #[cfg(unix)]
+    let bin = crate::config::home_dir()
+        .ok_or("no HOME for launchers")?
+        .join(".local/bin");
+    #[cfg(not(unix))]
+    let bin = options.prefix.join("bin");
+    let installed = format!(
+        "Installed {version} at {}; launchers unchanged.",
+        target.display()
+    );
+    check_launchers(&options.prefix, &bin).map_err(|e| format!("{installed} {e}"))?;
+    let switch = || {
+        switch_launchers(&options.prefix, &bin, &target)
+            .map_err(|e| format!("{installed} Launcher switch did not finish: {e}"))
+    };
+    let status = crate::service::status_for_update(&options.data_dir, &options.prefix)
+        .map_err(|(_, e)| format!("{installed} Service status failed: {e}"))?;
+    if status["installed"] != true {
+        switch()?;
+        let server = &status["server"];
+        if options.restart_unmanaged && server["running"] == true && server["owner"] == "service" {
+            refuse_past_deadline(options.not_after_ms, now_unix_ms())
+                .map_err(|e| format!("{installed} {e}"))?;
+            let pid = server["pid"]
+                .as_u64()
+                .and_then(|pid| u32::try_from(pid).ok())
+                .ok_or_else(|| format!("{installed} The running server has no pid."))?;
+            let exe = target.join(if cfg!(windows) {
+                "goat2-host.exe"
+            } else {
+                "goat2-host"
+            });
+            let live = LiveUnmanaged {
+                data_dir: options.data_dir.clone(),
+                port: crate::host_process::read_host_json(&options.data_dir.join("host.json"))
+                    .map(|record| record.port),
+            };
+            let previous = std::env::current_exe().ok();
+            restart_unmanaged(
+                &live,
+                pid,
+                &exe,
+                previous.as_deref(),
+                &version,
+                UNMANAGED_COME_BACK,
+            )
+            .map_err(|e| {
+                format!(
+                    "Installed {version} at {}; launchers updated. {e}",
+                    target.display()
+                )
+            })?;
+            return Ok(format!(
+                "Installed {version} at {}; launchers updated; restarted the running server (no service manager).",
+                target.display()
+            ));
+        }
+        return Ok(format!(
+            "Installed {version} at {}; launchers updated. No service is installed for this data directory.",
+            target.display()
+        ));
+    }
+    if service_is_current(&status, &options.prefix, &target, &version) {
+        switch()?;
+        return Ok(format!(
+            "Installed {version} at {}; service already current; launchers updated.",
+            target.display()
+        ));
+    }
+    let old = status["server"]["version"]
+        .as_str()
+        .unwrap_or("its previous version");
+    let running = status["running"] == true;
+    let state = if running {
+        format!("service still runs {old}")
+    } else {
+        "service is not running".to_owned()
+    };
+    let pending = format!(
+        "{installed} Pending: {state}; run 'goat2-host update --yes' with the same archive or 'goat2-host service install' with the new binary."
+    );
+    if !running && status["server"]["running"] == true {
+        return Ok(format!(
+            "{pending} Another host is running for this data directory."
+        ));
+    }
+    use std::io::IsTerminal;
+    let exe = target.join(if cfg!(windows) {
+        "goat2-host.exe"
+    } else {
+        "goat2-host"
+    });
+    if options.yes {
+        refuse_past_deadline(options.not_after_ms, now_unix_ms())
+            .map_err(|e| format!("{pending} {e}"))?;
+    }
+    // Warnings the service update reports (a replaced copy not kept, an earlier interrupted
+    // update settled) reach the caller with the result.
+    let mut warnings = String::new();
+    let restarted = restart_if_approved(
+        options.yes,
+        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        || {
+            let count = if running {
+                crate::host_process::service_busy_threads(&options.data_dir)
+                    .map_err(|e| format!("{pending} Could not check activity: {e}"))?
+            } else {
+                0
+            };
+            print!(
+                "{count} runs would be interrupted, along with terminals and clients. Restart now? [y/N] "
+            );
+            io::stdout().flush().map_err(|e| e.to_string())?;
+            let mut answer = String::new();
+            io::stdin()
+                .read_line(&mut answer)
+                .map_err(|e| e.to_string())?;
+            Ok(matches!(
+                answer.trim().to_ascii_lowercase().as_str(),
+                "y" | "yes"
+            ))
+        },
+        || {
+            crate::service::update(&options.data_dir, &options.prefix, &exe, &version)
+                .map(|report| {
+                    for warning in report["warnings"].as_array().into_iter().flatten() {
+                        if let Some(text) = warning.as_str() {
+                            warnings.push_str(&format!(" Warning: {text}."));
+                        }
+                    }
+                })
+                .map_err(|(_, e)| format!("{installed} Service update failed: {e}"))
+        },
+    )?;
+    if !restarted {
+        return Ok(pending);
+    }
+    switch().map_err(|e| format!("Service restarted on {version}.{warnings} {e}"))?;
+    Ok(format!(
+        "Installed {version} at {}; service restarted and launchers updated.{warnings}",
+        target.display()
+    ))
+}
+
+pub(super) fn service_is_current(
+    status: &serde_json::Value,
+    prefix: &Path,
+    target: &Path,
+    version: &str,
+) -> bool {
+    if status["running"] != true || status["server"]["version"].as_str() != Some(version) {
+        return false;
+    }
+    let Some(registered) = status["registeredExe"].as_str() else {
+        return false;
+    };
+    // A macOS service runs from its stable copy (service/stable_install.rs): current when that copy
+    // holds this version.
+    #[cfg(unix)]
+    if fs::canonicalize(registered).is_ok_and(|p| p == Path::new(registered))
+        && crate::service::stable_install::version_at(prefix, Path::new(registered)).as_deref()
+            == Some(version)
+    {
+        return true;
+    }
+    #[cfg(not(unix))]
+    let _ = prefix;
+    // A Windows task on its stable path names the version folder it starts in versionExe
+    // (service/windows_stable.rs).
+    let registered = status["versionExe"].as_str().unwrap_or(registered);
+    let host = target.join(if cfg!(windows) {
+        "goat2-host.exe"
+    } else {
+        "goat2-host"
+    });
+    // Windows canonical paths are verbatim (\\?\C:\...) while task commands are plain: compare
+    // both in their plain form (an identity on Unix).
+    let plain = crate::service::task::plain_windows_path;
+    match (fs::canonicalize(registered), fs::canonicalize(host)) {
+        (Ok(a), Ok(b)) => a == b && plain(Path::new(registered)) == plain(&a),
+        _ => false,
+    }
+}
+
+pub(super) fn restart_if_approved(
+    yes: bool,
+    terminal: bool,
+    ask: impl FnOnce() -> Result<bool, String>,
+    restart: impl FnOnce() -> Result<(), String>,
+) -> Result<bool, String> {
+    if yes || (terminal && ask()?) {
+        restart()?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+pub(super) fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Past `not_after_ms` an update never begins stopping or restarting a server.
+pub(super) fn refuse_past_deadline(not_after_ms: Option<u64>, now_ms: u64) -> Result<(), String> {
+    match not_after_ms {
+        Some(deadline) if now_ms > deadline => Err(
+            "The automatic update ran past its deadline; the server was not restarted.".to_owned(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// The longest `--go-file` makes an update wait: a host that never writes it (it stopped or crashed)
+/// has nothing left to answer, so the update goes on.
+pub const GO_FILE_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Waits (with `sleep`) until `go()` holds, at most [GO_FILE_MAX_WAIT]; true when it did.
+pub(super) fn wait_for_go(
+    go: impl Fn() -> bool,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> bool {
+    let step = std::time::Duration::from_millis(250);
+    let mut waited = std::time::Duration::ZERO;
+    loop {
+        if go() {
+            return true;
+        }
+        if waited >= GO_FILE_MAX_WAIT {
+            return false;
+        }
+        sleep(step);
+        waited += step;
+    }
+}
+
+/// How long a restarted server without a service manager has to answer on its new version.
+pub const UNMANAGED_COME_BACK: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// What restarting a service-owned server that no service manager runs needs; tests fake it.
+pub trait UnmanagedHost {
+    /// Threads with work on the running server, from its own authenticated lifecycle answer.
+    fn busy_threads(&self) -> Result<u64, String>;
+    /// Stops the server this data dir records as `pid`, through its authenticated stop path.
+    fn stop(&self, pid: u32) -> Result<(), String>;
+    /// Starts `exe serve` for this data dir, detached from this process.
+    fn start(&self, exe: &Path) -> Result<(), String>;
+    /// The version of the service-owned server answering for this data dir now, if one does.
+    fn running_version(&self) -> Option<String>;
+    fn pause(&self, wait: std::time::Duration);
+}
+
+/// Stops the running server and starts `exe` (already published at `version`) in its place, then
+/// waits until a server answers on `version`. The server is stopped only while it reports no
+/// working thread (the automatic round also holds admission until this updater ends; GOAT 1
+/// rechecks idle under its drain, sshRuntimeAutoUpdate.ts:667-700). A keepalive loop that starts
+/// the switched launcher first is fine: one server holds a data dir, and the other start exits. A
+/// new version that cannot start or never answers gets the previous binary started again, so the
+/// machine is not left without a server.
+pub fn restart_unmanaged(
+    host: &dyn UnmanagedHost,
+    pid: u32,
+    exe: &Path,
+    previous: Option<&Path>,
+    version: &str,
+    wait: std::time::Duration,
+) -> Result<(), String> {
+    let on = |host: &dyn UnmanagedHost, version: &str| {
+        host.running_version().as_deref().map(str::trim) == Some(version.trim())
+    };
+    let wait_for = |host: &dyn UnmanagedHost, version: &str, wait: std::time::Duration| {
+        let step = std::time::Duration::from_millis(500);
+        let mut waited = std::time::Duration::ZERO;
+        loop {
+            if on(host, version) {
+                return true;
+            }
+            if waited >= wait {
+                return false;
+            }
+            host.pause(step);
+            waited += step;
+        }
+    };
+    match host.busy_threads() {
+        Ok(0) => {}
+        Ok(n) => {
+            return Err(format!(
+                "Not restarting the running server: {n} thread{} working.",
+                if n == 1 { " is" } else { "s are" }
+            ));
+        }
+        Err(e) => return Err(format!("Not restarting the running server: {e}.")),
+    }
+    host.stop(pid)
+        .map_err(|e| format!("Could not stop the running server: {e}"))?;
+    let started = if on(host, version) {
+        Ok(())
+    } else {
+        host.start(exe)
+    };
+    if started.is_ok() && wait_for(host, version, wait) {
+        return Ok(());
+    }
+    let why = match started {
+        Err(e) => format!("could not start {version}: {e}"),
+        Ok(()) => format!(
+            "the server did not answer on {version} within {} s",
+            wait.as_secs()
+        ),
+    };
+    let fallback = match previous {
+        Some(previous) if host.running_version().is_none() => match host.start(previous) {
+            Ok(()) => {
+                let step = std::time::Duration::from_millis(500);
+                let mut waited = std::time::Duration::ZERO;
+                while host.running_version().is_none() && waited < wait {
+                    host.pause(step);
+                    waited += step;
+                }
+                if host.running_version().is_some() {
+                    " The previous binary was started again."
+                } else {
+                    " The previous binary was started again but does not answer either."
+                }
+            }
+            Err(_) => " Starting the previous binary failed too.",
+        },
+        _ => "",
+    };
+    Err(format!("Stopped the old server but {why}.{fallback}"))
+}
+
+pub(super) struct LiveUnmanaged {
+    data_dir: PathBuf,
+    port: Option<u16>,
+}
+
+impl UnmanagedHost for LiveUnmanaged {
+    fn busy_threads(&self) -> Result<u64, String> {
+        crate::host_process::service_busy_threads(&self.data_dir)
+    }
+
+    fn stop(&self, pid: u32) -> Result<(), String> {
+        crate::host_process::request_stop_expecting(
+            &self.data_dir,
+            pid,
+            std::time::Duration::from_secs(30),
+        )
+        .map(|_| ())
+    }
+
+    fn start(&self, exe: &Path) -> Result<(), String> {
+        use std::process::{Command, Stdio};
+        let log = self.data_dir.join("service.log");
+        let out = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
+        let err = out.try_clone().map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(exe);
+        cmd.arg("serve").arg("--data-dir").arg(&self.data_dir);
+        if let Some(port) = self.port {
+            cmd.arg("--port").arg(port.to_string());
+        }
+        cmd.stdin(Stdio::null()).stdout(out).stderr(err);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Its own session: it outlives this updater and any group the old server left behind.
+            cmd.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+            cmd.no_console_window_with(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+        }
+        // Only the spawn runs under the spawn lock (goat2_engine_api::spawn_guard).
+        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .map(|_| ())
+            .map_err(|e| format!("could not start {}: {e}", exe.display()))
+    }
+
+    fn running_version(&self) -> Option<String> {
+        let host =
+            crate::host_process::service_host(&self.data_dir, std::time::Duration::from_secs(2));
+        (host["running"] == true && host["owner"] == "service")
+            .then(|| host["version"].as_str().map(str::to_owned))
+            .flatten()
+    }
+
+    fn pause(&self, wait: std::time::Duration) {
+        std::thread::sleep(wait);
+    }
+}

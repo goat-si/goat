@@ -193,4 +193,36 @@ describe("VoiceSettingsMain", () => {
       transcribeAfterStop: false,
     });
   });
+
+  it("follows a preference change made in another tab while the page is open", async () => {
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          backendAttached: true,
+          state: "ready",
+          accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 },
+          activeSessions: 0,
+          models: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const host = render(createElement(VoiceSettingsMain));
+    await flushMicrotasks();
+    const langSelect = host.querySelector<HTMLSelectElement>("[data-voice-language-select]")!;
+    expect(langSelect.value).toBe("auto");
+
+    act(() => {
+      localStorage.setItem(
+        "goat2:voice-preferences:v1",
+        JSON.stringify({ language: "ja", pushToTalkEnabled: false, transcribeAfterStop: false }),
+      );
+      window.dispatchEvent(new StorageEvent("storage", { key: "goat2:voice-preferences:v1" }));
+    });
+    expect(langSelect.value).toBe("ja");
+    expect(
+      host.querySelector('[data-voice-toggle="transcribe-after-stop"]')?.getAttribute("aria-checked"),
+    ).toBe("false");
+  });
 });

@@ -1686,11 +1686,11 @@ impl McpHost for Host {
     #[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
     async fn precheck_control_extended_write(
         &self,
-        _caller: &Caller,
+        caller: &Caller,
         path: &str,
         args: &serde_json::Value,
     ) -> Result<(), SurfaceResult> {
-        crate::mcp::control_extended::precheck_write(self, path, args)
+        crate::mcp::control_extended::precheck_write(self, caller, path, args)
     }
 
     #[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
@@ -1993,6 +1993,22 @@ impl McpHost for Host {
         args: crate::api::MachineCompleteDrainArgs,
     ) -> SurfaceResult {
         crate::control::machine::complete_drain(self, caller, args).await
+    }
+
+    async fn machine_hide(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineHideArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::hide(self, caller, args).await
+    }
+
+    async fn machine_unhide(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineHideArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::unhide(self, caller, args).await
     }
 
     async fn machine_placement(

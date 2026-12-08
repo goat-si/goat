@@ -153,6 +153,30 @@ pub enum PeerRpcBody {
     FleetUpdateReport {
         include_runtimes: bool,
     },
+    /// Another machine of the fleet sets this machine's own cordon/drain state
+    /// ([crate::peer::MESH_CAP_MACHINE_DRAIN], #4438). Needs [crate::peer::PeerCapability::ManageSettings]
+    /// (owner-trusted full peers only). The answer is this machine's drain transition result
+    /// (`nodeId`, `drainState`, `acceptingPlacements`, `activeRuns`), and the new state rides every later
+    /// `/mesh/host_status` as `drainState`.
+    MachineDrain {
+        action: MachineDrainAction,
+        /// The receiver's drain fence the sender read just before (a `read` answer's `fence`). A change is
+        /// refused (`drain_changed`) once the receiver's fence moved on, so a delayed request never undoes a later
+        /// change. Required for every action except `read`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        if_fence: Option<String>,
+    },
+    /// Another machine's Update dialog asks this machine to apply some of its own updates
+    /// ([crate::peer::MESH_CAP_FLEET_UPDATE_APPLY]): ids as this machine reports them (`local:server`,
+    /// `local:<runtime>`); any other id is refused. Needs [crate::peer::PeerCapability::RemoteUpdate] (full peers
+    /// only). The answer is a [goat2_contracts::FleetUpdateApplyResult] keyed the same way, written before a server
+    /// update restarts this machine's host.
+    FleetUpdateApply {
+        #[serde(default)]
+        server_ids: Vec<String>,
+        #[serde(default)]
+        runtime_ids: Vec<String>,
+    },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
     /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
@@ -517,11 +541,42 @@ impl PeerRpcBody {
             | Self::UiProviderFlow { .. }
             | Self::OpencodexChildSync { .. }
             | Self::FleetUpdateReport { .. }
+            | Self::MachineDrain { .. }
+            | Self::FleetUpdateApply { .. }
             | Self::UiAttachmentOffer { .. }
             | Self::UiAttachmentChunk { .. }
             | Self::UiAssetOpen { .. }
             | Self::UiAssetRead { .. }
             | Self::UiArtifactRead { .. } => false,
+        }
+    }
+}
+
+/// The drain transition a [PeerRpcBody::MachineDrain] asks the receiving machine to apply to itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MachineDrainAction {
+    /// Change nothing: answer the receiver's own drain state and its current fence.
+    Read,
+    /// Refuse new placements; running work continues.
+    Cordon,
+    /// Back to active from cordoned, draining or drained (the reverse of every other action).
+    Uncordon,
+    /// Refuse new placements and let running work finish (draining, or drained at zero runs).
+    Drain,
+    /// Draining to drained once no run is left; refused otherwise.
+    CompleteDrain,
+}
+
+impl MachineDrainAction {
+    /// The MCP path this action belongs to.
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Read => "host.status",
+            Self::Cordon => "machine.cordon",
+            Self::Uncordon => "machine.uncordon",
+            Self::Drain => "machine.drain",
+            Self::CompleteDrain => "machine.complete_drain",
         }
     }
 }
@@ -1251,6 +1306,7 @@ mod tests {
             json!({"op":"ui_new_thread_options"}),
             json!({"op":"opencodex_child_sync", "linkId":"l"}),
             json!({"op":"fleet_update_report", "includeRuntimes": true}),
+            json!({"op":"fleet_update_apply", "serverIds": ["local:server"], "runtimeIds": ["local:codex"]}),
         ] {
             assert!(!body(read.clone()).is_agent_write(), "{read}");
         }

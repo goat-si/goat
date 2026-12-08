@@ -267,6 +267,7 @@ function useSettingsIndexSections(
   const language = useLanguagePreference();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
   const serverTargets = selectedTargets.filter((target) => !isGoat2PenTarget(target));
+  const goat2Targets = selectedTargets.filter(isGoat2PenTarget);
   const noServerTargets = serverTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const scopedProjectMembers =
@@ -292,6 +293,13 @@ function useSettingsIndexSections(
   ): SettingsListRow => ({ id: target, icon, label, target, ...extra });
   const serverPage = (target: SettingsPageTarget, icon: SettingsListRow["icon"], label: string) =>
     page(target, icon, label, { disabled: noServerTargets });
+  // Each entry hides itself unless that host can open Memory.
+  const memoryRow = (target: (typeof selectedTargets)[number]): SettingsListRow => ({
+    id: `memory-${target.environmentId}`,
+    icon: "brain",
+    label: gt("Memory"),
+    element: <MemoryEnvironmentEntry environmentId={target.environmentId} />,
+  });
   return [
     {
       title: gt("Interface"),
@@ -330,6 +338,8 @@ function useSettingsIndexSections(
         page("SettingsThreads", "text.bubble", gt("Thread behavior")),
         page("SettingsFollowUp", "arrow.turn.left.up", gt("Follow-ups")),
         page("SettingsArchive", "archivebox", gt("Archived threads")),
+        // GOAT 2 hosts have no Server settings section; their Memory sits with projects.
+        ...goat2Targets.map(memoryRow),
       ],
     },
     ...(visibility.showServerSettingsSection
@@ -337,14 +347,7 @@ function useSettingsIndexSections(
           {
             title: gt("Server settings"),
             rows: [
-              ...serverTargets.map(
-                (target): SettingsListRow => ({
-                  id: `memory-${target.environmentId}`,
-                  icon: "brain",
-                  label: gt("Memory"),
-                  element: <MemoryEnvironmentEntry environmentId={target.environmentId} />,
-                }),
-              ),
+              ...serverTargets.map(memoryRow),
               serverPage("SettingsProviderAccounts", "person.crop.circle", gt("Provider accounts")),
               serverPage("SettingsEnvironmentNewThreads", "text.bubble", gt("New threads")),
               serverPage(

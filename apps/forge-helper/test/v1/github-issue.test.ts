@@ -75,6 +75,33 @@ test("issue search is repository-scoped and excludes pull requests", async () =>
   } finally { await h.runtime.dispose(); }
 });
 
+test("uncertain create search is scoped to the viewer and creation time, including closed issues", async () => {
+  const h = harness((request) => {
+    if (request.query.includes("IssueWritePermissions")) return { body: { data: { repository: { viewerPermission: "WRITE", viewerCanCreateIssues: true, issue: null }, viewer: { id: "viewer-1" } } } };
+    const url = new URL(request.url);
+    assert.equal(url.searchParams.get("q"), "repo:acme/web is:issue author:@me created:>=2026-12-08T12:00:00Z");
+    assert.equal(url.searchParams.get("sort"), "created");
+    assert.equal(url.searchParams.get("order"), "desc");
+    assert.equal(url.searchParams.get("per_page"), "30");
+    return { body: { total_count: 1, incomplete_results: false, items: [issue] } };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const page = await adapter.searchIssues!({ ...key, state: "open", query: "", labels: [], assignedToMe: false, page: 1, createdSince: "2026-12-08T12:00:00Z", expectedAccountId: "viewer-1" }, credential("fixture"), signal());
+    assert.equal(page.items[0]?.state, "closed");
+    assert.equal(h.requests.filter((request) => new URL(request.url).pathname === "/search/issues").length, 1);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("uncertain create search refuses a different viewer before searching", async () => {
+  const h = harness(() => ({ body: { data: { repository: { viewerPermission: "WRITE", viewerCanCreateIssues: true, issue: null }, viewer: { id: "other-viewer" } } } }));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await assert.rejects(adapter.searchIssues!({ ...key, state: "open", query: "", labels: [], assignedToMe: false, page: 1, createdSince: "2026-12-08T12:00:00Z", expectedAccountId: "viewer-1" }, credential("fixture"), signal()));
+    assert.equal(h.requests.filter((request) => new URL(request.url).pathname === "/search/issues").length, 0);
+  } finally { await h.runtime.dispose(); }
+});
+
 test("issue search cannot advertise another page beyond its bound", () => {
   const input = { ...key, state: "open" as const, query: "", labels: [], assignedToMe: false, page: 34 };
   assert.equal(isIssueSearchPage({ items: [], hasMore: true, incomplete: true }, input), false);

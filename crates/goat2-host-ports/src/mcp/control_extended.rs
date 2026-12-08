@@ -3,7 +3,7 @@
 //! (goat2-host-mcp) and the host half (goat2-host `mcp/control_extended.rs`) both run: the typed
 //! arguments, the shared validators, the gate-target digests and the settings schema.
 
-use goat2_contracts::{BotFace, ModelSelection, limits::BOT_INSTRUCTIONS_MAX_BYTES};
+use goat2_contracts::{BotFace, ModelSelection, RuntimeMode, limits::BOT_INSTRUCTIONS_MAX_BYTES};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -103,7 +103,23 @@ pub struct BotUpdateArgs {
     pub default_model_selection: Option<ModelSelection>,
     #[serde(default)]
     pub instructions: Option<String>,
+    /// The bot thread's runtime mode (`BotProfile.runtimeMode`, #4407). An agent may set at most
+    /// its own thread's mode; a person approves every `bot.update` either way.
+    #[serde(default)]
+    pub runtime_mode: Option<RuntimeMode>,
     pub client_request_id: String,
+}
+
+impl BotUpdateArgs {
+    /// True when the call names no field to change (`empty_patch`).
+    pub fn is_empty_patch(&self) -> bool {
+        self.name.is_none()
+            && self.purpose.is_none()
+            && self.face.is_none()
+            && self.default_model_selection.is_none()
+            && self.instructions.is_none()
+            && self.runtime_mode.is_none()
+    }
 }
 
 /// `mcp_server.list` arguments.
@@ -219,7 +235,7 @@ pub fn bot_update_gate_target(args: &BotUpdateArgs) -> String {
     } else {
         "0"
     };
-    let digest = crate::util::stable_id(&[
+    let mut parts = vec![
         "bot.update",
         bot_id,
         args.client_request_id.trim(),
@@ -231,8 +247,19 @@ pub fn bot_update_gate_target(args: &BotUpdateArgs) -> String {
         &model_json,
         instructions_present,
         args.instructions.as_deref().unwrap_or(""),
-    ]);
-    format!("{bot_id}:{digest}")
+    ];
+    // Only a call that sets a runtime mode adds it, so every other call keeps its approval key. The
+    // mode also follows the digest (`<botId>:<digest>@<mode>`) so the approval card names it.
+    let mode = args.runtime_mode.as_ref().map(|m| m.as_str().to_owned());
+    let keyed = mode.as_deref().map(|m| format!("runtimeMode={m}"));
+    if let Some(keyed) = keyed.as_deref() {
+        parts.push(keyed);
+    }
+    let digest = crate::util::stable_id(&parts);
+    match mode {
+        Some(mode) => format!("{bot_id}:{digest}@{mode}"),
+        None => format!("{bot_id}:{digest}"),
+    }
 }
 
 // ------------------------------------------------------------------ Shared Validation Helpers

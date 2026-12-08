@@ -86,6 +86,7 @@ impl Live {
                 title: "Render".into(),
                 kind,
                 project_id: None,
+                project_from_thread: false,
                 thread_id: None,
                 origin: Default::default(),
                 capabilities: ArtifactCapabilities {

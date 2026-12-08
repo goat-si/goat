@@ -1944,6 +1944,42 @@ mod manager {
             assert_eq!(std::fs::read(plist(&agents, &spec)).unwrap(), original);
         }
 
+        /// What a remote upgrade's activation (host_prepare_upgrade.rs) relies on: under a loaded
+        /// service, `restart` restarts the stable copy it already runs, while `install` from the new
+        /// version stops the job, swaps that copy and starts it again.
+        #[test]
+        fn install_switches_a_loaded_service_to_the_new_version_and_restart_does_not() {
+            let (_tmp, dir, agents, prefix, newer, spec) = stable_update_fixture();
+            let layout = stable(&prefix, &dir);
+            let runner = fake(&spec);
+            execute(
+                &runner,
+                ServiceCommand::Restart,
+                &dir,
+                &agents,
+                &spec.exe,
+                "/bin",
+                501,
+            )
+            .unwrap();
+            assert_eq!(std::fs::read(layout.exe()).unwrap(), b"new");
+
+            let runner = fake(&spec);
+            let newer = std::fs::canonicalize(newer).unwrap();
+            let install = ServiceCommand::Install {
+                no_start: false,
+                allow_dev_binary: true,
+            };
+            let report = execute(&runner, install, &dir, &agents, &newer, "/bin", 501).unwrap();
+            assert_eq!(report["running"], true, "{report}");
+            assert_eq!(std::fs::read(layout.exe()).unwrap(), b"newer");
+            assert_eq!(report["registeredExe"].as_str(), layout.exe().to_str());
+            let calls = runner.calls.borrow();
+            let at = |p: &str| calls.iter().position(|s| s.starts_with(p)).unwrap();
+            assert!(at("launchctl bootout ") < at("launchctl bootstrap "));
+            assert!(at("launchctl bootstrap ") < at("launchctl kickstart "));
+        }
+
         #[test]
         fn update_stopped_refuses_unknown_host_and_ambiguous_job() {
             for case in 0..4 {

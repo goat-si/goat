@@ -261,6 +261,10 @@ pub struct CreateArtifact {
     pub title: String,
     pub kind: ArtifactKind,
     pub project_id: Option<String>,
+    /// `project_id` was taken from the calling thread, not named by the call (ART-UX): the request
+    /// ledger hashes the call's own arguments (no project), so a retry replays its first answer even
+    /// after the thread moved to another project, and a key recorded before the default still replays.
+    pub project_from_thread: bool,
     pub thread_id: Option<ThreadId>,
     /// Where the text came from (`local` for text written by the caller).
     pub origin: ArtifactOrigin,
@@ -608,7 +612,11 @@ fn create_payload(req: &CreateArtifact, title: &str) -> String {
         "create",
         title,
         req.kind.as_str(),
-        req.project_id,
+        if req.project_from_thread {
+            None
+        } else {
+            req.project_id.as_deref()
+        },
         req.thread_id.as_ref().map(ThreadId::as_str),
         sha256_hex(req.text.as_bytes()),
     ]);

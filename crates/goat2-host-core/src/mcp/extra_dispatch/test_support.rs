@@ -311,6 +311,31 @@ pub async fn start_thread_with_options(
     options: Option<Vec<goat2_contracts::ProviderOptionSelection>>,
     interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
 ) -> (ThreadId, Caller) {
+    start_thread_in_project(
+        host,
+        codex,
+        key,
+        cwd,
+        runtime_mode,
+        options,
+        interaction_mode,
+        None,
+    )
+    .await
+}
+
+/// [start_thread_with_options] for a thread that belongs to `project_id` (the project must exist).
+#[allow(clippy::too_many_arguments)] // reason: a test helper spelling out StartThread's options
+pub async fn start_thread_in_project(
+    host: &Host,
+    codex: &FakeEngine,
+    key: &str,
+    cwd: &str,
+    runtime_mode: RuntimeMode,
+    options: Option<Vec<goat2_contracts::ProviderOptionSelection>>,
+    interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
+    project_id: Option<goat2_contracts::ProjectId>,
+) -> (ThreadId, Caller) {
     let id = host
         .command(ClientFrame::StartThread {
             context_records: None,
@@ -334,7 +359,7 @@ pub async fn start_thread_with_options(
             text: Some("hello".into()),
             mode: None,
             workspace_strategy: None,
-            project_id: None,
+            project_id,
         })
         .await
         .unwrap()

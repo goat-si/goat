@@ -145,19 +145,30 @@ function ForgetDevice({ machine, actions }: { readonly machine: FleetMachine; re
   );
 }
 
-/** Quiet Connect button for online remote peers that are not yet streaming live telemetry; dials `open_machine` and holds focus interest. */
+/** How long a Connect that the host accepted may wait for the machine's live sample before the button frees up again. */
+const PEER_CONNECT_SAMPLE_WAIT_MS = 15_000;
+
+/**
+ * Quiet Connect button for online remote peers that are not yet streaming live telemetry; dials `open_machine` and holds
+ * focus interest. It never stays disabled: a refusal frees it at once (the page shows the host's message), and an accepted
+ * open frees it as "Try again" when no live sample arrives within PEER_CONNECT_SAMPLE_WAIT_MS. A live sample unmounts it.
+ */
 function PeerConnectButton({ machine }: { readonly machine: FleetMachine }) {
   const webT = useWebT();
   const client = useClient();
-  const [requested, setRequested] = useState(false);
+  const [phase, setPhase] = useState<"idle" | "requested" | "stalled">("idle");
+  const requested = phase === "requested";
   const releaseRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
+  const sampleWaitRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- release held machine interest cleanly on unmount or machine change
+  // oxlint-disable-next-line goat/react-effect-budget -- release held machine interest and the sample wait cleanly on unmount or machine change
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (sampleWaitRef.current !== null) clearTimeout(sampleWaitRef.current);
+      sampleWaitRef.current = null;
       releaseRef.current?.();
       releaseRef.current = null;
     };
@@ -165,22 +176,37 @@ function PeerConnectButton({ machine }: { readonly machine: FleetMachine }) {
 
   const handleConnect = () => {
     if (requested) return;
-    setRequested(true);
+    setPhase("requested");
+    if (sampleWaitRef.current !== null) clearTimeout(sampleWaitRef.current);
+    sampleWaitRef.current = null;
     if (releaseRef.current === null) {
       releaseRef.current = client.holdMachineInterest(machine.status.machine, "focus", { open: false });
     }
     void client.openMachine(machine.status.machine).then((result) => {
       if (!mountedRef.current) return;
       if (!result.ok) {
-        setRequested(false);
+        setPhase("idle");
+        return;
       }
+      sampleWaitRef.current = setTimeout(() => {
+        sampleWaitRef.current = null;
+        if (mountedRef.current) setPhase("stalled");
+      }, PEER_CONNECT_SAMPLE_WAIT_MS);
     });
   };
+
+  const label =
+    phase === "requested"
+      ? webT("settings.machines.peerConnecting")
+      : phase === "stalled"
+        ? webT("settings.machines.peerConnectRetry")
+        : webT("settings.machines.peerConnect");
 
   return (
     <button
       type="button"
       data-peer-connect={machine.status.machine.nodeId}
+      data-peer-connect-phase={phase}
       disabled={requested}
       onClick={handleConnect}
       style={{
@@ -199,7 +225,7 @@ function PeerConnectButton({ machine }: { readonly machine: FleetMachine }) {
         ...mText(12, 16, INK, 500),
       }}
     >
-      {requested ? webT("settings.machines.peerConnecting") : webT("settings.machines.peerConnect")}
+      {label}
     </button>
   );
 }
@@ -270,7 +296,7 @@ function Detail({
           </div>
         </div>
         {!current && live && !alerts.some((alert) => alert.machine.nodeId === machine.status.machine.nodeId) ? <HostMachineConnection key={machine.status.machine.nodeId} status={machine.status} live={live} /> : null}
-        {showPeerConnect ? <PeerConnectButton key={machine.status.machine.nodeId} machine={machine} /> : null}
+        {showPeerConnect ? <PeerConnectButton key={`connect:${machine.status.machine.nodeId}`} machine={machine} /> : null}
       </div>
 
       {openError !== null ? (

@@ -1,0 +1,331 @@
+//! `/mesh/thread` (one thread's live stream and child-machine asks) and `/mesh/cards`.
+
+use super::*;
+
+/// Most (subId, threadId) child_machines asks one thread stream is answered for; more are refused.
+pub(super) const MAX_CHILD_MACHINE_ASKS: usize = 64;
+/// Most device ids an ask may name (the asking host's bound machines it can link).
+pub(super) const MAX_CHILD_MACHINE_DEVICES: usize = 64;
+
+/// A peer's `{"type": "child_machines", "subId", "threadId", "devices": [..]}` ask on a thread
+/// stream ([MESH_CAP_UI_THREAD_CHILD_MACHINES]): the subscription, the thread and the device ids the
+/// asking host's mesh is bound to (at most [MAX_CHILD_MACHINE_DEVICES]; more, or an invalid one,
+/// refuse the ask). None for any other message.
+pub(super) fn child_machines_ask(
+    text: &str,
+) -> Option<(String, goat2_contracts::ThreadId, Vec<String>)> {
+    if !text.contains("\"child_machines\"") {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("type")?.as_str()? != "child_machines" {
+        return None;
+    }
+    let sub_id = value.get("subId")?.as_str()?;
+    if sub_id.is_empty() || sub_id.len() > 256 {
+        return None;
+    }
+    let thread_id: goat2_contracts::ThreadId =
+        serde_json::from_value(value.get("threadId")?.clone()).ok()?;
+    let listed = value.get("devices")?.as_array()?;
+    if listed.len() > MAX_CHILD_MACHINE_DEVICES {
+        return None;
+    }
+    let devices = listed
+        .iter()
+        .map(|d| {
+            d.as_str()
+                .filter(|d| !d.is_empty() && d.len() <= 256)
+                .map(str::to_owned)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((sub_id.to_owned(), thread_id, devices))
+}
+
+pub(super) async fn upgrade_thread(
+    State(app): State<PeerApp>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(device_id) = app.host.peer_device_id(&peer.node_id) else {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    };
+    if !thread_peer_allowed(&app, &peer, &device_id) {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .on_upgrade(move |socket| thread_peer_connection(socket, app, peer, device_id))
+}
+
+pub(super) async fn thread_peer_connection(
+    socket: WebSocket,
+    app: PeerApp,
+    peer: Arc<Peer>,
+    device_id: String,
+) {
+    // Subscribe before the check, so a revocation between upgrade and connection is observed.
+    let mut members = app.access.subscribe_members();
+    let (mut sink, mut stream) = socket.split();
+    if !thread_peer_allowed(&app, &peer, &device_id) {
+        let _ = sink.close().await;
+        return;
+    }
+    let Some(machine) = app.host.this_machine() else {
+        let _ = sink.close().await;
+        return;
+    };
+    let (raw_tx, mut rx) = mpsc::unbounded_channel::<crate::ws::Outgoing>();
+    let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
+    send(
+        &tx,
+        HostFrame::MeshHello {
+            hello: hello_for_host(app.host.as_ref()),
+            machine,
+        },
+    );
+    let mut subs: HashMap<String, crate::ws::Sub> = HashMap::new();
+    let mut pages = tokio::task::JoinSet::new();
+    // (subId, threadId) pairs whose child_machines ask was answered on this connection (never
+    // cleared; at most MAX_CHILD_MACHINE_ASKS), and each live subscription's own sender.
+    let mut children_answered: std::collections::HashSet<(String, goat2_contracts::ThreadId)> =
+        std::collections::HashSet::new();
+    let mut sub_txs: HashMap<String, Tx> = HashMap::new();
+    let mut last_seen = Instant::now();
+    let mut timer = tokio::time::interval_at(
+        tokio::time::Instant::now() + app.options.ping_interval,
+        app.options.ping_interval,
+    );
+    loop {
+        if !thread_peer_allowed(&app, &peer, &device_id) {
+            break;
+        }
+        tokio::select! {
+            biased;
+            changed = members.changed() => {
+                if changed.is_err() || !thread_peer_allowed(&app, &peer, &device_id) { break; }
+            }
+            incoming = stream.next() => {
+                let Some(Ok(msg)) = incoming else { break };
+                last_seen = Instant::now();
+                match msg {
+                    // A peer showing one of this host's threads asks for every machine the thread
+                    // launched children on (MESH_CAP_UI_THREAD_CHILD_MACHINES; this connection already
+                    // holds ReadThreads). Peer-only: a UI connection never sends or receives it.
+                    Message::Text(text) if child_machines_ask(&text).is_some() => {
+                        let Some((sub_id, thread_id, devices)) = child_machines_ask(&text) else { continue };
+                        // Only for a live subscription of this stream, through that subscription's own
+                        // byte-capped queue (dropped over the cap, never the connection's queue).
+                        let Some(sub_tx) = sub_txs.get(&sub_id) else { continue };
+                        // At most once per (subId, threadId) for the life of the connection (never
+                        // cleared by a re-subscribe or unsubscribe), at most MAX_CHILD_MACHINE_ASKS pairs.
+                        let key = (sub_id.clone(), thread_id.clone());
+                        if children_answered.contains(&key) { continue; }
+                        if children_answered.len() >= MAX_CHILD_MACHINE_ASKS {
+                            error(sub_tx, Some(sub_id), None, "too_many_child_machine_asks", "too many child_machines asks on this stream");
+                            continue;
+                        }
+                        children_answered.insert(key);
+                        let machines = app.host.thread_child_machines(&thread_id, &devices);
+                        send(sub_tx, serde_json::json!({"type": "thread_child_machines", "subId": sub_id, "threadId": thread_id, "machines": machines}));
+                    }
+                    Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
+                        Ok(ClientFrame::SubscribeThread { sub_id, thread_id, machine: None, after, compact_window, max_turns, max_bytes, accept_batches, include_inherited }) => {
+                            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
+                                error(&tx, Some(sub_id), None, "bad_frame", "too many thread subscriptions on this stream");
+                                continue;
+                            }
+                            subs.remove(&sub_id);
+                            let host = app.host.clone();
+                            let sub_tx = tx.for_subscription();
+                            sub_txs.insert(sub_id.clone(), sub_tx.clone());
+                            let live = sub_tx.live.clone();
+                            let id = sub_id.clone();
+                            let (resync_tx, resync_rx) = mpsc::unbounded_channel();
+                            let budget = crate::ws::TailBudget::from_subscribe(compact_window, max_turns, max_bytes);
+                            let coalesce = crate::ws::Coalesce { every: app.options.coalesce, bytes: app.options.coalesce_bytes };
+                            let handle = tokio::spawn(async move {
+                                crate::ws::thread(host, sub_tx, id, thread_id, after, budget, accept_batches == Some(true), include_inherited == Some(true), resync_rx, coalesce, false).await
+                            });
+                            subs.insert(sub_id, crate::ws::Sub::new(handle, Some(resync_tx), live));
+                        }
+                        Ok(ClientFrame::Unsubscribe { sub_id }) => { subs.remove(&sub_id); sub_txs.remove(&sub_id); }
+                        Ok(ClientFrame::ResyncItem { sub_id, item_id }) => {
+                            if let Some(sender) = subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _ = sender.send(item_id); }
+                        }
+                        Ok(ClientFrame::ReadPage { req_id, thread_id, machine: None, before, limit, include_inherited, inherited_cursor }) => {
+                            if limit == 0 || limit > 500 {
+                                error(&tx, None, Some(req_id), "bad_frame", "limit must be between 1 and 500");
+                                continue;
+                            }
+                            if inherited_cursor.is_some() && include_inherited != Some(true) {
+                                error(&tx, None, Some(req_id), "bad_frame", "inherited cursor requires opt-in");
+                                continue;
+                            }
+                            while pages.try_join_next().is_some() {}
+                            if pages.len() >= MAX_PEER_SUBSCRIPTIONS {
+                                error(&tx, None, Some(req_id), "busy", "too many page reads on this stream");
+                                continue;
+                            }
+                            let store = app.host.store();
+                            let page_tx = tx.clone();
+                            pages.spawn(async move {
+                                let id = thread_id.clone();
+                                let result = tokio::task::spawn_blocking(move || crate::ws::local_page(store.as_ref(), &id, before, limit, include_inherited, inherited_cursor)).await;
+                                match result {
+                                    Ok(Ok((lines, has_more, inherited_history))) => {
+                                        let room = page_tx.has_burst_room();
+                                        send(&page_tx, HostFrame::Page { machine: None, req_id, thread_id, lines, has_more, inherited_history });
+                                        if room { page_tx.burst_done(); }
+                                    }
+                                    Ok(Err(e)) => error(&page_tx, None, Some(req_id), "store_error", e),
+                                    Err(e) => error(&page_tx, None, Some(req_id), "store_error", e),
+                                }
+                            });
+                        }
+                        Ok(ClientFrame::Pong { .. }) => {}
+                        Ok(_) | Err(_) => error(&tx, None, None, "bad_frame", "not available to a peer"),
+                    },
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            out = rx.recv() => {
+                let Some(out) = out else { break };
+                let len = out.len();
+                if out.retired() {
+                    tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
+                    tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                    continue;
+                }
+                let write = sink.send(Message::Text(out.into_text().into()));
+                tokio::pin!(write);
+                let sent = loop {
+                    tokio::select! {
+                        biased;
+                        changed = members.changed() => {
+                            if changed.is_err() || !thread_peer_allowed(&app, &peer, &device_id) { break None; }
+                        }
+                        _ = timer.tick() => {
+                            if !thread_peer_allowed(&app, &peer, &device_id)
+                                || last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) { break None; }
+                        }
+                        result = &mut write => break Some(result),
+                    }
+                };
+                tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
+                tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                if !matches!(sent, Some(Ok(()))) { break; }
+                // A finished write proves the peer is still reading: under a steady stream the biased select
+                // can starve the ping timer, so a busy, healthy view must not time out for lack of pongs.
+                last_seen = Instant::now();
+            }
+            _ = pages.join_next(), if !pages.is_empty() => {}
+            _ = timer.tick() => {
+                if last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) { break; }
+                send(&tx, HostFrame::Ping { at: crate::util::now_rfc3339() });
+            }
+        }
+    }
+    drop(subs);
+    drop(pages);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), sink.close()).await;
+}
+
+pub(super) async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
+    let (mut sink, mut stream) = socket.split();
+    let (raw_tx, mut rx) = mpsc::unbounded_channel::<crate::ws::Outgoing>();
+    let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
+    // the first frame, exactly once: this host's mesh_hello (contract HostFrame::MeshHello); a host that does not
+    // know its own machine yet serves no peer
+    let Some(machine) = app.host.this_machine() else {
+        tracing::warn!(target: "goat2_host_ws::ws::peer", node = %peer.node_id, "peer stream closed: this host's machine id is not known yet");
+        let _ = sink.close().await;
+        return;
+    };
+    send(
+        &tx,
+        HostFrame::MeshHello {
+            hello: this_hello(),
+            machine,
+        },
+    );
+    let mut subs: HashMap<String, crate::ws::Sub> = HashMap::new();
+    let mut members = app.access.subscribe_members();
+    let mut last_seen = Instant::now();
+    let mut timer = tokio::time::interval_at(
+        tokio::time::Instant::now() + app.options.ping_interval,
+        app.options.ping_interval,
+    );
+    loop {
+        tokio::select! {
+            incoming = stream.next() => {
+                let Some(Ok(msg)) = incoming else { break };
+                last_seen = Instant::now();
+                match msg {
+                    Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
+                        Ok(ClientFrame::SubscribeCards { sub_id, .. })
+                            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS =>
+                        {
+                            error(&tx, Some(sub_id), None, "bad_frame", "too many card subscriptions on this stream");
+                        }
+                        Ok(ClientFrame::SubscribeCards { sub_id, after, .. }) => {
+                            tracing::info!(target: "goat2_host_ws::ws::peer", node = %peer.node_id, sub = %sub_id, "peer subscribed to cards");
+                            // The old subscription's task stops and its queued frames are skipped.
+                            subs.remove(&sub_id);
+                            let (host, sub_tx, id) = (app.host.clone(), tx.for_subscription(), sub_id.clone());
+                            let live = sub_tx.live.clone();
+                            // includeRemote is forced off: a peer gets this host's own cards only
+                            let handle = tokio::spawn(async move { cards(host, sub_tx, id, after, None, None).await });
+                            subs.insert(sub_id, crate::ws::Sub::new(handle, None, live));
+                        }
+                        Ok(ClientFrame::Unsubscribe { sub_id }) => {
+                            if subs.remove(&sub_id).is_some() {
+                                tracing::info!(target: "goat2_host_ws::ws::peer", node = %peer.node_id, sub = %sub_id, "peer unsubscribed");
+                            }
+                        }
+                        Ok(ClientFrame::Pong { .. }) => {}
+                        Ok(_) | Err(_) => error(&tx, None, None, "bad_frame", "not available to a peer"),
+                    },
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            out = rx.recv() => {
+                let Some(out) = out else { break };
+                // the UI's backfill signal; a peer's cards do not start host work
+                if out.is(AFTER_CARDS_SENT) {
+                    continue;
+                }
+                let len = out.len();
+                // An ended subscription's frame is not written.
+                if out.retired() {
+                    tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
+                    tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                    continue;
+                }
+                let sent = sink.send(Message::Text(out.into_text().into())).await;
+                tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
+                tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                if sent.is_err() {
+                    break;
+                }
+            }
+            changed = members.changed() => {
+                if changed.is_err() || !app.access.peer_may(&peer.node_id, PeerCapability::ReadCards) {
+                    tracing::info!(target: "goat2_host_ws::ws::peer", node = %peer.node_id, "peer left the mesh: its stream is closed");
+                    break;
+                }
+            }
+            _ = timer.tick() => {
+                if last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) {
+                    break;
+                }
+                send(&tx, HostFrame::Ping { at: crate::util::now_rfc3339() });
+            }
+        }
+    }
+    // Every subscription's task stops with the stream.
+    drop(subs);
+    let _ = sink.close().await;
+}

@@ -473,6 +473,7 @@
         },
         "share": {
           "default": false,
+          "description": "A published copy of a pinned version exists (public publishing,\n`docs/design/artifacts-publish.md`); always `false` until that design ships.",
           "type": "boolean"
         },
         "storage": {
@@ -1065,6 +1066,17 @@
         },
         "role": {
           "$ref": "#/$defs/BotRole"
+        },
+        "runtimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The runtime mode this bot's own `bot` thread runs with (Settings > Bots & Channels, the\nbot chat's runtime mode picker, `bot.update`). Absent = the host default\n(full-access, docs/DECISIONS.md). It controls only how the bot's tool calls are\napproved; it never widens the bot's capabilities, tools or memory isolation."
         },
         "sessionThreadId": {
           "$ref": "#/$defs/ThreadId",
@@ -2483,6 +2495,10 @@
             "null"
           ]
         },
+        "appearance": {
+          "$ref": "#/$defs/ClientAppearanceSettings",
+          "description": "Result of `read_appearance` and `update_appearance`: this machine's appearance settings\n(`<dataDir>/settings/client.json`) as saved, agent-owned `environmentTheme` and\n`machineColor` included. Absent-only; null is invalid."
+        },
         "artifactDetail": {
           "$ref": "#/$defs/ArtifactDetailValue"
         },
@@ -2641,6 +2657,9 @@
           "$ref": "#/$defs/DirectoryBrowse",
           "description": "`browse_directory`: the folder listed and its matching child folders (C5-23)."
         },
+        "fleetRouting": {
+          "description": "`fleet_routing`: that machine's Remote MCP Connect JSON for that step."
+        },
         "fleetUpdateApply": {
           "$ref": "#/$defs/FleetUpdateApplyResult",
           "description": "Result of `fleet_update_apply`."
@@ -2742,6 +2761,9 @@
         },
         "issueSearch": {
           "$ref": "#/$defs/IssueSearchPage"
+        },
+        "issueWrite": {
+          "$ref": "#/$defs/IssueWriteResult"
         },
         "keybindings": {
           "description": "Result of `keybindings_get` and `keybindings_save`: this machine's custom keyboard shortcuts,\nin file order. Absent-only; null is invalid.",
@@ -3434,6 +3456,31 @@
       },
       "type": "object"
     },
+    "CompactArtifactRef": {
+      "additionalProperties": true,
+      "description": "GOAT 2 (owner 2026-12-08): the artifact an `artifact.create` / `update` / `promote` (or another\nartifact path) answered with, so the timeline's artifact chip and its click survive a reload\nwithout reading the call's kept output. Ids, the version number, the kind and the title only;\nnever the text.",
+      "properties": {
+        "artifactId": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "version": {
+          "description": "The version the call answered with (`version.version`, else the artifact's latest).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "artifactId",
+        "version"
+      ],
+      "type": "object"
+    },
     "CompactThreadEntry": {
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
@@ -3472,6 +3519,10 @@
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput`. Built by the engines from a raw tool result (lane B's port of\n`compactDynamicToolOutput`); at most [COMPACT_TOOL_OUTPUT_MAX_BYTES] as compact JSON.",
       "properties": {
+        "artifact": {
+          "$ref": "#/$defs/CompactArtifactRef",
+          "description": "GOAT 2: the artifact an artifact path answered with ([CompactArtifactRef])."
+        },
         "goatMcpApp": {
           "$ref": "#/$defs/McpAppReference",
           "description": "v1 `MCP_APP_OUTPUT_KEY` (`goatMcpApp`, legacyT3Names.ts:182)."
@@ -7501,6 +7552,27 @@
             "null"
           ]
         },
+        "repositoryParent": {
+          "description": "Primary repository and its confirmed parent, present only on explicit request.",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "string"
+            },
+            {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          ],
+          "type": "array"
+        },
+        "repositoryParentRemote": {
+          "description": "Local remote whose fetch URL matches the verified parent, if one exists.",
+          "type": "string"
+        },
         "sourceControlProvider": {
           "$ref": "#/$defs/SourceControlProviderInfo"
         },
@@ -9406,6 +9478,119 @@
       ],
       "type": "string"
     },
+    "IssueWriteResult": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "accountId": {
+              "type": "string"
+            },
+            "close": {
+              "type": "boolean"
+            },
+            "comment": {
+              "type": "boolean"
+            },
+            "create": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "capabilities",
+              "type": "string"
+            },
+            "metadata": {
+              "type": "boolean"
+            },
+            "reopen": {
+              "type": "boolean"
+            },
+            "update": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "accountId",
+            "create",
+            "comment",
+            "update",
+            "close",
+            "reopen",
+            "metadata"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "assignees": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "candidates",
+              "type": "string"
+            },
+            "labels": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "labels",
+            "assignees",
+            "truncated"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "created",
+              "type": "string"
+            },
+            "number": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "number",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "applied",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ItemCompleted": {
       "description": "`item.completed`: a finished item. User messages and final assistant text are copied;\ntool calls keep name, summary and engine locator only.",
       "properties": {
@@ -10547,6 +10732,10 @@
           "description": "The machine takes a person's Add project (browse, open or create a folder) from another\nmachine (lane RP). Set by the host that asked, from the machine's own\n`ui_remote_panels.add_project/1` in its hello; omitted when false.",
           "type": "boolean"
         },
+        "createPrFork": {
+          "description": "The target peer supports creating a PR in a verified fork parent.",
+          "type": "boolean"
+        },
         "prTemplates": {
           "description": "The target peer accepts PR template reads and creation fields.",
           "type": "boolean"
@@ -10566,6 +10755,10 @@
             "$ref": "#/$defs/ServerProviderEntry"
           },
           "type": "array"
+        },
+        "repositoryParent": {
+          "description": "The target peer accepts on-demand repository parent reads.",
+          "type": "boolean"
         },
         "worktreeProjectIds": {
           "description": "Projects whose folders are inside a Git working tree.",
@@ -10648,6 +10841,10 @@
         },
         "enabled": {
           "description": "Present when the host supports switching this machine on or off.",
+          "type": "boolean"
+        },
+        "hidden": {
+          "description": "True when this hub hides the machine from its fleet views (#4438): it is left out of thread lists across\nhosts, host status, placement and machine pickers until it is shown again. Omitted when not hidden.",
           "type": "boolean"
         },
         "lastSeenAt": {
@@ -28723,6 +28920,10 @@
         "admission": {
           "$ref": "#/$defs/HostAdmission"
         },
+        "appearanceSync": {
+          "description": "This host keeps this machine's appearance settings for its local windows\n(`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance\nsaves to `<dataDir>/settings/client.json`). Clients send those frames only when this is\ntrue. Sent to local UI connections only; omitted when false, as a host before this field\nsends.",
+          "type": "boolean"
+        },
         "artifacts": {
           "description": "This host's durable artifact store is open (capability [crate::ARTIFACTS_CAPABILITY],\nGOAT Artifacts P1-B): it serves `subscribe_artifacts` and the `artifact.*` agent tools.\nOmitted when false, which is also what a host before this field sends.",
           "type": "boolean"
@@ -28890,6 +29091,10 @@
         },
         "remoteDevices": {
           "description": "This host also routes `device_settings` with `machine` to the named Pen peer (Settings >\nDevices for another machine). Clients send it only when this is true. Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteFleetRouting": {
+          "description": "This host also routes `fleet_routing` with `machine` to the named Pen peer (Fleet > Routing's\nRemote MCP Connect for another machine). Clients send it only when this is true.",
           "type": "boolean"
         },
         "remoteMarkRead": {

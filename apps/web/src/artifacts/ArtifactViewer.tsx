@@ -10,6 +10,7 @@ import { ArtifactFrame } from "./ArtifactFrame.tsx";
 import { getArtifact, readArtifactText, restoreArtifactVersion, type ArtifactDetail, type ArtifactRef } from "./api.ts";
 import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
 import { ArtifactKindIcon } from "./ArtifactIcons.tsx";
+import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
 import "./artifacts.css";
 
 export type ArtifactViewerTab = "preview" | "code" | "diff";
@@ -60,14 +61,20 @@ export interface ArtifactViewerProps {
   /** The owning machine's name when it is another machine. */
   readonly machineLabel: string | null;
   readonly placement: "panel" | "well";
+  /** Header actions. The person's Publish / Unpublish control plugs in here once public publishing ships
+   * (docs/design/artifacts-publish.md section 5); nothing publishes yet. */
   readonly actions?: ReactNode;
   /** Draws Markdown (and fenced code, Mermaid, chart-json) with the chat's renderer inside a [data-v1] boundary. */
   readonly renderMarkdown: (text: string) => ReactNode;
+  /** The version to show first (a timeline chip's); absent or null shows the latest. */
+  readonly initialVersion?: number | null;
+  /** The fleet says the owning machine is not online: show it as offline without waiting for a timeout. */
+  readonly machineOffline?: boolean;
 }
 
-type TextState = { readonly version: number; readonly text: string } | { readonly version: number; readonly error: string };
+type TextState = { readonly version: number; readonly text: string } | { readonly version: number; readonly error: string; readonly reason: string | null };
 
-function useVersionText(client: HostClient, artifact: ArtifactRef, version: number | null, wanted: boolean): TextState | null {
+function useVersionText(client: HostClient, artifact: ArtifactRef, version: number | null, wanted: boolean, attempt: number): TextState | null {
   const [state, setState] = useState<TextState | null>(null);
   const cache = useRef(new Map<string, string>());
   const key = artifact.artifactId + "@" + (artifact.machine?.nodeId ?? "") + "#" + String(version);
@@ -80,11 +87,11 @@ function useVersionText(client: HostClient, artifact: ArtifactRef, version: numb
     void readArtifactText(client, artifact, version).then((answer) => {
       if (cancelled) return;
       if (answer.ok) { cache.current.set(key, answer.value.text); setState({ version, text: answer.value.text }); }
-      else setState({ version, error: answer.message });
+      else setState({ version, error: answer.message, reason: answer.reason });
     });
     return () => { cancelled = true; };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- key names the artifact, machine and version.
-  }, [client, key, wanted]);
+  }, [client, key, wanted, attempt]);
   return state && state.version === version ? state : null;
 }
 
@@ -92,8 +99,10 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const { client, artifact, record } = props;
   const webT = useWebT();
   const [detail, setDetail] = useState<ArtifactDetail | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState<{ readonly message: string; readonly reason: string | null } | null>(null);
+  const [selected, setSelected] = useState<number | null>(props.initialVersion ?? null);
+  // Retry after the owning machine was out of reach: every read runs again.
+  const [attempt, setAttempt] = useState(0);
   const [tab, setTab] = useState<ArtifactViewerTab>("preview");
   const [base, setBase] = useState<number | null>(null);
   const [restoring, setRestoring] = useState(false);
@@ -108,11 +117,11 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     void getArtifact(client, artifact).then((answer) => {
       if (cancelled) return;
       if (answer.ok) { setDetail(answer.value); setLoadError(null); }
-      else setLoadError(answer.message);
+      else setLoadError({ message: answer.message, reason: answer.reason });
     });
     return () => { cancelled = true; };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the artifact is named by its id and machineKey.
-  }, [client, artifact.artifactId, machineKey, liveVersion]);
+  }, [client, artifact.artifactId, machineKey, liveVersion, attempt]);
 
   const current = record ?? detail?.artifact ?? null;
   const latest = Math.max(current?.latestVersion ?? 0, detail?.artifact.latestVersion ?? 0);
@@ -123,13 +132,22 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const kind = current?.kind ?? "code";
   const framed = kind === "html";
   const wantText = tab !== "preview" || !framed;
-  const text = useVersionText(client, artifact, shown, wantText);
-  const baseText = useVersionText(client, artifact, diffBase, tab === "diff");
+  const text = useVersionText(client, artifact, shown, wantText, attempt);
+  const baseText = useVersionText(client, artifact, diffBase, tab === "diff", attempt);
+  const remote = artifact.machine !== null;
+  const offline = remote && (
+    props.machineOffline === true ||
+    isMachineOfflineReason(loadError?.reason) ||
+    (text !== null && "error" in text && isMachineOfflineReason(text.reason))
+  );
+  const machineLabel = props.machineLabel ?? artifact.machine?.name ?? artifact.machine?.nodeId ?? "";
+  const retry = () => { setLoadError(null); setAttempt((n) => n + 1); };
+  const offlineState = <ArtifactMachineOffline machineLabel={machineLabel} onRetry={retry} />;
 
   if (!current) {
     return (
       <div className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement}>
-        <div className="artifact-viewer-empty" role="status">{loadError ?? webT("artifacts.viewer.loading")}</div>
+        {offline ? offlineState : <div className="artifact-viewer-empty" role="status">{loadError?.message ?? webT("artifacts.viewer.loading")}</div>}
       </div>
     );
   }
@@ -153,9 +171,11 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   };
 
   let body: ReactNode;
-  if (shown === null) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
+  // Nothing of this version is here yet and its machine is out of reach: say so instead of an error or a blank frame.
+  if (offline && (detail === null || (wantText && text !== null && "error" in text))) body = offlineState;
+  else if (shown === null) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
   else if (tab === "preview" && framed) {
-    body = <ArtifactFrame client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} />;
+    body = <ArtifactFrame key={attempt} client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} machineLabel={remote ? machineLabel : null} />;
   } else if (!text) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
   else if ("error" in text) body = <div className="artifact-viewer-empty" role="alert">{text.error}</div>;
   else if (tab === "diff") {

@@ -3,7 +3,7 @@ import { paletteListedThreads } from "@goat/client-runtime/state/launch-fold";
 import { useAtomValue } from "@effect/atom-react";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { environmentServerConfigsAtom } from "../../state/server";
-import { supportsMemoryProtocol } from "@goat/contracts";
+import type { EnvironmentId } from "@goat/contracts";
 import { uuidv4 } from "../../lib/uuid";
 import { useNavigation } from "@react-navigation/native";
 import {
@@ -67,6 +67,8 @@ import { parseActiveThreadPath, type HardwareKeyboardCommand } from "./hardwareK
 import { threadJumpIndex } from "./threadKeyboardShortcuts";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { openSettings } from "../settings/settings-navigation";
+import { Goat2HostMemoryProbe } from "../settings/memoryReachability";
+import { memoryPaletteAvailable } from "../settings/memoryReachability.logic";
 import { useSelectWorkspaceTab } from "../workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 
@@ -233,6 +235,19 @@ export function CommandPalette(props: {
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const environments = useWorkspaceEnvironments();
   const memoryConfigs = useAtomValue(environmentServerConfigsAtom);
+  // GOAT 2 hosts serve memory without capabilities.memory; one probe per environment reports them.
+  const [goat2HostMemoryIds, setGoat2HostMemoryIds] = useState<ReadonlySet<EnvironmentId>>(
+    () => new Set(),
+  );
+  const reportGoat2HostMemory = useCallback((environmentId: EnvironmentId, available: boolean) => {
+    setGoat2HostMemoryIds((current) => {
+      if (current.has(environmentId) === available) return current;
+      const next = new Set(current);
+      if (available) next.add(environmentId);
+      else next.delete(environmentId);
+      return next;
+    });
+  }, []);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const [query, setQuery] = useState("");
   // Ranking is relative to when the palette opened, so rows do not reorder as time passes.
@@ -253,6 +268,15 @@ export function CommandPalette(props: {
         .filter((environment) => environment.connectionState === "connected")
         .map((environment) => environment.environmentId),
     [environments],
+  );
+  const memoryProbeEnvironmentIds = useMemo(
+    () => [
+      ...new Set([
+        ...environments.map((environment) => environment.environmentId),
+        ...(activeThreadRef ? [activeThreadRef.environmentId] : []),
+      ]),
+    ],
+    [environments, activeThreadRef],
   );
   // The palette matches environment names when there are several; older rows must match the same.
   const environmentLabels =
@@ -344,15 +368,12 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsArchive"),
       },
     ];
-    const activeMemoryConfig = activeThreadRef
-      ? memoryConfigs.get(activeThreadRef.environmentId)
-      : undefined;
     if (
-      activeThreadRef
-        ? activeMemoryConfig && supportsMemoryProtocol(activeMemoryConfig.environment.capabilities)
-        : [...memoryConfigs.values()].some((config) =>
-            supportsMemoryProtocol(config.environment.capabilities),
-          )
+      memoryPaletteAvailable({
+        activeEnvironmentId: activeThreadRef?.environmentId ?? null,
+        configs: memoryConfigs,
+        goat2HostMemoryIds,
+      })
     ) {
       actions.push(
         memoryPaletteItem(() =>
@@ -492,6 +513,7 @@ export function CommandPalette(props: {
     selectTab,
     activeThread,
     memoryConfigs,
+    goat2HostMemoryIds,
     activeThreadRef,
     environments.length,
     hiddenParents,
@@ -632,6 +654,13 @@ export function CommandPalette(props: {
       onRequestClose={() => close()}
       onDismiss={handleDismissed}
     >
+      {memoryProbeEnvironmentIds.map((environmentId) => (
+        <Goat2HostMemoryProbe
+          key={environmentId}
+          environmentId={environmentId}
+          onChange={reportGoat2HostMemory}
+        />
+      ))}
       <GestureHandlerRootView className="flex-1">
         <GoatKeyboardCommands enabledCommands={PALETTE_COMMANDS} onCommand={onCommand}>
           <KeyboardAvoidingView

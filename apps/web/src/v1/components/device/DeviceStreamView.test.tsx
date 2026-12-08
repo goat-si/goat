@@ -1053,4 +1053,128 @@ describe("DeviceStreamView & DevicePanel parity", () => {
     await act(async () => root.unmount());
     rectSpy.mockRestore();
   });
+
+  it("surfaces stream status detail while connecting and falls back to Connecting video… when empty", async () => {
+    mockState.session = makeSession({ status: "connecting", hasFrame: false, detail: "Stream stalled, reconnecting…" });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(
+        createElement(
+          AppAtomRegistryProvider,
+          null,
+          createElement(DeviceStreamView, {
+            environmentId: ENV_ID,
+            platform: "ios",
+            deviceId: DEVICE_ID,
+            deviceName: "GOAT Dev iPhone",
+            hostId: HOST_ID,
+            visible: true,
+          }),
+        ),
+      );
+    });
+    expect(host.textContent).toContain("Stream stalled, reconnecting…");
+    expect(host.textContent).not.toContain("Connecting video…");
+
+    mockState.session = makeSession({ status: "connecting", hasFrame: false, detail: undefined });
+    await act(async () => {
+      root.render(
+        createElement(
+          AppAtomRegistryProvider,
+          null,
+          createElement(DeviceStreamView, {
+            environmentId: ENV_ID,
+            platform: "ios",
+            deviceId: DeviceId.make("SIM-GOAT-DEV-2"),
+            deviceName: "GOAT Dev iPhone",
+            hostId: HOST_ID,
+            visible: true,
+          }),
+        ),
+      );
+    });
+    expect(host.textContent).toContain("Connecting video…");
+
+    await act(async () => root.unmount());
+  });
+
+  it("renders a Pause/Resume banner in DeviceWorkspace for paused simulators and emulators and posts /api/device/resume", async () => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/device/resume")) {
+        calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+        return new Response(JSON.stringify(makeDeviceState(true)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify(makeDeviceState(true)), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    for (const target of [
+      { id: DeviceId.make("SIM-PAUSED-IOS"), platform: "ios" as const, name: "iPhone 18 Sim", version: "iOS 27.0" },
+      { id: DeviceId.make("emulator-5554"), platform: "android" as const, name: "Pixel 10 Emu", version: "Android 16" },
+    ]) {
+      calls.length = 0;
+      await act(async () => {
+        root.render(
+          createElement(
+            AppAtomRegistryProvider,
+            null,
+            createElement(DeviceWorkspace, {
+              environmentId: ENV_ID,
+              device: {
+                hostId: HOST_ID,
+                id: target.id,
+                platform: target.platform,
+                name: target.name,
+                version: target.version,
+                booted: true,
+                physical: false,
+                paused: true,
+              } as DeviceServiceState["devices"][number],
+              hostLabel: "This machine",
+              hostKind: "local",
+              hostDiagnostics: undefined,
+              visible: true,
+              onClose: vi.fn(),
+              onPowerOff: vi.fn(),
+            }),
+          ),
+        );
+      });
+
+      const bar = host.querySelector("[data-device-pause-bar]");
+      expect(bar).not.toBeNull();
+      expect(bar?.textContent).toContain("Paused");
+      const resumeBtn = [...bar!.querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => b.textContent?.trim() === "Resume",
+      );
+      expect(resumeBtn).toBeDefined();
+
+      await act(async () => {
+        resumeBtn?.click();
+        await Promise.resolve();
+      });
+      expect(calls).toEqual([
+        {
+          url: expect.stringContaining("/api/device/resume"),
+          body: { deviceId: target.id, hostId: HOST_ID },
+        },
+      ]);
+    }
+
+    await act(async () => root.unmount());
+  });
 });

@@ -95,6 +95,35 @@ pub(crate) async fn ui_thread_panel(
     }
     if matches!(
         frame,
+        goat2_contracts::ClientFrame::GitStatus {
+            include_repository_parent: Some(_),
+            ..
+        }
+    ) && !client.supports_ui_remote_repository_parent
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to read fork parents there"),
+            retryable: false,
+            details: None,
+        });
+    }
+    if goat2_host_ports::ws::remote_panel::requires_fork_create(&frame)
+        && !client.supports_ui_remote_create_pr_fork
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to create pull requests in a fork parent"),
+            retryable: false,
+            details: None,
+        });
+    }
+    if matches!(
+        frame,
         goat2_contracts::ClientFrame::RescanGlobalSkills { .. }
     ) && !client.supports_ui_remote_skills
     {
@@ -115,6 +144,18 @@ pub(crate) async fn ui_thread_panel(
             code: ErrorCode::FailedPrecondition,
             reason: "remote_outdated".into(),
             message: format!("Update GOAT 2 on {label} to read issues there"),
+            retryable: false,
+            details: None,
+        });
+    }
+    if matches!(frame, goat2_contracts::ClientFrame::IssueWrite { .. })
+        && !client.supports_ui_issue_write
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to write issues there"),
             retryable: false,
             details: None,
         });
@@ -171,11 +212,16 @@ pub(crate) async fn ui_thread_panel(
         );
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
     let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
+    let issue_write = matches!(&frame, goat2_contracts::ClientFrame::IssueWrite { .. });
     let rerun_all = matches!(&frame, goat2_contracts::ClientFrame::PullRequestRunAction { input, .. } if matches!(input.action, goat2_contracts::PullRequestAction::RerunAllChecks));
     let unknown_forge = || {
         crate::api::command_error(
             crate::api::Reason::UnknownOutcome,
-            "The change may have been applied. Check the pull request or repository before trying again.",
+            if issue_write {
+                "The change may have been applied. Check the issue before trying again."
+            } else {
+                "The change may have been applied. Check the pull request or repository before trying again."
+            },
         )
     };
     if !crate::ws::remote_panel::clear_panel_machine(&mut frame)
@@ -338,6 +384,8 @@ pub(crate) async fn ui_remote_settings(
         RemoteMachineSurface::SourceControl
     } else if goat2_host_peer::remote_settings::is_devices_frame(&frame) {
         RemoteMachineSurface::Devices
+    } else if goat2_host_peer::remote_settings::is_fleet_routing_frame(&frame) {
+        RemoteMachineSurface::FleetRouting
     } else if goat2_host_peer::remote_settings::is_memory_frame(&frame) {
         RemoteMachineSurface::Memory
     } else if goat2_host_peer::remote_settings::is_bots_frame(&frame) {
@@ -590,6 +638,8 @@ pub(super) enum RemoteMachineSurface {
     ComputerUse,
     /// Settings > Devices (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES]).
     Devices,
+    /// Fleet > Routing's Remote MCP Connect (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING]).
+    FleetRouting,
     /// Settings > Memory (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MEMORY]).
     Memory,
     /// Settings > Bots & Channels (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_BOTS]).
@@ -616,6 +666,9 @@ impl RemoteMachineSurface {
             ),
             Self::Devices => format!(
                 "{label} runs an older GOAT 2; update it to set up its devices from this machine"
+            ),
+            Self::FleetRouting => format!(
+                "{label} runs an older GOAT 2; update it to set up its Remote MCP Connect from this machine"
             ),
             Self::Memory => format!(
                 "{label} runs an older GOAT 2; update it to open its memory from this machine"
@@ -655,6 +708,9 @@ impl RemoteMachineSurface {
             }
             Self::Devices => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_devices
+            }
+            Self::FleetRouting => {
+                client.supports_ui_remote_settings && client.supports_ui_remote_fleet_routing
             }
             Self::Memory => client.supports_ui_remote_settings && client.supports_ui_remote_memory,
             Self::BotsChannels => {

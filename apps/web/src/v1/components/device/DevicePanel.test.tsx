@@ -106,5 +106,217 @@ describe("DevicePanel auth and discovery", () => {
     const { root } = await mount({ ...value, onboardingCompleted: false, ...(kind === "empty" ? { devices: [], sessions: [] } : { hostStatus: "disabled" as const }) }, "Device support");
     await act(async () => root.unmount());
   });
+  it("renders the Paused badge for a paused physical iOS device", async () => {
+    const base = state("ios");
+    const pausedIos: DeviceServiceState = {
+      ...base,
+      sessions: [],
+      devices: [
+        {
+          hostId,
+          id: DeviceId.make("00008130-PAUSED-IOS"),
+          platform: "ios",
+          name: "Paused iPhone",
+          version: "iOS 27.0",
+          booted: true,
+          physical: true,
+          transport: "usb",
+          paused: true,
+          allowControl: true,
+        } as DeviceServiceState["devices"][number],
+      ],
+    };
+    const { container, root } = await mount(pausedIos, "Paused iPhone");
+    expect(container.textContent).toContain("Physical · USB · Paused");
+    expect(resumeButton(container)).toBeDefined();
+    await act(async () => root.unmount());
+  });
+  it.each([
+    ["ios" as const, "SIM-PAUSED-1", "iPhone 18 Sim"],
+    ["android" as const, "emulator-5554", "Pixel Emu"],
+  ])("shows Paused badge and Resume action for a paused %s simulator/emulator", async (platform, id, name) => {
+    const base = state(platform);
+    const pausedSim: DeviceServiceState = {
+      ...base,
+      sessions: [],
+      devices: [
+        {
+          hostId,
+          id: DeviceId.make(id),
+          platform,
+          name,
+          version: platform === "ios" ? "iOS 27.0" : "Android 16",
+          booted: true,
+          physical: false,
+          paused: true,
+        } as DeviceServiceState["devices"][number],
+      ],
+    };
+    const { container, root, requests } = await mount(pausedSim, name);
+    expect(container.textContent).toContain("Paused");
+    const btn = resumeButton(container);
+    expect(btn).toBeDefined();
+    await act(async () => { btn!.click(); });
+    const sent = requests.find((request) => request.url.endsWith("/api/device/resume"));
+    expect(sent?.init?.method).toBe("POST");
+    expect(JSON.parse(String(sent?.init?.body))).toEqual({ deviceId: id, hostId: "local" });
+    await act(async () => root.unmount());
+  });
+  it("lists iOS simulators alongside booted/stopped Android emulators and physical Android devices, wires emulator actions, and hides Erase on Android emulators", async () => {
+    const base = state("ios");
+    const mixed: DeviceServiceState = {
+      ...base,
+      hosts: [
+        {
+          id: hostId,
+          kind: "local",
+          label: "Local",
+          platforms: [
+            { platform: "ios", available: true },
+            { platform: "android", available: true },
+          ],
+          hubInstalled: true,
+          agentDeviceInstalled: true,
+        },
+      ],
+      sessions: [],
+      devices: [
+        {
+          hostId,
+          id: DeviceId.make("SIM-18-PRO"),
+          platform: "ios",
+          name: "iPhone 18 Pro",
+          version: "iOS 27.0",
+          booted: false,
+          physical: false,
+        },
+        {
+          hostId,
+          id: DeviceId.make("emulator-5554"),
+          platform: "android",
+          name: "Pixel Booted Emu",
+          version: "Android 16",
+          booted: true,
+          physical: false,
+          paused: true,
+        } as DeviceServiceState["devices"][number],
+        {
+          hostId,
+          id: DeviceId.make("Pixel_9_API_35"),
+          platform: "android",
+          name: "Pixel Stopped Emu",
+          version: "Android 15",
+          booted: false,
+          physical: false,
+        },
+        {
+          hostId,
+          id: DeviceId.make("R5CT9999"),
+          platform: "android",
+          name: "Galaxy S25",
+          version: "Android 16",
+          booted: true,
+          physical: true,
+          transport: "usb",
+        } as DeviceServiceState["devices"][number],
+      ],
+    };
+    const { container, root, requests } = await mount(mixed, "Pixel Booted Emu", (url) => {
+      if (url.endsWith("/api/device/open")) {
+        return new Response(
+          JSON.stringify({
+            threadId,
+            hostId,
+            deviceId: "Pixel_9_API_35",
+            platform: "android",
+            openedAt: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/device/shutdown") || url.endsWith("/api/device/resume")) {
+        return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return undefined;
+    });
+
+    expect(container.textContent).toContain("iOS & iPadOS Simulators");
+    expect(container.textContent).toContain("Android Devices");
+    expect(container.textContent).toContain("iPhone 18 Pro");
+    expect(container.textContent).toContain("Pixel Booted Emu");
+    expect(container.textContent).toContain("Pixel Stopped Emu");
+    expect(container.textContent).toContain("Galaxy S25");
+
+    // Erase is iOS-simulator-only; Android emulators and physical devices must never render Erase.
+    expect(container.querySelector('button[aria-label="Erase iPhone 18 Pro"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Erase Pixel Booted Emu"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Erase Pixel Stopped Emu"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Erase Galaxy S25"]')).toBeNull();
+
+    // Stop renders only for booted non-physical devices (booted Android emulator), not stopped or physical.
+    const stopBootedEmu = container.querySelector<HTMLButtonElement>('button[aria-label="Stop Pixel Booted Emu"]');
+    expect(stopBootedEmu).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Stop Pixel Stopped Emu"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Stop Galaxy S25"]')).toBeNull();
+
+    // Wave-B Resume works for the paused Android emulator.
+    const resumeBtn = resumeButton(container);
+    expect(resumeBtn).toBeDefined();
+    await act(async () => { resumeBtn!.click(); });
+    const resumeReq = requests.find((request) => request.url.endsWith("/api/device/resume"));
+    expect(resumeReq?.init?.method).toBe("POST");
+    expect(JSON.parse(String(resumeReq?.init?.body))).toEqual({ deviceId: "emulator-5554", hostId: "local" });
+
+    // Stop calls /api/device/shutdown for the booted Android emulator.
+    await act(async () => { stopBootedEmu!.click(); });
+    const stopReq = requests.find((request) => request.url.endsWith("/api/device/shutdown"));
+    expect(stopReq?.init?.method).toBe("POST");
+    expect(JSON.parse(String(stopReq?.init?.body))).toEqual({
+      hostId: "local",
+      deviceId: "emulator-5554",
+      platform: "android",
+    });
+
+    // Open/Start buttons render properly and Start invokes /api/device/open for stopped Android emulator.
+    expect(container.querySelector('button[aria-label="Open Pixel Booted Emu"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Open Galaxy S25"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Start iPhone 18 Pro"]')).not.toBeNull();
+    const startStoppedEmu = container.querySelector<HTMLButtonElement>('button[aria-label="Start Pixel Stopped Emu"]');
+    expect(startStoppedEmu).not.toBeNull();
+    await act(async () => { startStoppedEmu!.click(); });
+    const openReq = requests.find((request) => request.url.endsWith("/api/device/open"));
+    expect(openReq?.init?.method).toBe("POST");
+    expect(JSON.parse(String(openReq?.init?.body))).toEqual({
+      threadId: "test-thread",
+      hostId: "local",
+      deviceId: "Pixel_9_API_35",
+      platform: "android",
+    });
+
+    await act(async () => root.unmount());
+  });
+  it("renders the Android Emulators heading when only Android emulators are present and omits Erase", async () => {
+    const base = state("android");
+    const emulatorsOnly: DeviceServiceState = {
+      ...base,
+      sessions: [],
+      devices: [
+        {
+          hostId,
+          id: DeviceId.make("Pixel_9_API_35"),
+          platform: "android",
+          name: "Pixel 9 Emu",
+          version: "Android 15",
+          booted: false,
+          physical: false,
+        },
+      ],
+    };
+    const { container, root } = await mount(emulatorsOnly, "Pixel 9 Emu");
+    expect(container.textContent).toContain("Android Emulators");
+    expect(container.querySelector('button[aria-label="Erase Pixel 9 Emu"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Start Pixel 9 Emu"]')).not.toBeNull();
+    await act(async () => root.unmount());
+  });
 });
 

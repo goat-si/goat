@@ -405,11 +405,14 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         PeerRpcBody::UiSettings { .. } | PeerRpcBody::UiPatchProviderInstance { .. } => {
             PeerCapability::ManageSettings
         }
-        // Fleet maintenance from this machine's OpenCodex Home, and another machine's Update dialog reading this
-        // machine's updates: owner-trusted full peers only.
-        PeerRpcBody::OpencodexChildSync { .. } | PeerRpcBody::FleetUpdateReport { .. } => {
-            PeerCapability::RemoteUpdate
-        }
+        // Another machine sets this machine's own cordon/drain state (#4438): owner-trusted full
+        // peers only, the same trust as changing this machine's settings.
+        PeerRpcBody::MachineDrain { .. } => PeerCapability::ManageSettings,
+        // Fleet maintenance from this machine's OpenCodex Home, and another machine's Update dialog reading and
+        // applying this machine's updates: owner-trusted full peers only.
+        PeerRpcBody::OpencodexChildSync { .. }
+        | PeerRpcBody::FleetUpdateReport { .. }
+        | PeerRpcBody::FleetUpdateApply { .. } => PeerCapability::RemoteUpdate,
         // Agent-origin remote dispatch operations.
         PeerRpcBody::LaunchThread { .. }
         | PeerRpcBody::SendThread { .. }
@@ -523,6 +526,30 @@ mod tests {
         assert_eq!(
             required_peer_rpc_capability(&PeerRpcBody::FleetUpdateReport {
                 include_runtimes: true,
+            }),
+            PeerCapability::RemoteUpdate
+        );
+        // #4438: another machine drains or cordons this machine only as a full peer.
+        for action in [
+            crate::rpc::MachineDrainAction::Read,
+            crate::rpc::MachineDrainAction::Cordon,
+            crate::rpc::MachineDrainAction::Uncordon,
+            crate::rpc::MachineDrainAction::Drain,
+            crate::rpc::MachineDrainAction::CompleteDrain,
+        ] {
+            assert_eq!(
+                required_peer_rpc_capability(&PeerRpcBody::MachineDrain {
+                    action,
+                    if_fence: None
+                }),
+                PeerCapability::ManageSettings
+            );
+        }
+        // Another machine applies this machine's updates only as a full peer.
+        assert_eq!(
+            required_peer_rpc_capability(&PeerRpcBody::FleetUpdateApply {
+                server_ids: vec!["local:server".into()],
+                runtime_ids: Vec::new(),
             }),
             PeerCapability::RemoteUpdate
         );

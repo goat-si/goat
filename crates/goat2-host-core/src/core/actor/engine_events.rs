@@ -429,6 +429,26 @@ impl Actor {
                     usage,
                 );
             }
+            // Shown over the account's limits while this session lives (OpenCodex routing).
+            EngineEvent::ProviderUsageRouted { usage } => {
+                let Some((epoch, pgen)) = self.session.as_ref().map(|s| (s.usage_epoch, s.pgen))
+                else {
+                    return;
+                };
+                let instance = self
+                    .host
+                    .inner
+                    .store
+                    .card(&self.id)
+                    .map(|card| card.engine.provider_instance_id);
+                self.host.inner.providers.record_routed_usage(
+                    &self.host,
+                    instance.as_ref(),
+                    epoch,
+                    crate::providers::UsageProducer::new(self.id.clone(), pgen),
+                    usage,
+                );
+            }
             EngineEvent::ProviderCatalog {
                 instance_id,
                 session_id,

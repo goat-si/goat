@@ -94,6 +94,7 @@ impl PenLinks {
                         idle_link_status()
                     }),
                     enabled: self.machine_enabled(&device_id),
+                    hidden: self.machine_hidden(&device_id).then_some(true),
                     machine,
                     state,
                     path,

@@ -219,6 +219,9 @@ export interface FleetMachinesTableProps {
   readonly onOpenSettings: (machineId: string) => void;
   readonly onToggleCordon?: ((machineId: string) => void) | undefined;
   readonly onToggleDrain?: ((machineId: string) => void) | undefined;
+  readonly onHideMachine?: ((machineId: string, hidden: boolean) => void) | undefined;
+  readonly fallbackNotices?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly onFinishDrain?: ((machineId: string) => void) | undefined;
   readonly dotOf: (view: Goat2FleetView, id: string, live: boolean) => string;
   readonly machineLine: (view: Goat2FleetView, machine: FleetMachine, live: boolean) => string;
 }
@@ -228,8 +231,11 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
   const { view, live, hostControls, statusNotice } = props;
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<FleetStatusFilter>("all");
+  const [showHidden, setShowHidden] = useState(false);
 
-  const allMachines = view.snapshot.machines;
+  const isHidden = (id: string) => view.records.get(id)?.status?.hidden === true;
+  const hiddenCount = view.snapshot.machines.filter((machine) => isHidden(machine.id)).length;
+  const allMachines = view.snapshot.machines.filter((machine) => showHidden || !isHidden(machine.id));
   const showFilters = allMachines.length > FLEET_VIRTUALIZE_THRESHOLD;
   const ordered = fleetTableOrder(allMachines, view.currentMachineId);
   const hasExplicitFilter = showFilters && (query.trim() !== "" || statusFilter !== "all");
@@ -279,6 +285,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           height: ROW_HEIGHT,
           minHeight: ROW_HEIGHT,
           cursor: "pointer",
+          opacity: isHidden(machine.id) ? 0.6 : 1,
           backgroundColor:
             props.selected === machine.id ? "var(--goat2-surface-subtle, #FAFAFA)" : undefined,
         }}
@@ -303,6 +310,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             {machine.label}
           </div>
           {isHome ? <HomeHostTag /> : null}
+          {isHidden(machine.id) ? <span>{webT("fleet.visibility.hidden")}</span> : null}
           <HostControlTag mode={controlMode} />
         </div>
 
@@ -367,6 +375,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           }}
         >
           {live && machine.id !== view.currentMachineId && record && (record.status.enabled !== undefined || record.status.link !== undefined) && !identityBlocked ? <HostMachineConnection status={record.status} live={live} compact /> : null}
+          {isHidden(machine.id) && props.onHideMachine ? <button type="button" className="hover:bg-[var(--surface-hover)]" style={{ color: "var(--fg-muted)" }} onClick={(event) => { event.stopPropagation(); props.onHideMachine?.(machine.id, false); }}>{webT("fleet.visibility.show")}</button> : null}
           <button
             type="button"
             onClick={(event) => {
@@ -398,8 +407,12 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             controlMode={controlMode}
             onToggleCordon={props.onToggleCordon}
             onToggleDrain={props.onToggleDrain}
+            onFinishDrain={props.onFinishDrain}
             onOpenSettings={props.onOpenSettings}
+            hidden={isHidden(machine.id)}
+            onHideMachine={machine.id !== view.currentMachineId ? props.onHideMachine : undefined}
           />
+          {props.fallbackNotices?.[machine.id] ? <span role="status">{webT(props.fallbackNotices[machine.id] === "older" ? "fleet.visibility.older" : props.fallbackNotices[machine.id] === "local_resume" ? "fleet.visibility.localResume" : props.fallbackNotices[machine.id] === "local_kept" ? "fleet.visibility.localKept" : "fleet.visibility.unreachable", { name: machine.label })}</span> : null}
         </div>
       </div>
     );
@@ -459,6 +472,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
         />
       ) : null}
 
+      {hiddenCount > 0 ? <button type="button" aria-pressed={showHidden} onClick={() => setShowHidden(!showHidden)} className="hover:bg-[var(--surface-hover)]" style={{ color: "var(--fg-muted)" }}>{webT(showHidden ? "fleet.visibility.hideHidden" : "fleet.visibility.showHidden", { count: hiddenCount })}</button> : null}
       {statusNotice ? (
         <div
           role={props.statusNoticeIsError ? "alert" : "status"}

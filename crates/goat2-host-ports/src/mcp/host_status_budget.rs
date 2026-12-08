@@ -134,6 +134,7 @@ fn render(entry: &Value, tier: Tier, in_listed_tail: bool) -> Value {
                 "serverVersion",
                 "compatibility",
                 "drainState",
+                "reportedDrainState",
                 "message",
             ] {
                 if let Some(v) = entry.get(key) {

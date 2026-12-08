@@ -25,56 +25,62 @@ impl KeyDomain for Domain {
 }
 
 pub fn is_durable_receipt_command(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::ClientSettingsUpdate { .. }
-            | Command::ForkThread { .. }
-            | Command::GitPreparePullRequestThread { .. }
-            | Command::GitPull { .. }
-            | Command::CreateProject { .. }
-            | Command::StopThread { .. }
-            | Command::PromoteToSteer { .. }
-            | Command::PullRequestRunAction { .. }
-            | Command::PullRequestUpdate { .. }
-            | Command::PullRequestComment { .. }
-            | Command::PullRequestUpdateComment { .. }
-            | Command::PullRequestSubmitReview { .. }
-            | Command::PullRequestReplyThread { .. }
-            | Command::PullRequestSetThreadResolution { .. }
-            | Command::PullRequestSetReaction { .. }
-            | Command::PullRequestSetFileViewed { .. }
-            | Command::PullRequestRequestReviewers { .. }
-            | Command::PullRequestSetLabels { .. }
-            | Command::PullRequestSetMilestone { .. }
-            | Command::PullRequestSetAssignees { .. }
-    )
+    matches!(command, Command::IssueWrite { input, .. } if input.is_mutation())
+        || matches!(
+            command,
+            Command::ClientSettingsUpdate { .. }
+                | Command::ForkThread { .. }
+                | Command::GitPreparePullRequestThread { .. }
+                | Command::GitPull { .. }
+                | Command::CreateProject { .. }
+                | Command::StopThread { .. }
+                | Command::PromoteToSteer { .. }
+                | Command::PullRequestRunAction { .. }
+                | Command::PullRequestUpdate { .. }
+                | Command::PullRequestComment { .. }
+                | Command::PullRequestUpdateComment { .. }
+                | Command::PullRequestSubmitReview { .. }
+                | Command::PullRequestReplyThread { .. }
+                | Command::PullRequestSetThreadResolution { .. }
+                | Command::PullRequestSetReaction { .. }
+                | Command::PullRequestSetFileViewed { .. }
+                | Command::PullRequestRequestReviewers { .. }
+                | Command::PullRequestSetLabels { .. }
+                | Command::PullRequestSetMilestone { .. }
+                | Command::PullRequestSetAssignees { .. }
+        )
 }
 
 /// Forge writes reserve their key before dispatch and keep it across restarts.
 pub fn is_pr_write(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::PullRequestRunAction { .. }
-            | Command::PullRequestUpdate { .. }
-            | Command::PullRequestComment { .. }
-            | Command::PullRequestUpdateComment { .. }
-            | Command::PullRequestSubmitReview { .. }
-            | Command::PullRequestReplyThread { .. }
-            | Command::PullRequestSetThreadResolution { .. }
-            | Command::PullRequestSetReaction { .. }
-            | Command::PullRequestSetFileViewed { .. }
-            | Command::PullRequestRequestReviewers { .. }
-            | Command::PullRequestSetLabels { .. }
-            | Command::PullRequestSetMilestone { .. }
-            | Command::PullRequestSetAssignees { .. }
-    )
+    matches!(command, Command::IssueWrite { input, .. } if input.is_mutation())
+        || matches!(
+            command,
+            Command::PullRequestRunAction { .. }
+                | Command::PullRequestUpdate { .. }
+                | Command::PullRequestComment { .. }
+                | Command::PullRequestUpdateComment { .. }
+                | Command::PullRequestSubmitReview { .. }
+                | Command::PullRequestReplyThread { .. }
+                | Command::PullRequestSetThreadResolution { .. }
+                | Command::PullRequestSetReaction { .. }
+                | Command::PullRequestSetFileViewed { .. }
+                | Command::PullRequestRequestReviewers { .. }
+                | Command::PullRequestSetLabels { .. }
+                | Command::PullRequestSetMilestone { .. }
+                | Command::PullRequestSetAssignees { .. }
+        )
 }
 
 #[allow(clippy::result_large_err)]
-fn unknown_pr_reply() -> CommandReply {
+fn unknown_pr_reply(args: &Value) -> CommandReply {
     Err(crate::api::command_error(
         crate::api::Reason::UnknownOutcome,
-        "The change may have been applied. Check the pull request before trying again.",
+        if args.get("type").and_then(Value::as_str) == Some("issue_write") {
+            "The change may have been applied. Check the issue before trying again."
+        } else {
+            "The change may have been applied. Check the pull request before trying again."
+        },
     ))
 }
 
@@ -90,7 +96,7 @@ pub async fn reserve_pr_write(
     };
     let key = request_hash(key);
     let digest = store.digest(args);
-    let unknown = serde_json::to_string(&unknown_pr_reply()).map_err(|_| ())?;
+    let unknown = serde_json::to_string(&unknown_pr_reply(args)).map_err(|_| ())?;
     tokio::task::spawn_blocking(move || store.with_db(|db| {
         let inserted = db.execute("INSERT INTO command_receipts (request_hash,args_digest,reply,expires_at) VALUES (?1,?2,?3,?4) ON CONFLICT(request_hash) DO UPDATE SET args_digest=excluded.args_digest,reply=excluded.reply,expires_at=excluded.expires_at WHERE command_receipts.expires_at <= ?5", params![key,digest,unknown,i64::MAX,now_ms()])?;
         if inserted == 1 { return Ok(None); }
@@ -112,7 +118,7 @@ pub async fn finish_pr_write(
     };
     let key = request_hash(key);
     let digest = store.digest(args);
-    let unknown = serde_json::to_string(&unknown_pr_reply()).map_err(|_| ())?;
+    let unknown = serde_json::to_string(&unknown_pr_reply(args)).map_err(|_| ())?;
     let reply = serde_json::to_string(&reply).map_err(|_| ())?;
     tokio::task::spawn_blocking(move || store.with_db(|db| {
         let updated=db.execute("UPDATE command_receipts SET reply=?1 WHERE request_hash=?2 AND args_digest=?3 AND reply=?4",params![reply,key,digest,unknown])?;
@@ -433,6 +439,30 @@ pub async fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_unknown_receipt_points_to_the_issue() {
+        let error = unknown_pr_reply(&serde_json::json!({"type":"issue_write"})).unwrap_err();
+        assert_eq!(error.reason, "unknown_outcome");
+        assert!(error.message.contains("issue"));
+        assert!(!error.retryable);
+    }
+
+    #[test]
+    fn issue_capability_and_candidate_reads_do_not_reserve_write_receipts() {
+        for input in [
+            serde_json::json!({"kind":"capabilities"}),
+            serde_json::json!({"kind":"candidates"}),
+        ] {
+            let mut frame = serde_json::json!({"type":"issue_write","reqId":"r","clientRequestId":"c","cwd":"/repo","issue":{"host":"github.com","repository":"org/repo","number":1},"input":input});
+            if frame["input"]["kind"] == "candidates" {
+                frame["expectedAccountId"] = serde_json::json!("viewer-1");
+            }
+            let command: Command = serde_json::from_value(frame).unwrap();
+            assert!(!is_durable_receipt_command(&command));
+            assert!(!is_pr_write(&command));
+        }
+    }
     use crate::api::{CommandValue, Reason, command_error};
     use crate::mcp::keys::KeyStore;
     use serde_json::json;

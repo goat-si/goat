@@ -421,6 +421,14 @@ service_install() {
   say 'Service is unavailable in this build or on this OS; the binary is installed.'
   return 2
  fi
+ # A loaded macOS service runs a stable copy of its version (stable_install.rs); --no-start never swaps it under the
+ # running job. This version is installed; switching the service to it restarts the service, so that is left to the person
+ # (or to GOAT's remote update, which installs with --no-service and then runs this command).
+ if [ "$os" = darwin ] && [ "$code" -eq 1 ] && grep -q 'loaded service would change; refusing --no-start replacement' "$work/service-out"; then
+  say "The running service keeps its current version; $version is installed."
+  say "To switch the service to $version (it restarts the service): goat2-host service install --data-dir $(squote "$data")"
+  return 3
+ fi
  fail "service install failed (exit $code); binary is installed"
 }
 # Linux without a reachable systemd user manager (containers such as Cursor Cloud VMs, PID 1 tini): the service cannot

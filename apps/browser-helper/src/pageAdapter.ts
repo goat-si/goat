@@ -1,4 +1,16 @@
-import { chromium, type Browser, type BrowserContext, type CDPSession, type ConsoleMessage, type Dialog, type Page } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type CDPSession, type Dialog, type Page } from "playwright-core";
+import {
+  evaluateExpressionWithTermination,
+  isCenterPoint,
+  isHiddenAfterScroll,
+  isStaleContextError,
+  mapConsoleKind,
+  mapDialogType,
+  normalizePlaywrightKey,
+  parseJpegDimensions,
+  parsePngDimensions,
+} from "./pageAdapterUtils.ts";
+export { evaluateExpressionWithTermination, parseJpegDimensions, parsePngDimensions };
 import {
   createGuardedPlaywrightContext,
   type GuardedContextHandle,
@@ -33,10 +45,10 @@ export interface PageRequestFailedInfo {
 export interface PageLike {
   url(): string;
   title(): Promise<string>;
-  goto(url: string, timeoutMs: number): Promise<void>;
-  goBack(timeoutMs: number): Promise<boolean>;
-  goForward(timeoutMs: number): Promise<boolean>;
-  reload(timeoutMs: number): Promise<void>;
+  goto(url: string, timeoutMs: number, signal?: AbortSignal): Promise<void>;
+  goBack(timeoutMs: number, signal?: AbortSignal): Promise<boolean>;
+  goForward(timeoutMs: number, signal?: AbortSignal): Promise<boolean>;
+  reload(timeoutMs: number, signal?: AbortSignal): Promise<void>;
   close(): Promise<void>;
   isClosed(): boolean;
   viewportSize(): { readonly width: number; readonly height: number };
@@ -76,7 +88,7 @@ export interface PageLike {
   ): Promise<void>;
   insertText(text: string): Promise<void>;
   pressKey(key: string, modifiers: ReadonlyArray<ModifierKey>): Promise<void>;
-  setValueByBackendId(backendNodeId: number, text: string): Promise<"ok" | "not_found" | "not_editable">;
+  setValueByBackendId(backendNodeId: number, text: string, signal?: AbortSignal): Promise<"ok" | "not_found" | "not_editable">;
   selectOptionByBackendId(
     backendNodeId: number,
     options: { readonly value?: string; readonly label?: string },
@@ -95,7 +107,10 @@ export interface PageLike {
     backendNodeId: number,
     files: ReadonlyArray<string>,
   ): Promise<"ok" | "field_mismatch" | "params_not_allowed">;
-  screenshotPng(timeoutMs: number, options?: { readonly filledSecrets?: ReadonlyArray<string> }): Promise<{ readonly png: Buffer; readonly width: number; readonly height: number }>;
+  screenshotPng(
+    timeoutMs: number,
+    options?: { readonly filledSecrets?: ReadonlyArray<string>; readonly signal?: AbortSignal },
+  ): Promise<{ readonly png: Buffer; readonly width: number; readonly height: number }>;
   screenshotLiveFrame?(
     timeoutMs: number,
     options: { readonly maxWidth: number; readonly quality: number; readonly maxBytes: number },
@@ -107,6 +122,7 @@ export interface PageLike {
   evaluateExpression(
     expression: string,
     timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<
     | { readonly ok: true; readonly value: unknown }
     | { readonly ok: false; readonly reason: "expired" | "unavailable" }
@@ -142,143 +158,6 @@ const PLAYWRIGHT_MODIFIER_MAP: Readonly<Record<ModifierKey, string>> = {
   meta: "Meta",
   shift: "Shift",
 };
-
-function mapConsoleKind(msg: ConsoleMessage): LogKind {
-  const type = msg.type();
-  if (type === "warning") return "console.warn";
-  if (type === "error") return "console.error";
-  if (type === "info") return "console.info";
-  if (type === "debug") return "console.debug";
-  return "console.log";
-}
-
-function mapDialogType(type: string): PageDialogHandle["type"] {
-  if (type === "confirm" || type === "prompt" || type === "beforeunload") return type;
-  return "alert";
-}
-
-function normalizePlaywrightKey(key: string): string {
-  if (key === "Esc") return "Escape";
-  if (key === " ") return "Space";
-  return key;
-}
-
-/** Reads pixel dimensions from a PNG buffer's IHDR chunk, falling back to viewport size. */
-export function parsePngDimensions(
-  png: Buffer,
-  fallback: { readonly width: number; readonly height: number },
-): { readonly width: number; readonly height: number } {
-  if (
-    png.length >= 24 &&
-    png[0] === 0x89 &&
-    png[1] === 0x50 &&
-    png[2] === 0x4e &&
-    png[3] === 0x47 &&
-    png[4] === 0x0d &&
-    png[5] === 0x0a &&
-    png[6] === 0x1a &&
-    png[7] === 0x0a
-  ) {
-    const width = png.readUInt32BE(16);
-    const height = png.readUInt32BE(20);
-    if (width > 0 && height > 0) return { width, height };
-  }
-  return fallback;
-}
-
-/** Reads width/height from a valid JPEG SOF marker, or null. */
-export function parseJpegDimensions(jpeg: Buffer): { readonly width: number; readonly height: number } | null {
-  if (jpeg.length < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return null;
-  let offset = 2;
-  while (offset + 4 <= jpeg.length) {
-    if (jpeg[offset] !== 0xff) return null;
-    while (offset < jpeg.length && jpeg[offset] === 0xff) offset += 1;
-    if (offset >= jpeg.length) return null;
-    const marker = jpeg[offset] ?? 0;
-    offset += 1;
-    if (marker === 0xd9 || marker === 0xda) return null;
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
-    if (offset + 2 > jpeg.length) return null;
-    const segmentLen = jpeg.readUInt16BE(offset);
-    if (segmentLen < 2 || offset + segmentLen > jpeg.length) return null;
-    const isSof =
-      marker >= 0xc0 &&
-      marker <= 0xcf &&
-      marker !== 0xc4 &&
-      marker !== 0xc8 &&
-      marker !== 0xcc;
-    if (isSof) {
-      if (offset + 7 > jpeg.length) return null;
-      const height = jpeg.readUInt16BE(offset + 3);
-      const width = jpeg.readUInt16BE(offset + 5);
-      return width > 0 && height > 0 ? { width, height } : null;
-    }
-    offset += segmentLen;
-  }
-  return null;
-}
-
-function isCenterPoint(value: unknown): value is { readonly x: number; readonly y: number } {
-  if (value === null || typeof value !== "object") return false;
-  const obj = value as Record<string, unknown>;
-  return (
-    typeof obj["x"] === "number" &&
-    Number.isFinite(obj["x"]) &&
-    typeof obj["y"] === "number" &&
-    Number.isFinite(obj["y"])
-  );
-}
-
-function isHiddenAfterScroll(value: unknown): boolean {
-  if (value === null || typeof value !== "object") return false;
-  return (value as Record<string, unknown>)["hiddenAfterScroll"] === true;
-}
-
-function isStaleContextError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return (
-    msg.includes("Cannot find context with specified id") ||
-    msg.includes("Execution context was destroyed") ||
-    msg.includes("Execution context with given id not found")
-  );
-}
-
-/** Races an evaluation against a bounded timeout, terminating runaway execution via CDP on expiry. */
-export async function evaluateExpressionWithTermination(input: {
-  readonly evaluate: () => Promise<unknown>;
-  readonly terminate: () => Promise<void>;
-  readonly timeoutMs: number;
-}): Promise<
-  | { readonly ok: true; readonly value: unknown }
-  | { readonly ok: false; readonly reason: "expired" | "unavailable" }
-> {
-  const boundedMs = Math.max(50, input.timeoutMs);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
-  try {
-    const evalPromise = input.evaluate().then(
-      (value): { readonly ok: true; readonly value: unknown } => ({ ok: true, value }),
-      (): { readonly ok: false; readonly reason: "unavailable" } => ({ ok: false, reason: "unavailable" }),
-    );
-    const timeoutPromise = new Promise<{ readonly ok: false; readonly reason: "expired" }>((resolve) => {
-      timer = setTimeout(() => {
-        timedOut = true;
-        resolve({ ok: false, reason: "expired" });
-      }, boundedMs);
-    });
-    const outcome = await Promise.race([evalPromise, timeoutPromise]);
-    if (timedOut) {
-      // Terminate runaway JS execution so an infinite loop does not wedge the Chromium renderer.
-      await Promise.race([
-        input.terminate().catch(() => undefined),
-        new Promise<void>((resolve) => setTimeout(resolve, 250)),
-      ]);
-    }
-    return outcome;
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
 
 function wrapPlaywrightPage(
   page: Page,
@@ -394,39 +273,90 @@ function wrapPlaywrightPage(
     throw new Error("Isolated world evaluation failed after retry");
   }
 
+  async function runNavigationWithAbort<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) {
+      throw new Error("navigation_aborted");
+    }
+    const pending = work();
+    if (!signal) {
+      return pending;
+    }
+    let onAbort: (() => void) | undefined;
+    try {
+      return await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => {
+          onAbort = () => {
+            const active = cdpSession;
+            if (active) {
+              void active.send("Page.stopLoading").catch(() => undefined);
+            } else {
+              void ensureCdpSession()
+                .then((session) => session.send("Page.stopLoading"))
+                .catch(() => undefined);
+            }
+            reject(new Error("navigation_aborted"));
+          };
+          if (signal.aborted) {
+            onAbort();
+          } else {
+            signal.addEventListener("abort", onAbort, { once: true });
+          }
+        }),
+      ]);
+    } finally {
+      if (onAbort) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      void pending.catch(() => undefined);
+    }
+  }
+
   return {
     url: () => page.url(),
     title: () => page.title(),
-    async goto(url, timeoutMs) {
+    async goto(url, timeoutMs, signal) {
       const endNav = guarded.beginAgentNavigation(page, url);
       try {
-        await page.goto(url, { waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+        await runNavigationWithAbort(
+          () => page.goto(url, { waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) }),
+          signal,
+        );
       } finally {
         endNav();
       }
     },
-    async goBack(timeoutMs) {
+    async goBack(timeoutMs, signal) {
       const endNav = guarded.beginAgentNavigation(page);
       try {
-        const response = await page.goBack({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+        const response = await runNavigationWithAbort(
+          () => page.goBack({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) }),
+          signal,
+        );
         return response !== null;
       } finally {
         endNav();
       }
     },
-    async goForward(timeoutMs) {
+    async goForward(timeoutMs, signal) {
       const endNav = guarded.beginAgentNavigation(page);
       try {
-        const response = await page.goForward({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+        const response = await runNavigationWithAbort(
+          () => page.goForward({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) }),
+          signal,
+        );
         return response !== null;
       } finally {
         endNav();
       }
     },
-    async reload(timeoutMs) {
+    async reload(timeoutMs, signal) {
       const endNav = guarded.beginAgentNavigation(page, page.url());
       try {
-        await page.reload({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+        await runNavigationWithAbort(
+          () => page.reload({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) }),
+          signal,
+        );
       } finally {
         endNav();
       }
@@ -602,17 +532,21 @@ function wrapPlaywrightPage(
       await raceWithDialog(page, page.keyboard.press(combo));
     },
 
-    async setValueByBackendId(backendNodeId, text) {
+    async setValueByBackendId(backendNodeId, text, signal) {
+      if (signal?.aborted) throw new Error("aborted");
       const expr = `${DOM_FOCUS_EDITABLE_BY_ID_SCRIPT}(${JSON.stringify(backendNodeId)})`;
       const child = childFrames.childFrameForBackendId(backendNodeId);
       const status = child ? await child.frame.evaluate(expr) : (await runInIsolatedWorld(expr, true)).value;
       if (status !== "ok") {
         return status === "not_editable" ? "not_editable" : "not_found";
       }
+      if (signal?.aborted) throw new Error("aborted");
       const selectAllKey = process.platform === "darwin" ? "Meta+a" : "Control+a";
       await page.keyboard.press(selectAllKey);
+      if (signal?.aborted) throw new Error("aborted");
       await page.keyboard.press("Backspace");
       if (text.length > 0) {
+        if (signal?.aborted) throw new Error("aborted");
         await page.keyboard.insertText(text);
       }
       return "ok";
@@ -670,11 +604,17 @@ function wrapPlaywrightPage(
     },
 
     async screenshotPng(timeoutMs, options) {
+      if (options?.signal?.aborted) {
+        throw new Error("screenshot_aborted");
+      }
       const mainSession = await ensureCdpSession();
       const filledSecrets = options?.filledSecrets;
       const allowRetry = !(filledSecrets && filledSecrets.length > 0);
       const deadlineAt = Date.now() + Math.max(100, timeoutMs);
       return runWithSubframeSettleRetry(async (keepHiddenFrameIds) => {
+        if (options?.signal?.aborted) {
+          throw new Error("screenshot_aborted");
+        }
         const redaction = await prepareScreenshotRedaction({
           page,
           context,
@@ -684,6 +624,9 @@ function wrapPlaywrightPage(
         });
         try {
           await redaction.verify();
+          if (options?.signal?.aborted) {
+            throw new Error("screenshot_aborted");
+          }
           const png = await page.screenshot({ type: "png", caret: "initial", timeout: Math.max(100, deadlineAt - Date.now()) });
           await redaction.verify({ postCapture: true });
           const dims = parsePngDimensions(png, this.viewportSize());
@@ -691,7 +634,7 @@ function wrapPlaywrightPage(
         } finally {
           await redaction.cleanup();
         }
-      }, { timeoutMs, allowRetry });
+      }, { timeoutMs, allowRetry, ...(options?.signal ? { signal: options.signal } : {}) });
     },
 
     async screenshotLiveFrame(timeoutMs, options) {
@@ -860,9 +803,12 @@ function wrapPlaywrightPage(
       return { sensitiveValues, cookies };
     },
 
-    async evaluateExpression(expression, timeoutMs) {
+    async evaluateExpression(expression, timeoutMs, signal) {
+      if (signal?.aborted) {
+        return { ok: false, reason: "expired" };
+      }
       // Ensure CDP session is attached before running untrusted/potentially wedging JS so
-      // Runtime.terminateExecution can interrupt an infinite loop on timeout.
+      // Runtime.terminateExecution can interrupt an infinite loop on timeout or cancel.
       const session = await ensureCdpSession().catch(() => null);
       return evaluateExpressionWithTermination({
         evaluate: () => page.evaluate(expression),
@@ -873,6 +819,7 @@ function wrapPlaywrightPage(
           }
         },
         timeoutMs,
+        ...(signal ? { signal } : {}),
       });
     },
   };

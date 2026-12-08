@@ -18,7 +18,7 @@ const SERVED = {
   "pullRequests.preview": "pull_request_get",
   "pullRequests.checks": "pull_request_get",
   "pullRequests.invalidate": "refresh flag on the next pull_request_get",
-  "pullRequests.subscribeRefreshes": "subscribe_pull_request",
+  "pullRequests.subscribeRefreshes": "subscribe_pull_request_refreshes",
   "pullRequests.activity": "pull_request_timeline",
   "pullRequests.diffFileContents": "pull_request_diff_file_contents",
   "pullRequests.linkedThreads": "pull_request_linked_threads",

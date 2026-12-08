@@ -3059,6 +3059,8 @@ async fn git_status_caches_discovery_after_merged_pr_and_invalidates_on_push() {
                 pr_body: None,
                 pr_base_branch: None,
                 pr_template_path: None,
+                pr_target_parent: false,
+                validated_fork_target: None,
                 pr_draft: false,
             },
             Some(tid.clone()),

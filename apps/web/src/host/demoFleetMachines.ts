@@ -70,3 +70,17 @@ export function demoMachineBrowse(): Record<string, Record<string, DirectoryBrow
   });
   return { "cc-07": home("/home/ubuntu"), "cc-01": home("/home/ubuntu"), "studio-node": home("/Users/jun") };
 }
+
+/** Scene "artifacts-fleet" (ART-UX): this machine and the seven machines of fakeArtifacts.ts DEMO_ARTIFACT_FLEET; the
+ * flicker check flips some of them offline and back while their artifact lists arrive. */
+export function demoArtifactFleetSnapshot(offline: readonly string[] = []): FleetSnapshot {
+  const names: ReadonlyArray<readonly [string, string]> = [["fleet-a", "Atlas"], ["fleet-b", "Birch"], ["fleet-c", "Cedar"], ["fleet-d", "Dune"], ["fleet-e", "Elm"], ["fleet-f", "Fjord"], ["fleet-g", "Grove"]];
+  return {
+    machines: [
+      { status: { machine: { nodeId: "demo-local", name: "This Mac" }, state: "online" }, cached: false, sample: sample("ok", 1, 0) },
+      ...names.map(([nodeId, name]): FleetMachine => offline.includes(nodeId)
+        ? { status: { machine: { nodeId, name }, state: "offline", path: "relay", lastSeenAt: AT }, cached: true }
+        : online(nodeId, name, "ok", 0, 0)),
+    ],
+  };
+}

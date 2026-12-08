@@ -6,6 +6,7 @@ pub mod auth;
 pub mod build_info;
 pub mod chromium;
 pub mod data_dir;
+pub mod fleet_routing;
 pub mod heap;
 pub mod http_guard;
 pub mod keep_awake;

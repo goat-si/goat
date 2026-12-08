@@ -963,6 +963,14 @@ pub enum EngineEvent {
     ProviderUsage {
         usage: goat2_contracts::ProviderUsageSnapshot,
     },
+    /// [Self::ProviderUsage] from a session whose model requests do not go to the provider's own
+    /// service (Codex routed through OpenCodex or a gateway), so the account's limits do not gate
+    /// it: `usage` is what to show for the instance instead (unavailable, naming the route). The
+    /// host shows it over any account limits another session reports while this session lives,
+    /// and drops it when the session ends. Never stored.
+    ProviderUsageRouted {
+        usage: goat2_contracts::ProviderUsageSnapshot,
+    },
     /// Progress of an engine-native subagent (Claude `task_*`, ACP `subagent_update`). Not stored;
     /// the finished subagent arrives as `ItemCompleted` with `TurnItemBody::Subagent`.
     SubagentUpdate {

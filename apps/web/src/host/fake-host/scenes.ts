@@ -1,0 +1,411 @@
+// FakeHost layer 2: the scene setters tests and demo scenes use (keybindings, appearance, fleet, phones, bots,
+// memory, disk, LAN, secrets, computer use, identity, tailnet, code join, SSH).
+import { fakeWorktreeInventory } from "../fakeWorktreeInventory.ts";
+import type { BotWorkRow,ProjectCloneSnapshot } from "@goat2/contracts-rs";
+import type { KeybindingEntry } from "@goat2/contracts-rs";
+import type { ClientAppearanceSettings,ComputerUsePermissions,FleetSnapshot,MachineIdentity,MachineRef,ManagedSecretEntry,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
+import { FakeMemory,type MemorySceneKind } from "../fakeMemory.ts";
+import { FakeArtifacts } from "../fakeArtifacts.ts";
+import { composerSkillToWire,DEFAULT_FAKE_COMPOSER_SKILLS,DEFAULT_FAKE_DESKTOP_APPS } from "../composerCatalogRpc.ts";
+import type { ComposerSkillEntry } from "../../composer/composerCatalogTypes.ts";
+import type { ServerProviderEntry } from "../../providers/wire.ts";
+import type { ClientFrame,CommandResult,DesktopAppsListing,DevImportReport,DevImportStatus,HostFrame,HostSettings } from "../wire.ts";
+import { type FakeWorld } from "./types.ts";
+import { FakeHostState } from "./state.ts";
+
+export abstract class FakeHostScenes extends FakeHostState {
+
+  /** The custom keybindings the fake host holds (tests). */
+  getKeybindings(): ReadonlyArray<KeybindingEntry> {
+    return this.keybindings;
+  }
+
+  /** Tests: the host file as another window left it (`null`: no file yet). */
+  setKeybindingsFile(rules: ReadonlyArray<KeybindingEntry> | null): void {
+    this.keybindingsFileExists = rules !== null;
+    this.keybindings = rules === null ? [] : rules.map((rule) => ({ ...rule }));
+  }
+
+  /** Whether host_status advertises keybindings and the frames are answered (an older host: false). */
+  setKeybindingsServed(served: boolean): void {
+    this.keybindingsServed = served;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+
+  /** Read or replace the fake host's persisted client appearance state (tests & demo sync). */
+  getAppearance(): ClientAppearanceSettings {
+    return this.appearance;
+  }
+
+  setAppearance(next: ClientAppearanceSettings): void {
+    this.appearance = next;
+  }
+
+  /** Tests: an agent or another window changed appearance; the host stores it and pushes it to every window. */
+  pushAppearance(next: ClientAppearanceSettings): void {
+    this.appearance = next;
+    this.emit({ type: "appearance_updated", appearance: next });
+  }
+
+  setAppearanceSyncSupported(supported: boolean): void {
+    this.appearanceSyncSupported = supported;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  enableWorktreeInventoryScene(removalAvailable = true) { this.worktreeInventory = fakeWorktreeInventory(); this.worktreeRemovalAvailable = removalAvailable; }
+  setProjectClones(clones: ProjectCloneSnapshot[]) {
+    this.projectClones = clones;
+    for (const subId of this.projectCloneSubs) this.emit({ type: "project_clones", subId, clones });
+  }
+  /** The settings as the host holds them now (tests read them). */
+  settingsSnapshot(): HostSettings { return this.settings; }
+
+  /** Turn the fleet feed off as goat2-host does when this machine's device id becomes unusable (e2e/fleet.spec.ts). */
+  refuseFleet(reason: string) {
+    for (const subId of this.fleetSubs) this.emit({ type: "error", subId, code: "not_available", message: reason });
+    this.fleetSubs.clear();
+  }
+  showFleetRows(rows: ReadonlyArray<{ name: string; loadPerCore: number; memoryShare: number }>) {
+    this.fleetRows = rows;
+    for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
+  }
+  showFleetSnapshot(snapshot: FleetSnapshot) {
+    this.fleetOverride = snapshot;
+    for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot });
+  }
+  serveFleetProviders(byNode: Readonly<Record<string, ServerProviderEntry[]>>, local: ServerProviderEntry[] | null = null) {
+    this.fleetProviders = { local, byNode: { ...byNode } };
+    if (local !== null) {
+      for (const [subId, emitList] of this.providerSubEmitters) {
+        this.providerSubs.get(subId)?.();
+        this.providerSubs.delete(subId);
+        emitList(local);
+      }
+    }
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  protected phoneId(prefix: string) { return (prefix + "a".repeat(26)).slice(0, 25) + "abcdefghijklmnopqrstuvwxyz234567"[++this.phoneSeq % 32]; }
+  serveBotWork(botId: string, rows: ReadonlyArray<BotWorkRow>, advertise = true) {
+    this.botWorkRows.set(botId, [...rows]);
+    if (advertise && !this.botWatchdog) {
+      this.botWatchdog = true;
+      for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+    }
+    for (const sub of this.cardSubs) this.emit({ type: "bot_work_changed", subId: sub, botId, rows: [...rows] });
+  }
+  /** S2: the watchdog's notice on the bot's own thread about a worker quiet since lastActivityAt (user.notified notice,
+   * source watchdog, stall), as goat2-host writes it. */
+  notifyStall(botId: string, workerThreadId: string, lastActivityAt: string): string {
+    const bot = this.world.bots.find((b) => b.botId === botId);
+    const t = bot ? this.world.threads[bot.sessionThreadId] : undefined;
+    const w = this.world.threads[workerThreadId];
+    if (!t || !w) throw new Error("no such bot or worker");
+    if (!w.card.activeRunId) this.touch(w, { activeRunId: "r-stalled" });
+    const runId = w.card.activeRunId ?? "r-stalled";
+    this.append(t, { type: "user.notified", runId: null, kind: "notice", source: "watchdog",
+      text: '"' + w.card.title + '" has made no progress for 20 minutes. It may be stuck: stop it, or keep waiting.',
+      stall: { threadId: workerThreadId, runId, lastActivityAt } });
+    this.touch(t, {});
+    return runId;
+  }
+  startNewRun(workerThreadId: string): string {
+    const w = this.world.threads[workerThreadId];
+    if (!w) throw new Error("no such worker");
+    const runId = "r-next-" + ++this.runSeq;
+    this.touch(w, { status: "running", activeRunId: runId });
+    return runId;
+  }
+  servePhones(opts: { readonly relay?: boolean } = {}) {
+    this.phonesServed = true;
+    this.phoneRelay = opts.relay !== false;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** A phone scanned the live QR: it waits for the person with its code. */
+  scanPhoneInvite(name: string, platform: string, code: string) {
+    if (this.phoneInvite === null) throw new Error("no live invite");
+    const pairingId = this.phoneId("pair");
+    const pairing = { inviteId: this.phoneInvite.inviteId, name, platform, code, expiresAt: this.phoneInvite.expiresAt };
+    this.phonePairings.set(pairingId, pairing);
+    for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing", subId, pairingId, ...pairing });
+  }
+  /** e2e: replace the served projects and push them to open subscribe_projects feeds, as goat2-host does on a change. */
+  replaceProjects(projects: NonNullable<FakeWorld["projects"]>) {
+    this.world.projects = projects;
+    for (const subId of this.projectSubs) this.emit({ type: "projects", subId, projects: this.liveProjects() });
+  }
+  protected emitPhones() { for (const subId of this.phoneSubs) this.emit({ type: "phones", subId, phones: [...this.phoneList].sort((a, b) => a.id.localeCompare(b.id)) }); }
+  protected endPairing(pairingId: string, outcome: "accepted" | "declined" | "expired") {
+    this.phonePairings.delete(pairingId);
+    for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing_ended", subId, pairingId, outcome });
+  }
+  enableMemoryScene(kind: MemorySceneKind = "memory"): FakeMemory {
+    this.memory = new FakeMemory(kind, { emit: (f) => this.emit(f), now: this.opts.now });
+    const status = this.memory.getStatus();
+    this.settings = {
+      ...this.settings,
+      memoryEnabled: status.enabled,
+      memorySyncEnabled: status.syncEnabled,
+    };
+    return this.memory;
+  }
+  enableDiskUsageScene() { this.setDiskUsageSceneLevel("elevated"); }
+  /** E2E (ART-UX): the demo artifact store, to make a machine answer late or not at all. */
+  get artifactsStore(): FakeArtifacts | null { return this.artifacts; }
+  enableArtifacts(): FakeArtifacts {
+    this.artifacts = new FakeArtifacts((frame) => this.emit(frame), () => Date.parse(this.opts.now()));
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+    return this.artifacts;
+  }
+  setDiskUsageSceneLevel(level: "ok" | "elevated" | "critical") {
+    this.diskUsageSceneLevel = level;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  protected emitHostStatus(subId: string) {
+    const since = this.opts.now();
+    this.emit({ type: "host_status", subId,
+      pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
+      disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
+      admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+      ...(this.world.forgePullRequests
+        ? {
+            forge: true,
+            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.assignees || this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs || this.world.forgePullRequests.milestones || this.world.forgePullRequests.issues || this.world.forgePullRequests.issueComments
+              ? {
+                  pullRequestMethods: [
+                    "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_deployments", "pull_request_run_action",
+                    ...(this.world.forgePullRequests.issues ? ["issue_get", "issue_write"] : []),
+                    ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_update_comment"] : []),
+                    ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_viewed_files", "pull_request_set_file_viewed"] : []),
+                    ...(this.world.forgePullRequests.viewedFiles || this.world.forgePullRequests.diffs ? ["pull_request_diff"] : []),
+                    ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_update", "pull_request_base_candidates"] : []),
+                    ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
+                    ...(this.world.forgePullRequests.assignees ? ["pull_request_assignee_candidates", "pull_request_set_assignees"] : []),
+                    "pull_request_list_filters",
+                    ...(this.world.forgePullRequests.issueComments ? ["issue_comments"] : []),
+                    ...(this.world.forgePullRequests.issues ? ["issue_search"] : []),
+                    ...(this.world.forgePullRequests.milestones ? ["pull_request_milestone_candidates", "pull_request_set_milestone"] : []),
+                  ],
+                }
+              : {}),
+          }
+        : {}),
+      ...(this.world.remoteSkills ? { remoteSkills: true } : {}),
+      ...(this.cleanupRunsServed ? { storageCleanupBackground: true } : {}),
+      ...(this.phonesServed ? { phones: { max: 8 } } : {}),
+      ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
+      ...(this.sshScene !== null ? { sshConnect: true } : {}),
+      ...(this.tailnetPeers !== null ? { tailnetPeers: true } : {}),
+      ...(this.codeJoinScene !== null ? { codeJoin: true } : {}),
+      ...(this.codeJoinScene !== null && this.codeJoinScene.waiting.length > 0 ? { codeJoins: this.codeJoinScene.waiting.map((r) => ({ ...r })) } : {}),
+      ...(this.botWatchdog ? { botWorkLedger: true, botStallAlerts: true, ...(this.botStallStopServed ? { botStallStop: true } : {}) } : {}),
+      ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
+      ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
+      ...(this.keybindingsServed ? { keybindings: true } : {}),
+      ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
+      ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
+      ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),
+      ...(this.managedSecrets !== null ? { secrets: true } : {}),
+      ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
+      ...(this.lanScene !== null ? { lanConnections: this.lanStatus() } : {}),
+      ...(this.fleetProviders !== null ? { remoteSettings: true } : {}),
+      ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
+      remoteThreadContext: true } as HostFrame);
+  }
+  /** bindError: Pen's listener fails to open (a taken port) whenever the switch wants it on. holdListener: Pen has not
+   * applied the switch yet (direct stays "off") until openLanListener(). */
+  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean; readonly bindError?: string; readonly holdListener?: boolean } = {}) {
+    this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, bindError: opts.bindError ?? null, holdListener: opts.holdListener === true, leases: new Set() };
+    if (opts.setting !== undefined) this.settings = { ...this.settings, lanConnections: opts.setting };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** Pen applies the switch (direct.set answered): its listener follows the setting and leases from now on. */
+  openLanListener() {
+    if (this.lanScene === null) return;
+    this.lanScene.holdListener = false;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  protected lanStatus() {
+    const scene = this.lanScene!;
+    const setting = scene.relayOnly ? false : this.settings.lanConnections;
+    const leased = !scene.relayOnly && scene.leases.size > 0;
+    const wanted = !scene.relayOnly && (leased || setting !== false) && !scene.holdListener;
+    return {
+      enabled: !scene.relayOnly && (leased || (setting ?? true)),
+      ...(setting !== undefined ? { setting } : {}),
+      ...(leased ? { leased: true } : {}),
+      ...(setting === true && scene.relayless ? { reason: "relayless" } : {}),
+      ...(scene.relayOnly ? { relayOnly: true } : {}),
+      direct: wanted ? (scene.bindError !== null ? "failed" : "192.0.2.10:47021") : "off",
+      ...(wanted && scene.bindError !== null ? { directError: scene.bindError } : {}),
+    };
+  }
+  enableDevImportScene(status: DevImportStatus, report?: DevImportReport) {
+    this.devImportStatus = { ...status };
+    this.devImportReport = report ? { ...report } : null;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  enableSecretsScene(entries: readonly ManagedSecretEntry[] = []) {
+    this.managedSecrets = entries.map((e) => ({ ...e }));
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  disableSecretsScene() {
+    this.managedSecrets = null;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  setKeepAwakeSupported(supported: boolean) {
+    this.keepAwakeSupported = supported;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  enableComputerUsePermissionsScene(permissions: ComputerUsePermissions) {
+    this.computerUsePermissionsFixture = permissions;
+    if (permissions.enabled !== undefined && this.settings.computerUseEnabled !== permissions.enabled) {
+      this.settings = { ...this.settings, computerUseEnabled: permissions.enabled };
+      for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+    }
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** Merges additive CUA helper fields (`helperSource`, `helperPath`, `showInFinderPath`, `needsRestart`, `diagnosticReason`, `enabled`) into the active fixture. */
+  updateComputerUsePermissionsScene(patch: Partial<ComputerUsePermissions>) {
+    const base: ComputerUsePermissions = this.computerUsePermissionsFixture ?? {
+      platform: "macos",
+      state: "ready",
+      accessibility: "granted",
+      screenRecording: "granted",
+      nextStep: null,
+      panes: {
+        accessibility: {
+          url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+          name: "Accessibility",
+        },
+        screenRecording: {
+          url: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+          name: "Screen Recording",
+        },
+      },
+      checkedAt: Date.now(),
+      enabled: this.settings.computerUseEnabled ?? true,
+    };
+    this.enableComputerUsePermissionsScene({ ...base, ...patch });
+  }
+  setComputerUseEnabled(enabled: boolean) {
+    this.settings = { ...this.settings, computerUseEnabled: enabled };
+    if (this.computerUsePermissionsFixture !== null) {
+      this.computerUsePermissionsFixture = { ...this.computerUsePermissionsFixture, enabled };
+    }
+    for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+  }
+  disableComputerUsePermissionsScene() {
+    this.computerUsePermissionsFixture = null;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  enableDesktopAppsScene(listing: DesktopAppsListing) {
+    this.desktopAppsListing = listing;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  disableDesktopAppsScene() {
+    this.desktopAppsListing = null;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  enableComputerUseAppsScene(byThread: Readonly<Record<string, readonly string[]>> = {}) {
+    this.computerUseAppsByThread = new Map(
+      Object.entries(byThread).map(([threadId, apps]) => [threadId, [...new Set(apps)].sort()]),
+    );
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  disableComputerUseAppsScene() {
+    this.computerUseAppsByThread = null;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  setComposerSkills(skills: ReadonlyArray<ComposerSkillEntry> | null) {
+    this.composerSkillRoots = skills === null ? null : skills.map(composerSkillToWire);
+  }
+  enableComposerCatalogScene(
+    skills: ReadonlyArray<ComposerSkillEntry> = DEFAULT_FAKE_COMPOSER_SKILLS,
+    listing: DesktopAppsListing = DEFAULT_FAKE_DESKTOP_APPS,
+  ) {
+    this.setComposerSkills(skills);
+    this.enableDesktopAppsScene(listing);
+  }
+  raiseIdentityAlerts() {
+    this.fleetAlerts = true;
+    for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
+  }
+  serveMachineIdentity(identity: MachineIdentity) {
+    this.machineIdentity = { ...identity };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  setTailscale(tailscale: MachineIdentity["tailscale"]) {
+    if (this.machineIdentity !== null) this.machineIdentity = { ...this.machineIdentity, tailscale };
+  }
+  serveTailnetPeers(list: TailnetPeerList) {
+    const first = this.tailnetPeers === null;
+    this.tailnetPeers = { tailscale: list.tailscale, peers: list.peers.map((peer) => ({ ...peer })) };
+    if (first) for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  serveCodeJoin(scene: { code: string; nodeId: string; outcome: CodeJoinOutcome; waiting?: CodeJoinRequest[] }) {
+    this.codeJoinScene = { ...scene, waiting: (scene.waiting ?? []).map((r) => ({ ...r })) };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  setCodeJoinWaiting(waiting: CodeJoinRequest[]) {
+    if (this.codeJoinScene === null) return;
+    this.codeJoinScene = { ...this.codeJoinScene, waiting: waiting.map((r) => ({ ...r })) };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  serveSshConnect(hosts: ReadonlyArray<SshHostEntry>, joins: Readonly<Record<string, MachineRef>>) {
+    this.sshScene = { hosts: [...hosts], joins: { ...joins }, trusted: new Set() };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  protected sshConnect(frame: Extract<ClientFrame, { type: "ssh_connect" }>): Omit<CommandResult, "reqId"> {
+    const scene = this.sshScene;
+    if (scene === null) return this.fail("not_available", "Add a machine over SSH needs a real host.");
+    const machine = scene.joins[frame.target];
+    const alias = `goat2-${frame.target}`;
+    if (machine === undefined) {
+      return this.ok({ sshConnect: { target: frame.target, alias, outcome: "failed", step: "reachability", failure: "unreachable", message: `GOAT could not reach ${frame.target}.` } });
+    }
+    const token = `trust-${frame.target}`.padEnd(32, "0");
+    if (!scene.trusted.has(frame.target) && frame.trustToken !== token) {
+      return this.ok({ sshConnect: { target: frame.target, alias, outcome: "needs_trust", step: "host_key", hostKey: { fingerprint: "SHA256:demoDemoDemoDemoDemoDemoDemoDemoDemoDemoDem", algorithm: "ssh-ed25519" }, trustToken: token } });
+    }
+    scene.trusted.add(frame.target);
+    if (!this.joinedMachines.some((m) => m.nodeId === machine.nodeId)) {
+      this.joinedMachines.push(machine);
+      if (this.machineIdentity !== null) this.machineIdentity = { ...this.machineIdentity, machines: this.machineIdentity.machines + 1 };
+      for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
+    }
+    return this.ok({ sshConnect: { target: frame.target, alias, outcome: "connected", step: "done", machine } });
+  }
+  protected fleetSnapshot(): FleetSnapshot {
+    if (this.fleetOverride !== null) return this.fleetOverride;
+    // This device as goat2-host serves it (lane R-E): online, its version, one HostSample.
+    const since = this.opts.now();
+    const local = { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online" as const, version: "0.0.0+demo" },
+      sample: { cpuPercent: 23, memoryUsedBytes: 9 * 2 ** 30, memoryTotalBytes: 16 * 2 ** 30, loadPerCore: 0.31,
+        disk: { level: "ok" as const, since, availableBytes: 412 * 2 ** 30, totalBytes: 994 * 2 ** 30 }, maxThreads: null, heavySlots: 0,
+        pressure: { level: "ok" as const, since, reasons: [], loadPerCore: 0.31, eventLoopDelayMs: null },
+        admission: { running: 2, waiting: 0, waitingThreadIds: [], maxRuns: null } } };
+    if (this.fleetRows !== null) {
+      const total = 16 * 2 ** 30, disk = 1000 * 2 ** 30;
+      return { machines: this.fleetRows.map((row, i) => ({
+        status: { machine: { nodeId: i === 0 ? "demo-local" : `demo-row-${i}`, name: row.name }, state: "online" as const, version: "0.0.0+demo" },
+        sample: { ...local.sample, loadPerCore: row.loadPerCore, memoryUsedBytes: Math.round(total * row.memoryShare), memoryTotalBytes: total,
+          disk: { ...local.sample.disk, availableBytes: Math.round(disk * (1 - row.memoryShare)), totalBytes: disk },
+          pressure: { ...local.sample.pressure, loadPerCore: row.loadPerCore } },
+      })) };
+    }
+    if (!this.fleetAlerts) {
+      const joined = this.joinedMachines.map((machine) => ({ status: { machine, state: "online" as const, path: "direct" as const, version: "0.0.0+demo" }, sample: local.sample }));
+      return { machines: [local, ...joined] };
+    }
+    const mini = { nodeId: "5d1c2a64-3f0e-4c8e-9a52-1b2c3d4e5f60", name: "Mac mini" };
+    const unknown = (penNodeId: string) => ({ nodeId: penNodeId, name: "Unknown machine" });
+    return {
+      machines: [local, { status: { machine: mini, state: "offline", version: "0.0.0+demo" } }],
+      alerts: [
+        { kind: "identity", tone: "destructive", machine: unknown("aaaaaaaaaaaaaaaaaaaaaaaaaa"), key: "aaaaaaaaaaaaaaaaaaaaaaaaaa:identity",
+          label: "Unknown machine", detail: "Refused: this Pen node named a different device id before" },
+        { kind: "identity", tone: "destructive", machine: unknown("bbbbbbbbbbbbbbbbbbbbbbbbbb"), key: "bbbbbbbbbbbbbbbbbbbbbbbbbb:identity",
+          label: "Unknown machine", detail: "Refused: the device id it named is bound to another Pen node", holder: mini },
+      ],
+    };
+  }
+}

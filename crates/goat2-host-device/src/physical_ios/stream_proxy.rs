@@ -775,6 +775,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             if res.is_ok()
                 && let ProxyMode::DeviceService(svc) = &state.mode
             {
+                svc.resume_phone_device(&id).await;
                 svc.update_physical_ios_policy(&id, Some(false), None);
             }
             res.map(|_| json!({"ok":true}))
@@ -834,6 +835,25 @@ const STREAM_WS_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const STREAM_WS_MAX_QUEUED_FRAMES: usize = 24;
 const STREAM_WS_MAX_CONTROL_FRAMES: usize = 32;
 const STREAM_WS_MAX_TEXT_FRAMES: usize = 64;
+const PFWS_MAGIC: &[u8; 4] = b"PFWS";
+const PFWS_VERSION: u8 = 1;
+const PFWS_HEADER_LEN: usize = 16;
+const MAX_CONSECUTIVE_KEYFRAME_REDIALS: u8 = 3;
+
+/// Strips the 16-byte `PFWS` v1 binary envelope (`magic[4] | version[1] | flags[1] | reserved[2] |
+/// control_epoch[8]`) prefixed by the sidecar `/stream` socket before `GHEV` payloads.
+/// Raw non-`PFWS` frames pass through unchanged; truncated or unsupported `PFWS` frames are dropped.
+fn unwrap_pfws_video_frame(bytes: axum::body::Bytes) -> Option<axum::body::Bytes> {
+    if bytes.starts_with(PFWS_MAGIC) {
+        if bytes.len() > PFWS_HEADER_LEN && bytes[4] == PFWS_VERSION {
+            Some(bytes.slice(PFWS_HEADER_LEN..))
+        } else {
+            None
+        }
+    } else {
+        Some(bytes)
+    }
+}
 
 fn is_ghev_keyframe_bytes(bytes: &[u8]) -> bool {
     bytes.len() >= 16
@@ -883,6 +903,14 @@ struct StreamOutboundQueue {
 }
 
 impl StreamOutboundQueue {
+    fn new_awaiting_initial_keyframe() -> Self {
+        Self {
+            awaiting_keyframe: true,
+            awaiting_keyframe_since: Some(tokio::time::Instant::now()),
+            ..Self::default()
+        }
+    }
+
     fn push_control(&mut self, msg: Message) {
         if self.control.len() >= STREAM_WS_MAX_CONTROL_FRAMES {
             self.control.pop_front();
@@ -897,7 +925,7 @@ impl StreamOutboundQueue {
         self.text.push_back(msg);
     }
 
-    fn push_video(&mut self, bytes: axum::body::Bytes) {
+    fn push_video(&mut self, bytes: axum::body::Bytes) -> bool {
         let is_ghev = is_ghev_frame_bytes(&bytes);
         let is_key = is_ghev_keyframe_bytes(&bytes);
         let is_param_only = is_ghev_param_sets_only_bytes(&bytes);
@@ -906,7 +934,11 @@ impl StreamOutboundQueue {
             self.awaiting_keyframe = true;
             self.awaiting_keyframe_since
                 .get_or_insert_with(tokio::time::Instant::now);
-            return;
+            return false;
+        }
+        if !is_ghev {
+            self.awaiting_keyframe = false;
+            self.awaiting_keyframe_since = None;
         }
         if is_key {
             self.awaiting_keyframe = false;
@@ -920,7 +952,7 @@ impl StreamOutboundQueue {
                 self.video.pop_front();
             }
             self.video.push_back(Message::Binary(bytes));
-            return;
+            return true;
         }
         if self.video.len() >= STREAM_WS_MAX_QUEUED_FRAMES {
             if is_ghev && !is_param_only {
@@ -934,12 +966,13 @@ impl StreamOutboundQueue {
                     }
                     _ => true,
                 });
-                return;
+                return false;
             }
             // Non-GHEV binary (e.g. MJPEG) or param-only overflow: evict oldest entry to keep queue bounded.
             self.video.pop_front();
         }
         self.video.push_back(Message::Binary(bytes));
+        true
     }
 
     fn awaiting_keyframe_deadline(&self, timeout: Duration) -> Option<tokio::time::Instant> {
@@ -948,7 +981,7 @@ impl StreamOutboundQueue {
 
     fn reset_keyframe_wait(&mut self) {
         self.awaiting_keyframe = true;
-        self.awaiting_keyframe_since = None;
+        self.awaiting_keyframe_since = Some(tokio::time::Instant::now());
     }
 
     fn request_close(&mut self) {
@@ -1046,7 +1079,9 @@ async fn stream_socket_with_keyframe_timeout(
     let (mut up_tx, mut rx) = upstream.split();
     let (mut client_tx, mut client_rx) = socket.split();
 
-    let queue = Arc::new(StdMutex::new(StreamOutboundQueue::default()));
+    let queue = Arc::new(StdMutex::new(
+        StreamOutboundQueue::new_awaiting_initial_keyframe(),
+    ));
     let notify = Arc::new(Notify::new());
     let (writer_abort_tx, mut writer_abort_rx) = watch::channel(false);
 
@@ -1097,6 +1132,7 @@ async fn stream_socket_with_keyframe_timeout(
     ping_timer.tick().await;
     let mut pong_deadline: Option<tokio::time::Instant> = None;
     let mut graceful_drain = false;
+    let mut consecutive_keyframe_redials: u8 = 0;
 
     loop {
         let keyframe_deadline = queue
@@ -1123,6 +1159,21 @@ async fn stream_socket_with_keyframe_timeout(
                     std::future::pending::<()>().await;
                 }
             } => {
+                if consecutive_keyframe_redials >= MAX_CONSECUTIVE_KEYFRAME_REDIALS {
+                    let err = json!({
+                        "ok": false,
+                        "code": "stream_stalled",
+                        "message": "Physical iOS video stream stalled waiting for keyframe"
+                    });
+                    queue
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push_text(Message::Text(err.to_string().into()));
+                    notify.notify_one();
+                    graceful_drain = true;
+                    break;
+                }
+                consecutive_keyframe_redials = consecutive_keyframe_redials.saturating_add(1);
                 // Viewer fell behind and dropped P-frames, and upstream did not emit a fresh IDR
                 // in time. Re-dial upstream so agent-iphone immediately pushes cached VPS/SPS/PPS
                 // + IDR without closing the browser WebSocket or burning its wsTicket.
@@ -1194,11 +1245,19 @@ async fn stream_socket_with_keyframe_timeout(
             msg = rx.next() => {
                 match msg {
                     Some(Ok(UpMessage::Binary(b))) => {
-                        queue
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .push_video(b);
-                        notify.notify_one();
+                        if let Some(payload) = unwrap_pfws_video_frame(b) {
+                            let (queued, still_awaiting) = {
+                                let mut q = queue.lock().unwrap_or_else(|p| p.into_inner());
+                                let queued = q.push_video(payload);
+                                (queued, q.awaiting_keyframe)
+                            };
+                            if queued {
+                                if !still_awaiting {
+                                    consecutive_keyframe_redials = 0;
+                                }
+                                notify.notify_one();
+                            }
+                        }
                     }
                     Some(Ok(UpMessage::Text(t))) => {
                         queue
@@ -1621,5 +1680,206 @@ mod stream_proxy_p0_tests {
             saw_recovered_idr,
             "client WS must receive the fresh IDR keyframe after upstream re-dial"
         );
+    }
+
+    fn wrap_pfws(version: u8, control_epoch: u64, payload: &[u8]) -> axum::body::Bytes {
+        let mut buf = Vec::with_capacity(PFWS_HEADER_LEN + payload.len());
+        buf.extend_from_slice(PFWS_MAGIC);
+        buf.push(version);
+        buf.push(0); // flags
+        buf.extend_from_slice(&0u16.to_be_bytes()); // reserved
+        buf.extend_from_slice(&control_epoch.to_be_bytes());
+        buf.extend_from_slice(payload);
+        buf.into()
+    }
+
+    #[test]
+    fn pfws_v1_unwraps_keyframe_and_delta_drops_malformed_and_preserves_raw_ghev() {
+        let key = super::super::hevc::encode_webcodecs_frame(
+            1000,
+            super::super::hevc::WEBCODECS_FLAG_KEYFRAME
+                | super::super::hevc::WEBCODECS_FLAG_HAS_PARAM_SETS,
+            b"idr-bytes",
+        );
+        let delta = super::super::hevc::encode_webcodecs_frame(2000, 0, b"delta-bytes");
+
+        let unwrapped_key = unwrap_pfws_video_frame(wrap_pfws(PFWS_VERSION, 7, &key))
+            .expect("valid PFWS v1 keyframe");
+        assert_eq!(unwrapped_key.as_ref(), key.as_slice());
+
+        let unwrapped_delta = unwrap_pfws_video_frame(wrap_pfws(PFWS_VERSION, 7, &delta))
+            .expect("valid PFWS v1 delta");
+        assert_eq!(unwrapped_delta.as_ref(), delta.as_slice());
+
+        // Raw GHEV passes through unchanged for backward compatibility.
+        let raw = unwrap_pfws_video_frame(axum::body::Bytes::from(key.clone()))
+            .expect("raw GHEV passes through");
+        assert_eq!(raw.as_ref(), key.as_slice());
+
+        // Malformed / unsupported PFWS headers are dropped cleanly.
+        assert!(unwrap_pfws_video_frame(wrap_pfws(2, 7, &key)).is_none());
+        assert!(unwrap_pfws_video_frame(wrap_pfws(PFWS_VERSION, 7, b"")).is_none());
+        assert!(unwrap_pfws_video_frame(axum::body::Bytes::from_static(b"PFWS\x01\x00")).is_none());
+    }
+
+    #[tokio::test]
+    async fn outbound_queue_non_ghev_binary_clears_initial_keyframe_wait() {
+        let mut q = StreamOutboundQueue::new_awaiting_initial_keyframe();
+        assert!(
+            q.awaiting_keyframe_deadline(Duration::from_secs(3))
+                .is_some()
+        );
+        let jpeg = axum::body::Bytes::from_static(b"\xff\xd8\xff\xe0mjpeg-frame");
+        assert!(q.push_video(jpeg.clone()));
+        assert!(
+            q.awaiting_keyframe_deadline(Duration::from_secs(3))
+                .is_none(),
+            "non-GHEV binary frame must clear initial keyframe wait"
+        );
+        assert!(matches!(
+            q.pop_next(),
+            OutboundAction::Send(Message::Binary(b)) if b == jpeg
+        ));
+    }
+
+    #[tokio::test]
+    async fn stream_socket_unwraps_pfws_frames_and_bounds_consecutive_silent_keyframe_stalls() {
+        use std::sync::atomic::AtomicUsize;
+
+        // 1. PFWS v1 wrapped frames are unwrapped before forwarding; malformed PFWS v2 dropped.
+        let key = super::super::hevc::encode_webcodecs_frame(
+            1000,
+            super::super::hevc::WEBCODECS_FLAG_KEYFRAME
+                | super::super::hevc::WEBCODECS_FLAG_HAS_PARAM_SETS,
+            b"pfws-idr",
+        );
+        let delta = super::super::hevc::encode_webcodecs_frame(2000, 0, b"pfws-delta");
+        let pfws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pfws_addr = pfws_listener.local_addr().unwrap();
+        let (key_send, delta_send) = (key.clone(), delta.clone());
+        let pfws_upstream = tokio::spawn(async move {
+            let (stream, _) = pfws_listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(UpMessage::Binary(wrap_pfws(2, 1, b"bad-version")))
+                .await
+                .unwrap();
+            ws.send(UpMessage::Binary(wrap_pfws(PFWS_VERSION, 9, &key_send)))
+                .await
+                .unwrap();
+            ws.send(UpMessage::Binary(wrap_pfws(PFWS_VERSION, 9, &delta_send)))
+                .await
+                .unwrap();
+            ws.send(UpMessage::Close(None)).await.unwrap();
+        });
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/ws",
+            axum::routing::get(move |ws: WebSocketUpgrade| async move {
+                ws.on_upgrade(move |socket| async move {
+                    let (_tx, mut revocations) = watch::channel(0u64);
+                    let mut media_revocations = None;
+                    stream_socket(
+                        socket,
+                        super::super::SidecarWsEndpoint {
+                            url: format!("ws://{pfws_addr}/stream"),
+                            bearer_token: "tok".into(),
+                            wifi_host: None,
+                        },
+                        None,
+                        &mut revocations,
+                        &mut media_revocations,
+                    )
+                    .await;
+                })
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(proxy_listener, app).await.unwrap();
+        });
+        let (mut client_ws, _) = tokio_tungstenite::connect_async(format!("ws://{proxy_addr}/ws"))
+            .await
+            .unwrap();
+        let mut received = Vec::new();
+        while let Ok(Some(Ok(msg))) =
+            tokio::time::timeout(Duration::from_secs(2), client_ws.next()).await
+        {
+            match msg {
+                UpMessage::Binary(b) => received.push(b.to_vec()),
+                UpMessage::Close(_) => break,
+                _ => {}
+            }
+        }
+        server.abort();
+        let _ = pfws_upstream.await;
+        assert_eq!(received, vec![key, delta]);
+
+        // 2. Silent upstream stalls initial keyframe wait, redials up to MAX_CONSECUTIVE_KEYFRAME_REDIALS
+        //    times, then emits `stream_stalled` text and closes gracefully.
+        let silent_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_addr = silent_listener.local_addr().unwrap();
+        let conns = Arc::new(AtomicUsize::new(0));
+        let conns_srv = conns.clone();
+        let silent_upstream = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = silent_listener.accept().await {
+                conns_srv.fetch_add(1, Ordering::AcqRel);
+                if let Ok(ws) = tokio_tungstenite::accept_async(stream).await {
+                    held.push(ws);
+                }
+            }
+        });
+        let stall_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stall_addr = stall_listener.local_addr().unwrap();
+        let stall_app = Router::new().route(
+            "/ws",
+            axum::routing::get(move |ws: WebSocketUpgrade| async move {
+                ws.on_upgrade(move |socket| async move {
+                    let (_tx, mut revocations) = watch::channel(0u64);
+                    let mut media_revocations = None;
+                    stream_socket_with_keyframe_timeout(
+                        socket,
+                        super::super::SidecarWsEndpoint {
+                            url: format!("ws://{silent_addr}/stream"),
+                            bearer_token: "tok".into(),
+                            wifi_host: None,
+                        },
+                        None,
+                        &mut revocations,
+                        &mut media_revocations,
+                        Duration::from_millis(50),
+                    )
+                    .await;
+                })
+            }),
+        );
+        let stall_server = tokio::spawn(async move {
+            axum::serve(stall_listener, stall_app).await.unwrap();
+        });
+        let (mut stall_ws, _) = tokio_tungstenite::connect_async(format!("ws://{stall_addr}/ws"))
+            .await
+            .unwrap();
+        let mut stalled_text = None;
+        while let Ok(Some(Ok(msg))) =
+            tokio::time::timeout(Duration::from_secs(3), stall_ws.next()).await
+        {
+            match msg {
+                UpMessage::Text(t) => stalled_text = Some(t.to_string()),
+                UpMessage::Close(_) => break,
+                _ => {}
+            }
+        }
+        stall_server.abort();
+        silent_upstream.abort();
+        assert_eq!(
+            conns.load(Ordering::Acquire),
+            usize::from(MAX_CONSECUTIVE_KEYFRAME_REDIALS) + 1,
+            "initial connect + 3 bounded consecutive redials"
+        );
+        let text = stalled_text.expect("stream_stalled JSON text frame must be delivered");
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["ok"], false);
+        assert_eq!(parsed["code"], "stream_stalled");
     }
 }

@@ -4,7 +4,7 @@ import {
   subscribeMobileFleetSnapshots,
 } from "@goat/client-runtime/goat2/fleet-interest";
 import type { EnvironmentId } from "@goat/contracts";
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 
@@ -18,18 +18,16 @@ export function useRelayedThreadMachineInterest(
   threadId: string | null,
 ): void {
   const nodeId = threadId === null ? null : (decodeRemoteMachineThreadId(threadId)?.nodeId ?? null);
-  const snapshots = useSyncExternalStore(
-    subscribeMobileFleetSnapshots,
-    getMobileFleetSnapshots,
-    getMobileFleetSnapshots,
-  );
-  const known =
-    nodeId === null
-      ? undefined
-      : snapshots
-          .find((snapshot) => snapshot.environmentId === String(environmentId))
-          ?.machines.find((machine) => machine.status.machine.nodeId === nodeId)?.status.machine;
-  const name = known?.name.trim() || nodeId;
+  // Only the machine's name is read, as a string: the fleet publishes new snapshots on every frame it keeps (counters,
+  // busy state), and selecting the whole snapshot list re-rendered the thread route on each of them.
+  const readName = useCallback((): string | null => {
+    if (nodeId === null) return null;
+    const known = getMobileFleetSnapshots()
+      .find((snapshot) => snapshot.environmentId === String(environmentId))
+      ?.machines.find((machine) => machine.status.machine.nodeId === nodeId)?.status.machine;
+    return known?.name.trim() || nodeId;
+  }, [environmentId, nodeId]);
+  const name = useSyncExternalStore(subscribeMobileFleetSnapshots, readName, readName);
   // oxlint-disable-next-line goat/react-effect-budget -- Holds the relaying host's link to the route thread's machine while the route is open, so the thread arrives and stays live.
   useEffect(() => {
     if (environmentId === null || nodeId === null || name === null) return;

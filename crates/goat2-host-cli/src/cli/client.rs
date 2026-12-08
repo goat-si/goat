@@ -723,6 +723,9 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         } => execute_machines_trust(data_dir, pen_node_id, device_id).await,
         CliCommand::MachinesForget { node_id } => execute_machines_forget(data_dir, node_id).await,
         CliCommand::ComputerUse { enabled } => execute_computer_use(data_dir, *enabled).await,
+        CliCommand::ComputerUseInstallDriver => {
+            super::computer_use_cmd::execute_install_driver(data_dir).await
+        }
         CliCommand::Usage { window, refresh } => execute_usage(data_dir, *window, *refresh).await,
         CliCommand::ServiceInstall { .. }
         | CliCommand::ServiceUninstall { .. }

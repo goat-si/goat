@@ -68,11 +68,11 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/chat/citationProcedure.ts | MessagesTimeline.tsx, useAssistantCitationTarget.ts |
 | apps/web/src/components/chat/composerReply.tsx | TimelineAssistantRows.tsx |
 | apps/web/src/components/chat/copySnapshot.ts | TimelineUserMessageRow.tsx |
-| apps/web/src/components/chat/guestShareAvailability.ts | CommandPalette.tsx |
-| apps/web/src/components/chat/guestShareDialogState.ts | CommandPalette.tsx |
+| apps/web/src/components/chat/guestShareAvailability.ts | usePaletteSession.tsx |
+| apps/web/src/components/chat/guestShareDialogState.ts | usePaletteActionItems.tsx |
 | apps/web/src/components/chat/highlightStyleLease.ts | AssistantCitationSource.tsx, threadFindHighlights.ts |
 | apps/web/src/components/chat/markdownImageGallery.ts | ChatMarkdown.tsx, TimelineWorkEntryRow.tsx |
-| apps/web/src/components/chat/sshThreadHandoffActionBus.ts | CommandPalette.tsx |
+| apps/web/src/components/chat/sshThreadHandoffActionBus.ts | usePaletteActionItems.tsx |
 | apps/web/src/components/chat/tablePng.ts | MarkdownTable.tsx |
 | apps/web/src/components/chatMarkdownFileLinks.ts | ChatMarkdown.tsx |
 | apps/web/src/components/chatMarkdownServerConfig.ts | ChatMarkdown.tsx |
@@ -84,32 +84,32 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/files/ProjectFilePicker.tsx | CommandPaletteDialog.tsx |
 | apps/web/src/components/files/useDirectoryEntries.ts | FileBrowserPanel.tsx |
 | apps/web/src/components/goatBot/GoatBotTemplatePicker.tsx | CommandPalette.tsx |
-| apps/web/src/components/goatBot/goatBotPaletteItems.tsx | CommandPalette.tsx |
-| apps/web/src/components/goatBot/goatBotPaletteNewBot.ts | CommandPalette.tsx |
-| apps/web/src/components/goatBot/goatBotThreadFollowMenu.ts | CommandPalette.tsx |
-| apps/web/src/components/goatBot/useGoatBotTaskSearch.tsx | CommandPalette.tsx |
+| apps/web/src/components/goatBot/goatBotPaletteItems.tsx | usePaletteActionItems.tsx, usePaletteSession.tsx |
+| apps/web/src/components/goatBot/goatBotPaletteNewBot.ts | usePaletteSession.tsx |
+| apps/web/src/components/goatBot/goatBotThreadFollowMenu.ts | usePaletteActionItems.tsx |
+| apps/web/src/components/goatBot/useGoatBotTaskSearch.tsx | OpenCommandPaletteDialog.tsx, paletteGroups.tsx |
 | apps/web/src/components/preview/PreviewFaviconIcon.tsx | PreviewAddressBar.tsx |
-| apps/web/src/components/preview/browserClaimPaletteItem.tsx | CommandPalette.tsx |
-| apps/web/src/components/preview/findAvailability.ts | CommandPalette.tsx |
+| apps/web/src/components/preview/browserClaimPaletteItem.tsx | usePaletteActionItems.tsx |
+| apps/web/src/components/preview/findAvailability.ts | usePaletteActionItems.tsx |
 | apps/web/src/components/preview/openTerminalLinkInPreview.ts | ThreadTerminalDrawer.tsx |
 | apps/web/src/components/preview/previewBridge.ts | HostedBrowserWebview.tsx, browserRecording.ts, desktopTabLifetime.ts |
 | apps/web/src/components/preview/usePreviewBridge.ts | HostedBrowserWebview.tsx |
-| apps/web/src/components/promoteThread.ts | CommandPalette.tsx |
-| apps/web/src/components/promptLinks/copyPromptLink.ts | CommandPalette.tsx, TimelineUserMessageRow.tsx |
-| apps/web/src/components/pullRequest/LinkPullRequestDialog.tsx | CommandPalette.tsx |
+| apps/web/src/components/promoteThread.ts | usePaletteSession.tsx |
+| apps/web/src/components/promptLinks/copyPromptLink.ts | TimelineUserMessageRow.tsx, usePaletteActionItems.tsx |
+| apps/web/src/components/pullRequest/LinkPullRequestDialog.tsx | usePaletteActionItems.tsx |
 | apps/web/src/components/pullRequest/PullRequestDiscussionContext.ts | PullRequestReviewAnnotation.tsx, PullRequestTimelineTab.tsx |
 | apps/web/src/components/pullRequest/PullRequestGhosts.tsx | PullRequestCandidatePicker.tsx |
 | apps/web/src/components/pullRequest/PullRequestLinkPreview.tsx | ChatMarkdown.tsx |
 | apps/web/src/components/pullRequest/PullRequestMarkdownTextarea.tsx | DiffCommentAnnotation.tsx, PullRequestComposer.tsx, PullRequestReviewAnnotation.tsx, PullRequestReviewForm.tsx, PullRequestTimelineTab.tsx |
 | apps/web/src/components/pullRequest/PullRequestPeopleContext.ts | PullRequestLabelPicker.tsx, PullRequestReviewerPicker.tsx |
 | apps/web/src/components/pullRequest/PullRequestReviewContext.ts | PullRequestCodeTab.tsx, PullRequestComposer.tsx, PullRequestReviewForm.tsx |
-| apps/web/src/components/pullRequest/pullRequestListPreferences.ts | CommandPalette.tsx |
+| apps/web/src/components/pullRequest/pullRequestListPreferences.ts | usePaletteActionItems.tsx |
 | apps/web/src/components/pullRequest/pullRequestPresentation.tsx | ThreadPullRequestsMiniList.tsx, ThreadStatusIndicators.tsx |
 | apps/web/src/components/search/ProjectContentSearchDialog.tsx | CommandPaletteDialog.tsx |
 | apps/web/src/components/settings/AcpSessionManagementSection.tsx | ProviderInstanceCard.tsx |
 | apps/web/src/components/settings/ChatGptConnectionButton.tsx | AddProviderInstanceDialog.tsx |
 | apps/web/src/components/settings/CodexSetupSection.tsx | AddProviderInstanceDialog.tsx |
-| apps/web/src/components/settings/MemorySettings.logic.ts | CommandPalette.tsx |
+| apps/web/src/components/settings/MemorySettings.logic.ts | usePaletteActionItems.tsx |
 | apps/web/src/components/settings/ProviderAuthTerminal.tsx | ProviderAuthenticationSection.tsx |
 | apps/web/src/components/settings/ProviderHostMatrix.commands.ts | ProviderWizardAuthenticationStep.tsx |
 | apps/web/src/components/settings/ProviderHostSyncDialog.tsx | ProviderWizardAuthenticationStep.tsx |
@@ -130,7 +130,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/sidebar/SidebarOpenSubagent.tsx | SidebarThreadRow.tsx |
 | apps/web/src/components/sidebar/SidebarSnoozeMenuButton.tsx | SidebarThreadRow.tsx |
 | apps/web/src/components/sidebar/SidebarThreadUndoNotice.tsx | SidebarListMarkers.tsx |
-| apps/web/src/components/sidebar/SidebarViewToggles.tsx | CommandPalette.tsx |
+| apps/web/src/components/sidebar/SidebarViewToggles.tsx | usePaletteSession.tsx |
 | apps/web/src/components/sidebar/launchingThreads.ts | SidebarThreadRow.tsx |
 | apps/web/src/components/sidebar/usePaletteVisibility.ts | CommandPaletteLookups.ts, CommandPaletteThreadItems.tsx |
 | apps/web/src/components/sidebar/useSidebarBranch.ts | SidebarThreadRow.tsx |
@@ -139,8 +139,8 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/composerDraftStore.ts | AnnotatableCodeView.tsx, BranchToolbar.tsx, BranchToolbarBranchSelector.tsx, BranchToolbarEnvModeSelector.tsx, ChatTerminalDrawers.tsx, DiffPanel.tsx, DraftHeroHeadline.tsx, FileMarkdownPreview.tsx, FileMarkdownSelectionToolbar.tsx, FilePreviewPanel.tsx, SidebarThreadRow.tsx, ThreadDetailsPanel.tsx, TraitsPicker.tsx, WorkspaceMenuItems.tsx, attachmentUploadQueue.ts, chatThreadActions.ts, composerContextRecords.ts, composerProviderState.tsx, composerSideChatPresentation.test.ts, composerSideChatPresentation.ts, draftSshDestination.ts, runOnArrival.ts, threadRoutes.ts, toast.tsx, utils.ts |
 | apps/web/src/composerHandleContext.ts | CommandPalette.tsx, CommandPaletteDialogFrame.tsx, FileBrowserPanel.tsx, composerEventScope.ts, composerReplyTarget.ts |
 | apps/web/src/connection/catalog.ts | attachmentUploadQueue.ts |
-| apps/web/src/connection/desktopLocal.ts | CommandPalette.tsx, CommandPaletteLookups.ts |
-| apps/web/src/connection/useDesktopLocalBootstraps.ts | CommandPalette.tsx |
+| apps/web/src/connection/desktopLocal.ts | CommandPaletteLookups.ts, paletteFolderPicker.tsx, usePaletteAddProjectState.tsx |
+| apps/web/src/connection/useDesktopLocalBootstraps.ts | usePaletteSession.tsx |
 | apps/web/src/contextMenuSource.ts | ChatMarkdown.tsx |
 | apps/web/src/editorPreferences.ts | ChatMarkdown.tsx, DiffPanel.tsx, KeybindingsSettings.tsx, OpenInPicker.tsx, ThreadTerminalDrawer.tsx |
 | apps/web/src/fileContextMenu.ts | DiffPanel.tsx, FileBrowserPanel.tsx, FileViewMenu.tsx, TimelineAssistantRows.tsx, useFileTreeActions.ts |
@@ -153,23 +153,23 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/hooks/useCustomThemes.ts | CommandPaletteThemeItems.tsx |
 | apps/web/src/hooks/useEnvironmentTheme.ts | CommandPaletteThemeItems.tsx |
 | apps/web/src/hooks/useFileMetadata.ts | useTerminalLinkValidation.ts |
-| apps/web/src/hooks/useForkPaletteItems.tsx | CommandPalette.tsx |
-| apps/web/src/hooks/useHandleNewThread.ts | CommandPalette.tsx, DraftHeroHeadline.tsx, ProjectCloneToastCoordinator.tsx |
+| apps/web/src/hooks/useForkPaletteItems.tsx | usePaletteSession.tsx |
+| apps/web/src/hooks/useHandleNewThread.ts | DraftHeroHeadline.tsx, ProjectCloneToastCoordinator.tsx, usePaletteSession.tsx |
 | apps/web/src/hooks/useHtmlRenderTheme.ts | BrowserDocumentFrame.tsx, HtmlRenderDialog.tsx |
-| apps/web/src/hooks/useNewProject.ts | CommandPalette.tsx |
-| apps/web/src/hooks/useOpenPanelPullRequestUrl.ts | CommandPalette.tsx |
+| apps/web/src/hooks/useNewProject.ts | usePaletteAddProjectState.tsx |
+| apps/web/src/hooks/useOpenPanelPullRequestUrl.ts | usePaletteSession.tsx |
 | apps/web/src/hooks/usePreviewPanelInlineSize.ts | PreviewPanelShell.tsx |
-| apps/web/src/hooks/useProjectGroupUpdate.ts | CommandPalette.tsx, DraftHeroHeadline.tsx |
+| apps/web/src/hooks/useProjectGroupUpdate.ts | DraftHeroHeadline.tsx, paletteProjectSubmit.tsx, usePaletteAddProjectState.tsx |
 | apps/web/src/hooks/usePullRequestLinking.ts | ChatMarkdown.tsx |
-| apps/web/src/hooks/useScratchProject.ts | CommandPalette.tsx, DraftHeroHeadline.tsx |
-| apps/web/src/hooks/useSettings.ts | AddProviderInstanceDialog.tsx, AttachmentFilePreview.tsx, ChatCanvas.tsx, ChatMarkdown.tsx, CommandPalette.tsx, CommandPaletteLookups.ts, CommandPaletteThemeItems.tsx, ComposerPrimaryActions.tsx, DiffPanel.tsx, DiffWorkerPoolProvider.tsx, DiskPressureNotificationCoordinator.tsx, DraftHeroHeadline.tsx, FilePreviewPanel.tsx, HostedBrowserWebview.tsx, KeybindingsSettings.tsx, LargeTextViewer.tsx, MarkdownCodeBlock.tsx, MessagesTimeline.toolCallVisibility.ts, MessagesTimeline.tsx, ModelPickerContent.tsx, ProviderInstanceCard.tsx, PullRequestCodeTab.tsx, ReadOnlySourcePreview.tsx, SidebarListMarkers.tsx, ThreadTerminalDrawer.tsx, UsageLimits.tsx, UsageLimitsPooled.tsx, V2ItemInspector.tsx, VirtualTablePreview.tsx, browserRecording.ts, desktopTabLifetime.test.ts, panelAnimations.ts, runtime.ts, settingsLayout.tsx, sidebar.tsx |
-| apps/web/src/hooks/useSshWorkspaceFetchBack.ts | CommandPalette.tsx |
+| apps/web/src/hooks/useScratchProject.ts | DraftHeroHeadline.tsx, usePaletteSession.tsx |
+| apps/web/src/hooks/useSettings.ts | AddProviderInstanceDialog.tsx, AttachmentFilePreview.tsx, ChatCanvas.tsx, ChatMarkdown.tsx, CommandPaletteLookups.ts, CommandPaletteThemeItems.tsx, ComposerPrimaryActions.tsx, DiffPanel.tsx, DiffWorkerPoolProvider.tsx, DiskPressureNotificationCoordinator.tsx, DraftHeroHeadline.tsx, FilePreviewPanel.tsx, HostedBrowserWebview.tsx, KeybindingsSettings.tsx, LargeTextViewer.tsx, MarkdownCodeBlock.tsx, MessagesTimeline.toolCallVisibility.ts, MessagesTimeline.tsx, ModelPickerContent.tsx, ProviderInstanceCard.tsx, PullRequestCodeTab.tsx, ReadOnlySourcePreview.tsx, SidebarListMarkers.tsx, ThreadTerminalDrawer.tsx, UsageLimits.tsx, UsageLimitsPooled.tsx, V2ItemInspector.tsx, VirtualTablePreview.tsx, browserRecording.ts, desktopTabLifetime.test.ts, panelAnimations.ts, runtime.ts, settingsLayout.tsx, sidebar.tsx, usePaletteSession.tsx |
+| apps/web/src/hooks/useSshWorkspaceFetchBack.ts | usePaletteSession.tsx |
 | apps/web/src/hooks/useSupportsMultiplePullRequests.ts | BranchToolbarBranchSelector.tsx, SidebarThreadRow.tsx, ThreadStatusIndicators.tsx |
 | apps/web/src/hooks/useTheme.ts | ChatMarkdown.tsx, CommandOutputPanel.tsx, CommandPalette.tsx, CommandPaletteThemeItems.tsx, DiffFileTree.tsx, DiffPanel.tsx, DiffWorkerPoolProvider.tsx, FileBreadcrumbs.tsx, FileBrowserPanel.tsx, FilePreviewPanel.tsx, FontViewer.tsx, PullRequestCodeTab.tsx, ReadOnlySourcePreview.tsx, SettingsFontPreviews.tsx, ShellCommandBlock.tsx, V2ItemInspector.tsx |
 | apps/web/src/hooks/useThreadActionMenu.ts | CommandPaletteThreadActions.tsx |
-| apps/web/src/hooks/useThreadRouteTarget.ts | CommandPalette.tsx, toast.tsx |
+| apps/web/src/hooks/useThreadRouteTarget.ts | CommandPalette.tsx, toast.tsx, usePaletteSession.tsx |
 | apps/web/src/i18n/index.ts | ComposerPendingUserInputPanel.tsx, DiskPressureNotificationCoordinator.tsx, HostedBrowserWebview.tsx, TimelineUserMessageRow.tsx |
-| apps/web/src/lib/copyThreadReference.ts | CommandPalette.tsx |
+| apps/web/src/lib/copyThreadReference.ts | usePaletteActionItems.tsx, usePaletteSession.tsx |
 | apps/web/src/lib/discardComposerDraft.ts | SidebarThreadRow.tsx |
 | apps/web/src/lib/goatProjectFileDefaults.ts | DraftHeroHeadline.tsx |
 | apps/web/src/lib/openPullRequestLink.ts | BranchToolbarBranchSelector.tsx, BrowserDocumentFrame.tsx, ChatMarkdown.tsx, MessagesTimeline.tsx, SidebarThreadRow.tsx |
@@ -177,58 +177,58 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/lib/sshWorktree.ts | BranchToolbar.tsx, BranchToolbarEnvModeSelector.tsx, WorkspaceMenuItems.tsx, runOnArrival.ts |
 | apps/web/src/lib/storage.ts | closedViewStore.ts, diffPanelStore.ts, pullRequestReviewStore.ts, rightPanelStore.ts, terminalUiStateStore.ts |
 | apps/web/src/lib/workspaceFocus.ts | PreviewPanelShell.tsx, ThreadDetailsCard.tsx, ThreadTerminalDrawer.tsx |
-| apps/web/src/localApi.ts | BranchToolbar.tsx, BranchToolbarBranchSelector.tsx, BrowserDocumentFrame.tsx, CommandPalette.tsx, FileBrowserPanel.tsx, MediaActions.tsx, ProviderAuthenticationSection.tsx, ThreadTerminalDrawer.tsx, UsageLimitsPooled.tsx, markdownSystemBrowserLink.ts, terminalCloseConfirm.ts |
-| apps/web/src/notes/notesPaletteItems.tsx | CommandPalette.tsx |
+| apps/web/src/localApi.ts | BranchToolbar.tsx, BranchToolbarBranchSelector.tsx, BrowserDocumentFrame.tsx, FileBrowserPanel.tsx, MediaActions.tsx, ProviderAuthenticationSection.tsx, ThreadTerminalDrawer.tsx, UsageLimitsPooled.tsx, markdownSystemBrowserLink.ts, paletteFolderPicker.tsx, terminalCloseConfirm.ts |
+| apps/web/src/notes/notesPaletteItems.tsx | usePaletteActionItems.tsx |
 | apps/web/src/openVsxThemeLibrary.ts | ThemeSearchSection.tsx |
 | apps/web/src/previewMiniPlayerStore.ts | chatCanvasLayout.ts, previewMiniPlayerLayout.ts |
 | apps/web/src/remoteOpen.ts | ChatMarkdown.tsx, OpenInPicker.tsx |
-| apps/web/src/rpc/notes/atoms.ts | CommandPalette.tsx |
+| apps/web/src/rpc/notes/atoms.ts | usePaletteSession.tsx |
 | apps/web/src/shortcuts/dispatcher.ts | timelineViewport.ts |
 | apps/web/src/speech/useCommentSpeech.tsx | DiffCommentAnnotation.tsx |
 | apps/web/src/state/assets.ts | ChatMarkdown.tsx, FilePreviewPanel.tsx, MediaActions.tsx, attachmentUploadQueue.ts |
 | apps/web/src/state/attachments.ts | attachmentUploadQueue.ts |
 | apps/web/src/state/checkpointPendingContext.ts | TimelineUserMessageRow.tsx |
 | apps/web/src/state/device.ts | DeviceHostUpdates.tsx, DevicePanel.tsx, DeviceSetup.tsx, DeviceStreamView.tsx, DeviceWorkspace.tsx, deviceStreamSession.ts, useDeviceControls.ts |
-| apps/web/src/state/entities.ts | BranchToolbar.tsx, BranchToolbarBranchSelector.tsx, ChatMarkdown.tsx, ChatTerminalDrawers.tsx, CommandOutputPanel.tsx, CommandPalette.tsx, CommandPaletteLookups.ts, CommandPaletteThreadItems.tsx, DeviceOwnership.tsx, DiffPanelTurn.tsx, DraftHeroHeadline.tsx, SidebarThreadRow.tsx, ThreadDetailsPanel.tsx, ThreadStatusIndicators.tsx, TimelineAssistantRows.tsx, TimelineUserMessageRow.tsx, TimelineWorkEntryRow.tsx, TurnThreadCards.tsx, useThreadWorkspaceStatus.ts |
-| apps/web/src/state/environments.ts | CommandPalette.tsx, CommandPaletteLookups.ts, CommandPaletteThreadItems.tsx, DiskPressureNotificationCoordinator.tsx, DraftHeroHeadline.tsx, FilePreviewPanel.tsx, OpenInPicker.tsx, ProjectCloneToastCoordinator.tsx, ProviderModelPicker.tsx, ThreadStatusIndicators.tsx, TimelineUserMessageRow.tsx, WorktreeCleanupNotice.tsx, settingsLayout.tsx, settingsScope.ts |
-| apps/web/src/state/filesystem.ts | ChatMarkdown.tsx, CommandPalette.tsx, FilePreviewPanel.tsx, projectFilesQueryState.ts |
+| apps/web/src/state/entities.ts | BranchToolbar.tsx, BranchToolbarBranchSelector.tsx, ChatMarkdown.tsx, ChatTerminalDrawers.tsx, CommandOutputPanel.tsx, CommandPaletteLookups.ts, CommandPaletteThreadItems.tsx, DeviceOwnership.tsx, DiffPanelTurn.tsx, DraftHeroHeadline.tsx, SidebarThreadRow.tsx, ThreadDetailsPanel.tsx, ThreadStatusIndicators.tsx, TimelineAssistantRows.tsx, TimelineUserMessageRow.tsx, TimelineWorkEntryRow.tsx, TurnThreadCards.tsx, usePaletteSession.tsx, useThreadWorkspaceStatus.ts |
+| apps/web/src/state/environments.ts | CommandPaletteLookups.ts, CommandPaletteThreadItems.tsx, DiskPressureNotificationCoordinator.tsx, DraftHeroHeadline.tsx, FilePreviewPanel.tsx, OpenInPicker.tsx, ProjectCloneToastCoordinator.tsx, ProviderModelPicker.tsx, ThreadStatusIndicators.tsx, TimelineUserMessageRow.tsx, WorktreeCleanupNotice.tsx, settingsLayout.tsx, settingsScope.ts, usePaletteSession.tsx, usePaletteViewNavigation.tsx |
+| apps/web/src/state/filesystem.ts | ChatMarkdown.tsx, FilePreviewPanel.tsx, projectFilesQueryState.ts, usePaletteBrowse.tsx, usePaletteSession.tsx |
 | apps/web/src/state/orchestration.ts | CommandOutputPanel.tsx |
 | apps/web/src/state/presentation.ts | UsageLimits.tsx |
 | apps/web/src/state/preview.ts | ChatMarkdown.tsx, FilePreviewPanel.tsx, ThreadTerminalDrawer.tsx |
 | apps/web/src/state/projectClones.ts | BranchToolbarBranchSelector.tsx, ProjectCloneToastCoordinator.tsx |
-| apps/web/src/state/projects.ts | ChatMarkdown.tsx, CommandPalette.tsx, FilePreviewPanel.tsx, ProposedPlanCard.tsx, projectFilesQueryState.ts, useFileSaveCoordinator.ts |
+| apps/web/src/state/projects.ts | ChatMarkdown.tsx, FilePreviewPanel.tsx, ProposedPlanCard.tsx, projectFilesQueryState.ts, useFileSaveCoordinator.ts, usePaletteSession.tsx |
 | apps/web/src/state/pullRequests.ts | ThreadStatusIndicators.tsx |
 | apps/web/src/state/queries.ts | BranchToolbarBranchSelector.tsx, CommandPaletteThreadItems.tsx, DiffPanelTurn.tsx, FileBrowserPanel.tsx, FilePreviewPanel.tsx, TurnThreadCards.tsx, V2ItemInspector.tsx, projectFilesQueryState.ts, timelineRowContext.ts, useFileSaveCoordinator.ts, useFileTreeActions.ts |
 | apps/web/src/state/responseSubagents.ts | TimelineAssistantRows.tsx |
 | apps/web/src/state/review.ts | DiffPanel.tsx, useReviewFilePatches.ts |
-| apps/web/src/state/server.ts | AcpRegistrySearchStep.tsx, AddProviderInstanceDialog.tsx, BranchToolbarEnvModeSelector.tsx, BranchToolbarEnvironmentSelector.tsx, BrowserDocumentFrame.tsx, CommandPalette.tsx, CommandPaletteThreadItems.tsx, DiffPanel.tsx, DiskPressureNotificationCoordinator.tsx, DiskUsageSettings.tsx, DraftHeroHeadline.tsx, FileBrowserPanel.tsx, FilePreviewPanel.tsx, FileShortcutsHelp.tsx, FileViewMenu.tsx, HistoryNavigationButtons.tsx, KeybindingsSettings.tsx, ModelPickerContent.tsx, MultipleAccountsNote.tsx, ProjectScriptsControl.tsx, ProviderAuthenticationSection.tsx, ProviderInstallRow.tsx, ProviderModelPicker.tsx, ProviderStatusBanner.tsx, ProviderWizardAuthenticationStep.tsx, ThreadDetailsPanel.tsx, ThreadTerminalDrawer.tsx, ThreadWorkspaceBanner.tsx, TimelineUserMessageRow.tsx, UsageLimits.tsx, WorktreeCleanupNotice.tsx, WorktreeCleanupPreviewPanel.tsx, useProviderWorkspaceSnapshotRefresh.ts, useThreadWorkspaceStatus.ts |
-| apps/web/src/state/session.ts | AcpRegistrySearchStep.tsx, AddProviderInstanceDialog.tsx, BranchToolbarBranchSelector.tsx, ChatMarkdown.tsx, CommandPalette.tsx, DevicePanel.tsx, DeviceSetup.tsx, DeviceWorkspace.tsx, FilePreviewPanel.tsx, KeybindingsSettings.tsx, MediaActions.tsx, OpenInPicker.tsx, ProposedPlanCard.tsx, ProviderModelPicker.tsx, SidebarThreadRow.tsx, ThreadTerminalDrawer.tsx, UsageLimits.tsx, attachmentUploadQueue.ts, projectScriptEditor.tsx, settingsLayout.tsx, terminalSessions.ts, use-orchestration-command.ts, useFileSaveCoordinator.ts, useTerminalLinkValidation.ts |
+| apps/web/src/state/server.ts | AcpRegistrySearchStep.tsx, AddProviderInstanceDialog.tsx, BranchToolbarEnvModeSelector.tsx, BranchToolbarEnvironmentSelector.tsx, BrowserDocumentFrame.tsx, CommandPalette.tsx, CommandPaletteThreadItems.tsx, DiffPanel.tsx, DiskPressureNotificationCoordinator.tsx, DiskUsageSettings.tsx, DraftHeroHeadline.tsx, FileBrowserPanel.tsx, FilePreviewPanel.tsx, FileShortcutsHelp.tsx, FileViewMenu.tsx, HistoryNavigationButtons.tsx, KeybindingsSettings.tsx, ModelPickerContent.tsx, MultipleAccountsNote.tsx, ProjectScriptsControl.tsx, ProviderAuthenticationSection.tsx, ProviderInstallRow.tsx, ProviderModelPicker.tsx, ProviderStatusBanner.tsx, ProviderWizardAuthenticationStep.tsx, ThreadDetailsPanel.tsx, ThreadTerminalDrawer.tsx, ThreadWorkspaceBanner.tsx, TimelineUserMessageRow.tsx, UsageLimits.tsx, WorktreeCleanupNotice.tsx, WorktreeCleanupPreviewPanel.tsx, usePaletteSession.tsx, useProviderWorkspaceSnapshotRefresh.ts, useThreadWorkspaceStatus.ts |
+| apps/web/src/state/session.ts | AcpRegistrySearchStep.tsx, AddProviderInstanceDialog.tsx, BranchToolbarBranchSelector.tsx, ChatMarkdown.tsx, DevicePanel.tsx, DeviceSetup.tsx, DeviceWorkspace.tsx, FilePreviewPanel.tsx, KeybindingsSettings.tsx, MediaActions.tsx, OpenInPicker.tsx, ProposedPlanCard.tsx, ProviderModelPicker.tsx, SidebarThreadRow.tsx, ThreadTerminalDrawer.tsx, UsageLimits.tsx, attachmentUploadQueue.ts, paletteProjectSubmit.tsx, projectScriptEditor.tsx, settingsLayout.tsx, terminalSessions.ts, use-orchestration-command.ts, useFileSaveCoordinator.ts, usePaletteAddProjectState.tsx, usePaletteBrowse.tsx, usePaletteInputState.tsx, useTerminalLinkValidation.ts |
 | apps/web/src/state/shell.ts | ChatMarkdown.tsx, OpenInPicker.tsx |
-| apps/web/src/state/sourceControl.ts | CommandPalette.tsx, ProjectCloneToastCoordinator.tsx |
+| apps/web/src/state/sourceControl.ts | ProjectCloneToastCoordinator.tsx, usePaletteAddProjectState.tsx, usePaletteSession.tsx, usePaletteViewNavigation.tsx |
 | apps/web/src/state/terminal.ts | ChatTerminalDrawers.tsx, ThreadTerminalDrawer.tsx, terminalSessions.ts |
 | apps/web/src/state/terminalInputOrder.ts | surface.test.ts, surface.ts |
-| apps/web/src/state/threads.ts | BranchToolbarBranchSelector.tsx, CommandPalette.tsx, CommandPaletteThreadItems.tsx, TimelineV2EventRow.tsx, useDeferredWorkLoading.ts |
-| apps/web/src/state/use-atom-query-runner.ts | ChatMarkdown.tsx, CommandPalette.tsx, FilePreviewPanel.tsx, MediaActions.tsx, useFileTreeActions.ts |
+| apps/web/src/state/threads.ts | BranchToolbarBranchSelector.tsx, CommandPaletteThreadItems.tsx, TimelineV2EventRow.tsx, useDeferredWorkLoading.ts, usePaletteSession.tsx |
+| apps/web/src/state/use-atom-query-runner.ts | ChatMarkdown.tsx, FilePreviewPanel.tsx, MediaActions.tsx, useFileTreeActions.ts, usePaletteSession.tsx |
 | apps/web/src/state/v2ItemSupport.ts | TimelineAssistantRows.tsx, V2ItemInspector.tsx |
-| apps/web/src/state/vcs.ts | BranchToolbarBranchSelector.tsx, CommandPalette.tsx, ThreadStatusIndicators.tsx |
+| apps/web/src/state/vcs.ts | BranchToolbarBranchSelector.tsx, ThreadStatusIndicators.tsx, usePaletteBrowse.tsx |
 | apps/web/src/themePalette.ts | CommandPaletteThemeItems.tsx, openVsxThemes.test.ts, openVsxThemes.ts, themeCopy.ts, vscodeThemeImport.test.ts, vscodeThemeImport.ts |
 | apps/web/src/uiStateStore.ts | CommandPaletteLookups.ts, SidebarThreadRow.tsx, ThreadStatusIndicators.tsx, TimelineAssistantRows.tsx |
-| packages/client-runtime/src/connection/index.ts | CommandPalette.tsx |
+| packages/client-runtime/src/connection/index.ts | usePaletteAddProjectState.tsx |
 | packages/client-runtime/src/connection/presentation.ts | fleetConnection.ts, projects.ts |
 | packages/client-runtime/src/device/frame.ts | DeviceDuoViewport.tsx, DevicePhoneViewport.tsx, deviceStreamSession.ts, mountDeviceViewer.ts |
 | packages/client-runtime/src/device/phoneViewer.ts | DevicePhoneViewport.tsx |
 | packages/client-runtime/src/device/stream.ts | DeviceDuoControls.tsx, DeviceDuoViewport.tsx, DevicePhoneViewport.tsx, DeviceStreamView.tsx, deviceStreamSession.ts, duoControl.ts, duoScene.ts, duoSnap.ts, duoViewer.ts, homeButton.ts, phoneScene.ts, previewMiniPlayerLayout.ts, screenshot.ts |
-| packages/client-runtime/src/environment/index.ts | BranchToolbar.tsx, BranchToolbarBranchSelector.tsx, ChatTerminalDrawers.tsx, CommandPalette.tsx, CommandPaletteThreadItems.tsx, DiffPanel.tsx, DraftHeroHeadline.tsx, MessagesTimeline.tsx, ProjectCloneToastCoordinator.tsx, Sidebar.logic.ts, SidebarThreadRow.tsx, ThreadDetailsPanel.tsx, ThreadStatusIndicators.tsx, TimelineAssistantRows.tsx, TimelineV2EventRow.tsx, TimelineWorkEntryRow.tsx, attachmentUploadQueue.ts, chatThreadActions.ts, closedViewStore.ts, closingTerminals.ts, diffFileActions.test.ts, diffPanelStore.ts, rightPanelStore.ts, settledLaunchShelf.ts, sideChat.logic.test.ts, sideChat.logic.ts, terminalFocus.ts, terminalUiStateStore.test.ts, terminalUiStateStore.ts, threadFindStore.ts, threadRoutes.ts, topLevelThreadCandidates.ts, useDeferredWorkLoading.ts, useLaunchGroups.ts |
+| packages/client-runtime/src/environment/index.ts | BranchToolbar.tsx, BranchToolbarBranchSelector.tsx, ChatTerminalDrawers.tsx, CommandPaletteThreadItems.tsx, DiffPanel.tsx, DraftHeroHeadline.tsx, MessagesTimeline.tsx, ProjectCloneToastCoordinator.tsx, Sidebar.logic.ts, SidebarThreadRow.tsx, ThreadDetailsPanel.tsx, ThreadStatusIndicators.tsx, TimelineAssistantRows.tsx, TimelineV2EventRow.tsx, TimelineWorkEntryRow.tsx, attachmentUploadQueue.ts, chatThreadActions.ts, closedViewStore.ts, closingTerminals.ts, diffFileActions.test.ts, diffPanelStore.ts, paletteGroups.tsx, paletteProjectSubmit.tsx, rightPanelStore.ts, settledLaunchShelf.ts, sideChat.logic.test.ts, sideChat.logic.ts, terminalFocus.ts, terminalUiStateStore.test.ts, terminalUiStateStore.ts, threadFindStore.ts, threadRoutes.ts, topLevelThreadCandidates.ts, useDeferredWorkLoading.ts, useLaunchGroups.ts, usePaletteActionItems.tsx, usePaletteBrowse.tsx, usePaletteProjectRows.tsx, usePaletteSession.tsx |
 | packages/client-runtime/src/goatBot/index.ts | GoatBotFace.tsx, GoatBotPullRequestChips.tsx |
 | packages/client-runtime/src/providerSkills.ts | providerSkillSearch.ts, useProviderWorkspaceSnapshotRefresh.ts |
 | packages/client-runtime/src/state/assets.ts | MediaActions.tsx, attachmentUploadQueue.ts |
 | packages/client-runtime/src/state/attachments.ts | AttachmentFilePreview.tsx, LargeTextViewer.tsx, attachmentUploadQueue.ts |
 | packages/client-runtime/src/state/deviceHubAccess.ts | DeviceAndroidFoldControls.tsx, DeviceToolsPanel.tsx, deviceFold.ts, deviceHubApi.ts, deviceHubAtoms.ts, deviceStreamSession.ts, useDeviceControls.ts |
-| packages/client-runtime/src/state/filesystem.ts | CommandPalette.logic.ts, CommandPalette.tsx, CommandPaletteSelection.ts |
-| packages/client-runtime/src/state/projects.ts | CommandPalette.tsx, CommandPaletteProjectItems.tsx, DraftHeroHeadline.tsx, ThreadDetailsPanel.tsx, projectGrouping.ts, projectPaths.ts, projects.ts |
+| packages/client-runtime/src/state/filesystem.ts | CommandPalette.logic.ts, CommandPaletteSelection.ts, paletteKeyboard.tsx, usePaletteAddProjectState.tsx, usePaletteBrowse.tsx |
+| packages/client-runtime/src/state/projects.ts | CommandPaletteProjectItems.tsx, DraftHeroHeadline.tsx, ThreadDetailsPanel.tsx, projectGrouping.ts, projectPaths.ts, projects.ts, usePaletteProjectRows.tsx |
 | packages/client-runtime/src/state/pullRequests.ts | ThreadStatusIndicators.tsx |
 | packages/client-runtime/src/state/review.ts | DiffPanel.tsx, diffPanelStore.ts |
-| packages/client-runtime/src/state/runtime.ts | AcpRegistrySearchStep.tsx, AddProviderInstanceDialog.tsx, AttachmentFilePreview.tsx, BranchToolbarBranchSelector.tsx, ChatMarkdown.tsx, CommandPalette.tsx, DiffPanel.tsx, DiskUsageSettings.tsx, FileBrowserPanel.tsx, FilePreviewPanel.tsx, KeybindingsSettings.tsx, MediaActions.tsx, MediaVideoPlayer.tsx, ProjectCloneToastCoordinator.tsx, ProposedPlanCard.tsx, ProviderAuthenticationSection.tsx, ProviderInstallRow.tsx, ProviderUpdateLaunchNotification.logic.ts, Sidebar.logic.ts, ThreadTerminalDrawer.tsx, ThreadWorkspaceBanner.tsx, WorktreeCleanupPreviewPanel.tsx, diffFileContents.ts, fileSaveCoordinator.ts, projectFilesQueryState.ts, projectScriptEditor.tsx, use-atom-command.ts, use-orchestration-command.ts, useFileSaveCoordinator.ts, useFileTreeActions.ts, useTerminalLinkValidation.ts |
+| packages/client-runtime/src/state/runtime.ts | AcpRegistrySearchStep.tsx, AddProviderInstanceDialog.tsx, AttachmentFilePreview.tsx, BranchToolbarBranchSelector.tsx, ChatMarkdown.tsx, DiffPanel.tsx, DiskUsageSettings.tsx, FileBrowserPanel.tsx, FilePreviewPanel.tsx, KeybindingsSettings.tsx, MediaActions.tsx, MediaVideoPlayer.tsx, ProjectCloneToastCoordinator.tsx, ProposedPlanCard.tsx, ProviderAuthenticationSection.tsx, ProviderInstallRow.tsx, ProviderUpdateLaunchNotification.logic.ts, Sidebar.logic.ts, ThreadTerminalDrawer.tsx, ThreadWorkspaceBanner.tsx, WorktreeCleanupPreviewPanel.tsx, diffFileContents.ts, fileSaveCoordinator.ts, paletteProjectSubmit.tsx, projectFilesQueryState.ts, projectScriptEditor.tsx, use-atom-command.ts, use-orchestration-command.ts, useFileSaveCoordinator.ts, useFileTreeActions.ts, usePaletteActionItems.tsx, useTerminalLinkValidation.ts |
 | packages/client-runtime/src/state/shell.ts | BranchToolbar.logic.ts, SidebarThreadRow.tsx, ThreadActivityBanners.tsx, diffPanelStore.ts, session-logic.ts, sideChat.logic.ts, test-fixtures.ts, threadRoutes.ts, timelineLatestRun.ts, timelineLiveRun.ts, types.ts |
 | packages/client-runtime/src/state/terminal.ts | ThreadTerminalDrawer.test.ts, ThreadTerminalDrawer.tsx, core.test.ts, surface.test.ts, terminalSessions.test.ts, terminalSessions.ts |
 | packages/client-runtime/src/state/threadRequests.ts | ComposerPendingApprovalPanel.tsx, session-logic.ts |
@@ -642,105 +642,22 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/CommandPalette.logic.ts | ../timestampFormat | LIFT | apps/web/src/timestampFormat.ts |
 | apps/web/src/components/CommandPalette.logic.ts | ../types | LIFT | apps/web/src/types.ts |
 | apps/web/src/components/CommandPalette.logic.ts | ./Sidebar.logic | LIFT | apps/web/src/components/Sidebar.logic.ts |
-| apps/web/src/components/CommandPalette.tsx | ./goatBot/goatBotThreadFollowMenu | BRIDGE | apps/web/src/components/goatBot/goatBotThreadFollowMenu.ts |
-| apps/web/src/components/CommandPalette.tsx | ../env | LIFT | apps/web/src/env.ts |
-| apps/web/src/components/CommandPalette.tsx | ./sidebar/topLevelThreadCandidates | LIFT | apps/web/src/components/sidebar/topLevelThreadCandidates.ts |
-| apps/web/src/components/CommandPalette.tsx | gt-react | EXTERNAL | gt-react |
-| apps/web/src/components/CommandPalette.tsx | ./useCommandPaletteSettingsItems | LIFT | apps/web/src/components/useCommandPaletteSettingsItems.ts |
-| apps/web/src/components/CommandPalette.tsx | ./CommandPaletteFooter | LIFT | apps/web/src/components/CommandPaletteFooter.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./CommandPaletteClonePickedFolder | LIFT | apps/web/src/components/CommandPaletteClonePickedFolder.ts |
 | apps/web/src/components/CommandPalette.tsx | ./chat/ThreadContextDragGhost | LIFT | apps/web/src/components/chat/ThreadContextDragGhost.tsx |
-| apps/web/src/components/CommandPalette.tsx | @goat/shared/path | LIFT | packages/shared/src/path.ts |
-| apps/web/src/components/CommandPalette.tsx | ./preview/browserClaimPaletteItem | BRIDGE | apps/web/src/components/preview/browserClaimPaletteItem.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./commandPaletteRightPanelItem | LIFT | apps/web/src/components/commandPaletteRightPanelItem.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./settings/MemorySettings.logic | BRIDGE | apps/web/src/components/settings/MemorySettings.logic.ts |
-| apps/web/src/components/CommandPalette.tsx | @goat/client-runtime/thread-pull-request-compatibility | LIFT | packages/client-runtime/src/threadPullRequestCompatibility.ts |
-| apps/web/src/components/CommandPalette.tsx | @goat/shared/threadPullRequests | LIFT | packages/shared/src/threadPullRequests.ts |
-| apps/web/src/components/CommandPalette.tsx | @goat/client-runtime/environment | BRIDGE | packages/client-runtime/src/environment/index.ts |
-| apps/web/src/components/CommandPalette.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
-| apps/web/src/components/CommandPalette.tsx | @goat/client-runtime/source-control-clients | LIFT | packages/client-runtime/src/sourceControlClients.ts |
-| apps/web/src/components/CommandPalette.tsx | @goat/client-runtime/connection | BRIDGE | packages/client-runtime/src/connection/index.ts |
-| apps/web/src/components/CommandPalette.tsx | @goat/client-runtime/thread-reference | LIFT | packages/client-runtime/src/threadReference.ts |
-| apps/web/src/components/CommandPalette.tsx | ~/lib/copyThreadReference | BRIDGE | apps/web/src/lib/copyThreadReference.ts |
-| apps/web/src/components/CommandPalette.tsx | @goat/client-runtime/state/filesystem | BRIDGE | packages/client-runtime/src/state/filesystem.ts |
-| apps/web/src/components/CommandPalette.tsx | @goat/client-runtime/state/runtime | BRIDGE | packages/client-runtime/src/state/runtime.ts |
 | apps/web/src/components/CommandPalette.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/CommandPalette.tsx | @tanstack/react-router | EXTERNAL | @tanstack/react-router |
-| apps/web/src/components/CommandPalette.tsx | ~/components/solar | LIFT | apps/web/src/components/solar/index.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./chat/sshThreadHandoffActionBus | BRIDGE | apps/web/src/components/chat/sshThreadHandoffActionBus.ts |
-| apps/web/src/components/CommandPalette.tsx | ./preview/findAvailability | BRIDGE | apps/web/src/components/preview/findAvailability.ts |
-| apps/web/src/components/CommandPalette.tsx | ./commandPaletteFindItems | LIFT | apps/web/src/components/commandPaletteFindItems.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./chat/threadFindStore | LIFT | apps/web/src/components/chat/threadFindStore.ts |
 | apps/web/src/components/CommandPalette.tsx | react | EXTERNAL | react |
-| apps/web/src/components/CommandPalette.tsx | @legendapp/list/react | EXTERNAL | @legendapp/list |
-| apps/web/src/components/CommandPalette.tsx | ../rpc/notes/atoms | BRIDGE | apps/web/src/rpc/notes/atoms.ts |
-| apps/web/src/components/CommandPalette.tsx | ../notes/notesPaletteItems | BRIDGE | apps/web/src/notes/notesPaletteItems.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./goatBot/goatBotPaletteItems | BRIDGE | apps/web/src/components/goatBot/goatBotPaletteItems.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./goatBot/useGoatBotTaskSearch | BRIDGE | apps/web/src/components/goatBot/useGoatBotTaskSearch.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./goatBot/goatBotPaletteNewBot | BRIDGE | apps/web/src/components/goatBot/goatBotPaletteNewBot.ts |
 | apps/web/src/components/CommandPalette.tsx | ./goatBot/GoatBotTemplatePicker | BRIDGE | apps/web/src/components/goatBot/GoatBotTemplatePicker.tsx |
 | apps/web/src/components/CommandPalette.tsx | @effect/atom-react | EXTERNAL | @effect/atom-react |
-| apps/web/src/components/CommandPalette.tsx | ../connection/desktopLocal | BRIDGE | apps/web/src/connection/desktopLocal.ts |
-| apps/web/src/components/CommandPalette.tsx | ../connection/useDesktopLocalBootstraps | BRIDGE | apps/web/src/connection/useDesktopLocalBootstraps.ts |
-| apps/web/src/components/CommandPalette.tsx | ~/hooks/useSshWorkspaceFetchBack | BRIDGE | apps/web/src/hooks/useSshWorkspaceFetchBack.ts |
-| apps/web/src/components/CommandPalette.tsx | ../hooks/useHandleNewThread | BRIDGE | apps/web/src/hooks/useHandleNewThread.ts |
-| apps/web/src/components/CommandPalette.tsx | ../hooks/useOpenPanelPullRequestUrl | BRIDGE | apps/web/src/hooks/useOpenPanelPullRequestUrl.ts |
-| apps/web/src/components/CommandPalette.tsx | ./promptLinks/copyPromptLink | BRIDGE | apps/web/src/components/promptLinks/copyPromptLink.ts |
-| apps/web/src/components/CommandPalette.tsx | ../hooks/useSettings | BRIDGE | apps/web/src/hooks/useSettings.ts |
-| apps/web/src/components/CommandPalette.tsx | ../hooks/useStableCallback | LIFT | apps/web/src/hooks/useStableCallback.ts |
 | apps/web/src/components/CommandPalette.tsx | ../hooks/useTheme | BRIDGE | apps/web/src/hooks/useTheme.ts |
-| apps/web/src/components/CommandPalette.tsx | ../localApi | BRIDGE | apps/web/src/localApi.ts |
-| apps/web/src/components/CommandPalette.tsx | ../state/filesystem | BRIDGE | apps/web/src/state/filesystem.ts |
-| apps/web/src/components/CommandPalette.tsx | ../state/projects | BRIDGE | apps/web/src/state/projects.ts |
-| apps/web/src/components/CommandPalette.tsx | ../state/query | LIFT | apps/web/src/state/query.ts |
-| apps/web/src/components/CommandPalette.tsx | ../state/server | BRIDGE | apps/web/src/state/server.ts |
-| apps/web/src/components/CommandPalette.tsx | ../state/threads | BRIDGE | apps/web/src/state/threads.ts |
-| apps/web/src/components/CommandPalette.tsx | ../state/vcs | BRIDGE | apps/web/src/state/vcs.ts |
-| apps/web/src/components/CommandPalette.tsx | ~/state/session | BRIDGE | apps/web/src/state/session.ts |
-| apps/web/src/components/CommandPalette.tsx | ../state/sourceControl | BRIDGE | apps/web/src/state/sourceControl.ts |
-| apps/web/src/components/CommandPalette.tsx | ../state/use-atom-command | LIFT | apps/web/src/state/use-atom-command.ts |
-| apps/web/src/components/CommandPalette.tsx | ../state/use-orchestration-command | LIFT | apps/web/src/state/use-orchestration-command.ts |
-| apps/web/src/components/CommandPalette.tsx | ../state/use-atom-query-runner | BRIDGE | apps/web/src/state/use-atom-query-runner.ts |
-| apps/web/src/components/CommandPalette.tsx | ../hooks/useScratchProject | BRIDGE | apps/web/src/hooks/useScratchProject.ts |
-| apps/web/src/components/CommandPalette.tsx | ../hooks/useNewProject | BRIDGE | apps/web/src/hooks/useNewProject.ts |
-| apps/web/src/components/CommandPalette.tsx | @goat/client-runtime/state/projects | BRIDGE | packages/client-runtime/src/state/projects.ts |
-| apps/web/src/components/CommandPalette.tsx | ../hooks/useOrderWhileOpen | LIFT | apps/web/src/hooks/useOrderWhileOpen.ts |
-| apps/web/src/components/CommandPalette.tsx | ../hooks/useProjectGroupUpdate | BRIDGE | apps/web/src/hooks/useProjectGroupUpdate.ts |
-| apps/web/src/components/CommandPalette.tsx | ../state/environments | BRIDGE | apps/web/src/state/environments.ts |
-| apps/web/src/components/CommandPalette.tsx | ../state/entities | BRIDGE | apps/web/src/state/entities.ts |
-| apps/web/src/components/CommandPalette.tsx | ./promoteThread | BRIDGE | apps/web/src/components/promoteThread.ts |
-| apps/web/src/components/CommandPalette.tsx | ../hooks/useForkPaletteItems | BRIDGE | apps/web/src/hooks/useForkPaletteItems.tsx |
-| apps/web/src/components/CommandPalette.tsx | ../lib/chatThreadActions | LIFT | apps/web/src/lib/chatThreadActions.ts |
-| apps/web/src/components/CommandPalette.tsx | ../lib/projectPaths | LIFT | apps/web/src/lib/projectPaths.ts |
-| apps/web/src/components/CommandPalette.tsx | ./sidebar/SidebarViewToggles | BRIDGE | apps/web/src/components/sidebar/SidebarViewToggles.tsx |
 | apps/web/src/components/CommandPalette.tsx | ../lib/previewFocus | LIFT | apps/web/src/lib/previewFocus.ts |
 | apps/web/src/components/CommandPalette.tsx | ../lib/terminalFocus | LIFT | apps/web/src/lib/terminalFocus.ts |
 | apps/web/src/components/CommandPalette.tsx | ../rightPanelStore | LIFT | apps/web/src/rightPanelStore.ts |
-| apps/web/src/components/CommandPalette.tsx | ../lib/threadSort | LIFT | apps/web/src/lib/threadSort.ts |
-| apps/web/src/components/CommandPalette.tsx | ../lib/utils | LIFT | apps/web/src/lib/utils.ts |
 | apps/web/src/components/CommandPalette.tsx | ../terminalUiStateStore | LIFT | apps/web/src/terminalUiStateStore.ts |
-| apps/web/src/components/CommandPalette.tsx | ../threadRoutes | LIFT | apps/web/src/threadRoutes.ts |
-| apps/web/src/components/CommandPalette.tsx | ../wslPaths | LIFT | apps/web/src/wslPaths.ts |
 | apps/web/src/components/CommandPalette.tsx | ./CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
 | apps/web/src/components/CommandPalette.tsx | ./CommandPalette.escape | LIFT | apps/web/src/components/CommandPalette.escape.ts |
-| apps/web/src/components/CommandPalette.tsx | ./BranchToolbar.logic | LIFT | apps/web/src/components/BranchToolbar.logic.ts |
-| apps/web/src/components/CommandPalette.tsx | ./CommandPaletteContent | LIFT | apps/web/src/components/CommandPaletteContent.tsx |
 | apps/web/src/components/CommandPalette.tsx | ./CommandPaletteDialog | LIFT | apps/web/src/components/CommandPaletteDialog.tsx |
 | apps/web/src/components/CommandPalette.tsx | ./useCommandPaletteOpenRequests | LIFT | apps/web/src/components/useCommandPaletteOpenRequests.ts |
-| apps/web/src/components/CommandPalette.tsx | ./CommandPaletteSelection | LIFT | apps/web/src/components/CommandPaletteSelection.ts |
-| apps/web/src/components/CommandPalette.tsx | ./CommandPaletteLookups | LIFT | apps/web/src/components/CommandPaletteLookups.ts |
-| apps/web/src/components/CommandPalette.tsx | ./CommandPaletteProjectItems | LIFT | apps/web/src/components/CommandPaletteProjectItems.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./CommandPaletteAddProject | LIFT | apps/web/src/components/CommandPaletteAddProject.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./CommandPaletteProjectSummaries | LIFT | apps/web/src/components/CommandPaletteProjectSummaries.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./CommandPaletteThreadActions | LIFT | apps/web/src/components/CommandPaletteThreadActions.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./CommandPaletteThreadItems | LIFT | apps/web/src/components/CommandPaletteThreadItems.tsx |
 | apps/web/src/components/CommandPalette.tsx | ./CommandPaletteThemeItems | LIFT | apps/web/src/components/CommandPaletteThemeItems.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./CommandPaletteResults | LIFT | apps/web/src/components/CommandPaletteResults.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./EnvironmentMachineIcon | LIFT | apps/web/src/components/EnvironmentMachineIcon.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./ui/checkbox | LIFT | apps/web/src/components/ui/checkbox.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./pullRequest/LinkPullRequestDialog | BRIDGE | apps/web/src/components/pullRequest/LinkPullRequestDialog.tsx |
-| apps/web/src/components/CommandPalette.tsx | ./chat/guestShareAvailability | BRIDGE | apps/web/src/components/chat/guestShareAvailability.ts |
-| apps/web/src/components/CommandPalette.tsx | ./chat/guestShareDialogState | BRIDGE | apps/web/src/components/chat/guestShareDialogState.ts |
 | apps/web/src/components/CommandPalette.tsx | ./settings/themeEditorStore | BRIDGE | apps/web/src/components/settings/themeEditorStore.ts |
 | apps/web/src/components/CommandPalette.tsx | ../state/server | BRIDGE | apps/web/src/state/server.ts |
 | apps/web/src/components/CommandPalette.tsx | ../keybindings | LIFT | apps/web/src/keybindings.ts |
@@ -748,12 +665,8 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/CommandPalette.tsx | ./ui/toast | LIFT | apps/web/src/components/ui/toast.tsx |
 | apps/web/src/components/CommandPalette.tsx | ../composerHandleContext | BRIDGE | apps/web/src/composerHandleContext.ts |
 | apps/web/src/components/CommandPalette.tsx | ./chat/ChatComposer | BRIDGE | apps/web/src/components/chat/ChatComposer.tsx |
-| apps/web/src/components/CommandPalette.tsx | @goat/client-runtime/state/project-grouping | LIFT | packages/client-runtime/src/state/projectGrouping.ts |
-| apps/web/src/components/CommandPalette.tsx | ../sidebarProjectGrouping | LIFT | apps/web/src/sidebarProjectGrouping.ts |
-| apps/web/src/components/CommandPalette.tsx | ~/components/pullRequest/pullRequestIcons | LIFT | apps/web/src/components/pullRequest/pullRequestIcons.tsx |
-| apps/web/src/components/CommandPalette.tsx | ~/components/pullRequest/pullRequestListPreferences | BRIDGE | apps/web/src/components/pullRequest/pullRequestListPreferences.ts |
 | apps/web/src/components/CommandPalette.tsx | ../hooks/useThreadRouteTarget | BRIDGE | apps/web/src/hooks/useThreadRouteTarget.ts |
-| apps/web/src/components/CommandPalette.tsx | @goat/shared/paletteSearch | LIFT | packages/shared/src/paletteSearch.ts |
+| apps/web/src/components/CommandPalette.tsx | ../seam/goat2/palette/command-palette/OpenCommandPaletteDialog | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx |
 | apps/web/src/components/CommandPaletteAddProject.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
 | apps/web/src/components/CommandPaletteAddProject.tsx | @goat/client-runtime/source-control-clients | LIFT | packages/client-runtime/src/sourceControlClients.ts |
 | apps/web/src/components/CommandPaletteAddProject.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -1527,46 +1440,21 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/chat/MessageCopyButton.tsx | ~/hooks/useCopyToClipboard | LIFT | apps/web/src/hooks/useCopyToClipboard.ts |
 | apps/web/src/components/chat/MessageCopyButton.tsx | ../ui/anchoredCopyToast | LIFT | apps/web/src/components/ui/anchoredCopyToast.ts |
 | apps/web/src/components/chat/MessageCopyButton.tsx | ../ui/tooltip | LIFT | apps/web/src/components/ui/tooltip.tsx |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | ~/seam/goat2/timeline/webI18n | SEAM | apps/web/src/v1/seam/goat2/timeline/webI18n.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | ./timelineStreamingRows | LIFT | apps/web/src/components/chat/timelineStreamingRows.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/client-runtime/state/cloud-task | LIFT | packages/client-runtime/src/state/cloudTask.ts |
+| apps/web/src/components/chat/MessagesTimeline.logic.ts | ../../seam/goat2/timeline/messages-timeline/deriveRows | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/deriveRows.ts |
+| apps/web/src/components/chat/MessagesTimeline.logic.ts | ../../seam/goat2/timeline/messages-timeline/types | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/types.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/client-runtime/worktree-setup | LIFT | packages/client-runtime/src/worktreeSetup.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/client-runtime/worktree-setup | LIFT | packages/client-runtime/src/worktreeSetup.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/client-runtime/state/subagentRuntime | LIFT | packages/client-runtime/src/state/subagentRuntime.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | effect/DateTime | EXTERNAL | effect |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | effect/Equal | EXTERNAL | effect |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | zustand/vanilla/shallow | EXTERNAL | zustand |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/claudeCompaction | LIFT | packages/shared/src/claudeCompaction.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/client-runtime/user-message | LIFT | packages/client-runtime/src/userMessage.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/client-runtime/handoff | LIFT | packages/client-runtime/src/handoff.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/client-runtime/work-log/command-label | LIFT | packages/client-runtime/src/work-log/commandLabel.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/client-runtime/work-log/presentation | LIFT | packages/client-runtime/src/work-log/presentation.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/client-runtime/work-log/presentation | LIFT | packages/client-runtime/src/work-log/presentation.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | ../../session-logic | LIFT | apps/web/src/session-logic.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | ./terminalAssistantMessages | LIFT | apps/web/src/components/chat/terminalAssistantMessages.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | ../../types | LIFT | apps/web/src/types.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | ./timelineLatestRun | LIFT | apps/web/src/components/chat/timelineLatestRun.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | ./timelineLatestRun | LIFT | apps/web/src/components/chat/timelineLatestRun.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | ./timelineResponseBoundary | LIFT | apps/web/src/components/chat/timelineResponseBoundary.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | ./timelineResponseBoundary | LIFT | apps/web/src/components/chat/timelineResponseBoundary.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/contracts/settings | LIFT | packages/contracts/src/settings.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | ./MessagesTimeline.toolCallVisibility | LIFT | apps/web/src/components/chat/MessagesTimeline.toolCallVisibility.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | ./timelineFailedRuns | LIFT | apps/web/src/components/chat/timelineFailedRuns.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | ./timelineLiveRun | LIFT | apps/web/src/components/chat/timelineLiveRun.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/goatMcpToolPresentation | LIFT | packages/shared/src/goatMcpToolPresentation.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/toolOutput | LIFT | packages/shared/src/toolOutput.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/client-runtime/work-log/item-detail | LIFT | packages/client-runtime/src/work-log/itemDetail.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/htmlRender | LIFT | packages/shared/src/htmlRender.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/mcpApp | LIFT | packages/shared/src/mcpApp.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/toolActivity | LIFT | packages/shared/src/toolActivity.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/client-runtime/work-log/line-counts | LIFT | packages/client-runtime/src/work-log/lineCounts.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | ../../filePathDisplay | LIFT | apps/web/src/filePathDisplay.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/toolActivity | LIFT | packages/shared/src/toolActivity.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | @goat/shared/path | LIFT | packages/shared/src/path.ts |
-| apps/web/src/components/chat/MessagesTimeline.logic.ts | ./turnThreadTargets | LIFT | apps/web/src/components/chat/turnThreadTargets.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | ./timelineMinimapGeometry | LIFT | apps/web/src/components/chat/timelineMinimapGeometry.ts |
 | apps/web/src/components/chat/MessagesTimeline.logic.ts | ./assistantMessageCopyState | LIFT | apps/web/src/components/chat/assistantMessageCopyState.ts |
+| apps/web/src/components/chat/MessagesTimeline.logic.ts | ../../seam/goat2/timeline/messages-timeline/types | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/types.ts |
+| apps/web/src/components/chat/MessagesTimeline.logic.ts | ../../seam/goat2/timeline/messages-timeline/workEntryLabels | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/workEntryLabels.ts |
+| apps/web/src/components/chat/MessagesTimeline.logic.ts | ../../seam/goat2/timeline/messages-timeline/timing | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/timing.ts |
+| apps/web/src/components/chat/MessagesTimeline.logic.ts | ../../seam/goat2/timeline/messages-timeline/deriveRows | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/deriveRows.ts |
+| apps/web/src/components/chat/MessagesTimeline.logic.ts | ../../seam/goat2/timeline/messages-timeline/turnFoldLookup | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/turnFoldLookup.ts |
+| apps/web/src/components/chat/MessagesTimeline.logic.ts | ../../seam/goat2/timeline/messages-timeline/rowStability | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/rowStability.ts |
 | apps/web/src/components/chat/MessagesTimeline.toolCallVisibility.ts | @goat/client-runtime/work-log/presentation | LIFT | packages/client-runtime/src/work-log/presentation.ts |
 | apps/web/src/components/chat/MessagesTimeline.toolCallVisibility.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/chat/MessagesTimeline.toolCallVisibility.ts | @goat/contracts/settings | LIFT | packages/contracts/src/settings.ts |
@@ -1592,6 +1480,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./timelineSelection | LIFT | apps/web/src/components/chat/timelineSelection.ts |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./useSentCallReveal | LIFT | apps/web/src/components/chat/useSentCallReveal.ts |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./TurnThreadCards | LIFT | apps/web/src/components/chat/TurnThreadCards.tsx |
+| apps/web/src/components/chat/MessagesTimeline.tsx | ../../seam/components/chat/TurnArtifactCards | SEAM | apps/web/src/v1/seam/components/chat/TurnArtifactCards.tsx |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./ThreadFindProvider | BRIDGE | apps/web/src/components/chat/ThreadFindProvider.tsx |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./markdownFindContext | LIFT | apps/web/src/components/chat/markdownFindContext.ts |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./ChatCanvasContext | LIFT | apps/web/src/components/chat/ChatCanvasContext.ts |
@@ -1952,6 +1841,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | ./timelineRowContext | LIFT | apps/web/src/components/chat/timelineRowContext.ts |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | ./TimelineRowParts | LIFT | apps/web/src/components/chat/TimelineRowParts.tsx |
 | apps/web/src/components/chat/TimelineAssistantRows.tsx | ../../seam/components/chat/chatMarkdownVisualScope | SEAM | apps/web/src/v1/seam/components/chat/chatMarkdownVisualScope.ts |
+| apps/web/src/components/chat/TimelineAssistantRows.tsx | ../../seam/components/chat/TurnArtifactCards | SEAM | apps/web/src/v1/seam/components/chat/TurnArtifactCards.tsx |
 | apps/web/src/components/chat/TimelineHistoryControl.tsx | ./MessagesTimeline | LIFT | apps/web/src/components/chat/MessagesTimeline.tsx |
 | apps/web/src/components/chat/TimelineListFooter.tsx | react | EXTERNAL | react |
 | apps/web/src/components/chat/TimelineMinimap.tsx | ./timelineMinimapItems | LIFT | apps/web/src/components/chat/timelineMinimapItems.ts |
@@ -5479,6 +5369,7 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | packages/contracts/src/botProfile.ts | effect/Schema | EXTERNAL | effect |
 | packages/contracts/src/botProfile.ts | ./baseSchemas.ts | LIFT | packages/contracts/src/baseSchemas.ts |
 | packages/contracts/src/botProfile.ts | ./modelSelection.ts | LIFT | packages/contracts/src/modelSelection.ts |
+| packages/contracts/src/botProfile.ts | ./providerPolicy.ts | LIFT | packages/contracts/src/providerPolicy.ts |
 | packages/contracts/src/browserClaims.ts | effect/Schema | EXTERNAL | effect |
 | packages/contracts/src/browserClaims.ts | ./baseSchemas.ts | LIFT | packages/contracts/src/baseSchemas.ts |
 | packages/contracts/src/browserClaimsRpc.ts | effect/Schema | EXTERNAL | effect |
@@ -7362,3 +7253,334 @@ Lifted files: 1436. Bridges: 228. Externals: 56.
 | packages/source-control-gitlab/src/shared/definition.ts | ./referenceAutolinks.ts | LIFT | packages/source-control-gitlab/src/shared/referenceAutolinks.ts |
 | packages/source-control-gitlab/src/shared/icon.ts | @goat/source-control-core/shared/definition | LIFT | packages/source-control-core/src/shared/definition.ts |
 | packages/source-control-gitlab/src/shared/referenceAutolinks.ts | @goat/source-control-core/shared/definition | LIFT | packages/source-control-core/src/shared/definition.ts |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ../../../../components/CommandPaletteFooter | LIFT | apps/web/src/components/CommandPaletteFooter.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ../../../../components/solar | LIFT | apps/web/src/components/solar/index.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | react | EXTERNAL | react |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ../../../../components/goatBot/useGoatBotTaskSearch | BRIDGE | apps/web/src/components/goatBot/useGoatBotTaskSearch.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ../../../../components/CommandPaletteContent | LIFT | apps/web/src/components/CommandPaletteContent.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ../../../../components/CommandPaletteAddProject | LIFT | apps/web/src/components/CommandPaletteAddProject.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ../../../../components/CommandPaletteProjectSummaries | LIFT | apps/web/src/components/CommandPaletteProjectSummaries.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ../../../../components/CommandPaletteThreadItems | LIFT | apps/web/src/components/CommandPaletteThreadItems.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ../../../../components/CommandPaletteResults | LIFT | apps/web/src/components/CommandPaletteResults.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./types | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/types.ts |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./usePaletteBrowse | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteBrowse.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./usePaletteProjectRows | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./usePaletteViewNavigation | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./usePaletteActionItems | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteActionItems.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./usePaletteOpenIntent | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteOpenIntent.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./paletteGroups | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/paletteGroups.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./paletteProjectSubmit | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./usePaletteInputState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteInputState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./paletteKeyboard | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/paletteKeyboard.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ./paletteFolderPicker | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/paletteFolderPicker.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteFolderPicker.tsx | ../../../../components/CommandPaletteClonePickedFolder | LIFT | apps/web/src/components/CommandPaletteClonePickedFolder.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteFolderPicker.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteFolderPicker.tsx | ../../../../connection/desktopLocal | BRIDGE | apps/web/src/connection/desktopLocal.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteFolderPicker.tsx | ../../../../localApi | BRIDGE | apps/web/src/localApi.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteFolderPicker.tsx | ../../../../lib/utils | LIFT | apps/web/src/lib/utils.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteFolderPicker.tsx | ../../../../wslPaths | LIFT | apps/web/src/wslPaths.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteFolderPicker.tsx | ../../../../components/ui/toast | LIFT | apps/web/src/components/ui/toast.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteFolderPicker.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteFolderPicker.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteFolderPicker.tsx | ./paletteProjectSubmit | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteFolderPicker.tsx | ./usePaletteInputState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteInputState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | @goat/client-runtime/environment | BRIDGE | packages/client-runtime/src/environment/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ../../../../components/solar | LIFT | apps/web/src/components/solar/index.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ../../../../components/goatBot/useGoatBotTaskSearch | BRIDGE | apps/web/src/components/goatBot/useGoatBotTaskSearch.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ../../../../lib/projectPaths | LIFT | apps/web/src/lib/projectPaths.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ../../../../lib/utils | LIFT | apps/web/src/lib/utils.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ../../../../threadRoutes | LIFT | apps/web/src/threadRoutes.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ../../../../components/CommandPaletteAddProject | LIFT | apps/web/src/components/CommandPaletteAddProject.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ../../../../components/ui/checkbox | LIFT | apps/web/src/components/ui/checkbox.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ./usePaletteBrowse | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteBrowse.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ./usePaletteProjectRows | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ./usePaletteViewNavigation | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ./usePaletteActionItems | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteActionItems.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ./paletteProjectSubmit | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | @goat/client-runtime/state/filesystem | BRIDGE | packages/client-runtime/src/state/filesystem.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ../../../../components/chat/threadFindStore | LIFT | apps/web/src/components/chat/threadFindStore.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | react | EXTERNAL | react |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ../../../../components/CommandPaletteResults | LIFT | apps/web/src/components/CommandPaletteResults.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ../../../../keybindings | LIFT | apps/web/src/keybindings.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ../../../../components/ui/toast | LIFT | apps/web/src/components/ui/toast.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ./usePaletteBrowse | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteBrowse.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ./usePaletteViewNavigation | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ./paletteProjectSubmit | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ./paletteGroups | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/paletteGroups.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ./usePaletteInputState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteInputState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ../../../../components/sidebar/topLevelThreadCandidates | LIFT | apps/web/src/components/sidebar/topLevelThreadCandidates.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | @goat/client-runtime/environment | BRIDGE | packages/client-runtime/src/environment/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | @goat/client-runtime/state/runtime | BRIDGE | packages/client-runtime/src/state/runtime.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ../../../../state/session | BRIDGE | apps/web/src/state/session.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ../../../../hooks/useProjectGroupUpdate | BRIDGE | apps/web/src/hooks/useProjectGroupUpdate.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ../../../../lib/projectPaths | LIFT | apps/web/src/lib/projectPaths.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ../../../../lib/threadSort | LIFT | apps/web/src/lib/threadSort.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ../../../../lib/utils | LIFT | apps/web/src/lib/utils.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ../../../../threadRoutes | LIFT | apps/web/src/threadRoutes.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ../../../../components/ui/toast | LIFT | apps/web/src/components/ui/toast.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ./usePaletteBrowse | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteBrowse.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ./usePaletteViewNavigation | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/types.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/types.ts | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/goatBot/goatBotThreadFollowMenu | BRIDGE | apps/web/src/components/goatBot/goatBotThreadFollowMenu.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/preview/browserClaimPaletteItem | BRIDGE | apps/web/src/components/preview/browserClaimPaletteItem.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/commandPaletteRightPanelItem | LIFT | apps/web/src/components/commandPaletteRightPanelItem.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/settings/MemorySettings.logic | BRIDGE | apps/web/src/components/settings/MemorySettings.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | @goat/client-runtime/thread-pull-request-compatibility | LIFT | packages/client-runtime/src/threadPullRequestCompatibility.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | @goat/shared/threadPullRequests | LIFT | packages/shared/src/threadPullRequests.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | @goat/client-runtime/environment | BRIDGE | packages/client-runtime/src/environment/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | @goat/client-runtime/source-control-clients | LIFT | packages/client-runtime/src/sourceControlClients.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../lib/copyThreadReference | BRIDGE | apps/web/src/lib/copyThreadReference.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | @goat/client-runtime/state/runtime | BRIDGE | packages/client-runtime/src/state/runtime.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/solar | LIFT | apps/web/src/components/solar/index.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/chat/sshThreadHandoffActionBus | BRIDGE | apps/web/src/components/chat/sshThreadHandoffActionBus.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/preview/findAvailability | BRIDGE | apps/web/src/components/preview/findAvailability.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/commandPaletteFindItems | LIFT | apps/web/src/components/commandPaletteFindItems.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../notes/notesPaletteItems | BRIDGE | apps/web/src/notes/notesPaletteItems.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/goatBot/goatBotPaletteItems | BRIDGE | apps/web/src/components/goatBot/goatBotPaletteItems.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/promptLinks/copyPromptLink | BRIDGE | apps/web/src/components/promptLinks/copyPromptLink.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../lib/chatThreadActions | LIFT | apps/web/src/lib/chatThreadActions.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../rightPanelStore | LIFT | apps/web/src/rightPanelStore.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/pullRequest/LinkPullRequestDialog | BRIDGE | apps/web/src/components/pullRequest/LinkPullRequestDialog.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/chat/guestShareDialogState | BRIDGE | apps/web/src/components/chat/guestShareDialogState.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/ui/toast | LIFT | apps/web/src/components/ui/toast.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/pullRequest/pullRequestIcons | LIFT | apps/web/src/components/pullRequest/pullRequestIcons.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/pullRequest/pullRequestListPreferences | BRIDGE | apps/web/src/components/pullRequest/pullRequestListPreferences.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteBrowse | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteBrowse.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteProjectRows | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteViewNavigation | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | @goat/client-runtime/connection | BRIDGE | packages/client-runtime/src/connection/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | @goat/client-runtime/state/filesystem | BRIDGE | packages/client-runtime/src/state/filesystem.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | react | EXTERNAL | react |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../connection/desktopLocal | BRIDGE | apps/web/src/connection/desktopLocal.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../state/query | LIFT | apps/web/src/state/query.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../state/session | BRIDGE | apps/web/src/state/session.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../state/sourceControl | BRIDGE | apps/web/src/state/sourceControl.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../hooks/useNewProject | BRIDGE | apps/web/src/hooks/useNewProject.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../hooks/useProjectGroupUpdate | BRIDGE | apps/web/src/hooks/useProjectGroupUpdate.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../lib/chatThreadActions | LIFT | apps/web/src/lib/chatThreadActions.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../components/BranchToolbar.logic | LIFT | apps/web/src/components/BranchToolbar.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../components/CommandPaletteLookups | LIFT | apps/web/src/components/CommandPaletteLookups.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | @goat/client-runtime/state/project-grouping | LIFT | packages/client-runtime/src/state/projectGrouping.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../sidebarProjectGrouping | LIFT | apps/web/src/sidebarProjectGrouping.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | @goat/client-runtime/environment | BRIDGE | packages/client-runtime/src/environment/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | @goat/client-runtime/state/filesystem | BRIDGE | packages/client-runtime/src/state/filesystem.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | react | EXTERNAL | react |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ../../../../state/filesystem | BRIDGE | apps/web/src/state/filesystem.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ../../../../state/query | LIFT | apps/web/src/state/query.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ../../../../state/vcs | BRIDGE | apps/web/src/state/vcs.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ../../../../state/session | BRIDGE | apps/web/src/state/session.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ../../../../lib/projectPaths | LIFT | apps/web/src/lib/projectPaths.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ../../../../lib/utils | LIFT | apps/web/src/lib/utils.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ../../../../components/CommandPaletteLookups | LIFT | apps/web/src/components/CommandPaletteLookups.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ../../../../components/CommandPaletteThreadActions | LIFT | apps/web/src/components/CommandPaletteThreadActions.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | ../../../../env | LIFT | apps/web/src/env.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | ../../../../state/session | BRIDGE | apps/web/src/state/session.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | ../../../../lib/projectPaths | LIFT | apps/web/src/lib/projectPaths.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | ../../../../lib/utils | LIFT | apps/web/src/lib/utils.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | ./usePaletteBrowse | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteBrowse.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteOpenIntent.tsx | ../../../../components/solar | LIFT | apps/web/src/components/solar/index.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteOpenIntent.tsx | react | EXTERNAL | react |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteOpenIntent.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteOpenIntent.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteOpenIntent.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteOpenIntent.tsx | ./usePaletteProjectRows | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteOpenIntent.tsx | ./usePaletteViewNavigation | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | ../../../../components/sidebar/topLevelThreadCandidates | LIFT | apps/web/src/components/sidebar/topLevelThreadCandidates.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | @goat/client-runtime/environment | BRIDGE | packages/client-runtime/src/environment/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | ../../../../components/solar | LIFT | apps/web/src/components/solar/index.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | @goat/client-runtime/state/projects | BRIDGE | packages/client-runtime/src/state/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | ../../../../hooks/useOrderWhileOpen | LIFT | apps/web/src/hooks/useOrderWhileOpen.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | ../../../../lib/threadSort | LIFT | apps/web/src/lib/threadSort.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | ../../../../threadRoutes | LIFT | apps/web/src/threadRoutes.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | ../../../../components/CommandPaletteLookups | LIFT | apps/web/src/components/CommandPaletteLookups.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | ../../../../components/CommandPaletteProjectItems | LIFT | apps/web/src/components/CommandPaletteProjectItems.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | ../../../../components/CommandPaletteThreadItems | LIFT | apps/web/src/components/CommandPaletteThreadItems.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | @goat/shared/paletteSearch | LIFT | packages/shared/src/paletteSearch.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx | ./usePaletteBrowse | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteBrowse.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | gt-react | EXTERNAL | gt-react |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../components/useCommandPaletteSettingsItems | LIFT | apps/web/src/components/useCommandPaletteSettingsItems.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | @goat/client-runtime/environment | BRIDGE | packages/client-runtime/src/environment/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | @goat/client-runtime/thread-reference | LIFT | packages/client-runtime/src/threadReference.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../lib/copyThreadReference | BRIDGE | apps/web/src/lib/copyThreadReference.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | @tanstack/react-router | EXTERNAL | @tanstack/react-router |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | react | EXTERNAL | react |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | @legendapp/list/react | EXTERNAL | @legendapp/list |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../rpc/notes/atoms | BRIDGE | apps/web/src/rpc/notes/atoms.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../components/goatBot/goatBotPaletteItems | BRIDGE | apps/web/src/components/goatBot/goatBotPaletteItems.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../components/goatBot/goatBotPaletteNewBot | BRIDGE | apps/web/src/components/goatBot/goatBotPaletteNewBot.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | @effect/atom-react | EXTERNAL | @effect/atom-react |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../connection/useDesktopLocalBootstraps | BRIDGE | apps/web/src/connection/useDesktopLocalBootstraps.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../hooks/useSshWorkspaceFetchBack | BRIDGE | apps/web/src/hooks/useSshWorkspaceFetchBack.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../hooks/useHandleNewThread | BRIDGE | apps/web/src/hooks/useHandleNewThread.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../hooks/useOpenPanelPullRequestUrl | BRIDGE | apps/web/src/hooks/useOpenPanelPullRequestUrl.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../hooks/useSettings | BRIDGE | apps/web/src/hooks/useSettings.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../state/filesystem | BRIDGE | apps/web/src/state/filesystem.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../state/projects | BRIDGE | apps/web/src/state/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../state/server | BRIDGE | apps/web/src/state/server.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../state/threads | BRIDGE | apps/web/src/state/threads.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../state/sourceControl | BRIDGE | apps/web/src/state/sourceControl.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../state/use-atom-command | LIFT | apps/web/src/state/use-atom-command.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../state/use-orchestration-command | LIFT | apps/web/src/state/use-orchestration-command.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../state/use-atom-query-runner | BRIDGE | apps/web/src/state/use-atom-query-runner.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../hooks/useScratchProject | BRIDGE | apps/web/src/hooks/useScratchProject.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../state/environments | BRIDGE | apps/web/src/state/environments.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../state/entities | BRIDGE | apps/web/src/state/entities.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../components/promoteThread | BRIDGE | apps/web/src/components/promoteThread.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../hooks/useForkPaletteItems | BRIDGE | apps/web/src/hooks/useForkPaletteItems.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../components/sidebar/SidebarViewToggles | BRIDGE | apps/web/src/components/sidebar/SidebarViewToggles.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../rightPanelStore | LIFT | apps/web/src/rightPanelStore.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../components/CommandPaletteSelection | LIFT | apps/web/src/components/CommandPaletteSelection.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../components/CommandPaletteLookups | LIFT | apps/web/src/components/CommandPaletteLookups.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../components/CommandPaletteThemeItems | LIFT | apps/web/src/components/CommandPaletteThemeItems.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../components/chat/guestShareAvailability | BRIDGE | apps/web/src/components/chat/guestShareAvailability.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../state/server | BRIDGE | apps/web/src/state/server.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ../../../../hooks/useThreadRouteTarget | BRIDGE | apps/web/src/hooks/useThreadRouteTarget.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ./types | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/types.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | @goat/shared/path | LIFT | packages/shared/src/path.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../components/solar | LIFT | apps/web/src/components/solar/index.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../hooks/useStableCallback | LIFT | apps/web/src/hooks/useStableCallback.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../state/sourceControl | BRIDGE | apps/web/src/state/sourceControl.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../state/environments | BRIDGE | apps/web/src/state/environments.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../lib/projectPaths | LIFT | apps/web/src/lib/projectPaths.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../components/CommandPaletteSelection | LIFT | apps/web/src/components/CommandPaletteSelection.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../components/CommandPaletteAddProject | LIFT | apps/web/src/components/CommandPaletteAddProject.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../components/EnvironmentMachineIcon | LIFT | apps/web/src/components/EnvironmentMachineIcon.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../components/ui/toast | LIFT | apps/web/src/components/ui/toast.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ./types | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/types.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ./usePaletteBrowse | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteBrowse.tsx |
+| apps/web/src/seam/goat2/timeline/messages-timeline/compaction.ts | @goat/shared/claudeCompaction | LIFT | packages/shared/src/claudeCompaction.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/compaction.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/compaction.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/compaction.ts | ../../../../components/chat/timelineResponseBoundary | LIFT | apps/web/src/components/chat/timelineResponseBoundary.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ~/seam/goat2/timeline/webI18n | SEAM | apps/web/src/v1/seam/goat2/timeline/webI18n.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | @goat/client-runtime/state/subagentRuntime | LIFT | packages/client-runtime/src/state/subagentRuntime.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | @goat/client-runtime/user-message | LIFT | packages/client-runtime/src/userMessage.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | @goat/client-runtime/work-log/line-counts | LIFT | packages/client-runtime/src/work-log/lineCounts.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | @goat/client-runtime/work-log/presentation | LIFT | packages/client-runtime/src/work-log/presentation.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | @goat/shared/claudeCompaction | LIFT | packages/shared/src/claudeCompaction.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ../../../components/chat/turnArtifactTargets | SEAM | apps/web/src/v1/seam/components/chat/turnArtifactTargets.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ../../../../components/chat/terminalAssistantMessages | LIFT | apps/web/src/components/chat/terminalAssistantMessages.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ../../../../components/chat/timelineFailedRuns | LIFT | apps/web/src/components/chat/timelineFailedRuns.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ../../../../components/chat/timelineLiveRun | LIFT | apps/web/src/components/chat/timelineLiveRun.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ../../../../components/chat/timelineResponseBoundary | LIFT | apps/web/src/components/chat/timelineResponseBoundary.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ../../../../components/chat/turnThreadTargets | LIFT | apps/web/src/components/chat/turnThreadTargets.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ./compaction | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/compaction.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ./rowPlacement | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/rowPlacement.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ./timing | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/timing.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ./turnFolds | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/turnFolds.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ./types | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/types.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ./visibleEntries | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/visibleEntries.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ./workEntryLabels | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/workEntryLabels.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/deriveRows.ts | ./workGroupRows | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/workGroupRows.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowPlacement.ts | @goat/client-runtime/state/cloud-task | LIFT | packages/client-runtime/src/state/cloudTask.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowPlacement.ts | @goat/client-runtime/worktree-setup | LIFT | packages/client-runtime/src/worktreeSetup.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowPlacement.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowPlacement.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowPlacement.ts | ../../../../components/chat/timelineLatestRun | LIFT | apps/web/src/components/chat/timelineLatestRun.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowPlacement.ts | ./types | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/types.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowStability.ts | effect/Equal | EXTERNAL | effect |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowStability.ts | zustand/vanilla/shallow | EXTERNAL | zustand |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowStability.ts | @goat/client-runtime/handoff | LIFT | packages/client-runtime/src/handoff.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowStability.ts | @goat/shared/htmlRender | LIFT | packages/shared/src/htmlRender.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowStability.ts | @goat/shared/mcpApp | LIFT | packages/shared/src/mcpApp.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowStability.ts | ../../../components/chat/turnArtifactTargets | SEAM | apps/web/src/v1/seam/components/chat/turnArtifactTargets.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowStability.ts | ../../../../components/chat/turnThreadTargets | LIFT | apps/web/src/components/chat/turnThreadTargets.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/rowStability.ts | ./types | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/types.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/timing.ts | ./types | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/types.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFoldLookup.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFoldLookup.ts | ../../../../components/chat/terminalAssistantMessages | LIFT | apps/web/src/components/chat/terminalAssistantMessages.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFoldLookup.ts | ../../../../components/chat/timelineFailedRuns | LIFT | apps/web/src/components/chat/timelineFailedRuns.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFoldLookup.ts | ../../../../components/chat/timelineLiveRun | LIFT | apps/web/src/components/chat/timelineLiveRun.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFoldLookup.ts | ./turnFolds | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/turnFolds.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFoldLookup.ts | ./types | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/types.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFoldLookup.ts | ./visibleEntries | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/visibleEntries.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFolds.ts | effect/DateTime | EXTERNAL | effect |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFolds.ts | @goat/client-runtime/state/subagentRuntime | LIFT | packages/client-runtime/src/state/subagentRuntime.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFolds.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFolds.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFolds.ts | ../../../../components/chat/timelineFailedRuns | LIFT | apps/web/src/components/chat/timelineFailedRuns.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFolds.ts | ../../../../components/chat/timelineLatestRun | LIFT | apps/web/src/components/chat/timelineLatestRun.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFolds.ts | ../../../../components/chat/timelineResponseBoundary | LIFT | apps/web/src/components/chat/timelineResponseBoundary.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFolds.ts | ./timing | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/timing.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFolds.ts | ./types | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/types.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/turnFolds.ts | ./workEntryLabels | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/workEntryLabels.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat/client-runtime/state/cloud-task | LIFT | packages/client-runtime/src/state/cloudTask.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat/client-runtime/work-log/line-counts | LIFT | packages/client-runtime/src/work-log/lineCounts.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat/client-runtime/work-log/presentation | LIFT | packages/client-runtime/src/work-log/presentation.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat/contracts/settings | LIFT | packages/contracts/src/settings.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat/shared/goatMcpToolPresentation | LIFT | packages/shared/src/goatMcpToolPresentation.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat/shared/htmlRender | LIFT | packages/shared/src/htmlRender.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | @goat/shared/mcpApp | LIFT | packages/shared/src/mcpApp.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | ../../../../types | LIFT | apps/web/src/types.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | ../../../components/chat/turnArtifactTargets | SEAM | apps/web/src/v1/seam/components/chat/turnArtifactTargets.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | ../../../../components/chat/timelineLatestRun | LIFT | apps/web/src/components/chat/timelineLatestRun.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/types.ts | ../../../../components/chat/turnThreadTargets | LIFT | apps/web/src/components/chat/turnThreadTargets.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/visibleEntries.ts | @goat/client-runtime/state/subagentRuntime | LIFT | packages/client-runtime/src/state/subagentRuntime.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/visibleEntries.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/visibleEntries.ts | @goat/shared/goatMcpToolPresentation | LIFT | packages/shared/src/goatMcpToolPresentation.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/visibleEntries.ts | @goat/shared/toolOutput | LIFT | packages/shared/src/toolOutput.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/visibleEntries.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/visibleEntries.ts | ../../../../components/chat/MessagesTimeline.toolCallVisibility | LIFT | apps/web/src/components/chat/MessagesTimeline.toolCallVisibility.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/visibleEntries.ts | ./turnFolds | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/turnFolds.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | ~/seam/goat2/timeline/webI18n | SEAM | apps/web/src/v1/seam/goat2/timeline/webI18n.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | @goat/client-runtime/work-log/command-label | LIFT | packages/client-runtime/src/work-log/commandLabel.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | @goat/client-runtime/work-log/presentation | LIFT | packages/client-runtime/src/work-log/presentation.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | @goat/shared/goatMcpToolPresentation | LIFT | packages/shared/src/goatMcpToolPresentation.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | @goat/shared/path | LIFT | packages/shared/src/path.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | @goat/shared/toolActivity | LIFT | packages/shared/src/toolActivity.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | ../../../../filePathDisplay | LIFT | apps/web/src/filePathDisplay.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workEntryLabels.ts | ../../../../types | LIFT | apps/web/src/types.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workGroupRows.ts | @goat/client-runtime/work-log/item-detail | LIFT | packages/client-runtime/src/work-log/itemDetail.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workGroupRows.ts | @goat/client-runtime/work-log/presentation | LIFT | packages/client-runtime/src/work-log/presentation.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workGroupRows.ts | ../../../../session-logic | LIFT | apps/web/src/session-logic.ts |
+| apps/web/src/seam/goat2/timeline/messages-timeline/workGroupRows.ts | ./types | SEAM | apps/web/src/v1/seam/goat2/timeline/messages-timeline/types.ts |

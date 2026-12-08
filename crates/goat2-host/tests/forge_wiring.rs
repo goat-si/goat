@@ -107,6 +107,7 @@ struct MockForgeBackend {
     summary_calls: AtomicUsize,
     detail_calls: AtomicUsize,
     provider_calls: AtomicUsize,
+    parent_host_swap_marker: Mutex<Option<PathBuf>>,
     detail: Mutex<Option<ProtoDetail>>,
     providers: Mutex<Vec<ProtoProviderStatus>>,
 }
@@ -118,6 +119,7 @@ impl MockForgeBackend {
             summary_calls: AtomicUsize::new(0),
             detail_calls: AtomicUsize::new(0),
             provider_calls: AtomicUsize::new(0),
+            parent_host_swap_marker: Mutex::new(None),
             detail: Mutex::new(Some(detail)),
             providers: Mutex::new(vec![ProtoProviderStatus {
                 kind: "github".into(),
@@ -149,6 +151,20 @@ impl MockForgeBackend {
 
 #[async_trait]
 impl ForgeBackend for MockForgeBackend {
+    async fn read_repository_parent(
+        &self,
+        request: &goat2_host::forge::RepositoryRef,
+    ) -> Result<goat2_host::forge::RepositoryParent, ForgeBackendError> {
+        assert_eq!(request.host, "github.com");
+        assert_eq!(request.repository, "fork/project");
+        if let Some(marker) = self.parent_host_swap_marker.lock().unwrap().take() {
+            std::fs::write(marker, b"swapped").unwrap();
+        }
+        Ok(goat2_host::forge::RepositoryParent {
+            repository: request.repository.clone(),
+            parent: Some("upstream/project".into()),
+        })
+    }
     async fn read_pr(
         &self,
         request: &PullRequestRef,
@@ -163,7 +179,7 @@ impl ForgeBackend for MockForgeBackend {
         Ok(match params {
             PrReadParams::Issue => ForgeRead::Issue(Box::new(serde_json::from_value(json!({"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":"open","stateReason":null,"author":null,"labels":[],"assignees":[],"body":"Body","commentCount":0})).unwrap())),
             PrReadParams::IssueComments { page } => ForgeRead::IssueComments(Box::new(serde_json::from_value(json!({"items":[{"id":1,"url":"https://github.com/owner/repo/issues/42#issuecomment-1","body":"Fixture comment","createdAt":"2026-12-01T00:00:00Z","author":null}],"hasOlder":true,"page":if *page == 0 { 2 } else { *page }})).unwrap())),
-            PrReadParams::IssueSearch { input } => { assert_eq!(input.query, "cache"); assert_eq!(input.labels, ["bug"]); assert!(input.assigned_to_me); let mut response = json!({"items":[{"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":"open","stateReason":null,"author":null,"labels":[],"assignees":[],"commentCount":0,"updatedAt":"2026-12-01T00:00:00Z"}],"hasMore":input.page == 34,"incomplete":false}); if input.page == 34 { response["nextPage"] = 35.into(); } ForgeRead::IssueSearch(Box::new(serde_json::from_value(response).unwrap())) },
+            PrReadParams::IssueSearch { input } => { if input.created_since.is_some() { assert_eq!(input.expected_account_id.as_deref(), Some("viewer-1")); } else { assert_eq!(input.query, "cache"); assert_eq!(input.labels, ["bug"]); assert!(input.assigned_to_me); } let state = if input.created_since.is_some() { "closed" } else { "open" }; let mut response = json!({"items":[{"host":"github.com","repository":"owner/repo","number":42,"url":"https://github.com/owner/repo/issues/42","title":"Fixture issue","state":state,"stateReason":null,"author":null,"labels":[],"assignees":[],"commentCount":0,"updatedAt":"2026-12-01T00:00:00Z"}],"hasMore":input.page == 34,"incomplete":false}); if input.page == 34 { response["nextPage"] = 35.into(); } ForgeRead::IssueSearch(Box::new(serde_json::from_value(response).unwrap())) },
             PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
             PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: Some("fixture log".into()), detail: None }),
             PrReadParams::WorkflowRuns { include_workflows, .. } => ForgeRead::WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns { runs: vec![], jobs: vec![], truncated: false, workflows: include_workflows.then(|| vec![serde_json::from_value(json!({"id":9,"name":"Deploy","inputs":[{"name":"target","description":"Target","type":"choice","required":true,"options":["prod"]}]})).unwrap()]) }),
@@ -212,11 +228,15 @@ impl ForgeBackend for MockForgeBackend {
 
 #[tokio::test]
 async fn pr_checkout_is_idempotent_and_confines_cwd() {
-    let root = PathBuf::from(std::env::var_os("HOME").unwrap())
-        .join(".cache/goat2/scratch/pr_host_methods/checkout_host");
-    if root.exists() {
-        std::fs::remove_dir_all(&root).unwrap();
-    }
+    let scratch = PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pr_host_methods");
+    std::fs::create_dir_all(&scratch).unwrap();
+    // Other lanes run this suite concurrently, so never reuse their checkout directory.
+    let checkout_dir = tempfile::Builder::new()
+        .prefix("checkout-host-")
+        .tempdir_in(scratch)
+        .unwrap();
+    let root = checkout_dir.path();
     let bare = root.join("origin.git");
     let work = root.join("work");
     let data = root.join("data");
@@ -417,6 +437,7 @@ struct MockPrDriver {
     existing: Mutex<Option<PullRequestSummary>>,
     created_calls: AtomicUsize,
     find_calls: AtomicUsize,
+    swap_on_find_marker: Mutex<Option<PathBuf>>,
     ready_calls: AtomicUsize,
     ready_error: Mutex<Option<GitActionError>>,
     create_error: Mutex<Option<GitActionError>>,
@@ -535,6 +556,9 @@ impl ForgePrDriver for MockPrDriver {
         head_branch: &str,
     ) -> Result<Option<PullRequestSummary>, GitActionError> {
         self.find_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(marker) = self.swap_on_find_marker.lock().unwrap().take() {
+            std::fs::write(marker, b"swapped").unwrap();
+        }
         Ok(self
             .existing
             .lock()
@@ -553,11 +577,16 @@ impl ForgePrDriver for MockPrDriver {
         if let Some(err) = self.create_error.lock().unwrap().clone() {
             return Err(err);
         }
+        let target = input
+            .expected_base_repository
+            .as_deref()
+            .unwrap_or("github.com/owner/repo");
+        let (host, repository) = target.split_once('/').unwrap();
         let summary = PullRequestSummary {
-            host: "github.com".into(),
-            repository: "owner/repo".into(),
+            host: host.into(),
+            repository: repository.into(),
             number: NonZeroU32::new(42).unwrap(),
-            url: "https://github.com/owner/repo/pull/42".into(),
+            url: format!("https://{target}/pull/42"),
             state: PullRequestState::Open,
             title: input.title,
             head_branch: input.head_branch,
@@ -636,6 +665,8 @@ fn run_git(cwd: &Path, args: &[&str]) -> String {
     let out = goat2_host_testkit::git()
         .args(args)
         .current_dir(cwd)
+        .env("HOME", cwd)
+        .env("XDG_CONFIG_HOME", cwd.join(".config"))
         .env("GIT_AUTHOR_NAME", "GOAT Test")
         .env("GIT_AUTHOR_EMAIL", "test@goat.local")
         .env("GIT_COMMITTER_NAME", "GOAT Test")
@@ -663,6 +694,7 @@ fn init_repo_with_origin() -> (TempDir, PathBuf, PathBuf) {
     run_git(&work, &["config", "user.name", "GOAT Test"]);
     run_git(&work, &["config", "user.email", "test@goat.local"]);
     run_git(&work, &["config", "commit.gpgsign", "false"]);
+    run_git(&work, &["config", "push.default", "simple"]);
     run_git(&work, &["config", "tag.gpgsign", "false"]);
     std::fs::write(work.join("README.md"), "# initial\n").unwrap();
     run_git(&work, &["add", "README.md"]);
@@ -733,14 +765,14 @@ case "$1 $2" in
       shift
     done
     [ "$found" = yes ] || { echo 'missing base repository' >&2; exit 1; }
-    echo '[{"number":1,"title":"Wrong fork","url":"https://github.com/base-owner/project/pull/1","state":"OPEN","isDraft":false,"headRefName":"topic","baseRefName":"main","headRepositoryOwner":{"login":"other"},"headRepository":{"name":"project"}},{"number":77,"title":"Correct fork","url":"https://github.com/base-owner/project/pull/77","state":"OPEN","isDraft":false,"headRefName":"topic","baseRefName":"main","headRepositoryOwner":{"login":"contributor"},"headRepository":{"name":"project"}}]';;
+    echo '[{"number":1,"title":"Wrong fork","url":"https://github.com/base-owner/project/pull/1","state":"OPEN","isDraft":false,"headRefName":"topic","baseRefName":"main","headRepositoryOwner":{"login":"other"},"headRepository":{"name":"project"}},{"number":2,"title":"Wrong base","url":"https://github.com/base-owner/project/pull/2","state":"OPEN","isDraft":false,"headRefName":"topic","baseRefName":"develop","headRepositoryOwner":{"login":"contributor"},"headRepository":{"name":"project"}},{"number":77,"title":"Correct fork","url":"https://github.com/base-owner/project/pull/77","state":"OPEN","isDraft":false,"headRefName":"topic","baseRefName":"main","headRepositoryOwner":{"login":"contributor"},"headRepository":{"name":"project"}}]';;
   *) exit 1;;
 esac
 "#,
     );
     let driver = GhCliPrDriver::new(&script);
     let found = driver
-        .find_open_pr_for_base(&work, "topic", "origin", "fork")
+        .find_open_pr_for_base(&work, "topic", "main", "origin", "fork")
         .await
         .unwrap()
         .unwrap();
@@ -753,6 +785,8 @@ esac
                 head_remote: "fork".into(),
                 base_branch: "main".into(),
                 base_remote: "origin".into(),
+                expected_base_repository: None,
+                expected_head_repository: None,
                 title: "Title".into(),
                 body: "Body".into(),
                 draft: false,
@@ -760,6 +794,37 @@ esac
         )
         .await;
     assert!(result.is_ok(), "{result:?}");
+    // A remote changed after admission must be refused before the create command is sent.
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/other-owner/project.git",
+        ],
+    );
+    let changed = driver
+        .create_pr(
+            &work,
+            CreatePrInput {
+                head_branch: "topic".into(),
+                head_remote: "fork".into(),
+                base_branch: "main".into(),
+                base_remote: "origin".into(),
+                expected_base_repository: Some("github.com/base-owner/project".into()),
+                expected_head_repository: Some("github.com/contributor/project".into()),
+                title: "Title".into(),
+                body: "Body".into(),
+                draft: false,
+            },
+        )
+        .await;
+    assert!(matches!(changed, Err(GitActionError::Precondition(_))));
+    run_git(
+        &work,
+        &["remote", "set-url", "origin", "gh:base-owner/project.git"],
+    );
     run_git(
         &work,
         &[
@@ -772,9 +837,10 @@ esac
     );
     assert!(
         driver
-            .find_open_pr_for_base(&work, "topic", "origin", "fork")
+            .find_open_pr_for_base(&work, "topic", "main", "origin", "fork")
             .await
-            .is_err()
+            .unwrap()
+            .is_none()
     );
     run_git(
         &work,
@@ -789,7 +855,7 @@ esac
     );
     assert!(
         driver
-            .find_open_pr_for_base(&work, "topic", "origin", "fork")
+            .find_open_pr_for_base(&work, "topic", "main", "origin", "fork")
             .await
             .is_err()
     );
@@ -2847,6 +2913,23 @@ async fn issue_search_is_scoped_to_workspace_repository() {
         response["value"]["issueSearch"]["items"][0]["repository"],
         "owner/repo"
     );
+    let mut recheck = frame.clone();
+    recheck["reqId"] = "recheck".into();
+    recheck["clientRequestId"] = "recheck".into();
+    recheck["input"] = json!({"state":"open","query":"","labels":[],"assignedToMe":false,"page":1,"createdSince":"2026-12-08T12:00:00Z","expectedAccountId":"viewer-1","expectedHost":"github.com","expectedRepository":"owner/repo"});
+    send_json(&mut ws, recheck.clone()).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "recheck").await;
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(
+        response["value"]["issueSearch"]["items"][0]["state"],
+        "closed"
+    );
+    recheck["reqId"] = "wrong-origin".into();
+    recheck["clientRequestId"] = "wrong-origin".into();
+    recheck["input"]["expectedRepository"] = "other/repo".into();
+    send_json(&mut ws, recheck).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "wrong-origin").await;
+    assert_eq!(response["ok"], false, "{response}");
     let mut over_bound = frame.clone();
     over_bound["reqId"] = "over-bound".into();
     over_bound["clientRequestId"] = "over-bound".into();
@@ -3538,6 +3621,11 @@ fn write_test_script(path: &std::path::Path, body: &str) {
 }
 
 #[cfg(unix)]
+fn shell_quote_test_path(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn p0_2_and_p1_7_gh_cli_env_allowlist_redacted_errors_and_rfc3339() {
     let dir = tempfile::tempdir().unwrap();
@@ -4088,6 +4176,7 @@ impl ScopedForgeBackend for MockScopedBackend {
                 | ForgeOperation::IssueGet
                 | ForgeOperation::IssueComments
                 | ForgeOperation::IssueSearch
+                | ForgeOperation::RepositoryParent
                 | ForgeOperation::PullRequestCheckoutInfo
                 | ForgeOperation::PullRequestTimeline
                 | ForgeOperation::PullRequestViewedFiles
@@ -5817,3 +5906,704 @@ mod cli_credential_wiring;
 
 #[path = "forge_wiring/github_app.rs"]
 mod github_app_wiring;
+
+#[tokio::test]
+async fn git_status_reads_repository_parent_only_on_request() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/fork/project.git",
+        ],
+    );
+    run_git(
+        &work,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "https://github.com/upstream/project.git",
+        ],
+    );
+    run_git(
+        &work,
+        &[
+            "remote",
+            "add",
+            "other",
+            "https://github.com/unrelated/project.git",
+        ],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, &work).await;
+    send_json(
+        &mut ws,
+        json!({"type":"subscribe_host_status","subId":"parent-cap"}),
+    )
+    .await;
+    let status = recv_until(&mut ws, |v| {
+        v["type"] == "host_status" && v["subId"] == "parent-cap"
+    })
+    .await;
+    assert!(
+        status["pullRequestMethods"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item == "git_repository_parent")),
+        "{status}"
+    );
+    send_json(&mut ws, json!({"type":"git_status","reqId":"plain-parent","clientRequestId":"plain-parent","cwd":work,"threadId":thread_id})).await;
+    let plain = recv_until(&mut ws, |v| v["reqId"] == "plain-parent").await;
+    assert!(
+        plain["value"]["gitStatus"]
+            .get("repositoryParent")
+            .is_none()
+    );
+    send_json(&mut ws, json!({"type":"git_status","reqId":"read-parent","clientRequestId":"read-parent","cwd":work,"threadId":thread_id,"includeRepositoryParent":true})).await;
+    let result = recv_until(&mut ws, |v| v["reqId"] == "read-parent").await;
+    assert_eq!(
+        result["value"]["gitStatus"]["repositoryParent"],
+        json!(["fork/project", "upstream/project"]),
+        "{result}"
+    );
+    send_json(&mut ws, json!({"type":"git_status","reqId":"parent-and-templates","clientRequestId":"parent-and-templates","cwd":work,"threadId":thread_id,"includeRepositoryParent":true,"prTemplatesBase":"main"})).await;
+    let combined = recv_until(&mut ws, |v| v["reqId"] == "parent-and-templates").await;
+    assert_eq!(combined["ok"], true, "{combined}");
+    assert_eq!(
+        combined["value"]["gitStatus"]["repositoryParent"],
+        json!(["fork/project", "upstream/project"]),
+        "{combined}"
+    );
+    assert_eq!(
+        combined["value"]["gitStatus"]["prTemplates"],
+        json!([]),
+        "{combined}"
+    );
+    assert_eq!(
+        result["value"]["gitStatus"]["repositoryParentRemote"],
+        "upstream"
+    );
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "upstream",
+            "https://github.com/unrelated/project.git",
+        ],
+    );
+    send_json(&mut ws, json!({"type":"git_status","reqId":"parent-missing","clientRequestId":"parent-missing","cwd":work,"threadId":thread_id,"includeRepositoryParent":true})).await;
+    let missing = recv_until(&mut ws, |v| v["reqId"] == "parent-missing").await;
+    assert!(
+        missing["value"]["gitStatus"]
+            .get("repositoryParentRemote")
+            .is_none(),
+        "{missing}"
+    );
+    host.shutdown().await;
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_status_reads_templates_from_verified_parent_base() {
+    let (repo, _bare, work) = init_repo_with_origin();
+    std::fs::create_dir_all(work.join(".github")).unwrap();
+    std::fs::write(
+        work.join(".github/pull_request_template.md"),
+        "Fork template",
+    )
+    .unwrap();
+    run_git(&work, &["add", ".github/pull_request_template.md"]);
+    run_git(&work, &["commit", "-m", "fork template"]);
+    run_git(&work, &["push", "origin", "main"]);
+    run_git(&work, &["checkout", "-b", "parent-template-source"]);
+    std::fs::write(
+        work.join(".github/pull_request_template.md"),
+        "Parent template",
+    )
+    .unwrap();
+    run_git(&work, &["add", ".github/pull_request_template.md"]);
+    run_git(&work, &["commit", "-m", "parent template"]);
+    let parent = repo.path().join("parent.git");
+    std::fs::create_dir_all(&parent).unwrap();
+    run_git(&parent, &["init", "--bare", "--initial-branch=main"]);
+    run_git(
+        &work,
+        &["remote", "add", "upstream", parent.to_str().unwrap()],
+    );
+    run_git(&work, &["push", "upstream", "HEAD:refs/heads/main"]);
+    run_git(&work, &["fetch", "upstream", "main"]);
+    run_git(&work, &["remote", "set-head", "upstream", "main"]);
+    run_git(&work, &["checkout", "-b", "feature", "origin/main"]);
+    let data = tempfile::tempdir().unwrap();
+    let wrapper = data.path().join("git-wrapper");
+    write_test_script(
+        &wrapper,
+        r#"#!/bin/sh
+if [ "$1" = remote ] && [ "$2" = get-url ]; then
+  for arg in "$@"; do last="$arg"; done
+  case "$last" in
+    origin) echo 'https://github.com/fork/project.git'; exit 0;;
+    upstream) echo 'https://github.com/upstream/project.git'; exit 0;;
+  esac
+fi
+exec git "$@"
+"#,
+    );
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let config = ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        git: goat2_host::worktree::git::Git::new(wrapper),
+        ..Default::default()
+    };
+    let (host, mut ws, server) = start_ws_host_with_config(data.path(), Some(config)).await;
+    let thread_id = start_thread(&host, &work).await;
+    for (id, base, target_parent, expected) in [
+        ("fork-templates", "main", false, "Fork template"),
+        ("parent-templates", "main", true, "Parent template"),
+        ("parent-default-templates", "", true, "Parent template"),
+    ] {
+        let mut request = json!({"type":"git_status","reqId":id,"clientRequestId":id,"cwd":work,"threadId":thread_id,"prTemplatesBase":base});
+        if target_parent {
+            request["prTemplatesTargetParent"] = true.into();
+            request["includeRepositoryParent"] = true.into();
+        }
+        send_json(&mut ws, request).await;
+        let result = recv_command_result(&mut ws, id).await;
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(
+            result["value"]["gitStatus"]["prTemplates"],
+            json!([[".github/pull_request_template.md", expected]]),
+            "{result}"
+        );
+        if target_parent {
+            assert_eq!(
+                result["value"]["gitStatus"]["repositoryParentRemote"], "upstream",
+                "{result}"
+            );
+        }
+    }
+    host.shutdown().await;
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn create_pr_targets_verified_parent_and_pushes_fork_over_websocket() {
+    let (_repo, bare, work) = init_repo_with_origin();
+    run_git(
+        &work,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", bare.display()),
+            "https://github.com/fork/project.git",
+        ],
+    );
+    run_git(
+        &work,
+        &["remote", "add", "upstream", bare.to_str().unwrap()],
+    );
+    run_git(&work, &["fetch", "upstream", "main"]);
+    run_git(&work, &["checkout", "-b", "feature"]);
+    std::fs::write(work.join("fork.txt"), "fork change\n").unwrap();
+    run_git(&work, &["add", "fork.txt"]);
+    run_git(&work, &["commit", "-m", "fork change"]);
+    let data = tempfile::tempdir().unwrap();
+    let wrapper = data.path().join("git-wrapper");
+    write_test_script(
+        &wrapper,
+        r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
+if [ "$1" = remote ] && [ "$2" = get-url ]; then
+  for arg in "$@"; do last="$arg"; done
+  case "$last" in
+    origin) echo 'https://github.com/fork/project.git'; exit 0;;
+    upstream) echo 'https://github.com/upstream/project.git'; exit 0;;
+  esac
+fi
+exec git "$@"
+"#,
+    );
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let driver = MockPrDriver::new();
+    let config = ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        pr_driver: Some(driver.clone()),
+        git: goat2_host::worktree::git::Git::new(wrapper),
+        ..Default::default()
+    };
+    let (host, mut ws, server) = start_ws_host_with_config(data.path(), Some(config)).await;
+    let thread_id = start_thread(&host, &work).await;
+    send_json(&mut ws, json!({"type":"git_run_action","reqId":"fork-create","clientRequestId":"fork-create","cwd":work,"threadId":thread_id,"action":"create_pr","prTitle":"Fork fix","prBaseBranch":"main","prTargetParent":true})).await;
+    let result = recv_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "fork-create"
+    })
+    .await;
+    assert_eq!(result["ok"], true, "{result}");
+    let created = driver.last_create.lock().unwrap().clone().unwrap();
+    assert_eq!(created.base_remote, "upstream");
+    assert_eq!(created.head_remote, "origin");
+    assert_eq!(
+        created.expected_base_repository.as_deref(),
+        Some("github.com/upstream/project")
+    );
+    assert_eq!(
+        created.expected_head_repository.as_deref(),
+        Some("github.com/fork/project")
+    );
+    assert_eq!(
+        run_git(&work, &["rev-parse", "refs/remotes/origin/feature"]),
+        run_git(&work, &["rev-parse", "HEAD"])
+    );
+    host.shutdown().await;
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_parent_host_swap_is_refused_before_mutation() {
+    let (_repo, bare, work) = init_repo_with_origin();
+    run_git(
+        &work,
+        &["remote", "add", "upstream", bare.to_str().unwrap()],
+    );
+    run_git(&work, &["fetch", "upstream", "main"]);
+    run_git(&work, &["checkout", "-b", "host-swap"]);
+    let initial_head = run_git(&work, &["rev-parse", "HEAD"]);
+    std::fs::write(work.join("host-swap.txt"), "uncommitted\n").unwrap();
+    let initial_status = run_git(&work, &["status", "--porcelain=v1"]);
+    let data = tempfile::tempdir().unwrap();
+    let marker = data.path().join("swap-ready");
+    let push_marker = data.path().join("push-attempted");
+    let wrapper = data.path().join("git-wrapper");
+    write_test_script(
+        &wrapper,
+        &format!(
+            r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
+if [ "$1" = remote ] && [ "$2" = get-url ]; then
+  for arg in "$@"; do last="$arg"; done
+  host=github.com
+  [ -f {marker} ] && host=enterprise.example
+  case "$last" in
+    origin) echo "https://$host/fork/project.git"; exit 0;;
+    upstream) echo "https://$host/upstream/project.git"; exit 0;;
+  esac
+fi
+if [ "$1" = push ]; then
+  : > {push_marker}
+  exit 1
+fi
+exec git "$@"
+"#,
+            marker = shell_quote_test_path(&marker),
+            push_marker = shell_quote_test_path(&push_marker)
+        ),
+    );
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    *backend.parent_host_swap_marker.lock().unwrap() = Some(marker.clone());
+    let driver = MockPrDriver::new();
+    let config = ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        pr_driver: Some(driver.clone()),
+        git: goat2_host::worktree::git::Git::new(wrapper),
+        ..Default::default()
+    };
+    let (host, mut ws, server) = start_ws_host_with_config(data.path(), Some(config)).await;
+    let thread_id = start_thread(&host, &work).await;
+    send_json(&mut ws, json!({"type":"git_run_action","reqId":"host-swap","clientRequestId":"host-swap","cwd":work,"threadId":thread_id,"action":"commit_push_pr","commitMessage":"should not commit","prTitle":"Host swap","prBaseBranch":"main","prTargetParent":true})).await;
+    let result = recv_command_result(&mut ws, "host-swap").await;
+    assert!(
+        marker.exists(),
+        "parent metadata must be read before host swap"
+    );
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(result["error"]["reason"], "failed_precondition", "{result}");
+    assert_eq!(
+        result["error"]["message"], "The fork remote changed while resolving the target.",
+        "{result}"
+    );
+    assert!(result["error"]["details"].is_null(), "{result}");
+    assert_eq!(
+        run_git(&work, &["status", "--porcelain=v1"]),
+        initial_status,
+        "index and worktree must remain unchanged"
+    );
+    assert_eq!(
+        run_git(&work, &["rev-parse", "HEAD"]),
+        initial_head,
+        "must refuse before committing"
+    );
+    assert!(
+        !push_marker.exists(),
+        "must refuse before attempting a push"
+    );
+    assert_eq!(driver.created_calls.load(Ordering::SeqCst), 0);
+    host.shutdown().await;
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_parent_host_swap_during_template_read_refuses_before_mutation() {
+    let (_repo, bare, work) = init_repo_with_origin();
+    std::fs::create_dir_all(work.join(".github")).unwrap();
+    std::fs::write(work.join(".github/pull_request_template.md"), "Template").unwrap();
+    run_git(&work, &["add", ".github/pull_request_template.md"]);
+    run_git(&work, &["commit", "-m", "template"]);
+    run_git(&work, &["push", "origin", "main"]);
+    run_git(
+        &work,
+        &["remote", "add", "upstream", bare.to_str().unwrap()],
+    );
+    run_git(&work, &["fetch", "upstream", "main"]);
+    run_git(&work, &["checkout", "-b", "template-host-swap"]);
+    let initial_head = run_git(&work, &["rev-parse", "HEAD"]);
+    std::fs::write(work.join("uncommitted.txt"), "uncommitted\n").unwrap();
+    let initial_status = run_git(&work, &["status", "--porcelain=v1"]);
+    let data = tempfile::tempdir().unwrap();
+    let marker = data.path().join("swap-during-template");
+    let push_marker = data.path().join("push-attempted");
+    let wrapper = data.path().join("git-wrapper");
+    write_test_script(
+        &wrapper,
+        &format!(
+            r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
+if [ "$1" = grep ]; then : > {marker}; fi
+if [ "$1" = remote ] && [ "$2" = get-url ]; then
+  for arg in "$@"; do last="$arg"; done
+  host=github.com
+  [ -f {marker} ] && host=enterprise.example
+  case "$last" in
+    origin) echo "https://$host/fork/project.git"; exit 0;;
+    upstream) echo "https://$host/upstream/project.git"; exit 0;;
+  esac
+fi
+if [ "$1" = push ]; then : > {push_marker}; exit 1; fi
+exec git "$@"
+"#,
+            marker = shell_quote_test_path(&marker),
+            push_marker = shell_quote_test_path(&push_marker)
+        ),
+    );
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let driver = MockPrDriver::new();
+    let config = ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        pr_driver: Some(driver.clone()),
+        git: goat2_host::worktree::git::Git::new(wrapper),
+        ..Default::default()
+    };
+    let (host, mut ws, server) = start_ws_host_with_config(data.path(), Some(config)).await;
+    let thread_id = start_thread(&host, &work).await;
+    send_json(&mut ws, json!({"type":"git_run_action","reqId":"template-host-swap","clientRequestId":"template-host-swap","cwd":work,"threadId":thread_id,"action":"commit_push_pr","commitMessage":"should not commit","prTitle":"Host swap","prBaseBranch":"main","prTargetParent":true,"prTemplatePath":".github/pull_request_template.md"})).await;
+    let result = recv_command_result(&mut ws, "template-host-swap").await;
+    assert!(
+        marker.exists(),
+        "host must change while reading the template"
+    );
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(
+        run_git(&work, &["rev-parse", "HEAD"]),
+        initial_head,
+        "must refuse before committing"
+    );
+    assert_eq!(
+        run_git(&work, &["status", "--porcelain=v1"]),
+        initial_status,
+        "index and worktree must remain unchanged"
+    );
+    assert!(
+        !push_marker.exists(),
+        "must refuse before attempting a push"
+    );
+    assert_eq!(driver.created_calls.load(Ordering::SeqCst), 0);
+    host.shutdown().await;
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_parent_host_swap_at_push_is_refused() {
+    let (_repo, bare, work) = init_repo_with_origin();
+    run_git(
+        &work,
+        &["remote", "add", "upstream", bare.to_str().unwrap()],
+    );
+    run_git(&work, &["fetch", "upstream", "main"]);
+    run_git(&work, &["checkout", "-b", "push-host-swap"]);
+    std::fs::write(work.join("fork.txt"), "fork change\n").unwrap();
+    run_git(&work, &["add", "fork.txt"]);
+    run_git(&work, &["commit", "-m", "fork change"]);
+    let data = tempfile::tempdir().unwrap();
+    let marker = data.path().join("swap-at-push");
+    let push_marker = data.path().join("push-attempted");
+    let wrapper = data.path().join("git-wrapper");
+    write_test_script(
+        &wrapper,
+        &format!(
+            r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
+if [ "$1" = rev-parse ] && [ "$2" = --verify ] && [ "$3" = "HEAD^{{commit}}" ]; then : > {marker}; fi
+if [ "$1" = remote ] && [ "$2" = get-url ]; then
+  for arg in "$@"; do last="$arg"; done
+  host=github.com
+  if [ "$last" = upstream ] && [ -f {marker} ]; then host=enterprise.example; fi
+  case "$last" in
+    origin) echo "https://$host/fork/project.git"; exit 0;;
+    upstream) echo "https://$host/upstream/project.git"; exit 0;;
+  esac
+fi
+if [ "$1" = push ]; then
+  : > {push_marker}
+  exit 1
+fi
+exec git "$@"
+"#,
+            marker = shell_quote_test_path(&marker),
+            push_marker = shell_quote_test_path(&push_marker)
+        ),
+    );
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let driver = MockPrDriver::new();
+    let config = ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        pr_driver: Some(driver.clone()),
+        git: goat2_host::worktree::git::Git::new(wrapper),
+        ..Default::default()
+    };
+    let (host, mut ws, server) = start_ws_host_with_config(data.path(), Some(config)).await;
+    let thread_id = start_thread(&host, &work).await;
+    send_json(&mut ws, json!({"type":"git_run_action","reqId":"push-host-swap","clientRequestId":"push-host-swap","cwd":work,"threadId":thread_id,"action":"create_pr","prTitle":"Host swap","prBaseBranch":"main","prTargetParent":true})).await;
+    let result = recv_command_result(&mut ws, "push-host-swap").await;
+    assert!(marker.exists(), "host must change at the pinned push check");
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(
+        result["error"]["message"], "The parent remote changed. Refresh and try again.",
+        "{result}"
+    );
+    assert!(
+        !push_marker.exists(),
+        "must refuse before attempting a push"
+    );
+    assert_eq!(driver.created_calls.load(Ordering::SeqCst), 0);
+    host.shutdown().await;
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_parent_host_swap_before_create_is_refused() {
+    let (_repo, bare, work) = init_repo_with_origin();
+    run_git(
+        &work,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", bare.display()),
+            "https://github.com/fork/project.git",
+        ],
+    );
+    run_git(
+        &work,
+        &["remote", "add", "upstream", bare.to_str().unwrap()],
+    );
+    run_git(&work, &["fetch", "upstream", "main"]);
+    run_git(&work, &["checkout", "-b", "late-host-swap"]);
+    std::fs::write(work.join("fork.txt"), "fork change\n").unwrap();
+    run_git(&work, &["add", "fork.txt"]);
+    run_git(&work, &["commit", "-m", "fork change"]);
+    let data = tempfile::tempdir().unwrap();
+    let marker = data.path().join("swap-before-create");
+    let wrapper = data.path().join("git-wrapper");
+    write_test_script(
+        &wrapper,
+        &format!(
+            r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
+if [ "$1" = remote ] && [ "$2" = get-url ]; then
+  for arg in "$@"; do last="$arg"; done
+  host=github.com
+  [ -f {marker} ] && host=enterprise.example
+  case "$last" in
+    origin) echo "https://$host/fork/project.git"; exit 0;;
+    upstream) echo "https://$host/upstream/project.git"; exit 0;;
+  esac
+fi
+exec git "$@"
+"#,
+            marker = shell_quote_test_path(&marker)
+        ),
+    );
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let driver = MockPrDriver::new();
+    *driver.swap_on_find_marker.lock().unwrap() = Some(marker.clone());
+    let config = ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        pr_driver: Some(driver.clone()),
+        git: goat2_host::worktree::git::Git::new(wrapper),
+        ..Default::default()
+    };
+    let (host, mut ws, server) = start_ws_host_with_config(data.path(), Some(config)).await;
+    let thread_id = start_thread(&host, &work).await;
+    send_json(&mut ws, json!({"type":"git_run_action","reqId":"late-host-swap","clientRequestId":"late-host-swap","cwd":work,"threadId":thread_id,"action":"create_pr","prTitle":"Host swap","prBaseBranch":"main","prTargetParent":true})).await;
+    let result = recv_command_result(&mut ws, "late-host-swap").await;
+    assert!(marker.exists(), "host must change after PR lookup");
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(
+        result["error"]["message"], "The fork remote changed. Refresh and try again.",
+        "{result}"
+    );
+    assert_eq!(driver.created_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        run_git(&work, &["rev-parse", "refs/remotes/origin/late-host-swap"]),
+        run_git(&work, &["rev-parse", "HEAD"]),
+        "the pre-swap push completed"
+    );
+    host.shutdown().await;
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gh_create_uses_explicit_repository_for_renamed_fork() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/upstream/project.git",
+        ],
+    );
+    run_git(
+        &work,
+        &[
+            "remote",
+            "add",
+            "fork",
+            "https://github.com/fork/renamed.git",
+        ],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("gh");
+    write_test_script(
+        &script,
+        r#"#!/bin/sh
+HOME="$(dirname "$0")"; export HOME
+[ "$1" = api ] || exit 1
+method=no; host=no; path=no; input=no
+while [ "$#" -gt 0 ]; do
+  [ "$1" = --method ] && [ "${2:-}" = POST ] && method=yes
+  [ "$1" = --hostname ] && [ "${2:-}" = github.com ] && host=yes
+  [ "$1" = repos/upstream/project/pulls ] && path=yes
+  [ "$1" = --input ] && [ "${2:-}" = - ] && input=yes
+  shift
+done
+[ "$method$host$path$input" = yesyesyesyes ] || exit 1
+cat > "$HOME/request.json"
+if [ -f "$HOME/bad" ]; then
+  echo '{"number":88,"html_url":"https://github.com/upstream/project/pull/88","base":{"ref":"main","repo":{"full_name":"upstream/project"}},"head":{"ref":"topic","repo":{"full_name":"fork/other"}}}'
+else
+  echo '{"number":88,"html_url":"https://github.com/upstream/project/pull/88","base":{"ref":"main","repo":{"full_name":"upstream/project"}},"head":{"ref":"topic","repo":{"full_name":"fork/renamed"}}}'
+fi
+"#,
+    );
+    let driver = GhCliPrDriver::new(&script);
+    let result = driver
+        .create_pr(
+            &work,
+            CreatePrInput {
+                head_branch: "topic".into(),
+                head_remote: "fork".into(),
+                base_branch: "main".into(),
+                base_remote: "origin".into(),
+                expected_base_repository: Some("github.com/upstream/project".into()),
+                expected_head_repository: Some("github.com/fork/renamed".into()),
+                title: "Fork fix".into(),
+                body: "Body".into(),
+                draft: true,
+            },
+        )
+        .await;
+    assert!(result.is_ok(), "{result:?}");
+    let body: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("request.json")).unwrap()).unwrap();
+    assert_eq!(body["head"], "fork:topic");
+    assert_eq!(body["head_repo"], "fork/renamed");
+    assert_eq!(body["base"], "main");
+    assert_eq!(body["draft"], true);
+    std::fs::write(dir.path().join("bad"), "bad fixture").unwrap();
+    let bad = driver
+        .create_pr(
+            &work,
+            CreatePrInput {
+                head_branch: "topic".into(),
+                head_remote: "fork".into(),
+                base_branch: "main".into(),
+                base_remote: "origin".into(),
+                expected_base_repository: Some("github.com/upstream/project".into()),
+                expected_head_repository: Some("github.com/fork/renamed".into()),
+                title: "Fork fix".into(),
+                body: "Body".into(),
+                draft: true,
+            },
+        )
+        .await;
+    assert!(
+        matches!(bad, Err(GitActionError::ForgeFailed(message)) if message.contains("may have been created"))
+    );
+}

@@ -12,6 +12,8 @@ import type { HostClient } from "../host/client.ts";
 import { hostHttpBase } from "../host/hostHttpBase.ts";
 import { openArtifactRender, type ArtifactRef } from "./api.ts";
 import "./artifacts.css";
+import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
+import { hostedHttp, isHostedWeb, type HostedHttp } from "../hosted/hostedHttp.ts";
 
 const STORAGE_OPS = new Set(["get", "set", "delete", "keys"]);
 /** How long a replaced frame stays under the new one while that one fades in. */
@@ -77,6 +79,43 @@ export function resolveRenderUrl(renderUrl: string, base: string | null): string
   }
 }
 
+/** ART-UX: the hosted web's frame page (public/artifact-shell.html, served with the render route's CSP, sandbox and
+ * Permissions-Policy and frame-ancestors 'self'): it takes one document from this window and writes it into itself. */
+export const ARTIFACT_SHELL_PATH = "/artifact-shell.html";
+
+/** Reads a render's document from the host through the hosted web's Pen session (no URL of it ever reaches a frame). */
+export async function readHostedRender(http: HostedHttp, render: ArtifactRender): Promise<string> {
+  const response = await http.fetch(http.base + render.renderUrl, { method: "GET", cache: "no-store", credentials: "omit" });
+  const type = response.headers.get("content-type") ?? "";
+  if (!response.ok || !/^text\/html\b/i.test(type)) throw new Error("The artifact could not be opened (" + String(response.status) + ").");
+  return await response.text();
+}
+
+/**
+ * ART-UX: hands one render's document to the hosted frame page in this iframe. The page says it is ready once (from the
+ * iframe's own window, sandboxed origin "null"); only then, and only once, the document goes to it. A message from any
+ * other window, or a second ready, gets nothing. Returns the cleanup.
+ */
+export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promise<string>, onError: (message: string) => void): () => void {
+  let delivered = false;
+  let live = true;
+  const onMessage = (event: MessageEvent) => {
+    if (delivered || event.source !== iframe.contentWindow || event.origin !== "null") return;
+    const data = event.data as { readonly type?: unknown } | null;
+    if (!data || data.type !== "goat.artifact.shell.ready") return;
+    delivered = true;
+    document.then(
+      (html) => { if (live) iframe.contentWindow?.postMessage({ type: "goat.artifact.document", html }, "*"); },
+      (error: unknown) => { if (live) onError(error instanceof Error ? error.message : String(error)); },
+    );
+  };
+  window.addEventListener("message", onMessage);
+  return () => {
+    live = false;
+    window.removeEventListener("message", onMessage);
+  };
+}
+
 /**
  * Wires one iframe to the shell for its lifetime. The frame's bootstrap (P1-C storage_bootstrap) runs before any of the
  * artifact's own script and sends a MessageChannel port it made with its hello, so the port belongs to that document:
@@ -85,7 +124,7 @@ export function resolveRenderUrl(renderUrl: string, base: string | null): string
  * and ignores every later hello. The iframe's second load closes the port. Storage calls on the port go to the host
  * with the handle and frame generation; the handle never reaches the frame. Returns the cleanup.
  */
-export function attachArtifactBridge(iframe: HTMLIFrameElement, render: ArtifactRender, base: string | null, fetcher: typeof fetch): () => void {
+export function attachArtifactBridge(iframe: HTMLIFrameElement, render: ArtifactRender, base: string | null, fetcher: typeof fetch, documentLoads = 1): () => void {
   let port: MessagePort | null = null;
   let loads = 0;
   let decided = false;
@@ -96,7 +135,9 @@ export function attachArtifactBridge(iframe: HTMLIFrameElement, render: Artifact
   };
   const onLoad = () => {
     loads += 1;
-    if (loads > 1) close();
+    // The frame's own document is its first load (the route), or its second on the hosted web (the frame page, then
+    // the document it wrote); any later load is a navigation and ends the bridge.
+    if (loads > documentLoads) close();
   };
   const onMessage = (event: MessageEvent) => {
     if (decided) return;
@@ -130,22 +171,42 @@ interface FrameSlot {
   readonly key: number;
   readonly render: ArtifactRender;
   readonly src: string;
+  /** The hosted web: the document comes through the Pen session into the frame page (ARTIFACT_SHELL_PATH). */
+  readonly hosted: HostedHttp | null;
 }
 
-function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string; readonly shown: boolean; readonly onLoaded: (key: number) => void }) {
+/** Loads a hosted frame page counts: the page itself, then the document it wrote (artifactShell.browser.test.ts). */
+export const HOSTED_DOCUMENT_LOADS = 2;
+
+function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string; readonly shown: boolean; readonly onLoaded: (key: number) => void; readonly onError: (message: string) => void }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const onLoadedRef = useRef(props.onLoaded);
   onLoadedRef.current = props.onLoaded;
+  const onErrorRef = useRef(props.onError);
+  onErrorRef.current = props.onError;
   const { slot } = props;
   // oxlint-disable-next-line goat/react-effect-budget -- Attaches this iframe's MessageChannel bridge before its document can say hello (layout phase), for the iframe's lifetime.
   useLayoutEffect(() => {
     const iframe = ref.current;
     if (!iframe) return;
-    const detach = attachArtifactBridge(iframe, slot.render, hostHttpBase(), fetch.bind(globalThis));
-    const loaded = () => onLoadedRef.current(slot.key);
-    iframe.addEventListener("load", loaded, { once: true });
+    const hosted = slot.hosted;
+    const detach = hosted
+      ? attachArtifactBridge(iframe, slot.render, hosted.base, hosted.fetch, HOSTED_DOCUMENT_LOADS)
+      : attachArtifactBridge(iframe, slot.render, hostHttpBase(), fetch.bind(globalThis));
+    const detachDocument = hosted
+      ? attachHostedDocument(iframe, readHostedRender(hosted, slot.render), (message) => onErrorRef.current(message))
+      : null;
+    // The frame is shown once its document has loaded: the route's first load, or on the hosted web the document the
+    // frame page wrote (its second load), so a new version never fades in over the blank frame page (review P2).
+    let loads = 0;
+    const loaded = () => {
+      loads += 1;
+      if (loads === (hosted ? HOSTED_DOCUMENT_LOADS : 1)) onLoadedRef.current(slot.key);
+    };
+    iframe.addEventListener("load", loaded);
     return () => {
       iframe.removeEventListener("load", loaded);
+      detachDocument?.();
       detach();
     };
   }, [slot]);
@@ -174,13 +235,15 @@ export interface ArtifactFrameProps {
   readonly title: string;
   /** The artifact declared the storage capability: ask for the bridge. */
   readonly storage: boolean;
+  /** The owning machine's name when it is another machine: a render it cannot reach shows it offline. */
+  readonly machineLabel?: string | null;
 }
 
 export function ArtifactFrame(props: ArtifactFrameProps) {
   const { client, artifact, version, storage } = props;
   const [frames, setFrames] = useState<readonly FrameSlot[]>([]);
   const [visibleKey, setVisibleKey] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ readonly message: string; readonly offline: boolean } | null>(null);
   const keyRef = useRef(0);
   const visibleKeyRef = useRef<number | null>(null);
   visibleKeyRef.current = visibleKey;
@@ -194,11 +257,15 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
     setError(null);
     void openArtifactRender(client, { artifactId, machine }, version, storage).then((answer) => {
       if (cancelled) return;
-      if (!answer.ok) { setError(answer.message); return; }
-      const src = resolveRenderUrl(answer.value.renderUrl, hostHttpBase());
-      if (!src) { setError("The artifact could not be opened."); return; }
+      if (!answer.ok) { setError({ message: answer.message, offline: machine !== null && isMachineOfflineReason(answer.reason) }); return; }
+      // The hosted web reads the document through its Pen session into its own frame page; elsewhere the frame loads the
+      // host's render route.
+      const hosted = isHostedWeb() ? hostedHttp() : null;
+      if (isHostedWeb() && hosted === null) { setError({ message: "Not connected to this machine.", offline: true }); return; }
+      const src = hosted ? ARTIFACT_SHELL_PATH : resolveRenderUrl(answer.value.renderUrl, hostHttpBase());
+      if (!src) { setError({ message: "The artifact could not be opened.", offline: false }); return; }
       keyRef.current += 1;
-      const slot: FrameSlot = { key: keyRef.current, render: answer.value, src };
+      const slot: FrameSlot = { key: keyRef.current, render: answer.value, src, hosted };
       // At most the shown frame and the one fading in: an older pending frame is dropped (its port closes with it).
       setFrames((current) => [...current.filter((f) => f.key === visibleKeyRef.current), slot]);
     });
@@ -214,14 +281,16 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
   };
 
   if (error && frames.length === 0) {
-    return <div className="artifact-frame-empty" data-artifact-frame-error="" role="status">{error}</div>;
+    if (error.offline) return <ArtifactMachineOffline machineLabel={props.machineLabel ?? machine?.name ?? machineKey} />;
+    return <div className="artifact-frame-empty" data-artifact-frame-error="" role="status">{error.message}</div>;
   }
   return (
     <div className="artifact-frame-stack" data-artifact-frame-stack="">
       {frames.map((slot) => (
-        <BridgedFrame key={slot.key} slot={slot} title={props.title} shown={slot.key === visibleKey} onLoaded={onLoaded} />
+        <BridgedFrame key={slot.key} slot={slot} title={props.title} shown={slot.key === visibleKey} onLoaded={onLoaded}
+          onError={(message) => { setFrames((current) => current.filter((f) => f.key !== slot.key)); setError({ message, offline: false }); }} />
       ))}
-      {error ? <div className="artifact-frame-notice" role="status">{error}</div> : null}
+      {error ? <div className="artifact-frame-notice" role="status">{error.message}</div> : null}
     </div>
   );
 }

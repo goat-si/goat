@@ -7,6 +7,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { RuntimeMode } from "./providerPolicy.ts";
 
 export const BotId = TrimmedNonEmptyString.pipe(Schema.brand("BotId"));
 export type BotId = typeof BotId.Type;
@@ -46,6 +47,7 @@ export const BotProfile = Schema.Struct({
   tools: Schema.optionalKey(BotTools),
   importedToolNames: Schema.optionalKey(BotToolNames),
   defaultModelSelection: Schema.NullOr(ModelSelection),
+  runtimeMode: Schema.optionalKey(RuntimeMode),
   defaultProjectId: Schema.NullOr(ProjectId),
   environmentId: EnvironmentId,
   sessionThreadId: ThreadId,

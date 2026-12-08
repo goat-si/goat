@@ -364,6 +364,8 @@ export function fleetSnapshotEnvironments(
   };
   const remoteEnvironments: FleetEnvironmentInput[] = [];
   const localHostCounts = new Map<string, FleetHostCounts>();
+  // A machine its hub hides (#4438) leaves the phone's machine list and pickers too.
+  const hiddenKeys = new Set<string>();
   for (const snapshot of fleetSnapshots) {
     const transport = environments.find((env) => String(env.environmentId) === snapshot.environmentId);
     if (!transport) continue;
@@ -375,6 +377,10 @@ export function fleetSnapshotEnvironments(
         continue;
       }
       const environmentId = remoteMachineKey(transport.environmentId, status.machine.nodeId);
+      if (status.hidden === true) {
+        hiddenKeys.add(String(environmentId));
+        continue;
+      }
       const hostCounts = hostCountsFor(String(environmentId), machine);
       remoteEnvironments.push({
         environmentId,
@@ -386,7 +392,7 @@ export function fleetSnapshotEnvironments(
     }
   }
   const fleetById = new Map(remoteEnvironments.map((env) => [env.environmentId, env]));
-  return mergeFleetEnvironmentInputs([environments, remoteEnvironments]).map((env) => {
+  return mergeFleetEnvironmentInputs([environments, remoteEnvironments]).filter((env) => !hiddenKeys.has(String(env.environmentId))).map((env) => {
     const remote = fleetById.get(env.environmentId);
     if (remote) return remote;
     const own = localHostCounts.get(String(env.environmentId));

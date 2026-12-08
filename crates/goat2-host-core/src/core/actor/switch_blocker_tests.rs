@@ -636,6 +636,7 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
 
     // Defer a switch to cursor while codex is running.
     host.command(ClientFrame::UpdateBot {
+        runtime_mode: None,
         machine: None,
         tools: None,
         req_id: "r".into(),
@@ -1022,6 +1023,7 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
     let update = tokio::spawn(async move {
         updating_host
             .command(ClientFrame::UpdateBot {
+                runtime_mode: None,
                 machine: None,
                 req_id: "cap-update".into(),
                 client_request_id: "cap-update".into(),

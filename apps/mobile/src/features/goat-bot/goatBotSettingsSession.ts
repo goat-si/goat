@@ -10,6 +10,7 @@ export function createGoatBotSettingsSession(input: {
   readonly selection: ModelSelection;
   readonly options: ReadonlyArray<ModelOption>;
   readonly runtimeMode: RuntimeMode | null;
+  readonly onUpdateRuntimeMode?: ((mode: RuntimeMode) => void) | undefined;
   readonly prompt: string;
   readonly onPromptChange: (prompt: string) => void;
   readonly select: (selection: ModelSelection) => void;
@@ -31,5 +32,6 @@ export function createGoatBotSettingsSession(input: {
     optionDescriptors: resolveProviderOptionDescriptors({ capabilities: current?.capabilities, selections: input.selection.options }),
     onUpdateOptionSelections: (options) => input.select({ ...input.selection, options }),
     runtimeMode: input.runtimeMode,
+    onUpdateRuntimeMode: input.onUpdateRuntimeMode,
   };
 }

@@ -911,6 +911,7 @@ pub struct Inner {
     /// Forge, PR, and local Git actions coordinator (lane P3-G).
     pub forge: Arc<crate::forge::host::ForgeHost>,
     pub(crate) pr_watch_lock: tokio::sync::Mutex<()>,
+    pub(crate) pr_sync_policy: Mutex<pr_sync::SweepPolicy>,
     pub(crate) pr_watch_cache: Mutex<HashMap<ThreadId, Vec<pr_watch::WatchCardState>>>,
     /// What the pull request watch sweeps last read, kept in memory (pr_watch/reads.rs).
     pub(crate) pr_watch_reads: Mutex<pr_watch::ReadState>,
@@ -949,6 +950,10 @@ pub struct Inner {
     pub lan: Arc<goat2_host_kit::lan_switch::LanSwitch>,
     /// Live host-wide computer-use emergency stop control state broadcast to UI connections.
     pub computer_use_state: tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
+    /// Serializes async emergency-stop and resume transitions across app/phone/device/browser layers.
+    pub(crate) computer_use_control_lock: tokio::sync::Mutex<()>,
+    /// Monotonic transition clock guarding `computer_use_state` publishes.
+    pub(crate) computer_use_stop_clock: Arc<Mutex<EmergencyStopClock>>,
     /// <dataDir>/settings/{client,keybindings}.json (appearance theme, machine color, keybindings).
     pub appearance: Arc<crate::appearance::AppearanceStore>,
     /// Host-managed global skills directory (`<dataDir>/skills`, W4-3).
@@ -1012,6 +1017,16 @@ pub struct Inner {
     keys_refusal: Mutex<Option<String>>,
     /// Serializes person-only Dev-to-Nightly/Release import and offer-dismiss writes.
     pub(crate) dev_import_lock: Mutex<()>,
+}
+
+/// Monotonic transition clock guarding `computer_use_state` publishes so a concurrent or stale
+/// resume/stop snapshot can never erase a newer emergency stop (including physical Esc).
+#[derive(Default)]
+pub(crate) struct EmergencyStopClock {
+    pub(crate) stop_epoch: u64,
+    pub(crate) active_stops: usize,
+    pub(crate) resume_in_progress: bool,
+    pub(crate) latest_stop_state: Option<goat2_contracts::ComputerUseControlState>,
 }
 
 /// Called with (snapshot seq, live engine process groups). The seq is assigned under the same

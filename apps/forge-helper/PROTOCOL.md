@@ -40,7 +40,7 @@ At most 64 helper calls (including canceled work still settling) are admitted. A
 LFs; overflow or a write failure ends the helper with a fixed diagnostic. The bounded writer owns
 complete frames and serializes output. A `cancel` uses its own id and targets an outstanding
 `issue.get`, `issue.comments`, `issue.search`, `pr.get`, `pr.detail`, `pr.activity`, `pr.list`, `pr.search`, `pr.timeline`, `pr.check_log`, `pr.workflow_runs`, `pr.deployments`, `pr.viewed_files`, `pr.diff`, `pr.diff_file_contents`,
-`forge.providers` or `credential.gitlab_cli`; the helper aborts its driver and, after cleanup settles, sends the original `cancelled` once, followed by `{}` for
+`forge.providers`, `repository.parent` or `credential.gitlab_cli`; the helper aborts its driver and, after cleanup settles, sends the original `cancelled` once, followed by `{}` for
 the cancel. An already settled or unknown target is acknowledged without changing its outcome.
 Each target holds at most one waiting acknowledgement; a further `cancel` for that target while it
 settles gets `busy` at once, so cancel reservations stay within the 64-call bound.
@@ -78,6 +78,9 @@ already blocked in the operating system cannot be guaranteed delivered.
 | `issue.get` | `{cwd, host, repository, number, credential?, pauses?}` | Bounded issue detail, restricted to the requested host and repository |
 | `issue.comments` | Issue identity and `page` (0–15000; 0 requests the current last page) | `{items, hasOlder, page}`; GitHub comments in pages of at most 2, with bounded pagination and response identities checked |
 | `issue.search` | Repository identity, `number`, `page` (1–1000), `state`, `query`, `labels`, `assignedToMe`, credential | `{items, hasMore, incomplete}`; GitHub search scoped to this repository and excluding pull requests, one item per page |
+| `issue.capabilities` | GitHub repository and issue identity, pinned credential | `{accountId, create, comment, update, close, reopen, metadata}` from a fresh permission read |
+| `issue.candidates` | GitHub repository and issue identity, pinned credential, optional bounded `query` | `{labels, assignees, truncated}`, at most 30 of each |
+| `issue.create`, `issue.comment`, `issue.update`, `issue.state` | GitHub repository and issue identity, pinned credential and bounded input | `{number, url}` for create, `{}` otherwise; an indeterminate write returns `result_unknown` |
 | `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail`; optional `mergeStateStatus` string and `behindBy` u32 when reported |
 
 GitHub detail may include `closingIssues`: a bounded list (at most ten) and its total count. It is omitted if the separate GraphQL read is unsupported or fails; the core detail remains available.
@@ -102,6 +105,7 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.viewed_files` | `{cwd, host, repository, number, credential?, pauses?}` | `{files: [{path, state: "viewed" \| "unviewed" \| "dismissed"}], truncated: boolean}`; GitHub viewer state, bounded to five pages |
 | `pr.diff` | `{cwd, host, repository, number, cursor?, commit?, path?, revision?, credential?, pauses?}` | v1 `PullRequestDiffResult` |
 | `pr.diff_file_contents` | `{cwd, host, repository, number, commit?, changeType, oldPath, newPath, credential?, pauses?}` | v1 `PullRequestDiffFileContentsResult` |
+| `repository.parent` | `{cwd, host, repository, credential?, pauses?}` | `{repository, parent: string | null}`; the GitHub parent of the requested fork; null means a confirmed non-fork, while incomplete evidence fails the read |
 | `pr.checkout_info` | `{cwd, host, repository, number, credential?, pauses?}` | Checkout identity, head branch and SHA, fork repository and provider head ref; optional values are null when unknown |
 | `cancel` | `{targetId}` | `{}` |
 | `shutdown` | `{}` or omitted | `{}`, then exit |
@@ -114,6 +118,8 @@ so a head move between the final read and POST remains possible. A lost or malfo
 returns `result_unknown` and is never replayed.
 
 GitHub assignee candidate IDs are opaque GraphQL user node IDs; submit those IDs unchanged when assigning or removing users.
+
+Issue label and assignee candidates are names, bounded separately from PR candidate IDs. The host checks the configured checkout repository, fresh permissions and the displayed account, and rechecks each selected name. The helper rechecks permissions with the pinned credential, rejects PRs masquerading as issues, and sends a single mutation under the no-replay transport. A malformed or lost mutation response is an unknown outcome; it is never automatically retried.
 
 GitHub comment deletion uses `pr.update_comment` with kind `delete-issue-comment` or
 `delete-review-comment`, the comment node ID, and an empty body. GitHub review dismissal uses

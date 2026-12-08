@@ -1,0 +1,178 @@
+//! Turn outcomes and failure text from Claude result and api_retry messages, and the signed-out message.
+
+use super::*;
+
+/// v1 `terminalStatusFromResult` + `providerFailureFromResult` message choice.
+pub(super) fn result_outcome(message: &Value, interrupted: bool, usage_limit: bool) -> TurnOutcome {
+    let terminal = message.get("terminal_reason").and_then(Value::as_str);
+    if interrupted || matches!(terminal, Some("aborted_tools" | "aborted_streaming")) {
+        return TurnOutcome::Interrupted;
+    }
+    let subtype = message.get("subtype").and_then(Value::as_str).unwrap_or("");
+    let is_error = message.get("is_error").and_then(Value::as_bool) == Some(true);
+    let status = message.get("api_error_status").and_then(Value::as_u64);
+    let errors: Vec<String> = message
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let listed = errors
+        .iter()
+        .find(|error| !error.starts_with("[ede_diagnostic]"))
+        .cloned();
+    if subtype != "success" {
+        let joined = errors.join("\n").to_lowercase();
+        if joined.contains("interrupt") || joined.contains("cancel") {
+            return TurnOutcome::Interrupted;
+        }
+        return TurnOutcome::Failed {
+            reason: listed
+                .or_else(|| terminal_error(terminal))
+                .unwrap_or_else(|| errors.join("\n"))
+                .if_empty(subtype),
+        };
+    }
+    let structured = if status == Some(529) {
+        Some("Claude API is overloaded (529). Try again shortly.".to_string())
+    } else if status == Some(429) || usage_limit && is_error {
+        Some("Claude API rate limit reached. Try again later.".to_string())
+    } else {
+        terminal_error(terminal)
+    };
+    if !is_error && structured.is_none() {
+        return TurnOutcome::Done;
+    }
+    let result_text = message
+        .get("result")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    TurnOutcome::Failed {
+        reason: listed
+            .or(structured)
+            .unwrap_or(result_text)
+            .if_empty("Claude reported an error"),
+    }
+}
+
+pub(super) trait IfEmpty {
+    fn if_empty(self, fallback: &str) -> String;
+}
+
+impl IfEmpty for String {
+    fn if_empty(self, fallback: &str) -> String {
+        if self.trim().is_empty() {
+            fallback.to_string()
+        } else {
+            self
+        }
+    }
+}
+
+/// v1 `terminalResultError` (`ClaudeResultFailure.ts:25-58`).
+pub(super) fn terminal_error(reason: Option<&str>) -> Option<String> {
+    const CONTEXT_FULL: &str = "Claude stopped: the prompt exceeds the model's context window. Run /compact or start a new thread.";
+    Some(
+        match reason? {
+            "api_error" => "Claude gave up after repeated API errors.",
+            "malformed_tool_use_exhausted" => "Claude gave up after repeated malformed tool calls.",
+            "budget_exhausted" => "Claude stopped: the turn's token budget was exhausted.",
+            "structured_output_retry_exhausted" => {
+                "Claude could not produce the requested structured output."
+            }
+            "tool_deferred_unavailable" => {
+                "Claude could not resume a deferred tool call: the tool is no longer available."
+            }
+            "turn_setup_failed" => "Claude could not start the turn.",
+            "blocking_limit" | "prompt_too_long" => CONTEXT_FULL,
+            "rapid_refill_breaker" => {
+                "Claude stopped: the context refilled too quickly after compaction."
+            }
+            "image_error" => "Claude stopped: an image in the conversation could not be processed.",
+            "model_error" => "Claude stopped: the model returned an error.",
+            _ => return None,
+        }
+        .to_string(),
+    )
+}
+
+/// v1 `claudeSignedOutMessage` (`provider/Drivers/ClaudeHome.ts:131-140`).
+pub fn signed_out_message(cwd: &str, config_dir: Option<&str>) -> String {
+    let configuration = match config_dir {
+        Some(dir) => format!(
+            " from {}, with CLAUDE_CONFIG_DIR set to {}",
+            json!(cwd),
+            json!(dir)
+        ),
+        None => String::new(),
+    };
+    format!(
+        "Claude could not authenticate. For subscription login, run `claude auth login` on this environment's machine{configuration}, then start a new thread. For API-key authentication, check this instance's configured credentials."
+    )
+}
+
+/// A Claude `system/api_retry` message as GOAT's failure and attempt (v1
+/// ClaudeResultFailure.ts:219 providerFailureFromApiRetry @ 916b5ccc1b2): HTTP 429 is a usage
+/// limit, no status a connection failure, any other status the provider's error.
+pub(super) fn api_retry(
+    message: &Value,
+) -> (
+    goat2_contracts::ProviderFailure,
+    goat2_contracts::ProviderRetry,
+) {
+    // The Anthropic API's error types (and the SDK's connection error): the error is provider
+    // text, shown on the card and kept in the log, so an unknown one is not passed on.
+    const KNOWN_ERRORS: &[&str] = &[
+        "invalid_request_error",
+        "authentication_error",
+        "billing_error",
+        "permission_error",
+        "not_found_error",
+        "request_too_large",
+        "rate_limit_error",
+        "api_error",
+        "overloaded_error",
+        "timeout_error",
+        "connection_error",
+        "unknown",
+    ];
+    let error = message
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|e| KNOWN_ERRORS.contains(e))
+        .unwrap_or("unknown_error");
+    let status = message.get("error_status").and_then(Value::as_u64);
+    let count = |key: &str| {
+        message
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+            .map(|n| n.trunc().clamp(0.0, f64::from(u32::MAX)) as u64)
+    };
+    let failure = goat2_contracts::ProviderFailure {
+        class: match status {
+            Some(429) => goat2_contracts::ProviderFailureClass::UsageLimit,
+            None => goat2_contracts::ProviderFailureClass::TransportError,
+            Some(_) => goat2_contracts::ProviderFailureClass::ProviderError,
+        },
+        message: format!("Claude API {}.", error.replace('_', " ")),
+        code: Some(match status {
+            Some(status) => format!("api_error_{status}"),
+            None => error.to_owned(),
+        }),
+        retryable: Some(true),
+        reset_at: None,
+        log: None,
+    };
+    let retry = goat2_contracts::ProviderRetry {
+        attempt: count("attempt").unwrap_or(1).max(1) as u32,
+        max_attempts: count("max_retries").map(|n| n.max(1) as u32),
+        retry_delay_ms: count("retry_delay_ms"),
+    };
+    (failure, retry)
+}

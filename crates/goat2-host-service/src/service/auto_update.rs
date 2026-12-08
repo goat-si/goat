@@ -1116,10 +1116,78 @@ pub fn start_detached_server_update(
     log: &std::path::Path,
     not_after_ms: u64,
 ) -> Result<UpdaterWatch, String> {
+    start_detached_server_update_from(exe, data_dir, version, None, log, not_after_ms, None)
+}
+
+/// One server updater on this machine at a time, whoever starts it (automatic updates or the Update
+/// dialog's apply): claimed before it starts and released only once its end is confirmed; an end that
+/// cannot be confirmed keeps it claimed until this host restarts. While it is claimed no other server
+/// updater starts and the fleet updater starts no other update here.
+static SERVER_UPDATER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a server updater this host started may still be running (see [SERVER_UPDATER]).
+#[must_use]
+pub fn server_updater_running() -> bool {
+    SERVER_UPDATER.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The claim of [SERVER_UPDATER]; dropped while `armed` (the updater never started), it is released.
+pub(crate) struct UpdaterClaim {
+    armed: bool,
+}
+
+impl Drop for UpdaterClaim {
+    fn drop(&mut self) {
+        if self.armed {
+            SERVER_UPDATER.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// Claims [SERVER_UPDATER], or says another server update runs here.
+pub(crate) fn claim_server_updater() -> Result<UpdaterClaim, String> {
+    SERVER_UPDATER
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .map(|_| UpdaterClaim { armed: true })
+        .map_err(|_| {
+            "another GOAT 2 server update is still running on this machine; check again when it ends"
+                .to_owned()
+        })
+}
+
+/// Tests that claim [SERVER_UPDATER] take this first (one process-wide claim).
+#[cfg(test)]
+pub(crate) static CLAIM_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// [start_detached_server_update] from the release source `base_url` (`--base-url`) when given,
+/// else this build's own: the Update dialog applies the release its check read there. With
+/// `go_file` (`--go-file`) the updater switches, stops or restarts nothing until that file exists:
+/// the Update dialog's host writes it once the apply answered.
+pub fn start_detached_server_update_from(
+    exe: &std::path::Path,
+    data_dir: &std::path::Path,
+    version: &str,
+    base_url: Option<&str>,
+    log: &std::path::Path,
+    not_after_ms: u64,
+    go_file: Option<&std::path::Path>,
+) -> Result<UpdaterWatch, String> {
     use std::process::{Command, Stdio};
+    let mut claim = claim_server_updater()?;
     // A malformed policy variable stops the update here instead of reaching the updater as "unset".
     let mldsa65_policy = crate::update::pq::policy_from_env()?;
-    let argv = server_update_argv(exe, data_dir, version, not_after_ms, mldsa65_policy);
+    let mut argv = server_update_argv(exe, data_dir, version, not_after_ms, mldsa65_policy);
+    if let Some(base_url) = base_url {
+        argv.extend(["--base-url".to_owned(), base_url.to_owned()]);
+    }
+    if let Some(go) = go_file {
+        argv.extend(["--go-file".to_owned(), go.to_string_lossy().into_owned()]);
+    }
     let out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1215,6 +1283,8 @@ pub fn start_detached_server_update(
     let (ended, done) = tokio::sync::oneshot::channel();
     let watched = std::sync::Mutex::new(Some(child));
     let watched_unit = unit.clone();
+    // From here the watcher owns the claim: it is released only on a confirmed end.
+    claim.armed = false;
     std::thread::spawn(move || {
         let unit_ended = || {
             wait_for_unit_end(&watched_unit, &bus_env)
@@ -1224,13 +1294,14 @@ pub fn start_detached_server_update(
                 })
         };
         if wait_for_child_exit(&watched) && (!in_unit || unit_ended()) {
+            SERVER_UPDATER.store(false, std::sync::atomic::Ordering::SeqCst);
             let _ = ended.send(());
         }
     });
     Ok(UpdaterWatch { done })
 }
 
-/// Sleeps until the wall clock is past `unix_ms` (`update.rs` still restarts at that exact ms).
+/// Sleeps until the wall clock is past `unix_ms` (`update/run.rs` still restarts at that exact ms).
 fn wait_until_unix_ms(unix_ms: u64) {
     loop {
         let now = std::time::SystemTime::now()

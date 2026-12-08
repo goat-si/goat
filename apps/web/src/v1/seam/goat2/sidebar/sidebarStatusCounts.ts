@@ -83,7 +83,8 @@ export interface StatusSectionCounts {
 
 /**
  * Header counts of the status sections: loaded rows of machines that are not host-counted (`machineOf` null for this
- * machine), plus each host-counted machine's attention and running counts.
+ * machine), plus each host-counted machine's attention and running counts, plus the listed live head rows (#4502) of
+ * machines that are not host-counted (a host-counted machine's counts already cover its live threads).
  */
 export function statusSectionCounts(
   buckets: {
@@ -93,6 +94,7 @@ export function statusSectionCounts(
   },
   machineOf: (thread: EnvironmentThreadShell) => string | null,
   hostCounted: ReadonlyMap<string, MachineThreadCounts>,
+  liveRows: ReadonlyArray<{ readonly nodeId: string; readonly status: "needs_you" | "running" }> = [],
 ): StatusSectionCounts {
   const loaded = (rows: ReadonlyArray<EnvironmentThreadShell>) => {
     if (hostCounted.size === 0) return rows.length;
@@ -108,6 +110,11 @@ export function statusSectionCounts(
   for (const counts of hostCounted.values()) {
     needsYou += counts.attention;
     running += counts.running;
+  }
+  for (const row of liveRows) {
+    if (hostCounted.has(row.nodeId)) continue;
+    if (row.status === "needs_you") needsYou += 1;
+    else running += 1;
   }
   return { needsYou, running, idle: hostCounted.size === 0 ? buckets.idle.length : null };
 }

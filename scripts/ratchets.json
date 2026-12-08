@@ -2,7 +2,7 @@
   "baselineCommit": "8a536f23a4a",
   "ratchets": {
     "rust-file-lines-over-1000": {
-      "max": 247,
+      "max": 243,
       "description": "Production Rust files exceeding 1000 lines"
     },
     "rust-file-lines-over-5000": {
@@ -14,11 +14,11 @@
       "description": "Rust todo! and unimplemented! outside tests"
     },
     "unwired-stub-placeholders": {
-      "max": 55,
+      "max": 48,
       "description": "Unwired placeholder text and null snapshots"
     },
     "file-lines-over-1000": {
-      "max": 15,
+      "max": 14,
       "description": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)"
     },
     "non-null-assertions": {

@@ -1234,6 +1234,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::PullRequestList { .. }
                                 | ClientFrame::PullRequestSearch { .. }
                                 | ClientFrame::PullRequestGet { .. }
+                                | ClientFrame::IssueWrite { .. }
                                 | ClientFrame::PullRequestRunAction { .. }
                                 | ClientFrame::PullRequestUpdate { .. }
                                 | ClientFrame::PullRequestComment { .. }
@@ -1300,7 +1301,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::PullRequestDiffFileContents { .. }
                                     | ClientFrame::PullRequestLinkedThreads { .. }
                                     | ClientFrame::ThreadPullRequest { .. }
-                            ) {
+                            ) || matches!(&frame, ClientFrame::IssueWrite { input, .. } if !input.is_mutation()) {
                                 let taken = crate::forge::ws::take_read_frame(frame.clone()).expect("forge read");
                                 if let Err(error) = app.host.reserve_read(frame.client_request_id().expect("forge read key"), taken.args()).await {
                                     send(&tx, HostFrame::command_err(req_id.expect("forge read request"), error));
@@ -1873,6 +1874,42 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         goat2_contracts::CommandValue {
                                             keybindings: Some(saved),
                                             keybindings_config_path: app.host.keybindings_config_path(),
+                                            ..goat2_contracts::CommandValue::default()
+                                        },
+                                    ),
+                                    Err(error) => HostFrame::command_err(req_id, *error),
+                                };
+                                send(&tx, reply);
+                            }
+                            ClientFrame::ReadAppearance { req_id, .. } => {
+                                let reply = match app.host.watch_appearance() {
+                                    Some(rx) => HostFrame::command_ok(
+                                        req_id,
+                                        goat2_contracts::CommandValue {
+                                            appearance: Some(Box::new(rx.borrow().clone())),
+                                            ..goat2_contracts::CommandValue::default()
+                                        },
+                                    ),
+                                    None => HostFrame::command_err(
+                                        req_id,
+                                        crate::api::command_error(
+                                            crate::api::Reason::NotAvailable,
+                                            "appearance settings are not kept by this host",
+                                        ),
+                                    ),
+                                };
+                                send(&tx, reply);
+                            }
+                            ClientFrame::UpdateAppearance { req_id, theme_mode, theme_id, custom_themes, .. } => {
+                                // One whole-file write, answered inline and in arrival order like
+                                // keybindings_save; appearance_updated reaches every local window
+                                // through the appearance watch above.
+                                let patch = goat2_contracts::ClientAppearancePatch { theme_mode, theme_id, custom_themes };
+                                let reply = match app.host.update_appearance(patch) {
+                                    Ok(saved) => HostFrame::command_ok(
+                                        req_id,
+                                        goat2_contracts::CommandValue {
+                                            appearance: Some(Box::new(saved)),
                                             ..goat2_contracts::CommandValue::default()
                                         },
                                     ),

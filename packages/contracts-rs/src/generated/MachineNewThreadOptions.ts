@@ -25,4 +25,12 @@ prWorktreeCheckout?: boolean,
 /**
  * The target peer accepts PR template reads and creation fields.
  */
-prTemplates?: boolean, };
+prTemplates?: boolean,
+/**
+ * The target peer accepts on-demand repository parent reads.
+ */
+repositoryParent?: boolean,
+/**
+ * The target peer supports creating a PR in a verified fork parent.
+ */
+createPrFork?: boolean, };

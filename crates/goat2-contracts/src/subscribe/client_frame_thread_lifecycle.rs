@@ -470,6 +470,29 @@ macro_rules! client_frame_thread_lifecycle {
                 )]
                 device_id: String,
             },
+            /// Fleet > Routing on another Pen-linked machine (only sent with `machine`, when
+            /// `host_status.remoteFleetRouting`): one Remote MCP Connect step of that machine, the same as its
+            /// local `/api/fleet/remote-mcp/*` route of that name. Answer: `command_result` with `fleetRouting`
+            /// (that route's JSON; a new client token once, never kept). Closed; never echoes input.
+            #[serde(deserialize_with = "closed_fleet_routing")]
+            #[schemars(extend("additionalProperties" = false))]
+            FleetRouting {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                request: crate::FleetRoutingRequest,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Settings > Devices on another Pen-linked machine (only sent when
             /// `host_status.remoteDevices`): one step of that machine's device service, the same as its local
             /// `/api/device/*` route of that name. Answer: `command_result` with `deviceSettings` (that route's JSON). Reads

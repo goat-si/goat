@@ -44,7 +44,15 @@ export interface FakeArtifactSeed {
   /** Oldest first; one version per entry. */
   readonly texts: readonly string[];
   readonly createdAtMs: number;
+  /** A fixed id (the timeline's artifact chips name it); else the next demo id. */
+  readonly artifactId?: string;
 }
+
+/** ART-UX: the seeded artifacts the demo timeline's artifact.create / update rows name (demoWorld.ts withArtifactCalls). */
+export const DEMO_ARTIFACT_IDS = {
+  flicker: "art_" + "0f1c".repeat(8),
+  studio: "art_" + "5d10".repeat(8),
+} as const;
 
 export class FakeArtifacts {
   private readonly scopes = new Map<string, Scope>();
@@ -74,7 +82,7 @@ export class FakeArtifacts {
 
   seed(seed: FakeArtifactSeed) {
     const scope = this.scope(seed.machine);
-    const artifactId = this.nextId("art");
+    const artifactId = seed.artifactId ?? this.nextId("art");
     const stored: StoredArtifact = { record: undefined as unknown as ArtifactRecord, versions: [] };
     seed.texts.forEach((text, index) => {
       const at = seed.createdAtMs + index * 60_000;
@@ -111,8 +119,30 @@ export class FakeArtifacts {
     for (const subId of scope.subs) this.emit({ type: "artifact_updated", subId, artifact });
   }
 
+  /** ART-UX (scene "artifacts-fleet"): how another machine answers through the connected host: after delayMs, or with
+   * remote_unreachable as goat2-host answers for a machine it cannot reach (ui_panel.rs). */
+  private readonly answers = new Map<string, { readonly delayMs: number; readonly unreachable: boolean }>();
+  setMachineAnswer(nodeId: string, answer: { readonly delayMs?: number; readonly unreachable?: boolean }) {
+    this.answers.set(nodeId, { delayMs: answer.delayMs ?? 0, unreachable: answer.unreachable === true });
+  }
+
   /** One of the six artifact command frames; null when the frame is not one of them. */
   command(frame: { readonly type: string; readonly clientRequestId?: string; readonly machine?: MachineRef } & Record<string, unknown>, shellOrigin: string): FakeArtifactAnswer | Promise<FakeArtifactAnswer> | null {
+    const behaviour = frame.machine ? this.answers.get(frame.machine.nodeId) : undefined;
+    if (!behaviour || !frame.type.startsWith("artifact_")) return this.commandNow(frame, shellOrigin);
+    const label = frame.machine?.name || frame.machine?.nodeId || "";
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        if (behaviour.unreachable) {
+          resolve({ ok: false, code: "unavailable", reason: "remote_unreachable", message: label + " is offline or unreachable" });
+          return;
+        }
+        void Promise.resolve(this.commandNow(frame, shellOrigin)).then((answer) => resolve(answer ?? { ok: false, code: "unavailable", reason: "not_available", message: "Not an artifact command." }));
+      }, behaviour.delayMs);
+    });
+  }
+
+  private commandNow(frame: { readonly type: string; readonly clientRequestId?: string; readonly machine?: MachineRef } & Record<string, unknown>, shellOrigin: string): FakeArtifactAnswer | Promise<FakeArtifactAnswer> | null {
     const scope = this.scope(frame.machine);
     const find = (id: unknown) => (typeof id === "string" ? scope.artifacts.get(id) : undefined);
     const missing: FakeArtifactAnswer = { ok: false, code: "not_found", reason: "not_found", message: "No such artifact." };
@@ -215,7 +245,7 @@ export function seedDemoArtifacts(store: FakeArtifacts, nowMs: number) {
   const hour = 3_600_000;
   const page = (title: string, body: string) => "<!doctype html><html><head><meta charset=utf-8><title>" + title + "</title><style>body{font:14px system-ui,sans-serif;margin:24px;color:#111}h1{font-size:18px}li{margin:4px 0}</style></head><body>" + body + "</body></html>";
   store.seed({
-    machine: null, title: "Sidebar flicker report", kind: "html", projectId: "api-server", threadId: "t-billing", createdAtMs: nowMs - 6 * hour,
+    machine: null, artifactId: DEMO_ARTIFACT_IDS.flicker, title: "Sidebar flicker report", kind: "html", projectId: "api-server", threadId: "t-billing", createdAtMs: nowMs - 6 * hour,
     texts: [
       page("Sidebar flicker report", "<h1 id=t>Sidebar flicker report</h1><p>Rows remount on every switch.</p>"),
       page("Sidebar flicker report", "<h1 id=t>Sidebar flicker report</h1><p>Rows keep their keys.</p><ul><li>Keyed by thread id</li></ul>"),
@@ -231,7 +261,32 @@ export function seedDemoArtifacts(store: FakeArtifacts, nowMs: number) {
     texts: ["flowchart LR\n  A[Build] --> B[Test] --> C[Deploy]\n"],
   });
   store.seed({
-    machine: { nodeId: "studio-node", name: "Mac Studio" }, title: "Fleet load dashboard", kind: "html", projectId: "goat", createdAtMs: nowMs - 2 * hour,
+    machine: { nodeId: "studio-node", name: "Mac Studio" }, artifactId: DEMO_ARTIFACT_IDS.studio, title: "Fleet load dashboard", kind: "html", projectId: "goat", createdAtMs: nowMs - 2 * hour,
     texts: [page("Fleet load dashboard", "<h1 id=t>Fleet load dashboard</h1><p>Served by Mac Studio.</p>")],
   });
+}
+
+/** Scene "artifacts-fleet" (ART-UX flicker check, e2e/artifacts.spec.ts): eight machines that answer at different times,
+ * four with artifacts, one never reachable. */
+export const DEMO_ARTIFACT_FLEET = [
+  { nodeId: "fleet-a", name: "Atlas", delayMs: 150, artifacts: 2 },
+  { nodeId: "fleet-b", name: "Birch", delayMs: 1300, artifacts: 1 },
+  { nodeId: "fleet-c", name: "Cedar", delayMs: 600, artifacts: 0 },
+  { nodeId: "fleet-d", name: "Dune", delayMs: 900, artifacts: 3 },
+  { nodeId: "fleet-e", name: "Elm", delayMs: 400, artifacts: 0 },
+  { nodeId: "fleet-f", name: "Fjord", delayMs: 1700, artifacts: 1 },
+  { nodeId: "fleet-g", name: "Grove", delayMs: 1100, artifacts: 0, unreachable: true },
+] as const;
+
+export function seedDemoArtifactFleet(store: FakeArtifacts, nowMs: number) {
+  seedDemoArtifacts(store, nowMs);
+  for (const machine of DEMO_ARTIFACT_FLEET) {
+    store.setMachineAnswer(machine.nodeId, { delayMs: machine.delayMs, unreachable: "unreachable" in machine && machine.unreachable });
+    for (let i = 0; i < machine.artifacts; i += 1) {
+      store.seed({
+        machine: { nodeId: machine.nodeId, name: machine.name }, title: machine.name + " report " + String(i + 1), kind: "markdown",
+        projectId: "goat", createdAtMs: nowMs - (i + 1) * 3_600_000, texts: ["# " + machine.name + " report " + String(i + 1) + "\n"],
+      });
+    }
+  }
 }

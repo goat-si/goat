@@ -225,6 +225,18 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         None
     }
+    /// Save the person's Settings > Appearance change (`update_appearance`: theme mode, active
+    /// palette, imported themes): the settings now saved, or why nothing was written. A saved change
+    /// reaches every `watch_appearance` receiver. Hosts that serve `watch_appearance` serve this.
+    fn update_appearance(
+        &self,
+        _patch: goat2_contracts::ClientAppearancePatch,
+    ) -> Result<goat2_contracts::ClientAppearanceSettings, Box<CommandError>> {
+        Err(Box::new(command_error(
+            Reason::NotAvailable,
+            "appearance settings are not kept by this host",
+        )))
+    }
     fn read_client_preferences(
         &self,
     ) -> Result<goat2_contracts::ClientPreferences, Box<CommandError>> {
@@ -655,6 +667,14 @@ pub trait WsHost: Send + Sync + 'static {
 
     /// Attachment upload service (C5-36); none in hosts built without it (test doubles).
     fn uploads(&self) -> Option<Arc<crate::assets::uploads::AttachmentUploads>> {
+        None
+    }
+
+    /// The artifact render service (GOAT Artifacts P1-C), for the routes a phone or the owner's
+    /// hosted web reads a render through (ART-UX); none while the store is off or in test doubles.
+    fn artifact_render(
+        &self,
+    ) -> Option<Arc<goat2_host_assets::artifact_render::ArtifactRenderService>> {
         None
     }
 
@@ -1783,6 +1803,26 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "machine.complete_drain is not supported here",
+            false,
+        )
+    }
+    /// `machine.hide`: hide a bound machine from this hub's fleet views (#4438).
+    async fn machine_hide(&self, caller: &Caller, args: MachineHideArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.hide is not supported here",
+            false,
+        )
+    }
+    /// `machine.unhide`: show a hidden machine again (#4438).
+    async fn machine_unhide(&self, caller: &Caller, args: MachineHideArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.unhide is not supported here",
             false,
         )
     }

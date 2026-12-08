@@ -19,14 +19,14 @@ Closed object; unknown keys are rejected with `bad_request`.
 ```json
 {
   "id": 1,
-  "method": "initialize" | "probe" | "tab_request" | "shutdown",
+  "method": "initialize" | "probe" | "tab_request" | "cancel" | "shutdown",
   "params": { ... }
 }
 ```
 
-- `id`: Safe non-negative integer (`0 <= id <= Number.MAX_SAFE_INTEGER`).
-- `method`: One of the four protocol methods below.
-- `params`: Optional JSON object.
+- `id`: Safe non-negative integer (`0 <= id <= Number.MAX_SAFE_INTEGER`). Required for all methods except `cancel`, which may be sent as an id-less notification (no `stdout` reply) or with a numeric `id`.
+- `method`: One of the five protocol methods below.
+- `params`: Optional JSON object (required for `cancel`).
 
 ### Response (stdout)
 
@@ -140,6 +140,27 @@ Response `result`:
   - `refused`: `reason` (e.g. `params_not_allowed` for blocked navigation URLs or unauthorized upload paths, `redaction_refused` when capture-time screenshot redaction fails or cannot verify masks), `receipt?`
   - `unknown`: `reason` (`lost_channel` | `not_in_ledger` | `epoch_changed`)
 - When `outcome` is `{ kind: "refused", reason: "browser_not_installed" }`, `result.detail` may carry `{ message, installHint }`.
+
+### `cancel`
+
+Aborts an in-flight or queued request immediately without waiting for `maxInFlight` slot availability or being blocked by `shutdown`.
+
+Notification (no top-level `id`, emits **no** `stdout` response; used by `goat2-host` on run cancellation or timeout):
+
+```json
+{
+  "method": "cancel",
+  "params": { "wireId": 7, "requestId": "<epoch>.host...-1:3" }
+}
+```
+
+Request (optional numeric `id`, replies `{ "id": <id>, "result": { "ok": true, "cancelled": <boolean> } }`):
+
+- `params` is a closed JSON object with `wireId?: number` (non-negative safe integer), `requestId?: string` (non-empty string, `<= 128` chars), and `threadKey?: string` (optional thread scope for `requestId`-only cancels, `<= 128` chars); at least one of `wireId` or `requestId` must be present. When `wireId` is supplied, cancellation targets strictly that exact wire request's `AbortController` without matching other threads sharing a `requestId`.
+- Invalid notifications are ignored with a `stderr` diagnostic; invalid requests with a numeric `id` return `bad_request`.
+- Semantics:
+  - Interrupted before any side effect starts (e.g. queued behind another tab op, `wait_for`, or read-only ops) -> `{ "kind": "refused", "reason": "expired" }` (does not latch `unknownEffect`).
+  - Interrupted after a side effect has started (mid-navigation, mid-`evaluate` triggering `Runtime.terminateExecution`, mid-multi-step mutation, mid-`fill_*`, or mid-`open` `goto` triggering `Page.stopLoading` + closing the half-opened tab) -> `{ "kind": "unknown", "reason": "lost_channel" }`, latching `unknownEffect` and recording `{ "kind": "unknown", "reason": "lost_channel" }` in the receipt ledger.
 
 ### `shutdown`
 

@@ -433,7 +433,8 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
       openSettingsBtn!.click();
       await Promise.resolve();
     });
-    expect(openPermissionGuide).toHaveBeenCalledWith("screen-recording");
+    // SnapShot's grantee is GOAT 2 itself, never the Computer Use helper.
+    expect(openPermissionGuide).toHaveBeenCalledWith("screen-recording", { self: true });
 
     // Second click cancels: calm status notice (not an error), dismissible
     await act(async () => {

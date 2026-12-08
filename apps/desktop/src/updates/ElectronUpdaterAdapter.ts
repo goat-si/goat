@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { compareSemverVersions, parseSemver } from "./semver.ts";
+import { PARTIAL_DOWNLOAD_KEEP_MS, pruneUpdateCache } from "./updateCache.ts";
 import {
   DEFAULT_MAX_IN_MEMORY_ED25519_BYTES,
   assertManifestArtifactVersionConsistency,
@@ -121,6 +122,8 @@ export interface ElectronUpdaterAdapterOptions {
     info: DownloadedUpdateInfo,
     request: QuitAndInstallRequest,
   ) => QuitAndInstallOutcome | Promise<QuitAndInstallOutcome>;
+  /** Cached files an installer of an earlier app process may still read (kept by every cache prune). */
+  readonly protectedCacheFiles?: () => Promise<readonly string[]>;
 }
 
 interface PendingOffer {
@@ -328,6 +331,8 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
   private checkInFlight = false;
   private downloadInFlight = false;
   private installInFlight = false;
+  /** The artifact an install handed to a helper that may still read it after this app exits (kept in the cache). */
+  private handedOffFile: string | null = null;
 
   constructor(options: ElectronUpdaterAdapterOptions) {
     if (
@@ -871,6 +876,10 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         signatureVerified,
       };
       emitProgress(100);
+      // One artifact in the cache: older releases and partial downloads of other offers go (an artifact handed to a
+      // waiting helper stays).
+      const protectedFiles = (await this.options.protectedCacheFiles?.().catch(() => null)) ?? [];
+      await pruneUpdateCache({ cacheDir, keep: [finalPath, this.handedOffFile, ...protectedFiles], partialMaxAgeMs: 0, now: Date.now(), mayContinue: () => true });
       this.emit("update-downloaded", downloadedInfo);
       return [finalPath];
     } catch (error) {
@@ -950,7 +959,10 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         if (this.options.onBeforeQuitAndInstall !== undefined) {
           await this.options.onBeforeQuitAndInstall(downloaded.file, downloaded.info);
         }
-        return await this.options.installUpdate(downloaded.file, downloaded.info, request);
+        const outcome = await this.options.installUpdate(downloaded.file, downloaded.info, request);
+        // The first handoff wins: a later request only joins it, its helper still reads the first artifact.
+        if (outcome !== "deferred" && this.handedOffFile === null) this.handedOffFile = downloaded.file;
+        return outcome;
       } else if (this.options.nativeAutoUpdater !== undefined) {
         if (this.options.verifyDownloadedArtifact !== undefined) {
           await this.options.verifyDownloadedArtifact(downloaded.file, downloaded.info);
@@ -968,6 +980,14 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     } finally {
       this.installInFlight = false;
     }
+  }
+
+  /** Startup: drops every cached artifact except the one waiting to install, and partial downloads gone stale. */
+  async pruneCache(): Promise<readonly string[]> {
+    if (this.downloadInFlight) return [];
+    const keep = [this.lastDownloaded?.file, this.handedOffFile, ...((await this.options.protectedCacheFiles?.()) ?? [])];
+    const now = this.options.now?.() ?? Date.now();
+    return pruneUpdateCache({ cacheDir: this.options.cacheDir, keep, partialMaxAgeMs: PARTIAL_DOWNLOAD_KEEP_MS, now, mayContinue: () => !this.downloadInFlight });
   }
 }
 

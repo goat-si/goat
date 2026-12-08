@@ -1,0 +1,242 @@
+use super::*;
+use std::cell::RefCell;
+
+/// A server record that a fake stop/start moves between versions; nothing real runs.
+struct Fake {
+    running: RefCell<Option<String>>,
+    events: RefCell<Vec<String>>,
+    stop_fails: bool,
+    busy: u64,
+    /// Binaries whose start fails outright (spawn error).
+    start_fails: Vec<&'static str>,
+    /// What a start of this binary brings up (None: it never answers).
+    starts: Vec<(&'static str, Option<&'static str>)>,
+    /// A keepalive loop brings this version up as soon as the old server stops.
+    keepalive: Option<&'static str>,
+}
+
+impl Fake {
+    fn new(starts: Vec<(&'static str, Option<&'static str>)>) -> Self {
+        Self {
+            running: RefCell::new(Some("goat2-v0.4.0".into())),
+            events: RefCell::new(Vec::new()),
+            stop_fails: false,
+            busy: 0,
+            start_fails: Vec::new(),
+            starts,
+            keepalive: None,
+        }
+    }
+}
+
+impl UnmanagedHost for Fake {
+    fn busy_threads(&self) -> Result<u64, String> {
+        Ok(self.busy)
+    }
+    fn stop(&self, pid: u32) -> Result<(), String> {
+        self.events.borrow_mut().push(format!("stop {pid}"));
+        if self.stop_fails {
+            return Err("pid 7 named in host.json does not answer as that server".into());
+        }
+        *self.running.borrow_mut() = self.keepalive.map(str::to_owned);
+        Ok(())
+    }
+    fn start(&self, exe: &Path) -> Result<(), String> {
+        let exe = exe.to_string_lossy().into_owned();
+        self.events.borrow_mut().push(format!("start {exe}"));
+        if self.start_fails.contains(&exe.as_str()) {
+            return Err("No such file or directory (os error 2)".into());
+        }
+        if let Some((_, version)) = self.starts.iter().find(|(path, _)| *path == exe)
+            && self.running.borrow().is_none()
+        {
+            *self.running.borrow_mut() = version.map(str::to_owned);
+        }
+        Ok(())
+    }
+    fn running_version(&self) -> Option<String> {
+        self.running.borrow().clone()
+    }
+    fn pause(&self, _wait: std::time::Duration) {}
+}
+
+const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[test]
+fn the_old_server_is_stopped_and_the_new_version_started_in_its_place() {
+    let fake = Fake::new(vec![("/v/0.5.0/goat2-host", Some("goat2-v0.5.0"))]);
+    let done = restart_unmanaged(
+        &fake,
+        7,
+        Path::new("/v/0.5.0/goat2-host"),
+        Some(Path::new("/v/0.4.0/goat2-host")),
+        "goat2-v0.5.0",
+        WAIT,
+    );
+    assert_eq!(done, Ok(()));
+    assert_eq!(
+        *fake.events.borrow(),
+        ["stop 7", "start /v/0.5.0/goat2-host"]
+    );
+}
+
+#[test]
+fn a_keepalive_that_starts_the_new_version_first_is_enough() {
+    let mut fake = Fake::new(Vec::new());
+    fake.keepalive = Some("goat2-v0.5.0");
+    let done = restart_unmanaged(
+        &fake,
+        7,
+        Path::new("/v/0.5.0/goat2-host"),
+        None,
+        "goat2-v0.5.0",
+        WAIT,
+    );
+    assert_eq!(done, Ok(()));
+    assert_eq!(*fake.events.borrow(), ["stop 7"]);
+}
+
+#[test]
+fn a_new_version_that_never_answers_gets_the_previous_binary_started_again() {
+    let fake = Fake::new(vec![
+        ("/v/0.5.0/goat2-host", None),
+        ("/v/0.4.0/goat2-host", Some("goat2-v0.4.0")),
+    ]);
+    let failed = restart_unmanaged(
+        &fake,
+        7,
+        Path::new("/v/0.5.0/goat2-host"),
+        Some(Path::new("/v/0.4.0/goat2-host")),
+        "goat2-v0.5.0",
+        WAIT,
+    )
+    .unwrap_err();
+    assert!(
+        failed.contains("did not answer on goat2-v0.5.0"),
+        "{failed}"
+    );
+    assert!(
+        failed.contains("previous binary was started again"),
+        "{failed}"
+    );
+    assert_eq!(fake.running_version().as_deref(), Some("goat2-v0.4.0"));
+}
+
+#[test]
+fn a_new_binary_that_cannot_start_gets_the_previous_binary_started_again() {
+    let mut fake = Fake::new(vec![("/v/0.4.0/goat2-host", Some("goat2-v0.4.0"))]);
+    fake.start_fails = vec!["/v/0.5.0/goat2-host"];
+    let failed = restart_unmanaged(
+        &fake,
+        7,
+        Path::new("/v/0.5.0/goat2-host"),
+        Some(Path::new("/v/0.4.0/goat2-host")),
+        "goat2-v0.5.0",
+        WAIT,
+    )
+    .unwrap_err();
+    assert!(failed.contains("could not start goat2-v0.5.0"), "{failed}");
+    assert!(
+        failed.contains("previous binary was started again."),
+        "{failed}"
+    );
+    assert_eq!(fake.running_version().as_deref(), Some("goat2-v0.4.0"));
+}
+
+#[test]
+fn a_server_with_working_threads_is_never_stopped() {
+    let mut fake = Fake::new(vec![("/v/0.5.0/goat2-host", Some("goat2-v0.5.0"))]);
+    fake.busy = 2;
+    let failed = restart_unmanaged(
+        &fake,
+        7,
+        Path::new("/v/0.5.0/goat2-host"),
+        None,
+        "goat2-v0.5.0",
+        WAIT,
+    )
+    .unwrap_err();
+    assert!(failed.contains("2 threads are working"), "{failed}");
+    assert!(
+        fake.events.borrow().is_empty(),
+        "nothing stopped or started"
+    );
+}
+
+#[test]
+fn a_server_that_cannot_be_stopped_is_left_running() {
+    let mut fake = Fake::new(vec![("/v/0.5.0/goat2-host", Some("goat2-v0.5.0"))]);
+    fake.stop_fails = true;
+    let failed = restart_unmanaged(
+        &fake,
+        7,
+        Path::new("/v/0.5.0/goat2-host"),
+        None,
+        "goat2-v0.5.0",
+        WAIT,
+    )
+    .unwrap_err();
+    assert!(
+        failed.starts_with("Could not stop the running server"),
+        "{failed}"
+    );
+    assert_eq!(*fake.events.borrow(), ["stop 7"]);
+    assert_eq!(fake.running_version().as_deref(), Some("goat2-v0.4.0"));
+}
+
+#[test]
+fn restart_unmanaged_needs_yes() {
+    let err = Options::parse(vec![
+        "--restart-unmanaged".into(),
+        "--base-url".into(),
+        "https://example.com/releases/".into(),
+    ])
+    .unwrap_err();
+    assert!(err.contains("needs --yes"), "{err}");
+}
+
+#[test]
+fn an_update_past_its_deadline_never_restarts_a_server() {
+    assert!(refuse_past_deadline(None, u64::MAX).is_ok());
+    assert!(refuse_past_deadline(Some(1_000), 1_000).is_ok());
+    let late = refuse_past_deadline(Some(1_000), 1_001).unwrap_err();
+    assert!(late.contains("past its deadline"), "{late}");
+    let parsed = Options::parse(vec![
+        "--yes".into(),
+        "--not-after-ms".into(),
+        "1796452286577".into(),
+        "--base-url".into(),
+        "https://example.com/releases/".into(),
+    ])
+    .unwrap();
+    assert_eq!(parsed.not_after_ms, Some(1_796_452_286_577));
+}
+
+/// The Update dialog's apply: the restart waits for its host's go (written after the apply
+/// answered), never longer than the bound.
+#[test]
+fn an_update_waits_for_its_go_file_and_never_long() {
+    let polls = std::cell::Cell::new(0u32);
+    let mut slept = std::time::Duration::ZERO;
+    let go = wait_for_go(
+        || {
+            polls.set(polls.get() + 1);
+            polls.get() > 3
+        },
+        |d| slept += d,
+    );
+    assert!(go);
+    assert_eq!(slept, std::time::Duration::from_millis(750));
+    let mut slept = std::time::Duration::ZERO;
+    assert!(!wait_for_go(|| false, |d| slept += d));
+    assert_eq!(slept, GO_FILE_MAX_WAIT);
+    let parsed = Options::parse(vec![
+        "--yes".into(),
+        "--go-file".into(),
+        "/tmp/go".into(),
+        "--base-url".into(),
+        "https://example.com/releases/".into(),
+    ])
+    .unwrap();
+    assert!(parsed.go_file.as_deref().is_some_and(|p| p.ends_with("go")));
+}

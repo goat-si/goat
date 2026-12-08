@@ -9,7 +9,7 @@ import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { EnvironmentId, RunId, ThreadId } from "@goat/contracts";
 import { backgroundWorkHoldsCompletion } from "@goat/shared/orchestrationV2PendingBackgroundWork";
 import { keptResultPlace } from "@goat/shared/turnThreadTargets";
-import { use, useEffect, useState, useSyncExternalStore } from "react";
+import { use, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
 
 import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
@@ -19,8 +19,8 @@ import { cn } from "../../lib/cn";
 import { useQuietThreadShell } from "../../state/entities";
 import { useTurnItemDetail } from "../../state/queries";
 import {
+  createKnownMachinesSelector,
   type KnownMachines,
-  knownMachinesOf,
   lookupMobileTurnThread,
   type MobileTurnThreadTarget,
   TurnThreadTargetsContext,
@@ -63,12 +63,9 @@ function cardStatus(shell: EnvironmentThreadShell): CardStatus {
 
 /** The machines this phone knows through an environment (its fleet). */
 function useKnownMachines(environmentId: EnvironmentId): KnownMachines {
-  const snapshots = useSyncExternalStore(
-    subscribeMobileFleetSnapshots,
-    getMobileFleetSnapshots,
-    getMobileFleetSnapshots,
-  );
-  return knownMachinesOf(snapshots, String(environmentId));
+  const [select] = useState(createKnownMachinesSelector);
+  const read = useCallback(() => select(getMobileFleetSnapshots(), String(environmentId)), [select, environmentId]);
+  return useSyncExternalStore(subscribeMobileFleetSnapshots, read, read);
 }
 
 /** The cards for the threads run `runId` started or messaged; nothing when it reached none. */

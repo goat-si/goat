@@ -89,6 +89,8 @@ fn commit_input(work: &Path, paths: &[&str]) -> StackedActionInput {
         pr_body: None,
         pr_base_branch: None,
         pr_template_path: None,
+        pr_target_parent: false,
+        validated_fork_target: None,
         pr_draft: false,
     }
 }

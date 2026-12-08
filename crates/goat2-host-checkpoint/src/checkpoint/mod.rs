@@ -300,6 +300,23 @@ pub struct CheckpointService {
             tokio::sync::oneshot::Receiver<()>,
         )>,
     >,
+    /// Test-only barrier a run start awaits before it marks the start under way in its folder.
+    #[cfg(any(test, feature = "test-support"))]
+    test_mark_pause: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+    /// Test-only barrier a run start awaits right after it marked the start under way, before it
+    /// invalidates the thread's revert Undo.
+    #[cfg(any(test, feature = "test-support"))]
+    test_start_pause: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
     /// Test-only barrier invoked inside `restore_ref` after `RestoringGuard` + `check_idle` and
     /// before `restore_worktree_to_commit`, to prove run starts block until restore completes.
     #[cfg(any(test, feature = "test-support"))]
@@ -489,6 +506,10 @@ impl CheckpointService {
             #[cfg(any(test, feature = "test-support"))]
             test_seal_pause: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
+            test_mark_pause: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            test_start_pause: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
             test_restore_pause: Mutex::new(None),
             #[cfg(test)]
             live_capture_count: std::sync::atomic::AtomicUsize::new(0),
@@ -521,7 +542,8 @@ impl CheckpointService {
     }
 
     /// Host shutdown (GOAT 1 EffectWorkerDaemon interrupts its scoped effects on shutdown): no new
-    /// end-of-run seal starts; the ones in flight get [SEAL_SHUTDOWN_WAIT] to finish, then are
+    /// end-of-run seal or spawned pre-run checkpoint ([Self::spawn_before_run]) starts; the ones in
+    /// flight get [SEAL_SHUTDOWN_WAIT] to finish, then are
     /// stopped (fenced before their next side effect and cancelled) and awaited. When this
     /// returns no seal of this service runs any more, so the host may let its store go and the
     /// next host owns the folders, refs and index files alone.
@@ -596,6 +618,72 @@ impl CheckpointService {
         {
             let pause = self
                 .test_seal_pause
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some((entered, release)) = pause {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+        }
+    }
+
+    /// Holds the next run start right after it marked the start under way, before the revert Undo
+    /// is invalidated and the undo refs are archived: answers (entered, release).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_start_pause(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self
+            .test_start_pause
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    /// Holds the next run start before it marks the start under way in its folder: answers
+    /// (entered, release).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_mark_pause(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self
+            .test_mark_pause
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    async fn mark_pause_point(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let pause = self
+                .test_mark_pause
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some((entered, release)) = pause {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+        }
+    }
+
+    async fn start_pause_point(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let pause = self
+                .test_start_pause
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
@@ -684,6 +772,7 @@ impl CheckpointService {
     /// guard drops; checked and marked under the `restoring` lock, so a restore either sees the mark
     /// and waits for it, or was there first and this start waited for it.
     async fn enter_start(&self, cwd: &str) -> Option<StartingGuard<'_>> {
+        self.mark_pause_point().await;
         if cwd.trim().is_empty() {
             return None;
         }
@@ -1085,6 +1174,80 @@ impl CheckpointService {
         // same folder, one inside it or one around it, even if the restore runs longer than the 5 s
         // baseline budget (R2 P1-1); a restore that begins meanwhile waits for this start (#3703).
         let _starting = self.enter_start(cwd).await;
+        self.before_run_marked(thread, cwd, run_id, previous).await;
+    }
+
+    /// [Self::before_run_with] on its own task, tracked with the end-of-run seals: host shutdown
+    /// waits for it (bounded), then stops it at its next await, so none runs after
+    /// [Self::shutdown] returns. The start is marked under way in its folder first
+    /// ([StartTask::marked]); then `after`, the checkpoint of an earlier start of the same thread
+    /// that is still running, is waited for, so one thread's checkpoints run in order.
+    pub fn spawn_before_run(
+        self: &Arc<Self>,
+        thread: &ThreadId,
+        cwd: &str,
+        run_id: &RunId,
+        previous: PreviousRun,
+        after: Option<StartTask>,
+    ) -> StartTask {
+        let (marked_tx, marked) = tokio::sync::oneshot::channel::<()>();
+        let (done_tx, done) = tokio::sync::oneshot::channel::<()>();
+        let (registered_tx, registered) = tokio::sync::oneshot::channel::<()>();
+        let this = Arc::clone(self);
+        let (thread, cwd, run_id) = (thread.clone(), cwd.to_owned(), run_id.clone());
+        let mut stop_rx = self.stopped.subscribe();
+        let task = tokio::spawn(async move {
+            // Dropped when the task ends, however it ends: [StartTask::finished] returns then.
+            let _done = done_tx;
+            if registered.await.is_err() {
+                return;
+            }
+            tokio::select! {
+                () = async {
+                    let _starting = this.enter_start(&cwd).await;
+                    let _ = marked_tx.send(());
+                    if let Some(mut earlier) = after {
+                        earlier.finished().await;
+                    }
+                    this.before_run_marked(&thread, &cwd, &run_id, previous).await;
+                } => {}
+                () = until_stopped(&mut stop_rx) => {}
+            }
+        });
+        let mut task = Some(task);
+        {
+            let mut state = self.seal_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.closing && !self.fenced() {
+                state.tasks.retain(|task| !task.is_finished());
+                state.tasks.extend(task.take());
+            }
+        }
+        match task {
+            // Shutdown came first: the task never starts (`registered_tx` is dropped).
+            Some(task) => task.abort(),
+            None => {
+                let _ = registered_tx.send(());
+            }
+        }
+        StartTask {
+            marked: Some(marked),
+            done: Some(done),
+        }
+    }
+
+    /// The pre-run checkpoint once the start is marked under way in its folder.
+    async fn before_run_marked(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        run_id: &RunId,
+        previous: PreviousRun,
+    ) {
+        self.start_pause_point().await;
+        // A stopped service (its host shut down) touches no ref or index of the next host.
+        if self.fenced() {
+            return;
+        }
         // A new run start: an Undo can no longer re-apply a revert it took back (its undo ref goes).
         self.update_reverts(thread, reverts::Reverts::run_started);
         // Preserve any prior rollback undo snapshot into a 30-day rescue ref before deleting the
@@ -3114,6 +3277,32 @@ async fn empty_commit(cwd: &Path) -> Result<String, GitError> {
 /// Resolves once the service's shutdown stopped its seals (see [CheckpointService::shutdown]).
 async fn until_stopped(stopped: &mut tokio::sync::watch::Receiver<bool>) {
     let _ = stopped.wait_for(|s| *s).await;
+}
+
+/// A run's pre-run checkpoint on its own task ([CheckpointService::spawn_before_run]).
+pub struct StartTask {
+    marked: Option<tokio::sync::oneshot::Receiver<()>>,
+    done: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+impl StartTask {
+    /// Waits until the start is marked under way in its folder (a restore that begins later waits
+    /// for this checkpoint to end), or until the task ended without marking it.
+    pub async fn marked(&mut self) {
+        if let Some(marked) = self.marked.as_mut() {
+            let _ = marked.await;
+            self.marked = None;
+        }
+    }
+
+    /// Waits for the checkpoint task's end (its work done, or stopped by shutdown).
+    pub async fn finished(&mut self) {
+        if let Some(done) = self.done.as_mut() {
+            let _ = done.await;
+            self.done = None;
+            self.marked = None;
+        }
+    }
 }
 
 #[derive(Default)]

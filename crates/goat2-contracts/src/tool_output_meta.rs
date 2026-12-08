@@ -246,6 +246,40 @@ pub struct CompactThreadEntry {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
+/// GOAT 2 (owner 2026-12-08): the artifact an `artifact.create` / `update` / `promote` (or another
+/// artifact path) answered with, so the timeline's artifact chip and its click survive a reload
+/// without reading the call's kept output. Ids, the version number, the kind and the title only;
+/// never the text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactArtifactRef {
+    pub artifact_id: String,
+    /// The version the call answered with (`version.version`, else the artifact's latest).
+    #[ts(type = "number")]
+    #[schemars(with = "f64")]
+    pub version: serde_json::Number,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub kind: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub title: Option<String>,
+    /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
 /// v1 `ToolOutputSettle`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -606,6 +640,15 @@ pub struct CompactToolOutput {
     #[ts(optional)]
     #[schemars(with = "ScreenRunMeta")]
     pub screen_run: Option<ScreenRunMeta>,
+    /// GOAT 2: the artifact an artifact path answered with ([CompactArtifactRef]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "CompactArtifactRef")]
+    pub artifact: Option<CompactArtifactRef>,
     /// Keys from a newer build, kept as written. Writers (lane B's port of v1
     /// `compactDynamicToolOutput`) emit only v1's keys, so extras appear only from a newer build;
     /// they count toward the 8 KiB bound, and one that repeats a typed key is refused on write.
@@ -675,8 +718,13 @@ pub fn compact_tool_output_is_writable(value: &CompactToolOutput) -> bool {
                 .flatten()
                 .all(|t| clear(&t.extra, keys::SCREEN_TARGET))
     });
+    let artifact = value
+        .artifact
+        .as_ref()
+        .is_none_or(|a| clear(&a.extra, keys::ARTIFACT));
     clear(&value.extra, keys::TOP)
         && canonical(&value.status)
+        && artifact
         && html
         && app
         && thread
@@ -759,7 +807,9 @@ mod keys {
         "innerCalls",
         "innerCallsTotal",
         "screenRun",
+        "artifact",
     ];
+    pub const ARTIFACT: &[&str] = &["artifactId", "version", "kind", "title"];
     pub const HTML: &[&str] = &["attachmentId", "title", "height", "mode"];
     pub const APP: &[&str] = &[
         "attachmentId",

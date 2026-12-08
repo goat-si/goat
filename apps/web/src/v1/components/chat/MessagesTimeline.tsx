@@ -17,6 +17,7 @@ import { timelineHeadingPins } from "./timelineHeadingPins";
 import { useSelectedTimelineRowIndices } from "./timelineSelection";
 import { useSentCallReveal } from "./useSentCallReveal";
 import { TurnThreadCardsRow } from "./TurnThreadCards";
+import { TurnArtifactCardsRow } from "../../seam/components/chat/TurnArtifactCards";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { MarkdownFindContext } from "./markdownFindContext";
 import { useChatCanvas } from "./ChatCanvasContext";
@@ -1563,6 +1564,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                 row.kind === "cloud-run" ||
                 row.kind === "event" ||
                 row.kind === "thread-cards" ||
+                row.kind === "artifact-cards" ||
                 row.kind === "attempt-fold" ||
                 row.kind === "sent-message" ||
                 row.kind === "html-render" ||
@@ -1620,6 +1622,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "cloud-run" ? <CloudRunTimelineRow row={row} /> : null}
       {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
       {row.kind === "thread-cards" ? <TurnThreadCardsRow row={row} /> : null}
+      {row.kind === "artifact-cards" ? <TurnArtifactCardsRow row={row} /> : null}
     </div>
   );
 });

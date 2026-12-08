@@ -1053,9 +1053,247 @@
         }
       ]
     },
+    "EnvironmentThemeRecord": {
+      "description": "Stored environment theme definition.",
+      "properties": {
+        "appearance": {
+          "type": "string"
+        },
+        "colors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "css": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "variants": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariants"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "appearance",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "EnvironmentThemeVariants": {
+      "description": "Optional light/dark color role variants for an environment theme.",
+      "properties": {
+        "dark": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "light": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Epoch": {
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
+    },
+    "FleetRoutingRequest": {
+      "description": "One Fleet > Routing step on the machine named by the frame.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Remote MCP Connect status and its client tokens (`GET /api/fleet/remote-mcp/status`).",
+          "properties": {
+            "kind": {
+              "const": "remoteMcpStatus",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turn Remote MCP Connect on or off, or change its default scope\n(`POST /api/fleet/remote-mcp/settings`).",
+          "properties": {
+            "defaultScope": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabled": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "remoteMcpSettings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Create one client token (`POST /api/fleet/remote-mcp/grants`). The answer carries the token\nonce, for the person to paste into their MCP client.",
+          "properties": {
+            "confirmAutonomous": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "remoteMcpGrant",
+              "type": "string"
+            },
+            "label": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "scope": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "ttlDays": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "label",
+            "scope",
+            "ttlDays"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Revoke one client token (`POST /api/fleet/remote-mcp/revoke`).",
+          "properties": {
+            "grantId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "remoteMcpRevoke",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "grantId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turn Remote MCP Connect off and revoke every client token\n(`POST /api/fleet/remote-mcp/revoke-all`).",
+          "properties": {
+            "kind": {
+              "const": "remoteMcpRevokeAll",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Managed relay, Tailscale, OpenCodex and CLI proxy status (`GET /api/fleet/runtime-status`).",
+          "properties": {
+            "kind": {
+              "const": "runtimeStatus",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Tailscale proxy routing, the CLI proxy switch and its endpoint\n(`POST /api/fleet/routing-settings`). An empty `cliProxyEndpoint` clears it; the endpoint is\nchecked there, fail-closed (loopback or Tailscale only).",
+          "properties": {
+            "cliProxyEnabled": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "cliProxyEndpoint": {
+              "maxLength": 256,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "routingSettings",
+              "type": "string"
+            },
+            "tailscaleProxyRouting": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "FollowUpModeKnown": {
       "enum": [
@@ -1235,10 +1473,99 @@
     },
     "IssueSearchInput": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "createdSince"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "offset"
+              ]
+            },
+            "properties": {
+              "assignedToMe": {
+                "const": false
+              },
+              "labels": {
+                "maxItems": 0
+              },
+              "page": {
+                "const": 1
+              },
+              "query": {
+                "const": ""
+              },
+              "state": {
+                "const": "open"
+              }
+            },
+            "required": [
+              "expectedAccountId",
+              "expectedHost",
+              "expectedRepository"
+            ]
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "expectedAccountId"
+                ]
+              },
+              {
+                "required": [
+                  "expectedHost"
+                ]
+              },
+              {
+                "required": [
+                  "expectedRepository"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "createdSince"
+            ]
+          }
+        }
+      ],
       "description": "Repository-scoped issue search; filters are interpreted by the host, never as raw qualifiers.",
       "properties": {
         "assignedToMe": {
           "type": "boolean"
+        },
+        "createdSince": {
+          "description": "A first-page-only, viewer-authored creation search for reconciling an uncertain create.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+          "type": "string"
+        },
+        "expectedAccountId": {
+          "description": "Viewer identity from the original create attempt, checked under the search credential.",
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+          "type": "string"
+        },
+        "expectedHost": {
+          "description": "Expected checkout origin for a reconciliation search.",
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+          "type": "string"
+        },
+        "expectedRepository": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+          "type": "string"
         },
         "labels": {
           "items": {
@@ -1281,6 +1608,248 @@
       "enum": [
         "open",
         "closed"
+      ],
+      "type": "string"
+    },
+    "IssueWriteInput": {
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "state"
+              },
+              "state": {
+                "const": "open"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stateReason": {
+                "const": "reopened"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "state"
+              },
+              "state": {
+                "const": "closed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stateReason": {
+                "enum": [
+                  "completed",
+                  "not_planned"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "update"
+              }
+            }
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "title"
+                ]
+              },
+              {
+                "required": [
+                  "body"
+                ]
+              },
+              {
+                "required": [
+                  "labels"
+                ]
+              },
+              {
+                "required": [
+                  "assignees"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "capabilities",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "candidates",
+              "type": "string"
+            },
+            "query": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "assignees": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 30,
+              "type": "array"
+            },
+            "body": {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            "kind": {
+              "const": "create",
+              "type": "string"
+            },
+            "labels": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 30,
+              "type": "array"
+            },
+            "title": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "title",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "maxLength": 65536,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "kind": {
+              "const": "comment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "assignees": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 30,
+              "type": "array"
+            },
+            "body": {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            "kind": {
+              "const": "update",
+              "type": "string"
+            },
+            "labels": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 30,
+              "type": "array"
+            },
+            "title": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "state",
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/IssueWriteState"
+            },
+            "stateReason": {
+              "$ref": "#/$defs/IssueWriteStateReason"
+            }
+          },
+          "required": [
+            "kind",
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "IssueWriteState": {
+      "enum": [
+        "open",
+        "closed"
+      ],
+      "type": "string"
+    },
+    "IssueWriteStateReason": {
+      "enum": [
+        "completed",
+        "not_planned",
+        "reopened"
       ],
       "type": "string"
     },
@@ -6088,6 +6657,74 @@
     },
     {
       "additionalProperties": false,
+      "description": "Read this machine's appearance settings (Settings > Appearance;\n`<dataDir>/settings/client.json`): theme mode, active palette, imported themes and the\nagent-owned environment theme and machine color. Answered by `command_result` with\n`value.appearance`. Local UI connections only; clients send it only when\n`host_status.appearanceSync` is true.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "read_appearance",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Save the person's appearance change from Settings > Appearance: `themeMode`\n(`system`, `light` or `dark`), `themeId` (the active palette; null or a blank id\nclears it, an id is trimmed) and `customThemes` (the whole list of imported themes,\nreplaced). Absent fields stay as saved; the agent-owned `environmentTheme` and\n`machineColor` (`appearance.theme_set`, `machine.color_set`) are never changed here.\nThe host checks every field first ([crate::MAX_CUSTOM_THEMES] themes with unique ids,\nsafe colors, sanitized CSS) and refuses invalid input `invalid_params`, and a settings\nfile it cannot safely overwrite `not_available`; nothing is written then. Otherwise it\nwrites the file atomically, answers `command_result` with the saved\n`value.appearance`, and sends `appearance_updated` to every local UI connection. Local\nUI connections only, sent only when `host_status.appearanceSync` is true.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "customThemes": {
+          "items": {
+            "$ref": "#/$defs/EnvironmentThemeRecord"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "themeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "themeMode": {
+          "type": "string"
+        },
+        "type": {
+          "const": "update_appearance",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.",
       "properties": {
         "subId": {
@@ -7178,6 +7815,17 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "runtimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bot thread's runtime mode (`BotProfile.runtimeMode`): absent leaves it\nunchanged. Applied to the bot's own thread like a runtime mode picked in its chat."
         },
         "tools": {
           "anyOf": [
@@ -9362,6 +10010,10 @@
           "description": "When true, also consult the linked/open PR for the current branch (default false: zero\nforge I/O on passive status reads).",
           "type": "boolean"
         },
+        "includeRepositoryParent": {
+          "description": "Explicitly read the primary GitHub remote's fork parent.",
+          "type": "boolean"
+        },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
         },
@@ -9369,6 +10021,10 @@
           "description": "Request PR templates from this base branch; an empty string selects the default base.",
           "maxLength": 256,
           "type": "string"
+        },
+        "prTemplatesTargetParent": {
+          "description": "Resolve the template base in the verified fork parent repository.",
+          "type": "boolean"
         },
         "refreshUpstream": {
           "description": "When true, run an isolated non-interactive upstream fetch before reading local status\nso `behindCount` reflects recent remote pushes (default false).",
@@ -9490,6 +10146,10 @@
           "type": "string"
         },
         "prDraft": {
+          "type": "boolean"
+        },
+        "prTargetParent": {
+          "description": "Create in the verified fork parent rather than the primary remote.",
           "type": "boolean"
         },
         "prTemplatePath": {
@@ -12294,6 +12954,39 @@
     },
     {
       "additionalProperties": false,
+      "description": "Fleet > Routing on another Pen-linked machine (only sent with `machine`, when\n`host_status.remoteFleetRouting`): one Remote MCP Connect step of that machine, the same as its\nlocal `/api/fleet/remote-mcp/*` route of that name. Answer: `command_result` with `fleetRouting`\n(that route's JSON; a new client token once, never kept). Closed; never echoes input.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/FleetRoutingRequest"
+        },
+        "type": {
+          "const": "fleet_routing",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Settings > Devices on another Pen-linked machine (only sent when\n`host_status.remoteDevices`): one step of that machine's device service, the same as its local\n`/api/device/*` route of that name. Answer: `command_result` with `deviceSettings` (that route's JSON). Reads\nrun again on a repeat; setup changes are keyed writes. Closed; never echoes input.",
       "properties": {
         "clientRequestId": {
@@ -13128,6 +13821,17 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "runtimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bot thread's runtime mode (`BotProfile.runtimeMode`): absent leaves it\nunchanged. Applied to the bot's own thread like a runtime mode picked in its chat."
         },
         "type": {
           "const": "create_bot",
@@ -16351,6 +17055,101 @@
         "reqId",
         "clientRequestId",
         "cwd",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "required": [
+              "expectedAccountId"
+            ]
+          },
+          "if": {
+            "properties": {
+              "input": {
+                "properties": {
+                  "kind": {
+                    "const": "capabilities"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "input": {
+                "properties": {
+                  "kind": {
+                    "const": "create"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "issue": {
+                "properties": {
+                  "number": {
+                    "const": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "description": "Issue repository operations use number 1 as a placeholder for capabilities, candidates and creation.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "expectedAccountId": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/IssueWriteInput"
+        },
+        "issue": {
+          "$ref": "#/$defs/IssueRef"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "issue_write",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "issue",
         "input"
       ],
       "type": "object"

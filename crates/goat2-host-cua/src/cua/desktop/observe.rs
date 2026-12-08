@@ -38,8 +38,8 @@ use super::tree_state::{
     NAMED_BY_TEXT_ROLES, parse_desktop_tree_state, parse_desktop_tree_state_structured,
 };
 use super::window_replace::{
-    GhostWindowResolution, WindowReplacedNotice, ghost_window_gone_error, is_ghost_empty_state,
-    resolve_ghost_window,
+    GHOST_FADE_POLL_STEPS_MS, GhostWindowResolution, WindowReplacedNotice, ghost_window_gone_error,
+    is_ghost_empty_state, resolve_ghost_window, should_poll_fading_ghost,
 };
 use super::windows::{
     PRIMITIVE_RESULT_TOO_LARGE, WindowEntry, check_window_reply_state, other_windows_of,
@@ -839,7 +839,25 @@ pub async fn run_observe(
         && is_ghost_empty_state(&state, filtered, has_query)
         && driver.now_ms() < call.deadline_ms
     {
-        let windows = listed_windows(driver, bound.pid, call.deadline_ms).await?;
+        let mut windows = listed_windows(driver, bound.pid, call.deadline_ms).await?;
+        // NEW-P2-CUA-N1-RACE: during AppKit's ~500ms `orderOut:` fade, AX detaches before
+        // `CGWindowListCopyWindowInfo` drops `is_on_screen`. Re-poll briefly (bounded by deadline)
+        // for an authoritative `!is_on_screen` / absent closure signal; never rebind or evict
+        // while `bound.window_id` remains live on-screen.
+        for &step_ms in GHOST_FADE_POLL_STEPS_MS {
+            if !should_poll_fading_ghost(bound, &state, windows.as_deref()) {
+                break;
+            }
+            let remaining = call.deadline_ms.saturating_sub(driver.now_ms());
+            if remaining <= 0 {
+                break;
+            }
+            driver.sleep_ms(step_ms.min(remaining)).await;
+            if driver.now_ms() >= call.deadline_ms {
+                break;
+            }
+            windows = listed_windows(driver, bound.pid, call.deadline_ms).await?;
+        }
         match resolve_ghost_window(bound, &state, windows.as_deref(), allow_window_replace) {
             GhostWindowResolution::NotGhost => {}
             GhostWindowResolution::Rebind {

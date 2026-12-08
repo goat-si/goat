@@ -10,6 +10,7 @@ import type { CommandResult } from "../host/wire.ts";
 import { isAnonymousIdentity, useMachineIdentity } from "../identity/machineIdentity.ts";
 import { SECURITY_RED } from "../fleet/machineActions.tsx";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
+import { readLanConnections, waitForLanListener } from "./machines/lanConnectionsStore.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -94,7 +95,14 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   const feed = usePhonesFeed();
   // Without a GOAT account (PRD part10 done condition 3) the phone dials this machine over Tailscale and nothing pushes
   // to it: the QR says both. Unknown until the host answered identity_read, and then nothing is said.
-  const anonymous = isAnonymousIdentity(useMachineIdentity().state) === true;
+  const accountless = isAnonymousIdentity(useMachineIdentity().state);
+  const anonymous = accountless === true;
+  // Without an account this machine has no relay, so a phone reaches it only over Pen's direct listener on Tailscale
+  // or this network, which stays closed until the person turns connections on (docs/design/pen-lan-off.md rule 1;
+  // never on Windows, rule 3). Pairing then offers that choice instead of failing with the host's no-path refusal.
+  const [offer, setOffer] = useState<"lan" | "windows" | null>(null);
+  // The wait for Pen's listener after "Turn on and pair": Cancel and leaving the page abort it, so no invite follows.
+  const offerWait = useRef<AbortController | null>(null);
   const [invite, setInvite] = useState<PhoneInvite | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [note, setNote] = useState<string | null>(null);
@@ -113,6 +121,9 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   const openInvite = useRef<string | null>(null);
   openInvite.current = invite !== null && !scanned && left !== null ? invite.inviteId : null;
   const cancelInvite = useCallback(() => {
+    // Leaving the page also abandons a wait for Pen's listener (the unmount cleanup below runs this).
+    offerWait.current?.abort();
+    offerWait.current = null;
     const inviteId = openInvite.current;
     openInvite.current = null;
     if (inviteId !== null) void client.command({ type: "cancel_phone_invite", inviteId });
@@ -138,9 +149,81 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
     setBusy((s) => { const n = new Set(s); n.delete(key); return n; });
     if (text !== null) setNote(text);
   };
-  const pair = () => void run("invite", async () => {
+  // An invite made after the page went away (or the person cancelled) has no QR on screen: it is cancelled on the host.
+  const createInvite = async (signal: AbortSignal): Promise<CommandResult> => {
     const result = await client.command({ type: "create_phone_invite" });
-    if (result.ok && result.value?.phoneInvite) setInvite(result.value.phoneInvite);
+    const made = result.ok ? result.value?.phoneInvite : undefined;
+    if (signal.aborted) {
+      if (made) void client.command({ type: "cancel_phone_invite", inviteId: made.inviteId });
+      return result;
+    }
+    if (made) setInvite(made);
+    return result;
+  };
+  // Each pairing attempt owns offerWait's controller; Cancel, a new attempt and leaving the page abort it.
+  const startAttempt = () => {
+    offerWait.current?.abort();
+    const attempt = new AbortController();
+    offerWait.current = attempt;
+    return attempt;
+  };
+  const endAttempt = (attempt: AbortController) => {
+    if (offerWait.current === attempt) offerWait.current = null;
+  };
+  // One pairing at a time, from the status read through Turn on and pair to the invite (review r2): a second invite
+  // would replace the first at the host and leave a dead QR.
+  const pairing = busy.has("status") || busy.has("lan") || busy.has("invite");
+  const setBusyKey = (key: string, on: boolean) => setBusy((s) => {
+    const n = new Set(s);
+    if (on) n.add(key); else n.delete(key);
+    return n;
+  });
+  const pair = () => void (async () => {
+    if (pairing) return;
+    setNote(null);
+    const attempt = startAttempt();
+    // This connection's status, never the feed's null between a reconnect and the host's first status.
+    setBusyKey("status", true);
+    const read = await readLanConnections(client, undefined, attempt.signal);
+    setBusyKey("status", false);
+    if (read.kind === "aborted") return;
+    if (read.kind === "timeout") {
+      endAttempt(attempt);
+      setNote(webT("settings.devices.statusWait"));
+      return;
+    }
+    const lan = read.lan;
+    // An identity not read yet counts as no account: asking costs a click, guessing wrong loses the phone later.
+    if (accountless !== false && lan !== null) {
+      // Only a saved "on" counts: a live Add a machine lease ends within 10 minutes and an undecided setting (a node
+      // migrating) may be stored off, either of which would cut the phone off after pairing.
+      const blocked = lan.relayOnly ? (anonymous ? "windows" : null) : lan.setting === true ? null : "lan";
+      if (blocked !== null) {
+        endAttempt(attempt);
+        setOffer(blocked);
+        return;
+      }
+    }
+    setOffer(null);
+    await run("invite", () => createInvite(attempt.signal));
+    endAttempt(attempt);
+  })();
+  // The person's choice, saved as the same setting as Settings › Machines, so it outlives the pairing and the phone
+  // keeps reaching this machine. The invite waits for Pen's listener: one made before names no address.
+  const turnOnAndPair = () => void run("lan", async () => {
+    const wait = startAttempt();
+    const saved = await client.updateSettings({ lanConnections: true });
+    if (!saved.ok || wait.signal.aborted) return saved;
+    const listener = await waitForLanListener(client, undefined, wait.signal);
+    if (listener.kind === "aborted") return saved;
+    if (listener.kind !== "listening") {
+      endAttempt(wait);
+      setNote(listener.kind === "failed" ? webT("settings.devices.lanFailed", { message: listener.message }) : webT("settings.devices.lanTimeout"));
+      return saved;
+    }
+    setOffer(null);
+    const result = await createInvite(wait.signal);
+    endAttempt(wait);
     return result;
   });
   const remove = (targets: readonly PhoneRow[], question: string) => {
@@ -160,14 +243,30 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
             ? <button type="button" disabled={busy.has("remove")} style={{ ...BUTTON, ...t(13, 16, MUTED) }}
               onClick={() => remove(phones, phones.length === 1 ? webT("settings.devices.confirmRevokeOne") : webT("settings.devices.confirmRevokeMany", { count: phones.length }))}>{webT("settings.devices.revokeAllOthers")}</button>
             : null}
-          <button type="button" data-devices-pair="" disabled={busy.has("invite") || phones.length >= max} onClick={pair}
-            style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy.has("invite") || phones.length >= max ? 0.5 : 1 }}>
+          <button type="button" data-devices-pair="" disabled={pairing || phones.length >= max} onClick={pair}
+            style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: pairing || phones.length >= max ? 0.5 : 1 }}>
             <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}><path d="M12 5v14M5 12h14" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" /></svg>
             {webT("settings.devices.pairDevice")}
           </button>
         </div>
       </div>
       <div style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
+        {offer === "lan" && invite === null ? (
+          <div data-phone-lan-offer="" style={{ borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", flexDirection: "column", gap: 8, padding: 14 }}>
+            <div style={t(13, 18, INK, 500)}>{webT("settings.devices.lanOfferTitle")}</div>
+            <div style={t(12, 16, MUTED)}>{webT("settings.devices.lanOfferLine")}</div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              <button type="button" data-phone-lan-offer-accept="" disabled={busy.has("lan")} onClick={turnOnAndPair}
+                style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy.has("lan") ? 0.5 : 1 }}>{webT("settings.devices.lanOfferAction")}</button>
+              <button type="button" data-phone-lan-offer-cancel="" onClick={() => { offerWait.current?.abort(); setOffer(null); setNote(null); }}
+                style={{ ...BUTTON, ...t(13, 16, MUTED) }}>{webT("settings.devices.cancel")}</button>
+            </div>
+          </div>
+        ) : offer === "windows" ? (
+          <div data-phone-windows-sign-in="" style={{ ...t(12, 16, MUTED), borderBottom: "1px solid var(--goat2-line, #F0F0F0)", paddingBlock: 12, paddingInline: 14 }}>
+            {webT("settings.devices.windowsSignIn")}
+          </div>
+        ) : null}
         {invite !== null && left !== null ? (
           <div data-phone-invite="" style={{ alignItems: "center", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", gap: 16, padding: 14 }}>
             <V1QRCodeSvg value={invite.qr} size={148} level="M" marginSize={1} title={webT("settings.devices.qrTitle")} />
@@ -200,7 +299,7 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
               onClick={() => remove([phone], webT("settings.devices.confirmRemove", { name: phone.name }))}>{webT("settings.devices.removeAction")}</button>
           </div>
         ))}
-        {invite === null && feed.pairings.length === 0 && phones.length === 0
+        {invite === null && offer === null && feed.pairings.length === 0 && phones.length === 0
           ? <div style={{ ...t(12, 16, FAINT), paddingBlock: 12, paddingInline: 14 }}>{feed.phones === null ? (feed.unavailable ?? webT("settings.devices.reading")) : webT("settings.devices.empty")}</div>
           : null}
         {note === null ? null : <div role="alert" style={{ ...t(12, 16, SECURITY_RED), paddingBlock: 10, paddingInline: 14 }}>{note}</div>}

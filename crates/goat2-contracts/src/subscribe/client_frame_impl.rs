@@ -195,6 +195,9 @@ impl ClientFrame {
             | Self::DeviceSettings {
                 client_request_id, ..
             }
+            | Self::FleetRouting {
+                client_request_id, ..
+            }
             | Self::ListBots {
                 client_request_id, ..
             }
@@ -394,6 +397,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::IssueSearch {
+                client_request_id, ..
+            }
+            | Self::IssueWrite {
                 client_request_id, ..
             }
             | Self::PullRequestRunAction {

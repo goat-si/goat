@@ -69,6 +69,7 @@ import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { LiveVisualFullscreenDialog } from "./LiveVisualFullscreenDialog";
 import { SaveAsArtifactButton } from "./SaveAsArtifactButton";
+import { SavedArtifactChip } from "./TurnArtifactCards";
 import { buildLiveVisualArtifactHtml } from "./liveVisualArtifact";
 
 export interface LiveVisualFixRequest {
@@ -625,6 +626,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
               {props.isFinal ? (
                 <SaveAsArtifactButton
                   threadRef={props.threadRef}
+                  sourceKey={props.id}
                   title={displayTitle}
                   load={() => buildLiveVisualArtifactHtml(props.html, displayTitle, theme)}
                 />
@@ -744,6 +746,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
           onClose={() => setExpanded(false)}
         />
       ) : null}
+      {props.isFinal ? <SavedArtifactChip threadId={props.threadRef ? String(props.threadRef.threadId) : null} sourceKey={props.id} /> : null}
     </div>
   );
 });

@@ -20,10 +20,7 @@ impl Shared {
             let Some(turn) = state.turn.as_ref() else {
                 return false;
             };
-            if turn.turn_id != turn_id
-                || turn.prompt_seq != prompt_seq
-                || turn.prompt_settled.is_some()
-            {
+            if turn.turn_id != turn_id || turn.prompt_settled.is_some() {
                 return false;
             }
             // v1 `deferFinalizeForBackgroundWork`: a finished prompt with background tasks or
@@ -38,6 +35,61 @@ impl Shared {
                 }
                 Err(_) => false,
             };
+            if turn.prompt_seq != prompt_seq {
+                let turn = state.turn.as_mut().expect("turn");
+                turn.note_prompt_finished(prompt_seq, finished);
+                // An earlier steered prompt settled after a newer steer took over:
+                // - Clean finish -> settle its untainted steer batch as Completed immediately so a
+                //   later Stop cannot cancel it.
+                // - Error / cancelled / unfinished stop -> cancel its steer batch immediately so a
+                //   later Done on the newer steer can never falsely complete it.
+                if finished && !turn.interrupted {
+                    let completed_steers = turn.take_clean_steers_for_finished_prompt(prompt_seq);
+                    drop(guard);
+                    if !completed_steers.is_empty() {
+                        emit(
+                            self,
+                            EngineEvent::SteerUpdated {
+                                turn_id: turn_id.to_owned(),
+                                input_ids: completed_steers,
+                                status: SteerStatus::Completed,
+                            },
+                        );
+                    }
+                } else if !finished {
+                    let cancelled_steers = turn.take_steers_for_failed_prompt(prompt_seq);
+                    drop(guard);
+                    if !cancelled_steers.is_empty() {
+                        let reason = match &result {
+                            Err(err) => err.clone(),
+                            Ok(response) => {
+                                let stop = response
+                                    .get("stopReason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("cancelled");
+                                unfinished_stop_message(stop)
+                                    .unwrap_or("steered prompt was cancelled before finishing")
+                                    .to_owned()
+                            }
+                        };
+                        emit(
+                            self,
+                            EngineEvent::SteerUpdated {
+                                turn_id: turn_id.to_owned(),
+                                input_ids: cancelled_steers,
+                                status: SteerStatus::Cancelled { reason },
+                            },
+                        );
+                    }
+                }
+                return false;
+            }
+            state
+                .turn
+                .as_mut()
+                .expect("turn")
+                .note_prompt_finished(prompt_seq, finished);
+            let turn = state.turn.as_ref().expect("turn");
             if finished && !turn.interrupted {
                 let defers = self
                     .init
@@ -56,7 +108,7 @@ impl Shared {
                     let completed_steers = if turn.permission_decline_without_reply().is_some() {
                         Vec::new()
                     } else {
-                        std::mem::take(&mut turn.steered_inputs)
+                        turn.take_clean_steers_for_finished_prompt(prompt_seq)
                     };
                     if background_only {
                         turn.background_hold_armed = true;
@@ -342,28 +394,13 @@ impl Shared {
                 &mut out,
             );
             let turn = state.turn.as_mut().expect("turn");
-            if let Some(abort) = turn.prompt_abort.take() {
-                abort.abort();
-            }
+            turn.abort_prompts();
             state.emit_turn_token_usage(turn_id, None, &mut out);
             let turn = state.turn.as_mut().expect("turn");
-            let steered_inputs = std::mem::take(&mut turn.steered_inputs);
-            if !steered_inputs.is_empty() {
-                let status = match &outcome {
-                    TurnOutcome::Done => SteerStatus::Completed,
-                    TurnOutcome::Interrupted => SteerStatus::Cancelled {
-                        reason: "turn interrupted before steered prompt finished".into(),
-                    },
-                    TurnOutcome::Failed { reason } => SteerStatus::Cancelled {
-                        reason: reason.clone(),
-                    },
-                };
-                out.push(EngineEvent::SteerUpdated {
-                    turn_id: turn_id.to_owned(),
-                    input_ids: steered_inputs,
-                    status,
-                });
+            if turn_succeeded {
+                turn.note_prompt_finished(prompt_seq, true);
             }
+            emit_remaining_steers(turn_id, turn, &outcome, &mut out);
             let ordinal = turn.projector.next_ordinal();
             let _ = turn.settled_tx.send(true);
             state.ordinal = ordinal;
@@ -537,28 +574,13 @@ impl Shared {
                 &mut out,
             );
             let turn = state.turn.as_mut().expect("turn");
-            if let Some(abort) = turn.prompt_abort.take() {
-                abort.abort();
-            }
+            turn.abort_prompts();
             state.emit_turn_token_usage(turn_id, usage, &mut out);
             let turn = state.turn.as_mut().expect("turn");
-            let steered_inputs = std::mem::take(&mut turn.steered_inputs);
-            if !steered_inputs.is_empty() {
-                let status = match &outcome {
-                    TurnOutcome::Done => SteerStatus::Completed,
-                    TurnOutcome::Interrupted => SteerStatus::Cancelled {
-                        reason: "turn interrupted before steered prompt finished".into(),
-                    },
-                    TurnOutcome::Failed { reason } => SteerStatus::Cancelled {
-                        reason: reason.clone(),
-                    },
-                };
-                out.push(EngineEvent::SteerUpdated {
-                    turn_id: turn_id.to_owned(),
-                    input_ids: steered_inputs,
-                    status,
-                });
+            if turn_succeeded {
+                turn.note_prompt_finished(prompt_seq, true);
             }
+            emit_remaining_steers(turn_id, turn, &outcome, &mut out);
             let ordinal = turn.projector.next_ordinal();
             let _ = turn.settled_tx.send(true);
             state.ordinal = ordinal;
@@ -715,28 +737,10 @@ impl Shared {
                 &mut out,
             );
             let turn = state.turn.as_mut().expect("turn");
-            if let Some(abort) = turn.prompt_abort.take() {
-                abort.abort();
-            }
+            turn.abort_prompts();
             state.emit_turn_token_usage(turn_id, None, &mut out);
             let turn = state.turn.as_mut().expect("turn");
-            let steered_inputs = std::mem::take(&mut turn.steered_inputs);
-            if !steered_inputs.is_empty() {
-                let status = match &outcome {
-                    TurnOutcome::Done => SteerStatus::Completed,
-                    TurnOutcome::Interrupted => SteerStatus::Cancelled {
-                        reason: "turn interrupted before steered prompt finished".into(),
-                    },
-                    TurnOutcome::Failed { reason } => SteerStatus::Cancelled {
-                        reason: reason.clone(),
-                    },
-                };
-                out.push(EngineEvent::SteerUpdated {
-                    turn_id: turn_id.to_owned(),
-                    input_ids: steered_inputs,
-                    status,
-                });
-            }
+            emit_remaining_steers(turn_id, turn, &outcome, &mut out);
             let ordinal = turn.projector.next_ordinal();
             let _ = turn.settled_tx.send(true);
             state.ordinal = ordinal;
@@ -762,5 +766,84 @@ impl Shared {
             });
         }
         true
+    }
+}
+
+pub(super) fn emit_remaining_steers(
+    turn_id: &str,
+    turn: &mut ActiveTurn,
+    outcome: &TurnOutcome,
+    out: &mut Vec<EngineEvent>,
+) {
+    let remaining = std::mem::take(&mut turn.steered_inputs);
+    if remaining.is_empty() {
+        return;
+    }
+    match outcome {
+        TurnOutcome::Done => {
+            let mut completed = Vec::new();
+            let mut declined = Vec::new();
+            let mut unfinished = Vec::new();
+            for mut steer in remaining {
+                if steer.had_unresolved_decline {
+                    declined.append(&mut steer.input_ids);
+                } else if !steer.sent || !turn.succeeded_prompts.contains(&steer.prompt_seq) {
+                    unfinished.append(&mut steer.input_ids);
+                } else {
+                    completed.append(&mut steer.input_ids);
+                }
+            }
+            if !completed.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids: completed,
+                    status: SteerStatus::Completed,
+                });
+            }
+            if !declined.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids: declined,
+                    status: SteerStatus::Cancelled {
+                        reason:
+                            "steered prompt ended after tool permission was refused without a reply"
+                                .into(),
+                    },
+                });
+            }
+            if !unfinished.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids: unfinished,
+                    status: SteerStatus::Cancelled {
+                        reason: "turn ended before steered prompt finished".into(),
+                    },
+                });
+            }
+        }
+        TurnOutcome::Interrupted => {
+            let input_ids: Vec<InputId> = remaining.into_iter().flat_map(|s| s.input_ids).collect();
+            if !input_ids.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids,
+                    status: SteerStatus::Cancelled {
+                        reason: "turn interrupted before steered prompt finished".into(),
+                    },
+                });
+            }
+        }
+        TurnOutcome::Failed { reason } => {
+            let input_ids: Vec<InputId> = remaining.into_iter().flat_map(|s| s.input_ids).collect();
+            if !input_ids.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids,
+                    status: SteerStatus::Cancelled {
+                        reason: reason.clone(),
+                    },
+                });
+            }
+        }
     }
 }

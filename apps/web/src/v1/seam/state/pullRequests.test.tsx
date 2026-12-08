@@ -383,4 +383,79 @@ describe("pullRequests seam", () => {
       checksState: "passing",
     });
   });
+
+  it("notifies detail subscribers when one check changes status with the same count, body and summary", () => {
+    const atom = linkedPullRequestDetailAtom({
+      environmentId: GOAT2_ENVIRONMENT_ID,
+      input: { projectId: ProjectId.make("forge"), host: "github.com", repository: "goat-si/goat", number: 7712 },
+    });
+    const detailWith = (checks: WirePullRequestDetail["checks"], reviewers: WirePullRequestDetail["reviewers"] = []) => ({
+      pullRequest: PR_OPEN,
+      detail: { summary: PR_OPEN, body: "Same body", checks, reviewers },
+    });
+    recordThreadPullRequestObservations(
+      detailWith([{ name: "ci", status: "pending", description: null, url: null }]),
+      { cwd: "/repo" },
+    );
+    const seen: string[] = [];
+    const unmount = appAtomRegistry.mount(atom!);
+    const stop = appAtomRegistry.subscribe(atom!, (result) => {
+      if (AsyncResult.isSuccess(result)) seen.push(result.value.checks.map((check) => check.status).join(","));
+    });
+    try {
+      const first = appAtomRegistry.get(atom!);
+      expect(AsyncResult.isSuccess(first) && first.value.checks[0]?.status).toBe("pending");
+
+      recordThreadPullRequestObservations(
+        detailWith([{ name: "ci", status: "success", description: "All good", url: "https://ci.example/1" }]),
+        { cwd: "/repo" },
+      );
+      const updated = appAtomRegistry.get(atom!);
+      expect(AsyncResult.isSuccess(updated)).toBe(true);
+      if (AsyncResult.isSuccess(updated)) {
+        expect(updated.value.checks[0]).toMatchObject({ status: "success", description: "All good", url: "https://ci.example/1" });
+      }
+      expect(seen).toContain("success");
+
+      // A requested reviewer added on its own also reaches subscribers.
+      recordThreadPullRequestObservations(
+        detailWith(
+          [{ name: "ci", status: "success", description: "All good", url: "https://ci.example/1" }],
+          [{ login: "mira", name: null, avatarUrl: null }],
+        ),
+        { cwd: "/repo" },
+      );
+      const withReviewer = appAtomRegistry.get(atom!);
+      expect(AsyncResult.isSuccess(withReviewer) && withReviewer.value.reviewers.map((actor) => actor.login)).toEqual(["mira"]);
+
+      // An identical observation does not notify again.
+      const before = seen.length;
+      recordThreadPullRequestObservations(
+        detailWith(
+          [{ name: "ci", status: "success", description: "All good", url: "https://ci.example/1" }],
+          [{ login: "mira", name: null, avatarUrl: null }],
+        ),
+        { cwd: "/repo" },
+      );
+      expect(seen.length).toBe(before);
+
+      // An older observation (stale read landing after a push) does not roll the checks back.
+      recordThreadPullRequestObservations(
+        {
+          pullRequest: { ...PR_OPEN, updatedAt: "2026-12-01T09:00:00Z", syncedAt: "2026-12-01T09:00:00Z" },
+          detail: {
+            summary: { ...PR_OPEN, updatedAt: "2026-12-01T09:00:00Z", syncedAt: "2026-12-01T09:00:00Z" },
+            body: "Same body",
+            checks: [{ name: "ci", status: "pending", description: null, url: null }],
+          },
+        },
+        { cwd: "/repo" },
+      );
+      const afterStale = appAtomRegistry.get(atom!);
+      expect(AsyncResult.isSuccess(afterStale) && afterStale.value.checks[0]?.status).toBe("success");
+    } finally {
+      stop();
+      unmount();
+    }
+  });
 });

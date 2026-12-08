@@ -327,6 +327,8 @@ pub(super) async fn host_status(
                         remote_computer_use: true,
                         // Settings > Devices for another machine (its device service).
                         remote_devices: true,
+                        // Fleet > Routing's Remote MCP Connect for another machine.
+                        remote_fleet_routing: true,
                         // Settings > Memory for another machine (its files, history, dreams, maintenance).
                         remote_memory: true,
                         // Settings > Bots & Channels for another machine (its bots and Slack channel).
@@ -337,6 +339,9 @@ pub(super) async fn host_status(
                         remote_storage: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
                         keybindings: host.watch_keybindings().is_some(),
+                        // Settings > Appearance: read_appearance / update_appearance / appearance_updated,
+                        // local UI windows only (phones refuse the frames).
+                        appearance_sync: local && host.watch_appearance().is_some(),
                         storage_measure: local
                             && cfg!(any(target_os = "linux", target_os = "macos"))
                             && host.storage_measure_dir().is_some(),
@@ -361,7 +366,9 @@ pub(super) async fn host_status(
                         ),
                         // GOAT Artifacts P1-B: capability artifacts/1 (the store is open).
                         artifacts: host.watch_artifacts().is_some(),
-                        remote_artifacts: host.watch_artifacts().is_some(),
+                        // A phone or the hosted web reads another machine's artifacts from that
+                        // machine itself (1-hop, phone_frame_policy), never through this host.
+                        remote_artifacts: local && host.watch_artifacts().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
                         // C5-47: true when this host runs the real computer-use engine.
@@ -444,6 +451,7 @@ pub(super) async fn host_status(
                                 "pull_request_workflow_runs",
                                 "pull_request_deployments",
                                 "issue_get",
+                                "issue_write",
                                 "pull_request_timeline",
                                 "pull_request_viewed_files",
                                 "pull_request_diff",
@@ -452,6 +460,8 @@ pub(super) async fn host_status(
                                 "git_prepare_pull_request_thread",
                                 "pull_request_list_filters",
                                 "git_create_pr_base",
+                                "git_repository_parent",
+                                "git_create_pr_fork",
                                 "pull_request_list_advanced_filters_v2",
                                 "pull_request_list_involvement",
                                 "issue_comments",

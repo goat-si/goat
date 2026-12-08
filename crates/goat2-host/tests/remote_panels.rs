@@ -4159,3 +4159,18 @@ async fn older_owner_never_receives_deployment_reads_or_reviews() {
     }
     a.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn older_owner_never_receives_issue_writes() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    let panel_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    a.host.set_peer_dialer(Arc::new(OlderOwnerDialer {
+        panel_requests: panel_requests.clone(),
+    }));
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    let frame: ClientFrame = serde_json::from_value(json!({"type":"issue_write","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"issue":{"host":"github.com","repository":"a/b","number":7},"expectedAccountId":"viewer-1","input":{"kind":"comment","body":"hello"}})).unwrap();
+    let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+    assert_eq!(err.reason, "remote_outdated", "{err:?}");
+    assert_eq!(panel_requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+    a.host.shutdown().await;
+}

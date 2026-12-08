@@ -14,6 +14,7 @@ import type { BotProposal } from "./BotProposal.ts";
 import type { BotWorkRow } from "./BotWorkRow.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
+import type { ClientAppearanceSettings } from "./ClientAppearanceSettings.ts";
 import type { CodeJoinAnswer } from "./CodeJoinAnswer.ts";
 import type { CodeJoinResult } from "./CodeJoinResult.ts";
 import type { CodeJoinStarted } from "./CodeJoinStarted.ts";
@@ -42,6 +43,7 @@ import type { InputId } from "./InputId.ts";
 import type { IssueCommentPage } from "./IssueCommentPage.ts";
 import type { IssueDetail } from "./IssueDetail.ts";
 import type { IssueSearchPage } from "./IssueSearchPage.ts";
+import type { IssueWriteResult } from "./IssueWriteResult.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { LanConnectionsStatus } from "./LanConnectionsStatus.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
@@ -141,6 +143,10 @@ export type CommandValue = { artifactList?: ArtifactListValue, artifactDetail?: 
  * `device_settings`: the device service's JSON for that step.
  */
 deviceSettings?: unknown,
+/**
+ * `fleet_routing`: that machine's Remote MCP Connect JSON for that step.
+ */
+fleetRouting?: unknown,
 /**
  * `list_bots`: that machine's bots, archived ones included.
  */
@@ -444,6 +450,12 @@ keybindings?: Array<KeybindingEntry>,
  */
 keybindingsConfigPath?: string,
 /**
+ * Result of `read_appearance` and `update_appearance`: this machine's appearance settings
+ * (`<dataDir>/settings/client.json`) as saved, agent-owned `environmentTheme` and
+ * `machineColor` included. Absent-only; null is invalid.
+ */
+appearance?: ClientAppearanceSettings,
+/**
  * Result of `list_scheduled_tasks`.
  */
 scheduledTasks?: Array<ScheduledTaskView>,
@@ -550,4 +562,4 @@ liveViewControl?: LiveViewControlState,
 /**
  * Result of `live_view_input` (carries `editable` for `probe` events).
  */
-liveViewInput?: LiveViewInputAck, pullRequestDeployments?: PullRequestDeployments, issueComments?: IssueCommentPage, issueSearch?: IssueSearchPage, };
+liveViewInput?: LiveViewInputAck, pullRequestDeployments?: PullRequestDeployments, issueComments?: IssueCommentPage, issueSearch?: IssueSearchPage, issueWrite?: IssueWriteResult, };

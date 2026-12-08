@@ -200,6 +200,20 @@ describe("Settings > Bots picker", () => {
 });
 
 describe("Settings > Bots identity, instructions and memory", () => {
+  it("saves the bot runtime mode and updates its session card", async () => {
+    const { host, sent, client } = await mountFake("scout");
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Runtime mode"]')!;
+    expect(select.value).toBe("full-access");
+    act(() => { select.value = "auto"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await flush();
+    expect(commands(sent, "update_bot")).toContainEqual(expect.objectContaining({ botId: "scout", runtimeMode: "auto" }));
+    expect(client.getSnapshot().state.bots.scout?.runtimeMode).toBe("auto");
+    expect(client.getSnapshot().state.cards["t-scout"]?.engine.runtimeMode).toBe("auto");
+    await act(async () => { await client.command({ type: "change_thread", threadId: "t-scout", runtimeMode: "approval-required" }); });
+    await flush();
+    expect(client.getSnapshot().state.bots.scout?.runtimeMode).toBe("approval-required");
+    expect(client.getSnapshot().state.cards["t-scout"]?.engine.runtimeMode).toBe("approval-required");
+  });
   it("saves only changed identity fields with update_bot and keeps member faces goat:false", async () => {
     const { host, sent } = await mountFake("scout");
     const identity = cardOf(host, "Identity")!;

@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
   holds: [] as unknown[][],
   released: 0,
   pushed: [] as unknown[],
+  fleetListeners: new Set<() => void>(),
+  snapshots: null as unknown,
+  shellReads: 0,
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ dispatch: (action: unknown) => void mocks.pushed.push(action) }),
@@ -42,14 +45,16 @@ vi.mock("../../components/ui/AppText", () => ({
 vi.mock("../../state/entities", async () => {
   const { useSyncExternalStore } = await import("react");
   return {
-    useQuietThreadShell: (ref: { environmentId: string; threadId: string } | null) =>
-      useSyncExternalStore(
+    useQuietThreadShell: (ref: { environmentId: string; threadId: string } | null) => {
+      mocks.shellReads += 1;
+      return useSyncExternalStore(
         (listener) => {
           mocks.listeners.add(listener);
           return () => void mocks.listeners.delete(listener);
         },
         () => (ref === null ? null : (mocks.shells.get(`${ref.environmentId}|${ref.threadId}`) ?? null)),
-      ),
+      );
+    },
   };
 });
 vi.mock("../../state/queries", () => ({
@@ -57,10 +62,11 @@ vi.mock("../../state/queries", () => ({
     target === null ? { data: undefined, isPending: false } : { data: { item: mocks.kept }, isPending: false },
 }));
 vi.mock("@goat/client-runtime/goat2/fleet-interest", () => ({
-  getMobileFleetSnapshots: () => SNAPSHOTS,
-  subscribeMobileFleetSnapshots: () => {
+  getMobileFleetSnapshots: () => mocks.snapshots ?? SNAPSHOTS,
+  subscribeMobileFleetSnapshots: (listener: () => void) => {
     mocks.fleetSubscribes += 1;
-    return () => {};
+    mocks.fleetListeners.add(listener);
+    return () => void mocks.fleetListeners.delete(listener);
   },
   holdMobileMachineInterest: (...args: unknown[]) => {
     mocks.holds.push(args);
@@ -286,5 +292,50 @@ describe("mobile turn thread cards", () => {
       ambiguous: false,
       unknownHost: "   ",
     });
+  });
+
+  it("does not re-render turn cards when the fleet republishes the same machines (counter-only fleet frames)", async () => {
+    mocks.kept = null;
+    const targets = collectFeedTurnThreadTargets(storedFeed());
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    // The fleet publishes fresh snapshot objects on every frame (fleetInterest.ts publish), as a counterSeq bump does.
+    const republish = (rename?: string) => {
+      mocks.snapshots = SNAPSHOTS.map((snapshot) => ({
+        ...snapshot,
+        machines: snapshot.machines.map((machine) => ({
+          ...machine,
+          work: { running: 1, attention: 0, counters: { counterSeq: Math.random() } },
+          status: {
+            ...machine.status,
+            machine: {
+              ...machine.status.machine,
+              name: rename !== undefined && machine.status.machine.nodeId === "peer-c3" ? rename : machine.status.machine.name,
+            },
+          },
+        })),
+      }));
+      for (const listener of mocks.fleetListeners) listener();
+    };
+    try {
+      await act(async () =>
+        root.render(
+          <TurnThreadTargetsContext value={targets}>
+            <TurnThreadCards runId={"run-1" as never} environmentId={"env-hub" as never} threadId={"thread-1" as never} />
+          </TurnThreadTargetsContext>,
+        ),
+      );
+      const afterMount = mocks.shellReads;
+      expect(afterMount).toBeGreaterThan(0);
+      for (let frame = 0; frame < 20; frame += 1) await act(async () => republish());
+      expect(mocks.shellReads).toBe(afterMount);
+      // A machine that is really renamed still reaches the cards.
+      await act(async () => republish("cc-03-renamed"));
+      expect(mocks.shellReads).toBeGreaterThan(afterMount);
+    } finally {
+      await act(async () => root.unmount());
+      mocks.snapshots = null;
+    }
   });
 });

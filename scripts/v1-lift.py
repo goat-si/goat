@@ -57,6 +57,9 @@ def read_lists():
     verifies a checked-in adaptation instead of copying it; "bridge:<path>" never lifts that module (not even when a
     lifted file imports it or a pkg: line names it) and answers it from the seam module apps/web/src/v1/seam/<path>,
     and "bridge:<path> <sha256>" also pins that seam module's bytes;
+    "split:<adapted path> <repo folder> <sha256>" names the GOAT 2 modules (under apps/web/src/v1/seam/) an adapted lift
+    was split into: the lift scans their imports as part of that file, so the split keeps the aliases, bridges and
+    re-exports, and the SHA-256 pins the folder (file names and bytes, split_digest) like the adapted: line pins the file;
     "#" starts a comment."""
     files, dirs, pkgs, adapted, bridged = [], [], set(), {}, set()
     for name in sorted(os.listdir(LIFT_D)):
@@ -70,6 +73,9 @@ def read_lists():
                 path, *pin = line[len("bridge:"):].split()
                 bridged.add(path)
                 if pin: BRIDGE_PINS[path] = pin[0]
+            elif line.startswith("split:"):
+                path, folder, *pin = line[len("split:"):].split()
+                SPLITS.setdefault(path, []).append((folder, pin[0] if pin else None))
             elif line.startswith("adapted:"):
                 path, digest = line.removeprefix("adapted:").split()
                 files.append(path)
@@ -81,6 +87,8 @@ def read_lists():
 # apps/web/src/v1/packages/ copy); its bytes are pinned like an adapted: record and the code-budget ratchets skip it
 # (scripts/lib/ratchet-source.ts pinnedLiftSeamFiles).
 BRIDGE_PINS = {}
+# "split:<adapted v1 path> <repo folder> <sha256>": {adapted path: [(folder, pin)]} (read_lists).
+SPLITS = {}
 LIFT, LIFT_DIRS, LIFT_PKG, ADAPTED, BRIDGED = read_lists()
 
 # v1 packages whose lifted files the web uses in place from packages/v1/<pkg> instead of a copy under
@@ -145,6 +153,31 @@ def lift_source(path):
     if hashlib.sha256(data).hexdigest() != ADAPTED[path]:
         sys.exit(f"v1-lift: adapted file differs from recorded SHA-256: {path}")
     return data
+
+def split_parts():
+    """{v1-layout path: file} of the modules in the "split:" folders. The v1-layout path (apps/web/src/<path under
+    apps/web/src/v1/>) makes their relative imports resolve like an adapted lift's: v1 files by resolve_local, seam
+    and GOAT 2 code by resolve_seam."""
+    parts = {}
+    for folders in SPLITS.values():
+        for folder, _ in folders:
+            for d, dirs, names in os.walk(os.path.join(ROOT, folder)):
+                dirs.sort()
+                for n in sorted(names):
+                    if n.endswith((".ts", ".tsx")) and not re.search(r"\.(test|browser\.test)\.tsx?$", n):
+                        parts["apps/web/src/" + os.path.relpath(os.path.join(d, n), OUT)] = os.path.join(d, n)
+    return parts
+
+def split_digest(folder):
+    """SHA-256 over every file of a split: folder, in path order: its relative path, a NUL, its bytes, a NUL."""
+    h = hashlib.sha256()
+    root = os.path.join(ROOT, folder)
+    for d, dirs, names in os.walk(root):
+        dirs.sort()
+        for n in sorted(names):
+            full = os.path.join(d, n)
+            h.update(os.path.relpath(full, root).replace(os.sep, "/").encode() + b"\0" + open(full, "rb").read() + b"\0")
+    return h.hexdigest()
 
 def pkg_exports(pkg):
     meta = json.loads(show(f"packages/{pkg}/package.json"))
@@ -269,12 +302,13 @@ def lock_version(pkg):
     return m2.group(2).strip() if m2 else "?"
 
 def expand(lifted):
+    parts = split_parts()
     changed = True
     while changed:
         changed = False
-        for f in sorted(lifted):
+        for f in sorted(lifted) + sorted(parts):
             if not f.endswith((".ts", ".tsx")): continue
-            text = lift_source(f).decode(errors="replace")
+            text = (open(parts[f], "rb").read() if f in parts else lift_source(f)).decode(errors="replace")
             for m in IMPORT_RE.finditer(text):
                 spec = m.group(1) or m.group(2) or m.group(3) or m.group(4)
                 tgt = None
@@ -295,32 +329,23 @@ def main(check):
             if not os.path.isfile(seam_file): problems.append(f"bridge not implemented: seam/{seam_rel(p)} (pinned by a bridge: line)")
             elif hashlib.sha256(open(seam_file, "rb").read()).hexdigest() != BRIDGE_PINS[p]:
                 problems.append(f"seam module differs from its pinned SHA-256: seam/{seam_rel(p)} (record the change in the bridge: line for {p})")
+    parts = split_parts()
+    for path, folders in sorted(SPLITS.items()):
+        if path not in ADAPTED: problems.append(f"split: line names no adapted: lift: {path}")
+        for folder, pin in folders:
+            if not os.path.isdir(os.path.join(ROOT, folder)) or not os.path.join(ROOT, folder).startswith(SEAM + os.sep):
+                problems.append(f"split: folder is not a folder under apps/web/src/v1/seam/: {folder}")
+            elif split_digest(folder) != pin:
+                problems.append(f"split folder differs from its pinned SHA-256: {folder} (record {split_digest(folder)} in its split: line)")
     externals = {}
-    for f in sorted(lifted):
-        src = lift_source(f)
-        dest = os.path.join(OUT, mirror(f))
-        if f not in ADAPTED:  # Adaptations have already been checked and must never be overwritten.
-            if workspace_pkg(f):  # checked in place in both modes; the lift never writes packages/v1
-                if not os.path.exists(dest) or open(dest, "rb").read() != src:
-                    problems.append(f"lifted file differs from v1: {f} (used in place at {repo_path(f)}: restore v1's bytes "
-                                    "or record the change with an adapted: line in scripts/v1-lift.d)")
-            elif check:
-                if not os.path.exists(dest) or open(dest, "rb").read() != src:
-                    problems.append(f"lifted file differs from v1: {f}")
-            else:
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                stale_bridge = os.path.exists(dest) and open(dest, "rb").read().startswith(b"// Bridge: v1 ")
-                if os.path.exists(dest) and not stale_bridge and open(dest, "rb").read() != src and "--force" not in sys.argv:
-                    sys.exit(f"v1-lift: {f} was changed locally; lifted files stay byte-identical (use --force to re-copy)")
-                open(dest, "wb").write(src)
-        if not f.endswith((".ts", ".tsx", ".css")): continue
-        text = src.decode()
+    def scan(f, text):
+        """Classify the imports of lifted file (or split part) f into rows, aliases, bridges and externals."""
         for m in IMPORT_RE.finditer(text):
             spec = m.group(1) or m.group(2) or m.group(3) or m.group(4)
             if spec.startswith("~/") or spec.startswith("."):
                 tgt = resolve_local(f, spec) if not spec.endswith(".css") else os.path.normpath(os.path.join(os.path.dirname(f), spec))
                 kind = None
-                if tgt is None and f in ADAPTED: kind, tgt = resolve_seam(f, spec)
+                if tgt is None and (f in ADAPTED or f in parts): kind, tgt = resolve_seam(f, spec)
                 if tgt is None: problems.append(f"unresolved {spec} in {f}"); continue
                 if kind in ("SEAM", "GOAT2"):  # direct import of GOAT 2 code: nothing to generate
                     rows.append((f, spec, kind, tgt)); continue
@@ -352,6 +377,27 @@ def main(check):
                 tgt = os.path.normpath(os.path.join(os.path.dirname(f), m.group(1)))
                 if tgt not in lifted: problems.append(f"unlifted CSS asset {m.group(1)} in {f}")
                 else: rows.append((f, m.group(1), "LIFT", tgt))
+    for f in sorted(lifted):
+        src = lift_source(f)
+        dest = os.path.join(OUT, mirror(f))
+        if f not in ADAPTED:  # Adaptations have already been checked and must never be overwritten.
+            if workspace_pkg(f):  # checked in place in both modes; the lift never writes packages/v1
+                if not os.path.exists(dest) or open(dest, "rb").read() != src:
+                    problems.append(f"lifted file differs from v1: {f} (used in place at {repo_path(f)}: restore v1's bytes "
+                                    "or record the change with an adapted: line in scripts/v1-lift.d)")
+            elif check:
+                if not os.path.exists(dest) or open(dest, "rb").read() != src:
+                    problems.append(f"lifted file differs from v1: {f}")
+            else:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                stale_bridge = os.path.exists(dest) and open(dest, "rb").read().startswith(b"// Bridge: v1 ")
+                if os.path.exists(dest) and not stale_bridge and open(dest, "rb").read() != src and "--force" not in sys.argv:
+                    sys.exit(f"v1-lift: {f} was changed locally; lifted files stay byte-identical (use --force to re-copy)")
+                open(dest, "wb").write(src)
+        if not f.endswith((".ts", ".tsx", ".css")): continue
+        scan(f, src.decode())
+    for f, file in sorted(parts.items()):
+        scan(f, open(file, encoding="utf-8").read())
     # mirrored re-export files for relative/~ bridges; --check compares them with what write mode would write
     mirrors = {}
     for tgt in sorted(bridges):

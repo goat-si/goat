@@ -13,4 +13,9 @@ link?: MachineLinkStatus,
 /**
  * Present when the host supports switching this machine on or off.
  */
-enabled?: boolean, path?: MachinePath | null, directRoute?: DirectRoute | null, lastSeenAt?: string | null, version?: string | null, };
+enabled?: boolean,
+/**
+ * True when this hub hides the machine from its fleet views (#4438): it is left out of thread lists across
+ * hosts, host status, placement and machine pickers until it is shown again. Omitted when not hidden.
+ */
+hidden?: boolean, path?: MachinePath | null, directRoute?: DirectRoute | null, lastSeenAt?: string | null, version?: string | null, };

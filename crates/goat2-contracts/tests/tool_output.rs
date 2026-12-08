@@ -681,3 +681,38 @@ fn every_compact_shape_converts_to_the_typed_field_and_back() {
     }
     assert!(goat2_contracts::tool_output::compact_tool_output(Some(&json!("plain"))).is_none());
 }
+
+/// GOAT 2 (owner 2026-12-08): an artifact path's answer keeps the artifact's id, the answered version,
+/// its kind and title, so the timeline's artifact chip survives a reload; the text never does.
+#[test]
+fn artifact_answers_keep_the_artifact_reference() {
+    let id = "art_0123456789abcdef0123456789abcdef";
+    let created = json!({
+        "artifact": {"artifactId": id, "title": "Weekly report", "kind": "html", "latestVersion": 3, "text": "<p>secret body</p>"},
+        "version": {"artifactId": id, "version": 3, "contentSha256": "ab"},
+        "replayed": false
+    });
+    let meta = c(json!({"content":[{"type":"text","text": created.to_string()}]})).unwrap();
+    assert_eq!(
+        meta,
+        json!({"artifact": {"artifactId": id, "version": 3, "kind": "html", "title": "Weekly report"}})
+    );
+    // It reads back as the typed contract.
+    let typed: goat2_contracts::CompactToolOutput = serde_json::from_value(meta).unwrap();
+    assert_eq!(typed.artifact.unwrap().artifact_id, id);
+    // Without a version object (read, delete): the artifact's latest version.
+    assert_eq!(
+        c(json!({"artifact": {"artifactId": id, "latestVersion": 7}})),
+        Some(json!({"artifact": {"artifactId": id, "version": 7}}))
+    );
+    // A malformed id or no version keeps nothing; a multi-line title is dropped, not clipped.
+    assert_eq!(
+        c(json!({"artifact": {"artifactId": "art_x", "latestVersion": 1}})),
+        None
+    );
+    assert_eq!(c(json!({"artifact": {"artifactId": id}})), None);
+    assert_eq!(
+        c(json!({"artifact": {"artifactId": id, "latestVersion": 1, "title": "a\nb"}})),
+        Some(json!({"artifact": {"artifactId": id, "version": 1}}))
+    );
+}

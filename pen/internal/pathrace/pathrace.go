@@ -42,7 +42,29 @@ var directHeadStart atomic.Int64
 // defaultDirectHeadStart is the relays' wait when the node's last race did not go to a relay.
 const defaultDirectHeadStart = 100 * time.Millisecond
 
-func init() { directHeadStart.Store(int64(defaultDirectHeadStart)) }
+// fallbackHeadStart is how long fallback relays wait, after the caller's relays start, for one of those relays to win
+// before they join the race. A saved relay that answers over a short path wins well inside it, so fallbacks are not
+// dialed; one that answers only over a long path (owner's home ISP routes a workers.dev relay through Los Angeles, about
+// 140 ms per round trip and 600 ms or more for a confirmed session, while the Oracle Seoul relay confirms in about 50 ms)
+// no longer holds the session: the allowlisted relay that answers first wins. Atomic for tests, like directHeadStart.
+var fallbackHeadStart atomic.Int64
+
+// defaultFallbackHeadStart is the fallback relays' wait for the caller's relays.
+const defaultFallbackHeadStart = 250 * time.Millisecond
+
+func init() {
+	directHeadStart.Store(int64(defaultDirectHeadStart))
+	fallbackHeadStart.Store(int64(defaultFallbackHeadStart))
+}
+
+// FallbackHeadStart is the fallback relays' wait for the caller's relays to win.
+func FallbackHeadStart() time.Duration { return time.Duration(fallbackHeadStart.Load()) }
+
+// SetFallbackHeadStart changes it and returns the restore (tests).
+func SetFallbackHeadStart(d time.Duration) func() {
+	old := fallbackHeadStart.Swap(int64(d))
+	return func() { fallbackHeadStart.Store(old) }
+}
 
 // DirectHeadStart is the relays' wait for the direct candidates.
 func DirectHeadStart() time.Duration { return time.Duration(directHeadStart.Load()) }
@@ -125,7 +147,8 @@ func OpenPathsWinner(ctx context.Context, direct, relays []string, nodeID string
 
 // OpenPathsFallback is OpenPathsWinner with fallback relays: they join the race as soon as every relay in relays has
 // failed without the node's own answer (when relays is empty, as soon as every direct candidate has failed), without
-// waiting for direct candidates that are still pending. A phone passes its build's allowlisted relays here, so a node
+// waiting for direct candidates that are still pending, or when none of relays has won within FallbackHeadStart of
+// starting (a relay that answers only over a long path). A phone passes its build's allowlisted relays here, so a node
 // that moved to another of them after the phone paired is reached on the phone's next dial instead of only through a
 // direct candidate (on cellular a LAN or tailnet address goes nowhere). A fallback relay that is also a direct
 // candidate or a relay is raced once, as that.
@@ -170,6 +193,7 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 	}
 	// primaryFailed closes once every relay that is not a fallback has failed; with none, it is directFailed.
 	primaryFailed := directFailed
+	hasPrimary := primaryLeft > 0
 	if primaryLeft > 0 {
 		primaryFailed = make(chan struct{})
 	}
@@ -231,9 +255,17 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 	for _, u := range relays {
 		go func() {
 			if isFallback[u] {
-				// A fallback relay waits for every relay the caller named to fail without the node's answer.
+				// A fallback relay waits for every relay the caller named to fail without the node's answer, or for
+				// FallbackHeadStart after those relays start without one of them winning (a long path).
+				var slow <-chan time.Time
+				if hasPrimary {
+					wait := time.NewTimer(headStart + FallbackHeadStart())
+					defer wait.Stop()
+					slow = wait.C
+				}
 				select {
 				case <-primaryFailed:
+				case <-slow:
 				case <-decidedCh:
 				case <-dctx.Done():
 				}

@@ -11,6 +11,37 @@ fn icacls(path: &Path, args: &[&str]) {
     assert!(out.status.success(), "icacls {args:?} failed");
 }
 
+/// Replace the whole DACL on `path` with the protected DACL of `sddl_text` (e.g. `D:P(...)`).
+/// icacls cannot: `/inheritance:r` drops only inherited entries and `/grant:r` replaces only the
+/// named SID's, so the explicit SYSTEM and Administrators entries an elevated token's
+/// `create_dir` writes would survive.
+fn set_protected_dacl(path: &Path, sddl_text: &str) {
+    use windows_sys::Win32::Security::Authorization::SetNamedSecurityInfoW;
+    let sd = sddl(sddl_text).unwrap();
+    let (mut present, mut defaulted) = (0, 0);
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    // SAFETY: sd is a valid descriptor (alive here); dacl points into it.
+    let ok = unsafe { GetSecurityDescriptorDacl(sd.0, &mut present, &mut dacl, &mut defaulted) };
+    assert!(
+        ok != 0 && present != 0 && !dacl.is_null(),
+        "no DACL in {sddl_text}"
+    );
+    let wide = wide(path);
+    // SAFETY: wide is NUL-terminated; dacl is a valid ACL inside sd, which outlives the call.
+    let err = unsafe {
+        SetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            dacl,
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(err, ERROR_SUCCESS, "SetNamedSecurityInfoW({sddl_text})");
+}
+
 /// This user's SID (S-1-5-21-...), read with whoami (independent of this module).
 fn user_sid() -> String {
     let out = std::process::Command::new("whoami")
@@ -432,15 +463,11 @@ fn an_owned_folder_without_write_owner_is_made_exact() {
     {
         icacls(&dir, &["/setowner", &format!("*{sid}")]);
     }
-    icacls(
+    // Exactly two Modify grants (icacls' M: FILE_GENERIC_READ | FILE_GENERIC_WRITE |
+    // FILE_GENERIC_EXECUTE | DELETE), protected, replacing every entry `create_dir` wrote.
+    set_protected_dacl(
         &dir,
-        &[
-            "/inheritance:r",
-            "/grant:r",
-            &format!("*{sid}:(OI)(CI)M"),
-            "/grant",
-            "*S-1-1-0:(OI)(CI)M",
-        ],
+        &format!("D:P(A;OICI;0x1301bf;;;{sid})(A;OICI;0x1301bf;;;WD)"),
     );
     // Fixture: exactly the two Modify grants, so no entry grants WRITE_OWNER and only a privilege
     // can (GENERIC_ALL would map to it).

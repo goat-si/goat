@@ -110,3 +110,30 @@ describe("ArtifactsFeedController", () => {
     expect(h.feed().scopes.local).toMatchObject({ status: "unavailable", message: "Artifacts are not turned on on this machine" });
   });
 });
+
+describe("ArtifactsFeedController keeps unchanged machines' lists (ART-UX flicker)", () => {
+  it("one machine's answer or change publishes a new list for that machine only", async () => {
+    const h = harness([{ artifacts: [record("here", 1)] }, { artifacts: [record("there", 2)] }]);
+    h.controller.onOpen();
+    h.status({ artifacts: true, remoteArtifacts: true });
+    h.controller.use(null);
+    h.controller.use(REMOTE);
+    await h.answerList();
+    const local = h.feed().scopes.local;
+    expect(local?.status).toBe("ready");
+    await h.answerList();
+    // The remote answer arrived: this machine's list is the same object, so its section does not re-render.
+    expect(h.feed().scopes.local).toBe(local);
+    const remote = h.feed().scopes[artifactsScopeKey(REMOTE)];
+    expect(remote?.artifacts.map((a) => a.artifactId)).toEqual(["there"]);
+    const remoteSub = h.sent.filter((f) => f.type === "subscribe_artifacts").at(-1) as { subId: string };
+    h.controller.onFrame(updated(remoteSub.subId, record("there", 2, 9, 2)));
+    expect(h.feed().scopes.local).toBe(local);
+    expect(h.feed().scopes[artifactsScopeKey(REMOTE)]).not.toBe(remote);
+    // A second holder of the same machine changes nothing either.
+    const release = h.controller.use(null);
+    expect(h.feed().scopes.local).toBe(local);
+    release();
+    expect(h.feed().scopes.local).toBe(local);
+  });
+});

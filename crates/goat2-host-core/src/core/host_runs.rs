@@ -132,6 +132,36 @@ impl Host {
         (stopped_by_person, stop_notify, stop_cause)
     }
 
+    /// Marks the start just registered for run as stopped with cause, before it dispatched: a stop
+    /// an earlier registration of the same start took (during its pre-run checkpoint) carries over
+    /// to the registration begin_run makes after publishing the run.
+    pub(crate) fn carry_start_stop(&self, id: &ThreadId, run_id: &RunId, cause: StartStopCause) {
+        let mut carried = false;
+        self.runtime_update(id, |rt| {
+            if let Some(pending) = rt.pending_start.as_mut()
+                && pending.run_id == *run_id
+            {
+                pending
+                    .stop_cause
+                    .lock()
+                    .expect("start stop cause")
+                    .get_or_insert(cause);
+                pending
+                    .stopped_by_person
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                if matches!(pending.phase, StartDispatchPhase::Preparing) {
+                    pending.phase = StartDispatchPhase::CancelledBeforeStart;
+                }
+                pending.stop_notify.notify_waiters();
+                rt.stopping = true;
+                carried = true;
+            }
+        });
+        if carried {
+            self.set_run_stop(id, run_id, false);
+        }
+    }
+
     /// Atomically transitions a pending start from `Preparing` to `Dispatching` right before
     /// `session.start_turn` / `session.start_continuation`. Returns `false` if Stop already
     /// cancelled this start before dispatch (so the actor must skip calling the engine).

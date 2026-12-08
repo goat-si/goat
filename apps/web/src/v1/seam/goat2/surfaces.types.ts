@@ -725,6 +725,14 @@ export declare function useThreadRightPanel(threadId: string | null): {
   readonly close: () => void;
   readonly openAgents: (selectedAgentKey?: string) => void;
 };
+/** ART-UX: opens an artifact's tab (that version, else the latest) in a thread's right panel (or the Artifacts page's
+ * own panel, by its page key) and shows the panel. */
+export declare function openArtifactInThreadPanel(
+  threadId: string,
+  tab: { readonly artifactId: string; readonly machine: { readonly nodeId: string; readonly name: string } | null; readonly title: string; readonly version?: number | null },
+): void;
+/** ART-UX: the artifact the panel has selected, as "<nodeId or local>\u0000<artifactId>", else null. */
+export declare function useThreadPanelArtifact(threadId: string): string | null;
 /** Imperative right-panel toggles for app-level keyboard shortcuts (Cmd+Alt+B / Cmd+\, Cmd+D, Cmd+W). */
 export declare function toggleThreadRightPanel(threadId: string | null): void;
 export declare function toggleThreadDiffPanel(threadId: string | null): void;
@@ -1644,6 +1652,10 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
   /** Optional host drain toggle callback. */
   readonly onDrainMachine?: ((machineId: string, draining: boolean) => void | Promise<void>) | undefined;
+  readonly onHideMachine?: ((machineId: string, hidden: boolean) => void | Promise<void>) | undefined;
+  readonly fallbackNotices?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Optional host finish-drain callback (draining -> drained); rejects with the host's reason while runs remain. */
+  readonly onCompleteDrainMachine?: ((machineId: string) => void | Promise<void>) | undefined;
   /** Optional override for host-reported Raft/control-plane health metadata. */
   readonly controlPlane?: import("../../../fleet/fleetControlMeta.ts").HostControlPlaneMetadata | null | undefined;
   /** Optional retry/refresh action for the Raft control-plane recovery banner. */

@@ -118,6 +118,13 @@ fn key_lists_match_the_structs() {
         calls: Some(vec![]),
         extra: BTreeMap::new(),
     };
+    let artifact = CompactArtifactRef {
+        artifact_id: "art_0123456789abcdef0123456789abcdef".into(),
+        version: 2.into(),
+        kind: Some("html".into()),
+        title: Some("Report".into()),
+        extra: BTreeMap::new(),
+    };
     let top = CompactToolOutput {
         is_error: Some(true),
         thread_id: Some("t".into()),
@@ -137,9 +144,11 @@ fn key_lists_match_the_structs() {
         inner_calls: Some(vec![inner_call.clone()]),
         inner_calls_total: Some(1.into()),
         screen_run: Some(screen_run.clone()),
+        artifact: Some(artifact.clone()),
         extra: BTreeMap::new(),
     };
     assert_eq!(names(&top), sorted(keys::TOP));
+    assert_eq!(names(&artifact), sorted(keys::ARTIFACT));
     assert_eq!(names(&html), sorted(keys::HTML));
     assert_eq!(names(&app), sorted(keys::APP));
     assert_eq!(names(&csp), sorted(keys::CSP));

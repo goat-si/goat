@@ -1,4 +1,5 @@
 import { diagnoseToken } from "./github-token-diagnostics.ts";
+import { readRepositoryParent } from "./github-repository-parent.ts";
 import { capabilityMetadata } from "./provider-writes.ts";
 import { makeWatchBatchClient, readWatchFingerprintBatch, type WatchKey } from "./github-watch-batch.ts";
 import { createHash } from "node:crypto";
@@ -17,14 +18,16 @@ import * as GitHubRest from "../../v1/packages/source-control-github/src/server/
 import { GitHubScopeCapture, noReplayGitHubHttpLayer } from "./github-http.ts";
 import * as GitHubQuota from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import type { GitHubQuotaState } from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
-import { PinnedGitHubCredential, gitHubApiUrls } from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
+import { GitHubRequestPolicy, PinnedGitHubCredential, gitHubApiUrls, type GitHubRefusal } from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
 import { normalizeDestination } from "../host/index.ts";
 import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestActivity, type PullRequestDetail, type PullRequestKey } from "../protocol.ts";
 import { toDetail, toSummary } from "./mapping.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
-import { issueCommentLinks, issueSearchTerm, parseGitHubIssue, parseIssueComments, parseIssueSearch } from "./github-issue.ts";
+import { issueCommentLinks, issueSearchTerm, parseGitHubIssue, parseIssueComments, parseIssueSearch, validIssueCreatedSince, validIssueAccountId } from "./github-issue.ts";
+import { makeIssueWriteGraphql, parseIssueCapabilities, parseIssueCandidates } from "./github-issue-capabilities.ts";
+import { IssueWritePreconditionError, writeGitHubIssue, type IssueWrite } from "./github-issue-writes.ts";
 import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError, PartialRerunUnknown, isMutationMethod } from "../pr-writes.ts";
 import { ConditionalRestCache } from "./github-conditional-cache.ts";
 import type { ProviderAdapter } from "./types.ts";
@@ -192,11 +195,13 @@ function workflowRestFailure(error: { readonly reason?: string; readonly retryAt
 
 /** The host can persist these value-free, credential-scoped observations in the recovery packet. */
 export interface GitHubAdapter extends ProviderAdapter {
+  refusalReport(snapshot: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<GitHubRefusal>>;
   pauseUpdates(snapshot: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<Pause>>;
   restorePauses(snapshot: CredentialSnapshot, pauses: ReadonlyArray<Pause>, signal: AbortSignal): Promise<void>;
   quotaState(snapshot: CredentialSnapshot, signal: AbortSignal): Promise<{
     readonly primary: ReadonlyArray<GitHubQuotaState>;
     readonly backoffRetryAt: number | null;
+    readonly bucketBackoffs: ReadonlyArray<{ resource: "core" | "graphql" | "search" | "code_search"; until: number }>;
   }>;
 }
 
@@ -214,9 +219,11 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
   const instance = await runtime.build(withOwnServices(Effect.all({
     pullRequests: GitHubPullRequestProvider.make,
     quota: GitHubQuota.GitHubQuota,
+    policy: GitHubRequestPolicy,
     raw: GitHubPullRequestApi.GitHubPullRequestApi,
     rest: GitHubRest.GitHubRest,
     assigneeGraphql: makeAssigneeGraphql,
+    issueWriteGraphql: makeIssueWriteGraphql,
     watchBatch: makeWatchBatchClient,
     commentClient: makeCommentWriteClient,
     mergeQueue: makeMergeQueueClient,
@@ -291,11 +298,11 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       return await runtime.run(effect.pipe(
         Effect.provideService(PinnedGitHubCredential, pinned),
         Effect.provideService(SourceControlRateLimit.CredentialScope, pinned.credentialFingerprint),
-        Effect.mapError((error) => error instanceof WritePreconditionError ? error : mapFailure(error as { reason?: string; retryAt?: number })),
+        Effect.mapError((error) => error instanceof WritePreconditionError || error instanceof IssueWritePreconditionError ? error : mapFailure(error as { reason?: string; retryAt?: number })),
       ), { signal, credential: requestCredential(snapshot), noWriteReplay });
     } catch (error) {
       if (signal.aborted) throw new ForgeError("cancelled");
-      if (error instanceof WritePreconditionError) throw error;
+      if (error instanceof WritePreconditionError || error instanceof IssueWritePreconditionError) throw error;
       if (error instanceof ForgeError) throw error;
       throw new ForgeError("transport");
     }
@@ -351,7 +358,12 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         Effect.as(null as number | null),
         Effect.catchTag("SourceControlRateLimitPausedError", (error) => Effect.succeed(error.retryAt)),
       );
-      return { primary, backoffRetryAt };
+      const bucketBackoffs: Array<{ resource: "core" | "graphql" | "search" | "code_search"; until: number }> = [];
+      for (const resource of ["core", "graphql", "search", "code_search"] as const) {
+        const until = yield* limits.check({ provider: SourceControlProviderKind.make("github"), host, resource }).pipe(Effect.as(null as number | null), Effect.catchTag("SourceControlRateLimitPausedError", (error) => Effect.succeed(error.retryAt)));
+        if (until !== null) bucketBackoffs.push({ resource, until });
+      }
+      return { primary, backoffRetryAt, bucketBackoffs };
     }).pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, pinned.credentialFingerprint));
     try { return await runtime.run(effect, { signal, credential: requestCredential(snapshot) }); }
     catch { throw new ForgeError(signal.aborted ? "cancelled" : "transport"); }
@@ -363,6 +375,23 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       if (mutating) { conditionalCache.invalidate(cacheKey); instance.raw.invalidateRestReads(cacheKey); }
       try {
       const args = { ...key, ...input };
+      if (method === "issue.capabilities") {
+        const value = await read(instance.issueWriteGraphql(key, "permissions"), key, credential, signal);
+        try { return parseIssueCapabilities(value); } catch { throw new ForgeError("transport"); }
+      }
+      if (method === "issue.candidates") {
+        const value = await read(instance.issueWriteGraphql(key, "candidates", typeof input.query === "string" ? input.query : undefined), key, credential, signal);
+        try { return parseIssueCandidates(value); } catch { throw new ForgeError("transport"); }
+      }
+      if (method === "issue.create" || method === "issue.comment" || method === "issue.update" || method === "issue.state") {
+        const action = { ...input, kind: method.slice(6), ...(method === "issue.create" ? {} : { number: key.number }) } as IssueWrite;
+        const permission = (request: IssueWrite) => instance.issueWriteGraphql(key, "permissions").pipe(Effect.flatMap((value) => Effect.try(() => {
+          const caps = parseIssueCapabilities(value);
+          const allowed = request.kind === "state" ? (request.state === "open" ? caps.reopen : caps.close) : caps[request.kind];
+          return allowed && (!("labels" in request) && !("assignees" in request) || caps.metadata);
+        })));
+        return read(writeGitHubIssue(instance.rest.rest, key, action, permission), key, credential, signal, fixedFailure, true);
+      }
       if (method === "pr.capabilities") {
         const [[{ viewerPermissions, detail, identity }, canAssign], canMilestone] = await withOptionalAssigneeRead(() => withOptionalAssigneeRead(async () => {
           const viewerPermissions = await read(pr.getViewerPermissions({ ...key, includeUpdateBranch: true }), key, credential, signal);
@@ -634,14 +663,25 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       }
       return { files, truncated: true };
     },
+    async getRepositoryParent(key, credential, signal) {
+      return readRepositoryParent({ ...key, rest: (path) => read(instance.rest.rest({ host: key.host, operation: "repositoryParent", path }), key, credential, signal) });
+    },
     getCheckoutInfo: reads.checkout,
       getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
     getPullRequestDiff: reads.diff as NonNullable<ProviderAdapter["getPullRequestDiff"]>,
     getPullRequestDiffFileContents: reads.contents as NonNullable<ProviderAdapter["getPullRequestDiffFileContents"]>,
     quotaState,
+    async refusalReport(snapshot, signal) {
+      const host = normalizeDestination(snapshot.origin);
+      if (!host) throw new ForgeError("bad_request");
+      const pinned = bind(snapshot, host);
+      const effect = instance.policy.refusals(host).pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, pinned.credentialFingerprint));
+      try { return await runtime.run(effect, { signal, credential: requestCredential(snapshot) }); }
+      catch { throw new ForgeError(signal.aborted ? "cancelled" : "transport"); }
+    },
     async quotaReport(snapshot, signal) {
       const state = await quotaState(snapshot, signal);
-      return state.primary.flatMap((entry) => entry.resource === "core" || entry.resource === "graphql"
+      return state.primary.flatMap((entry) => entry.resource === "core" || entry.resource === "graphql" || entry.resource === "search" || entry.resource === "code_search"
         ? [{ resource: entry.resource, limit: entry.limit, remaining: entry.remaining, resetAtMs: entry.resetAtMs, restored: entry.restored === true }]
         : []);
     },
@@ -650,7 +690,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       const now = Date.now();
       const primary = state.primary.filter((entry) => entry.remaining < entry.limit * 0.1 && entry.resetAtMs > now && Number.isSafeInteger(entry.resetAtMs));
       const pauses: Pause[] = [];
-      if (primary.length) pauses.push({ mechanism: "primary-quota-reserve", until: Math.max(...primary.map((entry) => entry.resetAtMs)) });
+      for (const entry of primary) {
+        if (entry.resource === "core" || entry.resource === "graphql" || entry.resource === "search" || entry.resource === "code_search") pauses.push({ mechanism: `reserve-${entry.resource}`, until: entry.resetAtMs });
+      }
+      for (const entry of state.bucketBackoffs) pauses.push({ mechanism: `primary-${entry.resource}`, until: entry.until });
       if (state.backoffRetryAt !== null && Number.isSafeInteger(state.backoffRetryAt) && state.backoffRetryAt > now) pauses.push({ mechanism: "rate-limit-backoff", until: state.backoffRetryAt });
       return pauses;
     },
@@ -663,7 +706,9 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         for (const pause of pauses) {
           if (pause.until <= Date.now()) continue;
           if (pause.mechanism === "primary-quota-reserve") yield* instance.quota.restore(host, pause.until);
-          else yield* limits.restore({ provider: SourceControlProviderKind.make("github"), host, retryAt: pause.until });
+          else if (pause.mechanism === "rate-limit-backoff") yield* limits.restore({ provider: SourceControlProviderKind.make("github"), host, retryAt: pause.until });
+          else if (pause.mechanism.startsWith("reserve-")) yield* instance.quota.restore(host, pause.until, pause.mechanism.slice("reserve-".length));
+          else yield* limits.restore({ provider: SourceControlProviderKind.make("github"), host, resource: pause.mechanism.slice("primary-".length), retryAt: pause.until });
         }
       }).pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, pinned.credentialFingerprint));
       try { await runtime.run(effect, { signal, credential: requestCredential(snapshot) }); }
@@ -758,8 +803,15 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
     async searchIssues(key, credential, signal) {
       const parts = key.repository.split("/");
       if (parts.length !== 2 || parts.some((part) => !/^[A-Za-z0-9_.-]+$/u.test(part) || part === "." || part === "..") || !["open", "closed"].includes(key.state) || !Number.isSafeInteger(key.page) || key.page < 1 || key.page > 34 || key.offset !== undefined && (!Number.isSafeInteger(key.offset) || key.offset < 0 || key.offset > 29) || key.query.length > 256 || /\p{Cc}/u.test(key.query) || key.labels.length > 10 || key.labels.some((label) => !label || label.length > 100 || /\p{Cc}/u.test(label))) throw new ForgeError("bad_request");
-      const q = [`repo:${key.repository}`, "is:issue", `is:${key.state}`, ...(key.assignedToMe ? ["assignee:@me"] : []), ...key.labels.map((label) => `label:${issueSearchTerm(label)}`), ...key.query.split(/\s+/u).filter(Boolean).map(issueSearchTerm)].join(" ");
+      if (key.createdSince !== undefined ? (!validIssueCreatedSince(key.createdSince) || !validIssueAccountId(key.expectedAccountId) || key.state !== "open" || key.page !== 1 || key.offset !== undefined || key.query !== "" || key.labels.length !== 0 || key.assignedToMe) : key.expectedAccountId !== undefined) throw new ForgeError("bad_request");
+      if (key.createdSince) {
+        const permissions = await read(instance.issueWriteGraphql(key, "permissions"), key, credential, signal);
+        let accountId: string; try { accountId = parseIssueCapabilities(permissions).accountId; } catch { throw new ForgeError("transport"); }
+        if (accountId !== key.expectedAccountId) throw new ForgeError("forbidden");
+      }
+      const q = key.createdSince ? [`repo:${key.repository}`, "is:issue", "author:@me", `created:>=${key.createdSince}`].join(" ") : [`repo:${key.repository}`, "is:issue", `is:${key.state}`, ...(key.assignedToMe ? ["assignee:@me"] : []), ...key.labels.map((label) => `label:${issueSearchTerm(label)}`), ...key.query.split(/\s+/u).filter(Boolean).map(issueSearchTerm)].join(" ");
       const params = new URLSearchParams({ q, per_page: "30", page: String(key.page) });
+      if (key.createdSince) { params.set("sort", "created"); params.set("order", "desc"); }
       const reply = await read(instance.rest.rest({ host: key.host, operation: "searchIssues", path: `search/issues?${params}`, maxResponseBytes: 16777216 }), key, credential, signal, fixedFailure, true);
       if (reply.status !== 200 || reply.truncated || reply.invalidUtf8) throw new ForgeError("transport");
       let value: unknown; try { value = JSON.parse(reply.body); } catch { throw new ForgeError("transport"); }

@@ -356,6 +356,18 @@ async fn post_run(
         (sid, key, Vec::new())
     };
 
+    if state.host.is_computer_use_emergency_stopped() {
+        return error_response(
+            &state,
+            &headers,
+            StatusCode::CONFLICT,
+            "computer_use_emergency_stopped",
+            "Computer use is halted by an emergency stop; resume computer use explicitly before running screen automation.",
+            Some(&session_id),
+            started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+        );
+    }
+
     let ticket = match state.host.inner.screen.admit(&lease_key) {
         Ok(ticket) => ticket,
         Err(err) => {
@@ -370,6 +382,17 @@ async fn post_run(
             );
         }
     };
+    if state.host.is_computer_use_emergency_stopped() {
+        return error_response(
+            &state,
+            &headers,
+            StatusCode::CONFLICT,
+            "computer_use_emergency_stopped",
+            "Computer use is halted by an emergency stop; resume computer use explicitly before running screen automation.",
+            Some(&session_id),
+            started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+        );
+    }
 
     let landed_calls = ticket.landed_calls();
     let cell_actions = ticket.actions();
@@ -427,6 +450,11 @@ async fn post_run(
                     crate::screen::supervisor::SupervisorError::Stopped => {
                         ("stopped", "stopped", "Screen cell stopped.")
                     }
+                    crate::screen::supervisor::SupervisorError::EmergencyStopped => (
+                        "stopped",
+                        "computer_use_emergency_stopped",
+                        "Computer use is halted by an emergency stop; resume computer use explicitly before running screen automation.",
+                    ),
                     crate::screen::supervisor::SupervisorError::Child(
                         crate::screen::child::ChildError::Deadline,
                     ) => ("deadline", "deadline", "Screen cell deadline exceeded."),
@@ -481,7 +509,13 @@ async fn post_run(
     let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let error_code = if !ok {
         let code = match status {
-            ScreenRunStatus::Stopped => "stopped",
+            ScreenRunStatus::Stopped => {
+                if frame["error"]["code"].as_str() == Some("computer_use_emergency_stopped") {
+                    "computer_use_emergency_stopped"
+                } else {
+                    "stopped"
+                }
+            }
             ScreenRunStatus::Deadline => "deadline",
             ScreenRunStatus::ResourceExhausted => "resource_exhausted",
             _ => frame["error"]["code"]
@@ -1107,6 +1141,45 @@ mod tests {
             host.cursor_phases().native_overlay_enabled(),
             "native_overlay_enabled must be restored when REPL request future is dropped"
         );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn repl_route_blocks_during_emergency_stop_and_resumes_cleanly() {
+        let (base, token, host, _dir, handle) = spawn_test_server().await;
+        let client = http_client();
+
+        let _ = host.emergency_stop_computer_use("Esc pressed").await;
+
+        let blocked = client
+            .post(format!("{base}{REPL_RUN_PATH}"))
+            .header("authorization", format!("Bearer {token}"))
+            .json(&json!({ "code": "return 1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+        let blocked_body: Value = blocked.json().await.unwrap();
+        assert_eq!(blocked_body["ok"], false, "{blocked_body}");
+        assert_eq!(
+            blocked_body["error"]["code"], "computer_use_emergency_stopped",
+            "{blocked_body}"
+        );
+
+        assert!(host.resume_computer_use_emergency_stop().await);
+
+        let resumed = client
+            .post(format!("{base}{REPL_RUN_PATH}"))
+            .header("authorization", format!("Bearer {token}"))
+            .json(&json!({ "code": "return 99" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resumed.status(), StatusCode::OK);
+        let resumed_body: Value = resumed.json().await.unwrap();
+        assert_eq!(resumed_body["ok"], true, "{resumed_body}");
+        assert_eq!(resumed_body["result"], 99, "{resumed_body}");
+
         handle.abort();
     }
 }

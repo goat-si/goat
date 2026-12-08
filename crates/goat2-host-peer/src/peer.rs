@@ -136,6 +136,8 @@ pub const MESH_CAP_UI_ISSUE_GET: &str = "ui_remote_panels.issue_get/1";
 pub const MESH_CAP_UI_ISSUE_COMMENTS: &str = "ui_remote_panels.issue_comments/1";
 /// Peer accepts repository-scoped issue search over remote panels.
 pub const MESH_CAP_UI_ISSUE_SEARCH: &str = "ui_remote_panels.issue_search/1";
+/// Peer accepts GitHub issue writes over remote panels.
+pub const MESH_CAP_UI_ISSUE_WRITE: &str = "ui_remote_panels.issue_write/1";
 /// Peer accepts review hunk metadata in a remote panel response.
 pub const MESH_CAP_UI_REVIEW_HUNKS: &str = "ui_remote_panels.review_hunks/1";
 /// Peer prepares a pull request checkout in a new GOAT-managed worktree in its own data folder for
@@ -147,6 +149,10 @@ pub const MESH_CAP_UI_REMOTE_PR_WORKTREE: &str = "ui_remote_panels.pr_worktree/1
 pub const MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS: &str = "ui_remote_panels.pr_deployments/1";
 /// Peer accepts template-specific Git status reads and PR creation fields.
 pub const MESH_CAP_UI_REMOTE_PR_TEMPLATES: &str = "ui_remote_panels.pr_templates/1";
+/// Peer accepts the on-demand repository parent read field.
+pub const MESH_CAP_UI_REMOTE_REPOSITORY_PARENT: &str = "ui_remote_panels.repository_parent/1";
+/// Peer accepts creation of pull requests in a verified fork parent.
+pub const MESH_CAP_UI_REMOTE_CREATE_PR_FORK: &str = "ui_remote_panels.create_pr_fork/1";
 /// Peer streams live `HostFrame::GitActionProgress` frames for `ClientFrame::GitRunAction` over
 /// [PEER_PANEL_STREAM_PATH].
 pub const MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM: &str = "ui_remote_git_action_stream/1";
@@ -183,6 +189,11 @@ pub const MESH_CAP_UI_REMOTE_COMPUTER_USE: &str = "ui_remote_settings.computer_u
 /// service (`device_settings` in `PeerRpcBody::UiSettings`, `ManageSettings`, and thread-control trust
 /// for setup changes). A host sends it only to a peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_DEVICES: &str = "ui_remote_settings.devices/1";
+/// Peer serves Fleet > Routing's Remote MCP Connect for a person on another machine: its status, settings,
+/// client tokens and revocation (`fleet_routing` in `PeerRpcBody::UiSettings`, `ManageSettings` and
+/// thread-control trust). A new client token goes back once, never kept in the request-key store. A host
+/// sends it only to a peer that advertises this.
+pub const MESH_CAP_UI_REMOTE_FLEET_ROUTING: &str = "ui_remote_settings.fleet_routing/1";
 /// Peer serves Settings > Memory for a person on another machine: its memory store's status
 /// (filtered snapshots), files, history, search, dreams and maintenance (memory frames in
 /// `PeerRpcBody::UiSettings`, `ManageSettings` and thread-control trust). A host sends them only to a
@@ -220,6 +231,11 @@ pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// and runtimes), answered within a few seconds with what it already knows while a slow runtime probe keeps running.
 /// A machine asks this instead of probing the peer over SSH, which a Windows peer cannot answer.
 pub const MESH_CAP_FLEET_UPDATE_REPORT: &str = "fleet.update_report/1";
+/// Peer applies its own updates for another machine's Update dialog (`fleet_update_apply` on `/mesh/rpc`): the rows
+/// it reported (`local:server`, `local:<runtime>`), on itself only, after the asking machine has ordered them (Hub
+/// and OpenCodex Home first). A machine that advertises this keeps its rows selectable in the asker's dialog, Windows
+/// included, and is never probed over SSH once known; an older peer's updates say to update on that machine.
+pub const MESH_CAP_FLEET_UPDATE_APPLY: &str = "fleet.update_apply/1";
 /// Peer reads `botWorkKind` on a `launch_thread` RPC and records it on the new thread's card
 /// (`ThreadCard.botWorkKind`, S1b). Older `remote_dispatch/1` peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so the field is sent only to a peer that advertises this.
@@ -253,6 +269,13 @@ pub const MESH_CAP_REMOTE_ARTIFACTS: &str = "remote_dispatch.artifacts/1";
 /// `liveHeads` and serves its whole [goat2_mesh::live_heads::LiveHeadDigest] on [PEER_LIVE_HEADS_PATH] and as the
 /// [PeerMuxOp::LiveHeads] mux op. A hub pulls only when the announced `contentHash` differs from what it holds.
 pub const MESH_CAP_LIVE_HEADS: &str = "live_heads/1";
+/// The peer sets its own cordon/drain state for a person or an agent on another machine of the fleet
+/// ([crate::rpc::PeerRpcBody::MachineDrain], #4438): cordon, uncordon, drain and complete drain run on the
+/// target's own drain registry, which it then reports to every hub as `drainState` on `/mesh/host_status`, so
+/// every hub stops (or resumes) placing work there. Needs [PeerCapability::ManageSettings] (owner-trusted full
+/// peers only). Older peers decode `PeerRpcBody` with `deny_unknown_fields`, so a hub sends it only to a peer
+/// that advertises this and otherwise keeps its own outbound-only exclusion.
+pub const MESH_CAP_MACHINE_DRAIN: &str = "fleet.machine_drain/1";
 // A slice, not a fixed-length array: two PRs that each add a capability no longer break the build
 // by both bumping the same length.
 pub const MESH_CAPABILITIES: &[&str] = &[
@@ -307,10 +330,13 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
     MESH_CAP_UI_ISSUE_GET,
+    MESH_CAP_UI_ISSUE_WRITE,
     MESH_CAP_UI_REVIEW_HUNKS,
     MESH_CAP_UI_REMOTE_PR_WORKTREE,
     MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS,
     MESH_CAP_UI_REMOTE_PR_TEMPLATES,
+    MESH_CAP_UI_REMOTE_REPOSITORY_PARENT,
+    MESH_CAP_UI_REMOTE_CREATE_PR_FORK,
     MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM,
     MESH_CAP_UI_REMOTE_VCS_STATUS,
     MESH_CAP_UI_REMOTE_SETTINGS,
@@ -320,6 +346,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_SOURCE_CONTROL,
     MESH_CAP_UI_REMOTE_COMPUTER_USE,
     MESH_CAP_UI_REMOTE_DEVICES,
+    MESH_CAP_UI_REMOTE_FLEET_ROUTING,
     MESH_CAP_UI_REMOTE_MEMORY,
     MESH_CAP_UI_REMOTE_BOTS,
     MESH_CAP_UI_REMOTE_SECRETS,
@@ -328,6 +355,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_FLEET_UPDATE_REPORT,
+    MESH_CAP_FLEET_UPDATE_APPLY,
     MESH_CAP_REMOTE_ATTACHMENTS,
     MESH_CAP_REMOTE_REPORT_ATTACHMENTS,
     MESH_CAP_REMOTE_ARTIFACTS,
@@ -335,6 +363,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_ISSUE_COMMENTS,
     MESH_CAP_UI_ISSUE_SEARCH,
     MESH_CAP_LIVE_HEADS,
+    MESH_CAP_MACHINE_DRAIN,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
