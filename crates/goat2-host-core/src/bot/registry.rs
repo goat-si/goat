@@ -167,7 +167,7 @@ fn save_bot_record(host: &Host, record: &BotRecord) -> Result<(), StoreError> {
 }
 
 /// Read any persisted pending deferred provider switch for a bot thread from `bots/<botId>.json`.
-/// Safe to call during startup settlement before `load_bots` populates `host.inner.bots`.
+/// Safe to call during startup settlement before `load_bots` fills the bot profiles (`host.inner.bot.lock_bots()`).
 pub(crate) fn persisted_pending_deferred_switch(
     host: &Host,
     card: &ThreadCard,
@@ -281,7 +281,7 @@ pub(crate) fn sync_bot_after_deferred_switch(
     save_bot_record(host, &record)?;
     if profile_changed {
         let updated_in_memory = {
-            let mut bots = host.inner.bots.lock().expect("bots");
+            let mut bots = host.inner.bot.lock_bots().expect("bots");
             if let Some(slot) = bots.iter_mut().find(|b| b.bot_id == bot_id) {
                 *slot = record.profile.clone();
                 true
@@ -487,7 +487,11 @@ fn create_bot_with_id_chosen_by(
             model_chosen_by: Some(chosen_by),
         },
     )?;
-    host.inner.bots.lock().expect("bots").push(profile.clone());
+    host.inner
+        .bot
+        .lock_bots()
+        .expect("bots")
+        .push(profile.clone());
     let _ = host
         .inner
         .cards_tx
@@ -627,7 +631,7 @@ fn update_bot_record_if(
         },
     )?;
     {
-        let mut bots = host.inner.bots.lock().expect("bots");
+        let mut bots = host.inner.bot.lock_bots().expect("bots");
         if let Some(slot) = bots.iter_mut().find(|b| &b.bot_id == bot_id) {
             *slot = profile.clone();
         }
@@ -681,7 +685,7 @@ pub(crate) fn delete_bot(host: &Host, bot_id: &BotId) -> Result<Option<BotProfil
         Err(err) => return Err(err.into()),
     }
     {
-        let mut bots = host.inner.bots.lock().expect("bots");
+        let mut bots = host.inner.bot.lock_bots().expect("bots");
         bots.retain(|b| &b.bot_id != bot_id);
     }
     let _ = host.inner.cards_tx.send(CardUpdate::BotRemoved {
@@ -697,8 +701,8 @@ pub(crate) fn delete_bot(host: &Host, bot_id: &BotId) -> Result<Option<BotProfil
 /// broadcast the returned profile (read the stored one with `host.bot`).
 pub(crate) fn bot_of_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<BotProfile> {
     host.inner
-        .bots
-        .lock()
+        .bot
+        .lock_bots()
         .expect("bots")
         .iter()
         .find(|b| b.owns_chat(thread))
@@ -715,8 +719,8 @@ pub(crate) fn primary_bot_of_thread(
     thread: &goat2_contracts::ThreadId,
 ) -> Option<BotProfile> {
     host.inner
-        .bots
-        .lock()
+        .bot
+        .lock_bots()
         .expect("bots")
         .iter()
         .find(|b| &b.session_thread_id == thread)
@@ -727,8 +731,8 @@ pub(crate) fn primary_bot_of_thread(
 /// nothing cloned: called for every append in Host::publish).
 pub(crate) fn is_bot_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> bool {
     host.inner
-        .bots
-        .lock()
+        .bot
+        .lock_bots()
         .expect("bots")
         .iter()
         .any(|b| b.owns_chat(thread))
@@ -845,7 +849,7 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
             (a.role != BotRole::Main, &a.name).cmp(&(b.role != BotRole::Main, &b.name))
         });
         let has_main = bots.iter().any(|b| b.role == BotRole::Main);
-        *host.inner.bots.lock().expect("bots") = bots;
+        *host.inner.bot.lock_bots().expect("bots") = bots;
         has_main
     };
     if !has_main && !unreadable.is_empty() {

@@ -216,6 +216,7 @@ impl ChainState {
 pub(crate) fn schedule_created(host: &Host, run: &RunId) {
     host.inner
         .bot
+        .state()
         .guards
         .lock()
         .expect("guards")
@@ -226,6 +227,7 @@ pub(crate) fn schedule_created(host: &Host, run: &RunId) {
 pub(crate) fn schedule_finished(host: &Host, run: &RunId) {
     host.inner
         .bot
+        .state()
         .guards
         .lock()
         .expect("guards")
@@ -240,6 +242,7 @@ pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, a
     let scheduled = usize::from(
         host.inner
             .bot
+            .state()
             .guards
             .lock()
             .expect("guards")
@@ -352,7 +355,7 @@ pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, a
         return;
     }
     let action = {
-        let mut guards = host.inner.bot.guards.lock().expect("guards");
+        let mut guards = host.inner.bot.state().guards.lock().expect("guards");
         if let Some(anchor) = anchor
             && guards
                 .promise_nudged_chains
@@ -442,6 +445,7 @@ pub fn format_child_fallback(title: &str, status: &ChildResultStatus, summary: &
 pub(crate) fn child_reports_answered_by_thread(host: &Host, thread: &ThreadId) {
     host.inner
         .bot
+        .state()
         .guards
         .lock()
         .expect("guards")
@@ -452,6 +456,7 @@ pub(crate) fn child_reports_answered_by_thread(host: &Host, thread: &ThreadId) {
 pub(crate) fn child_reports_stopped(host: &Host, run: &RunId) {
     host.inner
         .bot
+        .state()
         .guards
         .lock()
         .expect("guards")
@@ -469,6 +474,7 @@ pub(crate) fn watch_child_report(
 ) {
     host.inner
         .bot
+        .state()
         .guards
         .lock()
         .expect("guards")
@@ -492,6 +498,7 @@ pub(crate) fn watch_child_report(
         let Some(entry) = host
             .inner
             .bot
+            .state()
             .guards
             .lock()
             .expect("guards")
@@ -511,6 +518,7 @@ pub(crate) fn watch_child_report(
             if !host
                 .inner
                 .bot
+                .state()
                 .guards
                 .lock()
                 .expect("guards")
@@ -530,6 +538,7 @@ pub(crate) fn watch_child_report(
             {
                 host.inner
                     .bot
+                    .state()
                     .guards
                     .lock()
                     .expect("guards")
@@ -540,6 +549,7 @@ pub(crate) fn watch_child_report(
             let Some(current) = host
                 .inner
                 .bot
+                .state()
                 .guards
                 .lock()
                 .expect("guards")
@@ -560,6 +570,7 @@ pub(crate) fn watch_child_report(
                 Ok(_) => {
                     host.inner
                         .bot
+                        .state()
                         .guards
                         .lock()
                         .expect("guards")
@@ -574,6 +585,7 @@ pub(crate) fn watch_child_report(
         }
         host.inner
             .bot
+            .state()
             .guards
             .lock()
             .expect("guards")
@@ -628,11 +640,12 @@ pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[goat2_contracts:
     if seen.is_empty() {
         return;
     }
-    if let Some(tx) = host.inner.bot.seen.lock().expect("seen").as_ref()
+    if let Some(tx) = host.inner.bot.state().seen.lock().expect("seen").as_ref()
         && tx.send(seen).is_ok()
     {
         host.inner
             .bot
+            .state()
             .seen_batches
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -642,6 +655,7 @@ pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[goat2_contracts:
 pub fn seen_batches(host: &Host) -> u64 {
     host.inner
         .bot
+        .state()
         .seen_batches
         .load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -649,7 +663,7 @@ pub fn seen_batches(host: &Host) -> u64 {
 /// Host start: the one task that turns a session's first message into its receipt, in log order.
 pub(crate) fn start(host: &Host) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<Seen>>();
-    *host.inner.bot.seen.lock().expect("seen") = Some(tx);
+    *host.inner.bot.state().seen.lock().expect("seen") = Some(tx);
     let h = host.clone();
     let task = tokio::spawn(async move {
         while let Some(batch) = rx.recv().await {
@@ -664,7 +678,7 @@ pub(crate) fn start(host: &Host) {
 async fn observe(host: &Host, seen: Seen) {
     let (thread, run) = match seen {
         Seen::Message { run, text, .. } => {
-            let mut guards = host.inner.bot.guards.lock().expect("guards");
+            let mut guards = host.inner.bot.state().guards.lock().expect("guards");
             if let Some(state) = guards.runs.get_mut(&run)
                 && !state.first_settled
                 && state.first_message.is_none()
@@ -679,7 +693,7 @@ async fn observe(host: &Host, seen: Seen) {
         Seen::Work { thread, run } => (thread, run),
     };
     let sealed = {
-        let guards = host.inner.bot.guards.lock().expect("guards");
+        let guards = host.inner.bot.state().guards.lock().expect("guards");
         guards
             .runs
             .get(&run)
@@ -698,7 +712,7 @@ async fn observe(host: &Host, seen: Seen) {
 /// v1 commit(source session): the oldest message of the run still owed a receipt gets the
 /// session's first line. Written under the guards lock, like [commit].
 fn session_first(host: &Host, thread: &ThreadId, run: &RunId, text: String) {
-    let mut guards = host.inner.bot.guards.lock().expect("guards");
+    let mut guards = host.inner.bot.state().guards.lock().expect("guards");
     let Guards { pending, runs, .. } = &mut *guards;
     let Some(state) = runs.get_mut(run) else {
         return;
@@ -860,12 +874,13 @@ fn progress(host: &Host, p: &Pending) -> Progress {
 /// A person's message to a bot was accepted: start its guard.
 pub(crate) fn watch(host: &Host, thread: &ThreadId, input: &InputId, lang: ReceiptLang) {
     reset_promise_chain(
-        &mut host.inner.bot.guards.lock().expect("guards"),
+        &mut host.inner.bot.state().guards.lock().expect("guards"),
         thread,
         input.clone(),
     );
     host.inner
         .bot
+        .state()
         .guards
         .lock()
         .expect("guards")
@@ -911,6 +926,7 @@ async fn run_guard(host: Host, input: InputId) {
 fn pending_of(host: &Host, input: &InputId) -> Option<Pending> {
     host.inner
         .bot
+        .state()
         .guards
         .lock()
         .expect("guards")
@@ -940,7 +956,7 @@ enum Committed {
 /// (unbind) and a run's end take, so a line never goes out for a run the message already left:
 /// it is written either before the unbind (true then) or not at all.
 fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: String) -> Committed {
-    let mut guards = host.inner.bot.guards.lock().expect("guards");
+    let mut guards = host.inner.bot.state().guards.lock().expect("guards");
     match guards.pending.get(input) {
         Some(now) if now.receipt.is_none() && now.run == p.run => {}
         _ => return Committed::Stale,
@@ -1037,7 +1053,7 @@ async fn fixed(host: &Host, input: &InputId) {
 
 /// The inputs a run carries (start or accepted steer).
 pub(crate) fn bind(host: &Host, run: &RunId, inputs: &[InputId]) {
-    let mut guards = host.inner.bot.guards.lock().expect("guards");
+    let mut guards = host.inner.bot.state().guards.lock().expect("guards");
     for id in inputs {
         if let Some(report) = guards.child_reports.get_mut(id) {
             report.run = Some(run.clone());
@@ -1065,7 +1081,7 @@ pub(crate) fn bind(host: &Host, run: &RunId, inputs: &[InputId]) {
 /// The start or steer that carried these inputs was not taken: they wait in the queue again
 /// (their guard goes on as queued, a receipt already sent stays).
 pub(crate) fn unbind(host: &Host, run: &RunId, inputs: &[InputId]) {
-    let mut guards = host.inner.bot.guards.lock().expect("guards");
+    let mut guards = host.inner.bot.state().guards.lock().expect("guards");
     for id in inputs {
         if let Some(report) = guards.child_reports.get_mut(id)
             && report.run.as_ref() == Some(run)
@@ -1084,7 +1100,7 @@ pub(crate) fn unbind(host: &Host, run: &RunId, inputs: &[InputId]) {
 /// These inputs will never run (refused for good, or held behind a resend request the person
 /// answers): their guards end without a line.
 pub(crate) fn drop_inputs(host: &Host, run: &RunId, inputs: &[InputId]) {
-    let mut guards = host.inner.bot.guards.lock().expect("guards");
+    let mut guards = host.inner.bot.state().guards.lock().expect("guards");
     for id in inputs {
         if let Some(report) = guards.child_reports.get_mut(id)
             && report.run.as_ref() == Some(run)
@@ -1114,7 +1130,7 @@ fn forget_inputs(guards: &mut Guards, run: &RunId, inputs: &[InputId]) {
 /// newest answered message, up to [MAX_RESULT_BUBBLES] each. A run with no person's message (a
 /// worker's wake) sends one ack and up to [MAX_RESULT_BUBBLES] results.
 pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
-    let guards = host.inner.bot.guards.lock().expect("guards");
+    let guards = host.inner.bot.state().guards.lock().expect("guards");
     let state = guards.runs.get(run).cloned().unwrap_or_default();
     if state.inputs.is_empty() {
         return match kind {
@@ -1142,7 +1158,7 @@ pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
 
 /// The session sent a line for `run` (under the fence, after it was written).
 pub(crate) fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
-    let mut guards = host.inner.bot.guards.lock().expect("guards");
+    let mut guards = host.inner.bot.state().guards.lock().expect("guards");
     if kind == NotifyKind::Result {
         guards
             .child_reports
@@ -1209,7 +1225,7 @@ pub(crate) fn run_finished(
     last_answer: &str,
 ) {
     let state = {
-        let mut guards = host.inner.bot.guards.lock().expect("guards");
+        let mut guards = host.inner.bot.state().guards.lock().expect("guards");
         guards.pending.retain(|_, p| p.run.as_ref() != Some(run));
         if !last_answer.trim().is_empty() {
             guards
@@ -1280,13 +1296,13 @@ const RESULT_RETRIES: usize = 12;
 /// How many messages and runs the guards track now (tests).
 #[doc(hidden)]
 pub fn tracked(host: &Host) -> (usize, usize) {
-    let guards = host.inner.bot.guards.lock().expect("guards");
+    let guards = host.inner.bot.state().guards.lock().expect("guards");
     (guards.pending.len(), guards.runs.len())
 }
 
 /// Person messages still owed a receipt: no session line and no host line yet (tests).
 pub fn owed(host: &Host) -> usize {
-    let guards = host.inner.bot.guards.lock().expect("guards");
+    let guards = host.inner.bot.state().guards.lock().expect("guards");
     guards
         .pending
         .values()
@@ -1314,16 +1330,23 @@ mod tests {
     }
 
     fn insert_test_report(host: &Host, input: &InputId, run: &RunId) {
-        host.inner.bot.guards.lock().unwrap().child_reports.insert(
-            input.clone(),
-            ChildReport {
-                thread: ThreadId::new("thread"),
-                run: Some(run.clone()),
-                title: "worker".into(),
-                status: ChildResultStatus::Completed,
-                summary: "done".into(),
-            },
-        );
+        host.inner
+            .bot
+            .state()
+            .guards
+            .lock()
+            .unwrap()
+            .child_reports
+            .insert(
+                input.clone(),
+                ChildReport {
+                    thread: ThreadId::new("thread"),
+                    run: Some(run.clone()),
+                    title: "worker".into(),
+                    status: ChildResultStatus::Completed,
+                    summary: "done".into(),
+                },
+            );
     }
 
     #[test]
@@ -1333,7 +1356,7 @@ mod tests {
         let run = RunId::new("run");
         insert_test_report(&host, &input, &run);
         drop_inputs(&host, &run, std::slice::from_ref(&input));
-        let guards = host.inner.bot.guards.lock().unwrap();
+        let guards = host.inner.bot.state().guards.lock().unwrap();
         assert!(guards.child_reports.contains_key(&input));
         assert!(guards.child_reports[&input].run.is_none());
     }
@@ -1346,6 +1369,7 @@ mod tests {
         insert_test_report(&host, &input, &run);
         host.inner
             .bot
+            .state()
             .guards
             .lock()
             .unwrap()
@@ -1364,6 +1388,7 @@ mod tests {
             !host
                 .inner
                 .bot
+                .state()
                 .guards
                 .lock()
                 .unwrap()
@@ -1456,6 +1481,7 @@ mod tests {
         assert!(
             host.inner
                 .bot
+                .state()
                 .guards
                 .lock()
                 .unwrap()

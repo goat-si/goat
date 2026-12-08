@@ -1309,11 +1309,12 @@ fn build_channels(host: &Host) -> Vec<Value> {
     let needs_you_threads = cards.iter().filter(|c| c.needs_you.is_some()).count();
     let open_inbox_items = host
         .inner
-        .inbox_feed
+        .bot
+        .inbox_feed()
         .watch()
         .and_then(|rx| rx.borrow().as_ref().ok().map(|list| list.items.len()))
         .unwrap_or(0);
-    let latest_alert_seq = *host.inner.bot.alerts_seq.borrow();
+    let latest_alert_seq = *host.inner.bot.state().alerts_seq.borrow();
     let bot_alerts = json!({
         "channelId": "bot_alerts",
         "kind": "bot_alerts",

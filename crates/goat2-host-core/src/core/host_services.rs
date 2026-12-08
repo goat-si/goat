@@ -334,7 +334,7 @@ impl Host {
     /// How many times the inbox feed computed the inbox (tests count recomputes with it).
     #[doc(hidden)]
     pub fn inbox_recomputes(&self) -> u64 {
-        self.inner.inbox_feed.recomputes()
+        self.inner.bot.inbox_feed().recomputes()
     }
 
     /// Tests: the inbox feed has taken in every card the store has announced, every poke and
@@ -344,14 +344,14 @@ impl Host {
     pub fn inbox_feed_settled(&self) -> bool {
         // The store's newest cardSeq, deletions included.
         let newest = self.inner.store.cards_after(None).cursor.card_seq;
-        let route_gen = *self.inner.bot.inbox_gen.borrow();
-        self.inner.inbox_feed.settled(newest, route_gen)
+        let route_gen = *self.inner.bot.state().inbox_gen.borrow();
+        self.inner.bot.inbox_feed().settled(newest, route_gen)
     }
 
     /// Tests: the inbox feed's probes and hold ([inbox_feed::InboxFeed]).
     #[doc(hidden)]
     pub fn inbox_feed(&self) -> &inbox_feed::InboxFeed {
-        &self.inner.inbox_feed
+        self.inner.bot.inbox_feed()
     }
 
     pub fn memory(&self) -> &Arc<crate::memory::MemoryService> {
@@ -381,7 +381,7 @@ impl Host {
 
     /// Access this host's persistent scheduled task service.
     pub fn scheduled_tasks(&self) -> &Arc<crate::scheduled_tasks::ScheduledTaskService> {
-        &self.inner.scheduled_tasks
+        self.inner.bot.scheduled_tasks()
     }
 
     pub fn diagnostics(&self) -> Option<&crate::diagnostics::HostDiagnostics> {

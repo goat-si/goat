@@ -550,6 +550,7 @@ async fn pair(fence_cap: bool) -> Pair {
     for h in [&sender, &receiver] {
         h.inner
             .bot
+            .state()
             .pool_on
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -829,6 +830,7 @@ async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
     p.receiver
         .inner
         .bot
+        .state()
         .pool_on
         .store(false, std::sync::atomic::Ordering::Relaxed);
     let off = handle_peer_rpc(
@@ -843,6 +845,7 @@ async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
     p.receiver
         .inner
         .bot
+        .state()
         .pool_on
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let live = handle_peer_rpc(

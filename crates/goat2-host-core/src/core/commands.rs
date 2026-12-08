@@ -2197,7 +2197,7 @@ impl WsHost for Host {
     }
 
     fn bots(&self) -> Vec<BotProfile> {
-        self.inner.bots.lock().expect("bots").clone()
+        self.inner.bot.lock_bots().expect("bots").clone()
     }
 
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {
@@ -2461,8 +2461,8 @@ impl WsHost for Host {
     fn main_bot_model_chosen_by_person(&self) -> Option<bool> {
         let bot = self
             .inner
-            .bots
-            .lock()
+            .bot
+            .lock_bots()
             .ok()?
             .iter()
             .find(|bot| bot.role == goat2_contracts::BotRole::Main)?
@@ -2522,7 +2522,7 @@ impl WsHost for Host {
     fn watch_inbox(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxState>> {
-        self.inner.inbox_feed.watch()
+        self.inner.bot.inbox_feed().watch()
     }
 
     fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {

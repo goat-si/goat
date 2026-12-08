@@ -150,13 +150,13 @@ impl Host {
 
     /// The bot profiles now.
     pub(crate) fn bots_snapshot(&self) -> Vec<BotProfile> {
-        self.inner.bots.lock().expect("bots").clone()
+        self.inner.bot.lock_bots().expect("bots").clone()
     }
 
     pub(crate) fn bot(&self, id: &BotId) -> Option<BotProfile> {
         self.inner
-            .bots
-            .lock()
+            .bot
+            .lock_bots()
             .expect("bots")
             .iter()
             .find(|b| &b.bot_id == id)

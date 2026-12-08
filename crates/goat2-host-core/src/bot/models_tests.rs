@@ -250,7 +250,7 @@ async fn queued_reconcile_does_not_switch_after_shutdown_begins() {
     );
     host.start(&[]).await.unwrap();
     // Keep the startup pass from racing the message under test.
-    let _reconcile = host.inner.bot_reconcile_lock.lock().await;
+    let _reconcile = host.inner.bot.reconcile_pass().await;
     let bot = host.bots_snapshot().into_iter().next().unwrap();
     let tid = bot.session_thread_id.clone();
     let original = super::super::registry::thread_selection(&host.store().card(&tid).unwrap());

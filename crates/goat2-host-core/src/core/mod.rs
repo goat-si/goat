@@ -32,6 +32,7 @@ pub(crate) mod fork;
 pub(crate) mod handoff;
 mod host_adapters;
 mod host_background;
+mod host_bot;
 mod host_files;
 mod host_lifecycle;
 mod host_maintenance;
@@ -793,10 +794,9 @@ pub struct Inner {
     /// kills the process group of any that did not end before it stops their tasks.
     retiring_engines: Arc<Mutex<HashMap<u64, RetiringEngine>>>,
     retire_seq: std::sync::atomic::AtomicU64,
-    pub(crate) bots: Mutex<Vec<BotProfile>>,
-    pub(crate) bot: crate::bot::BotState,
-    /// The open decision items every `subscribe_inbox` reads ([inbox_feed]).
-    pub(crate) inbox_feed: inbox_feed::InboxFeed,
+    /// Bot profiles and runtime state, the inbox feed, the bot reconciliation pass lock, the Slack
+    /// runtime and scheduled tasks (core/host_bot.rs); its locks are private to that module.
+    pub(crate) bot: host_bot::BotState,
     pub(crate) dedupe: Mutex<commands::DedupeCache>,
     /// Threads whose queued messages are held by a Stop (persisted to `<dataDir>/held-queues.json`
     /// so queued work does not auto-execute across a host restart).
@@ -806,8 +806,6 @@ pub struct Inner {
     pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,
     pub(crate) fork_cleanup_claims: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
     pub(crate) command_lock: command_lock::CommandLock,
-    /// One bot reconciliation pass at a time (see [crate::bot::models]).
-    pub(crate) bot_reconcile_lock: tokio::sync::Mutex<()>,
     pub(crate) change_fences: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// Turn checkpoints and the Changes tab's diffs (lane P3-D).
     pub(crate) checkpoints: Arc<crate::checkpoint::CheckpointService>,
@@ -841,9 +839,6 @@ pub struct Inner {
     pub(crate) appearance: Arc<crate::appearance::AppearanceStore>,
     /// Host-managed global skills directory (`<dataDir>/skills`, W4-3).
     pub(crate) skills: crate::skills::GlobalSkills,
-    /// Slack channel runtime (S4a, `crate::channels::slack_runtime`), opened at host start; None
-    /// before start or when its state could not open.
-    pub(crate) slack: Mutex<Option<Arc<crate::channels::slack_runtime::SlackRuntime>>>,
     /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
     acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
     /// The thread search index (`search.sqlite`, lane P5-S); set once at start.
@@ -853,8 +848,6 @@ pub struct Inner {
     pub(crate) secrets: host_secrets::SecretsState,
     /// Non-blocking incremental Usage Ledger service.
     usage_ledger: Arc<crate::providers::usage_ledger::UsageLedgerService>,
-    /// Persistent scheduled tasks (interval, fixed_time, webhook) and background ticker.
-    pub(crate) scheduled_tasks: Arc<crate::scheduled_tasks::ScheduledTaskService>,
     /// Host health, structured `host.jsonl` diagnostics ring, stray process monitor, and storage
     /// consent guard (CORE-P6-H1).
     diagnostics: Option<crate::diagnostics::HostDiagnostics>,

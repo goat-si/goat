@@ -59,7 +59,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
     use crate::mcp::schedule::{
         MAX_ID_UTF16, validate_nonblank_bounded, validate_prompt, validate_title,
     };
-    let svc = &host.inner.scheduled_tasks;
+    let svc = host.inner.bot.scheduled_tasks();
     match frame {
         Command::ListScheduledTasks { project_id, .. } => {
             if let Some(pid) = project_id.as_deref()

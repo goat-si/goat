@@ -383,7 +383,7 @@ pub(crate) async fn reconcile_with(
     ctx: &JoinCtx,
     crash: &(dyn Fn(Point) -> bool + Sync),
 ) -> Result<JoinReport, String> {
-    let _one_run = host.inner.bot.pool_join.lock().await;
+    let _one_run = host.inner.bot.state().pool_join.lock().await;
     let data_dir = host.options().data_dir.clone();
     let mut j = read_journal(&data_dir).map_err(|e| e.to_string())?;
     if j.machine.as_deref() != Some(ctx.machine.as_str()) || !j.enrolled {
@@ -866,6 +866,7 @@ pub(crate) fn enabled_from_env() -> bool {
 pub(crate) fn start_with(host: &Host, enabled: bool) {
     host.inner
         .bot
+        .state()
         .pool_on
         .store(enabled, std::sync::atomic::Ordering::Relaxed);
     if !enabled {

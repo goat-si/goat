@@ -354,6 +354,7 @@ pub const NOTES_DAILY_ABSORB: Duration = Duration::from_secs(24 * 60 * 60);
 pub fn note_activity(host: &Host, thread: &ThreadId, at: DateTime<Utc>) {
     host.inner
         .bot
+        .state()
         .briefed
         .lock()
         .expect("briefed")
@@ -460,6 +461,7 @@ pub(crate) fn session_usage<'a>(
 fn last_active(host: &Host, thread: &ThreadId) -> Option<DateTime<Utc>> {
     host.inner
         .bot
+        .state()
         .briefed
         .lock()
         .expect("briefed")
@@ -646,6 +648,7 @@ pub fn read_record(host: &Host, bot: &BotProfile) -> Option<SessionRecord> {
     if let Some(record) = host
         .inner
         .bot
+        .state()
         .briefed
         .lock()
         .expect("briefed")
@@ -662,6 +665,7 @@ pub fn read_record(host: &Host, bot: &BotProfile) -> Option<SessionRecord> {
 pub fn write_record(host: &Host, bot: &BotProfile, record: &SessionRecord) -> std::io::Result<()> {
     host.inner
         .bot
+        .state()
         .briefed
         .lock()
         .expect("briefed")
@@ -675,6 +679,7 @@ pub fn worker_briefed(host: &Host, bot: &BotProfile, worker: &ThreadId) -> Optio
     if let Some(engine_ref) = host
         .inner
         .bot
+        .state()
         .briefed
         .lock()
         .expect("briefed")
@@ -697,6 +702,7 @@ pub fn write_worker_record(
 ) -> std::io::Result<()> {
     host.inner
         .bot
+        .state()
         .briefed
         .lock()
         .expect("briefed")

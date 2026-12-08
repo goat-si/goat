@@ -516,7 +516,7 @@ impl Host {
             .iter()
             .any(|line| inbox_feed::touches_inbox(&line.event))
         {
-            self.inner.inbox_feed.poke();
+            self.inner.bot.inbox_feed().poke();
         }
         // Wake waiting `handoff.create` and `grants::require_grant` callers on run end,
         // non-`Saved` request resolution, or mode/archive changes that affect preconditions.

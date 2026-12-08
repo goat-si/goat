@@ -826,7 +826,7 @@ pub(super) async fn execute_3(
 /// Settings > Bots & Channels for another machine (`list_bots`): this machine's bots, archived ones
 /// included, in the order this host keeps them.
 pub(super) fn list_bots_value(host: &Host) -> CommandValue {
-    let bots = host.inner.bots.lock().expect("bots").clone();
+    let bots = host.inner.bot.lock_bots().expect("bots").clone();
     CommandValue {
         bots: Some(Box::new(bots)),
         ..CommandValue::default()

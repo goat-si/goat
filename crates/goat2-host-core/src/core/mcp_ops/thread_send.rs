@@ -165,7 +165,8 @@ impl Host {
                     })
                 && !self
                     .inner
-                    .scheduled_tasks
+                    .bot
+                    .scheduled_tasks()
                     .is_scheduled_task_origin(self, &sender.id, &caller.run_id)
                     .await
                     .unwrap_or(true);
@@ -562,13 +563,15 @@ impl Host {
             && !foreign
             && self
                 .inner
-                .scheduled_tasks
+                .bot
+                .scheduled_tasks()
                 .is_scheduled_task_origin(self, &caller.thread_id, &caller.run_id)
                 .await
                 .unwrap_or(false)
         {
             self.inner
-                .scheduled_tasks
+                .bot
+                .scheduled_tasks()
                 .mark_scheduled_descendant(child.id.clone());
         }
         let admitted_text = if let Some(ref meta) = verified_reply_to {

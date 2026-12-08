@@ -201,7 +201,7 @@ pub(crate) async fn reconcile_accepted(host: &Host) -> Result<usize, String> {
     if !host.options().bot_proposals_enabled {
         return Ok(0);
     }
-    let _guard = host.inner.bot.proposals_lock.lock().await;
+    let _guard = host.inner.bot.state().proposals_lock.lock().await;
     let mut entries = read(host)?;
     reconcile_accepted_entries(host, &mut entries)
 }
@@ -211,7 +211,7 @@ pub(crate) async fn forget_creation(host: &Host, bot_id: &BotId) -> Result<(), S
     if !bot_id.as_str().starts_with("bot_proposal_") {
         return Ok(());
     }
-    let _guard = host.inner.bot.proposals_lock.lock().await;
+    let _guard = host.inner.bot.state().proposals_lock.lock().await;
     let mut entries = read(host)?;
     let mut changed = false;
     for entry in entries
@@ -243,7 +243,7 @@ pub(crate) fn start(host: &Host) {
 }
 
 pub(crate) async fn expire(host: &Host) -> Result<(), String> {
-    let _guard = host.inner.bot.proposals_lock.lock().await;
+    let _guard = host.inner.bot.state().proposals_lock.lock().await;
     let mut entries = read(host)?;
     sweep(host, &mut entries)?;
     let _ = reconcile_accepted_entries(host, &mut entries)?;
@@ -298,7 +298,7 @@ pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) 
         return error;
     }
     let request_hash = request_hash(caller, &args.client_request_id);
-    let _guard = host.inner.bot.proposals_lock.lock().await;
+    let _guard = host.inner.bot.state().proposals_lock.lock().await;
     let result = (|| -> Result<String, CommandError> {
         let mut entries = read(host).map_err(internal)?;
         sweep(host, &mut entries).map_err(internal)?;
@@ -386,7 +386,7 @@ pub(crate) async fn list(host: &Host) -> Result<CommandValue, CommandError> {
     if !host.options().bot_proposals_enabled {
         return Err(disabled());
     }
-    let _guard = host.inner.bot.proposals_lock.lock().await;
+    let _guard = host.inner.bot.state().proposals_lock.lock().await;
     let mut entries = read(host).map_err(internal)?;
     sweep(host, &mut entries).map_err(internal)?;
     Ok(CommandValue {
@@ -425,7 +425,7 @@ pub(crate) async fn list_for_bot(
         ));
     }
     let wanted = request_hash(caller, key);
-    let _guard = host.inner.bot.proposals_lock.lock().await;
+    let _guard = host.inner.bot.state().proposals_lock.lock().await;
     let mut entries = read(host).map_err(internal)?;
     sweep(host, &mut entries).map_err(internal)?;
     let now = (host.options().proposal_clock)();
@@ -448,7 +448,7 @@ pub(crate) async fn resolve(
     if !host.options().bot_proposals_enabled {
         return Err(disabled());
     }
-    let _guard = host.inner.bot.proposals_lock.lock().await;
+    let _guard = host.inner.bot.state().proposals_lock.lock().await;
     let mut entries = read(host).map_err(internal)?;
     sweep(host, &mut entries).map_err(internal)?;
     let entry_index = entries

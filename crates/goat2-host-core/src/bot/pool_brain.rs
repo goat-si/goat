@@ -427,12 +427,12 @@ pub(crate) fn brain_role(journal: &JoinJournal) -> PoolRole {
 }
 
 pub(crate) fn set_held(host: &Host, held: Option<HeldBrain>) {
-    *host.inner.bot.brain.lock().expect("brain") = held;
+    *host.inner.bot.state().brain.lock().expect("brain") = held;
 }
 
 /// The brain this machine holds, as last granted (None when it holds none).
 pub fn held(host: &Host) -> Option<HeldBrain> {
-    host.inner.bot.brain.lock().expect("brain").clone()
+    host.inner.bot.state().brain.lock().expect("brain").clone()
 }
 
 /// Milliseconds since the Unix epoch (the record's clock is the leaders' clocks).
@@ -468,6 +468,7 @@ pub(crate) async fn keep_once(
     let waiting = *host
         .inner
         .bot
+        .state()
         .brain_takeover
         .lock()
         .expect("brain takeover");
@@ -490,6 +491,7 @@ pub(crate) async fn keep_once(
         let mut takeover = host
             .inner
             .bot
+            .state()
             .brain_takeover
             .lock()
             .expect("brain takeover");
@@ -615,7 +617,13 @@ async fn in_pool(host: &Host, journal: &JoinJournal) -> bool {
 /// Records what [`output_allowed`] decided for the write on `thread` now: `Some(None)` not
 /// gated, `Some(Some(_))` gated and confirmed, removed when refused.
 pub(crate) fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<BrainPermit>>) {
-    let mut permits = host.inner.bot.brain_permits.lock().expect("brain permits");
+    let mut permits = host
+        .inner
+        .bot
+        .state()
+        .brain_permits
+        .lock()
+        .expect("brain permits");
     match permit {
         Some(p) => {
             permits.insert(thread.clone(), p);
@@ -649,6 +657,7 @@ fn reusable_permit(host: &Host, thread: &ThreadId, machine: &str) -> Option<Brai
     let permit = host
         .inner
         .bot
+        .state()
         .brain_permits
         .lock()
         .expect("brain permits")
@@ -667,7 +676,7 @@ fn reusable_permit(host: &Host, thread: &ThreadId, machine: &str) -> Option<Brai
 /// Pool's main bot ([`main_bot_of`]) on a machine with the Pool on is gated (see the module
 /// docs); a gated write's permit is kept for [`output_still_valid`] and [`dispatch_fence`].
 pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
-    if !host.inner.bot.pool_on.load(Ordering::Relaxed) {
+    if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
         return Ok(());
     }
     if main_bot_of(host, thread).is_none() {
@@ -707,7 +716,7 @@ pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(),
 /// Hook (right before a gated write lands, under the same thread fence as [`output_allowed`]):
 /// the permit it got is still good now. Writes [`output_allowed`] did not gate pass.
 pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
-    if !host.inner.bot.pool_on.load(Ordering::Relaxed) {
+    if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
         return Ok(());
     }
     if main_bot_of(host, thread).is_none() {
@@ -716,6 +725,7 @@ pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), B
     let permit = host
         .inner
         .bot
+        .state()
         .brain_permits
         .lock()
         .expect("brain permits")
@@ -757,12 +767,15 @@ pub(crate) fn output_permit(
     host: &Host,
     thread: &ThreadId,
 ) -> Result<Option<BrainPermit>, BrainRefusal> {
-    if !host.inner.bot.pool_on.load(Ordering::Relaxed) || main_bot_of(host, thread).is_none() {
+    if !host.inner.bot.state().pool_on.load(Ordering::Relaxed)
+        || main_bot_of(host, thread).is_none()
+    {
         return Ok(None);
     }
     let permit = host
         .inner
         .bot
+        .state()
         .brain_permits
         .lock()
         .expect("brain permits")
@@ -786,7 +799,7 @@ pub(crate) fn dispatch_fence(
     host: &Host,
     thread: &ThreadId,
 ) -> Result<Option<PeerBrainFence>, BrainRefusal> {
-    if !host.inner.bot.pool_on.load(Ordering::Relaxed) {
+    if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
         return Ok(None);
     }
     let Some(bot) = main_bot_of(host, thread) else {
@@ -795,6 +808,7 @@ pub(crate) fn dispatch_fence(
     let permit = host
         .inner
         .bot
+        .state()
         .brain_permits
         .lock()
         .expect("brain permits")
@@ -922,7 +936,7 @@ pub(crate) async fn verify_peer_fence(
     let Some(fence) = fence else {
         return Ok(None);
     };
-    let pool_on = host.inner.bot.pool_on.load(Ordering::Relaxed);
+    let pool_on = host.inner.bot.state().pool_on.load(Ordering::Relaxed);
     let record = if pool_on {
         let cp = host.control_plane();
         cp.is_active().then(|| cp.node()).flatten().map(NodeBrain)

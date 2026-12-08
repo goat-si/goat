@@ -512,7 +512,8 @@ impl Actor {
                     let webhook = self
                         .host
                         .inner
-                        .scheduled_tasks
+                        .bot
+                        .scheduled_tasks()
                         .memory_is_webhook_input(&self.id, &run.digest_capture.system_inputs);
                     let digest = crate::memory::TurnDigest {
                         source_kind: run.digest_capture.digest_origin(webhook),

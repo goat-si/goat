@@ -539,6 +539,7 @@ impl Drop for WakeFenceLease {
                 .host
                 .inner
                 .bot
+                .state()
                 .wait_wake_fences
                 .lock()
                 .expect("wake fences");
@@ -563,6 +564,7 @@ pub(crate) fn claim_wake_fence(
     let slot = host
         .inner
         .bot
+        .state()
         .wait_wake_fences
         .lock()
         .expect("wake fences")
@@ -576,6 +578,7 @@ pub(crate) fn wake_fence_valid(host: &Host, thread: &ThreadId) -> bool {
     if host
         .inner
         .bot
+        .state()
         .waits
         .lock()
         .expect("waits lock")
@@ -669,7 +672,7 @@ fn save(path: &Path, state: &WaitsState) -> std::io::Result<()> {
 }
 
 pub(crate) fn start(host: &Host) {
-    let mut state = host.inner.bot.waits.lock().expect("waits lock");
+    let mut state = host.inner.bot.state().waits.lock().expect("waits lock");
     if !state.loaded {
         match load(&host.options().data_dir.join("bot-waits.json")) {
             Ok(loaded) => *state = loaded,
@@ -690,7 +693,7 @@ pub(crate) fn start(host: &Host) {
 }
 
 pub(crate) fn flush(host: &Host) {
-    let state = host.inner.bot.waits.lock().expect("waits lock");
+    let state = host.inner.bot.state().waits.lock().expect("waits lock");
     if state.loaded
         && let Err(err) = save(&host.options().data_dir.join("bot-waits.json"), &state)
     {
@@ -701,6 +704,7 @@ pub(crate) fn flush(host: &Host) {
 pub(crate) fn active_wait_count(host: &Host, bot: &BotId) -> usize {
     host.inner
         .bot
+        .state()
         .waits
         .lock()
         .expect("waits lock")
@@ -1254,7 +1258,7 @@ async fn probe(
             let data_dir = host.options().data_dir.clone();
             #[cfg(test)]
             let (home, hook, open_hook) = {
-                let mut state = host.inner.bot.waits.lock().unwrap();
+                let mut state = host.inner.bot.state().waits.lock().unwrap();
                 (
                     state.test_home.clone().or_else(home_dir),
                     state.file_probe_hook.take(),
@@ -1273,7 +1277,7 @@ async fn probe(
                 return result;
             };
             let changed = matches!(condition, WaitCondition::FileChanged { .. });
-            let semaphore = host.inner.bot.waits_fs.clone();
+            let semaphore = host.inner.bot.state().waits_fs.clone();
             let job = async move {
                 let permit = semaphore
                     .acquire_owned()
@@ -1304,7 +1308,7 @@ async fn probe(
         }
         WaitCondition::ProcessGone { pid } => {
             let pid = *pid;
-            let semaphore = host.inner.bot.waits_fs.clone();
+            let semaphore = host.inner.bot.state().waits_fs.clone();
             let job = async move {
                 let permit = semaphore
                     .acquire_owned()
@@ -1332,7 +1336,7 @@ async fn probe(
             } else {
                 let thread = thread_id.clone();
                 let store = host.store().clone();
-                let semaphore = host.inner.bot.waits_fs.clone();
+                let semaphore = host.inner.bot.state().waits_fs.clone();
                 let job = async move {
                     let permit = semaphore
                         .acquire_owned()
@@ -1438,7 +1442,7 @@ pub(crate) async fn wait_until(
         .as_deref()
         .map(|key| crate::util::stable_id(&[caller.thread_id.as_str(), "bot.wait_until", key]));
     let policy = {
-        let state = host.inner.bot.waits.lock().expect("waits lock");
+        let state = host.inner.bot.state().waits.lock().expect("waits lock");
         if !state.loaded {
             return error(
                 ErrorCode::Unavailable,
@@ -1516,7 +1520,7 @@ pub(crate) async fn wait_until(
         _ => {}
     }
     {
-        let state = host.inner.bot.waits.lock().expect("waits lock");
+        let state = host.inner.bot.state().waits.lock().expect("waits lock");
         if let Err(e) = quota(&state, &who) {
             return e;
         }
@@ -1550,6 +1554,7 @@ pub(crate) async fn wait_until(
         let hook = host
             .inner
             .bot
+            .state()
             .waits
             .lock()
             .expect("waits lock")
@@ -1561,7 +1566,7 @@ pub(crate) async fn wait_until(
     }
     let now = chrono::Utc::now();
     let expires = now + chrono::Duration::seconds(ttl as i64);
-    let mut state = host.inner.bot.waits.lock().expect("waits lock");
+    let mut state = host.inner.bot.state().waits.lock().expect("waits lock");
     if host
         .bot(&who.bot.bot_id)
         .is_none_or(|bot| bot.archived_at.is_some())
@@ -1680,7 +1685,7 @@ pub(crate) fn list_waits(
         Ok(who) => who,
         Err(e) => return e,
     };
-    let state = host.inner.bot.waits.lock().expect("waits lock");
+    let state = host.inner.bot.state().waits.lock().expect("waits lock");
     if !state.loaded {
         return error(
             ErrorCode::Unavailable,
@@ -1721,7 +1726,7 @@ pub(crate) fn cancel_wait(
         Ok(who) => who,
         Err(e) => return e,
     };
-    let mut state = host.inner.bot.waits.lock().expect("waits lock");
+    let mut state = host.inner.bot.state().waits.lock().expect("waits lock");
     if !state.loaded {
         return error(
             ErrorCode::Unavailable,
@@ -1860,7 +1865,16 @@ mod integration_tests {
         fs::write(&existing, b"x").unwrap();
         let result = value(wait_until(&host, &caller, args(&existing, None)).await);
         assert_eq!(result["state"], "already");
-        assert!(host.inner.bot.waits.lock().unwrap().entries.is_empty());
+        assert!(
+            host.inner
+                .bot
+                .state()
+                .waits
+                .lock()
+                .unwrap()
+                .entries
+                .is_empty()
+        );
         assert!(!dir.path().join("bot-waits.json").exists());
         let missing = dir.path().join("missing");
         for ttl in [59, 168 * 3600 + 1] {
@@ -1930,14 +1944,24 @@ mod integration_tests {
     async fn archive_race_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let (host, caller) = fixture(dir.path()).await;
-        host.inner.bot.waits.lock().unwrap().race_hook = Some(|host| {
-            host.inner.bots.lock().unwrap()[0].archived_at = Some("2026-01-01T00:00:00Z".into());
+        host.inner.bot.state().waits.lock().unwrap().race_hook = Some(|host| {
+            host.inner.bot.lock_bots().unwrap()[0].archived_at =
+                Some("2026-01-01T00:00:00Z".into());
         });
         assert_eq!(
             reason(wait_until(&host, &caller, args(&dir.path().join("missing"), None)).await),
             "state_changed"
         );
-        assert!(host.inner.bot.waits.lock().unwrap().entries.is_empty());
+        assert!(
+            host.inner
+                .bot
+                .state()
+                .waits
+                .lock()
+                .unwrap()
+                .entries
+                .is_empty()
+        );
         host.shutdown().await;
     }
 
@@ -1947,8 +1971,8 @@ mod integration_tests {
         let (host, caller) = fixture(dir.path()).await;
         let missing = dir.path().join("missing");
         value(wait_until(&host, &caller, args(&missing, Some("seed"))).await);
-        host.inner.bot.waits.lock().unwrap().race_hook = Some(|host| {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+        host.inner.bot.state().waits.lock().unwrap().race_hook = Some(|host| {
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             let seed = state.entries[0].clone();
             for i in 0..9 {
                 let mut entry = seed.clone();
@@ -1961,7 +1985,10 @@ mod integration_tests {
             reason(wait_until(&host, &caller, args(&missing, Some("raced"))).await),
             "quota_exceeded"
         );
-        assert_eq!(host.inner.bot.waits.lock().unwrap().entries.len(), 10);
+        assert_eq!(
+            host.inner.bot.state().waits.lock().unwrap().entries.len(),
+            10
+        );
         let stored = fs::read_to_string(dir.path().join("bot-waits.json")).unwrap();
         assert!(!stored.contains("raced-"));
         host.shutdown().await;
@@ -1974,7 +2001,7 @@ mod integration_tests {
         let missing = dir.path().join("missing");
         value(wait_until(&host, &caller, args(&missing, None)).await);
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             let seed = state.entries[0].clone();
             for i in 0..49 {
                 let mut entry = seed.clone();
@@ -2093,7 +2120,7 @@ mod integration_tests {
                 .as_str()
                 .unwrap()
                 .to_owned();
-        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        host.inner.bot.state().waits.lock().unwrap().fence_refused = true;
         fire(&host, &bot_wait_id, "matched", chrono::Utc::now());
         fire(&host, &worker_wait, "matched", chrono::Utc::now());
         let worker_view = value(list_waits(&host, &caller, BotListWaitsArgs {}));
@@ -2111,12 +2138,12 @@ mod integration_tests {
         let missing = dir.path().join("later");
         let wait = value(wait_until(&host, &caller, args(&missing, None)).await);
         let id = wait["waitId"].as_str().unwrap().to_owned();
-        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        host.inner.bot.state().waits.lock().unwrap().fence_refused = true;
         fs::write(&missing, b"ready").unwrap();
         let now = chrono::Utc::now() + chrono::Duration::seconds(10);
         tick_once(&host, now).await;
         let persisted_wake = {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             assert!(state.entries.is_empty());
             assert_eq!(state.pending.len(), 1);
             assert_eq!(state.pending[0].reason, "matched");
@@ -2128,17 +2155,26 @@ mod integration_tests {
                 .unwrap()
                 .contains(&id)
         );
-        host.inner.bot.waits.lock().unwrap().fence_refused = false;
+        host.inner.bot.state().waits.lock().unwrap().fence_refused = false;
         tick_once(&host, now + chrono::Duration::minutes(2)).await;
         // Simulate a crash after input acceptance but before removing the durable outbox row.
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             assert!(state.pending.is_empty());
             state.pending.push(persisted_wake);
             save(&dir.path().join("bot-waits.json"), &state).unwrap();
         }
         tick_once(&host, now + chrono::Duration::minutes(3)).await;
-        assert!(host.inner.bot.waits.lock().unwrap().pending.is_empty());
+        assert!(
+            host.inner
+                .bot
+                .state()
+                .waits
+                .lock()
+                .unwrap()
+                .pending
+                .is_empty()
+        );
         let key = format!("bot-wait:{id}:matched");
         let count = host.store().read_after(&caller.thread_id, 0).unwrap().into_iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(a) if a.client_request_id == key)).count();
         assert_eq!(count, 1);
@@ -2230,7 +2266,7 @@ mod integration_tests {
 
     fn fill_outbox(host: &Host, caller: &Caller) {
         let bot = host.bots_snapshot()[0].clone();
-        let mut state = host.inner.bot.waits.lock().unwrap();
+        let mut state = host.inner.bot.state().waits.lock().unwrap();
         state.fence_refused = true;
         for i in 0..MAX_PENDING_WAKES {
             state.pending.push(PendingWake {
@@ -2255,7 +2291,7 @@ mod integration_tests {
             let dir = tempfile::tempdir().unwrap();
             let (host, caller) = fixture(dir.path()).await;
             let (url, reply, server) = mock_server().await;
-            host.inner.bot.waits.lock().unwrap().allow_loopback = true;
+            host.inner.bot.state().waits.lock().unwrap().allow_loopback = true;
             let wait = value(wait_until(&host, &caller, url_args(url, false)).await);
             let id = wait["waitId"].as_str().unwrap().to_owned();
             fill_outbox(&host, &caller);
@@ -2268,26 +2304,29 @@ mod integration_tests {
             tick_once(&host, now).await;
             let expected = if blocked { "ssrf_blocked" } else { "matched" };
             assert_eq!(
-                serde_json::to_value(&host.inner.bot.waits.lock().unwrap().entries[0]).unwrap()["firedReason"],
+                serde_json::to_value(&host.inner.bot.state().waits.lock().unwrap().entries[0])
+                    .unwrap()["firedReason"],
                 expected
             );
             *reply.lock().unwrap() = response("200 OK", "", "absent");
             tick_once(&host, now + chrono::Duration::seconds(65)).await;
             assert_eq!(
-                serde_json::to_value(&host.inner.bot.waits.lock().unwrap().entries[0]).unwrap()["firedReason"],
+                serde_json::to_value(&host.inner.bot.state().waits.lock().unwrap().entries[0])
+                    .unwrap()["firedReason"],
                 expected
             );
             let old = {
-                let mut state = host.inner.bot.waits.lock().unwrap();
+                let mut state = host.inner.bot.state().waits.lock().unwrap();
                 state.fence_refused = false;
                 state.pending[0].clone()
             };
             deliver(&host, old, now).await;
-            host.inner.bot.waits.lock().unwrap().fence_refused = true;
+            host.inner.bot.state().waits.lock().unwrap().fence_refused = true;
             tick_once(&host, now + chrono::Duration::seconds(130)).await;
             assert!(
                 host.inner
                     .bot
+                    .state()
                     .waits
                     .lock()
                     .unwrap()
@@ -2317,7 +2356,7 @@ mod integration_tests {
         let fired_at = saved["waits"][0]["firedAt"].as_str().unwrap().to_owned();
         fs::remove_file(path).unwrap();
         {
-            host.inner.bot.waits.lock().unwrap().entries[0].expires_at =
+            host.inner.bot.state().waits.lock().unwrap().entries[0].expires_at =
                 (now + chrono::Duration::seconds(1)).to_rfc3339();
         }
         host.shutdown().await;
@@ -2339,16 +2378,18 @@ mod integration_tests {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         assert_eq!(
-            serde_json::to_value(&host.inner.bot.waits.lock().unwrap().entries[0]).unwrap()["firedReason"],
+            serde_json::to_value(&host.inner.bot.state().waits.lock().unwrap().entries[0]).unwrap()
+                ["firedReason"],
             "matched"
         );
-        let old = host.inner.bot.waits.lock().unwrap().pending[0].clone();
+        let old = host.inner.bot.state().waits.lock().unwrap().pending[0].clone();
         deliver(&host, old, now).await;
-        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        host.inner.bot.state().waits.lock().unwrap().fence_refused = true;
         tick_once(&host, now + chrono::Duration::seconds(20)).await;
         let wake = host
             .inner
             .bot
+            .state()
             .waits
             .lock()
             .unwrap()
@@ -2359,7 +2400,7 @@ mod integration_tests {
             .clone();
         assert_eq!(wake.reason, "matched");
         assert_eq!(wake.fired_at.as_deref(), Some(fired_at.as_str()));
-        host.inner.bot.waits.lock().unwrap().fence_refused = false;
+        host.inner.bot.state().waits.lock().unwrap().fence_refused = false;
         deliver(&host, wake, now + chrono::Duration::seconds(21)).await;
         let key = format!("bot-wait:{id}:matched");
         assert!(host.store().read_after(&caller.thread_id, 0).unwrap().iter().any(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(a) if a.client_request_id == key)));
@@ -2395,15 +2436,15 @@ mod integration_tests {
             now + chrono::Duration::microseconds(1),
         );
         let old = {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.fence_refused = false;
             state.pending[0].clone()
         };
         deliver(&host, old, now).await;
-        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        host.inner.bot.state().waits.lock().unwrap().fence_refused = true;
         tick_once(&host, now + chrono::Duration::seconds(3)).await;
         {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             assert!(state.pending.iter().any(|wake| wake.wait_id == older));
             assert!(state.entries.iter().any(|wait| wait.wait_id == newer));
         }
@@ -2416,7 +2457,7 @@ mod integration_tests {
         let (host, caller) = fixture(dir.path()).await;
         let (url, reply, server) = mock_server().await;
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.allow_loopback = true;
             state.fence_refused = true;
         }
@@ -2424,14 +2465,14 @@ mod integration_tests {
         assert_eq!(wait["sawText"], false);
         let now = chrono::Utc::now();
         tick_once(&host, now + chrono::Duration::seconds(65)).await;
-        assert!(!host.inner.bot.waits.lock().unwrap().entries[0].saw_text);
+        assert!(!host.inner.bot.state().waits.lock().unwrap().entries[0].saw_text);
         *reply.lock().unwrap() = response("200 OK", "", "needle");
         tick_once(&host, now + chrono::Duration::seconds(130)).await;
-        assert!(host.inner.bot.waits.lock().unwrap().entries[0].saw_text);
+        assert!(host.inner.bot.state().waits.lock().unwrap().entries[0].saw_text);
         *reply.lock().unwrap() = response("200 OK", "", "absent");
         tick_once(&host, now + chrono::Duration::seconds(195)).await;
         {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             assert!(state.entries.is_empty());
             assert_eq!(state.pending[0].reason, "matched");
         }
@@ -2451,7 +2492,7 @@ mod integration_tests {
         }
         let (url, reply, server) = mock_server().await;
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.allow_loopback = true;
             state.fence_refused = true;
         }
@@ -2459,7 +2500,7 @@ mod integration_tests {
         *reply.lock().unwrap() = response("302 Found", "Location: http://169.254.169.254/\r\n", "");
         tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(65)).await;
         assert_eq!(
-            host.inner.bot.waits.lock().unwrap().pending[0].reason,
+            host.inner.bot.state().waits.lock().unwrap().pending[0].reason,
             "ssrf_blocked"
         );
         server.abort();
@@ -2471,15 +2512,15 @@ mod integration_tests {
         let dir = tempfile::tempdir().unwrap();
         let (host, caller) = fixture(dir.path()).await;
         let (url, reply, server) = mock_server().await;
-        host.inner.bot.waits.lock().unwrap().allow_loopback = true;
+        host.inner.bot.state().waits.lock().unwrap().allow_loopback = true;
         *reply.lock().unwrap() = response("503 Unavailable", "", "");
         value(wait_until(&host, &caller, url_args(url, false)).await);
         assert_eq!(
-            host.inner.bot.waits.lock().unwrap().entries[0].backoff_ms,
+            host.inner.bot.state().waits.lock().unwrap().entries[0].backoff_ms,
             60_000
         );
         {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             let entry = &state.entries[0];
             let created = chrono::DateTime::parse_from_rfc3339(&entry.created_at).unwrap();
             let next = chrono::DateTime::parse_from_rfc3339(&entry.next_poll_at).unwrap();
@@ -2488,27 +2529,27 @@ mod integration_tests {
         let now = chrono::Utc::now();
         tick_once(&host, now + chrono::Duration::seconds(65)).await;
         assert_eq!(
-            host.inner.bot.waits.lock().unwrap().entries[0].backoff_ms,
+            host.inner.bot.state().waits.lock().unwrap().entries[0].backoff_ms,
             120_000
         );
         assert_next_poll(&host, now + chrono::Duration::seconds(65), 120);
         *reply.lock().unwrap() = response("429 Too Many Requests", "Retry-After: 600\r\n", "");
         tick_once(&host, now + chrono::Duration::seconds(190)).await;
         assert_eq!(
-            host.inner.bot.waits.lock().unwrap().entries[0].backoff_ms,
+            host.inner.bot.state().waits.lock().unwrap().entries[0].backoff_ms,
             600_000
         );
         assert_next_poll(&host, now + chrono::Duration::seconds(190), 600);
         tick_once(&host, now + chrono::Duration::seconds(795)).await;
         assert_eq!(
-            host.inner.bot.waits.lock().unwrap().entries[0].backoff_ms,
+            host.inner.bot.state().waits.lock().unwrap().entries[0].backoff_ms,
             900_000
         );
         assert_next_poll(&host, now + chrono::Duration::seconds(795), 900);
         *reply.lock().unwrap() = response("200 OK", "", "absent");
         tick_once(&host, now + chrono::Duration::seconds(1700)).await;
         assert_eq!(
-            host.inner.bot.waits.lock().unwrap().entries[0].backoff_ms,
+            host.inner.bot.state().waits.lock().unwrap().entries[0].backoff_ms,
             60_000
         );
         assert_next_poll(&host, now + chrono::Duration::seconds(1700), 60);
@@ -2520,7 +2561,7 @@ mod integration_tests {
     }
 
     fn assert_next_poll(host: &Host, now: Now, seconds: i64) {
-        let state = host.inner.bot.waits.lock().unwrap();
+        let state = host.inner.bot.state().waits.lock().unwrap();
         let next = chrono::DateTime::parse_from_rfc3339(&state.entries[0].next_poll_at).unwrap();
         assert_eq!(
             (next.with_timezone(&chrono::Utc) - now).num_seconds(),
@@ -2535,12 +2576,12 @@ mod integration_tests {
         let path = dir.path().join("later");
         let wait = value(wait_until(&host, &caller, args(&path, None)).await);
         let id = wait["waitId"].as_str().unwrap().to_owned();
-        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        host.inner.bot.state().waits.lock().unwrap().fence_refused = true;
         fs::write(&path, b"ready").unwrap();
         let now = chrono::Utc::now() + chrono::Duration::seconds(10);
         tick_once(&host, now).await;
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.pending[0].next_attempt_at = chrono::Utc::now().to_rfc3339();
         }
         host.shutdown().await;
@@ -2563,7 +2604,16 @@ mod integration_tests {
         host.start(&[]).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                if host.inner.bot.waits.lock().unwrap().pending.is_empty() {
+                if host
+                    .inner
+                    .bot
+                    .state()
+                    .waits
+                    .lock()
+                    .unwrap()
+                    .pending
+                    .is_empty()
+                {
                     break;
                 }
                 tokio::task::yield_now().await;
@@ -2582,14 +2632,17 @@ mod integration_tests {
     async fn pending_wakes_count_toward_bot_quota() {
         let dir = tempfile::tempdir().unwrap();
         let (host, caller) = fixture(dir.path()).await;
-        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        host.inner.bot.state().waits.lock().unwrap().fence_refused = true;
         for i in 0..10 {
             let path = dir.path().join(format!("quota-{i}"));
             value(wait_until(&host, &caller, args(&path, None)).await);
             fs::write(path, b"ready").unwrap();
         }
         tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(10)).await;
-        assert_eq!(host.inner.bot.waits.lock().unwrap().pending.len(), 10);
+        assert_eq!(
+            host.inner.bot.state().waits.lock().unwrap().pending.len(),
+            10
+        );
         assert_eq!(
             reason(wait_until(&host, &caller, args(&dir.path().join("extra"), None)).await),
             "quota_exceeded"
@@ -2604,11 +2657,11 @@ mod integration_tests {
         let path = dir.path().join("later-fence");
         let wait = value(wait_until(&host, &caller, args(&path, None)).await);
         let id = wait["waitId"].as_str().unwrap().to_owned();
-        host.inner.bot.waits.lock().unwrap().fence_invalid = true;
+        host.inner.bot.state().waits.lock().unwrap().fence_invalid = true;
         fs::write(path, b"ready").unwrap();
         tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(10)).await;
         {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             assert_eq!(state.pending.len(), 1);
             assert_eq!(state.pending[0].attempts, 1);
         }
@@ -2626,6 +2679,7 @@ mod integration_tests {
         let slot: WakeFence = Arc::new(std::sync::Mutex::new(Some(guard)));
         host.inner
             .bot
+            .state()
             .wait_wake_fences
             .lock()
             .unwrap()
@@ -2652,7 +2706,7 @@ mod integration_tests {
         let wait = value(wait_until(&host, &caller, args(&path, None)).await);
         let key = format!("bot-wait:{}:matched", wait["waitId"].as_str().unwrap());
         *FINISH_FAKE.lock().unwrap() = Some(fake);
-        host.inner.bot.waits.lock().unwrap().wake_send_hook =
+        host.inner.bot.state().waits.lock().unwrap().wake_send_hook =
             Some(finish_run_while_wake_holds_fence);
         fs::write(path, b"ready").unwrap();
         let now = chrono::Utc::now() + chrono::Duration::seconds(10);
@@ -2660,7 +2714,10 @@ mod integration_tests {
             .await
             .expect("wake deadlocked against finishing actor");
         *FINISH_FAKE.lock().unwrap() = None;
-        assert_eq!(host.inner.bot.waits.lock().unwrap().pending[0].attempts, 1);
+        assert_eq!(
+            host.inner.bot.state().waits.lock().unwrap().pending[0].attempts,
+            1
+        );
         // A later input is an actor-queue barrier: the timed-out wake has already been refused.
         crate::api::WsHost::command(
             &host,
@@ -2730,7 +2787,7 @@ mod integration_tests {
         };
         value(wait_until(&host, &caller, input).await);
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.fence_refused = true;
             state.file_probe_hook = Some(|path| {
                 fs::remove_file(path).unwrap();
@@ -2739,7 +2796,7 @@ mod integration_tests {
         }
         tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(10)).await;
         {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             assert_eq!(state.entries.len(), 1);
             assert!(state.pending.is_empty());
             assert!(state.entries[0].last_error.is_some());
@@ -2758,7 +2815,7 @@ mod integration_tests {
         fs::write(home.join(".ssh/key"), b"protected").unwrap();
         let link = dir.path().join("home-link");
         symlink(home.join(".ssh/key"), &link).unwrap();
-        host.inner.bot.waits.lock().unwrap().test_home = Some(home.clone());
+        host.inner.bot.state().waits.lock().unwrap().test_home = Some(home.clone());
         let result = wait_until(&host, &caller, args(&link, None)).await;
         assert_eq!(reason(result), "not_allowed");
         host.shutdown().await;
@@ -2783,7 +2840,7 @@ mod integration_tests {
         };
         value(wait_until(&host, &caller, input).await);
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.fence_refused = true;
             state.file_open_hook = Some(|canonical| {
                 let parent = canonical.parent().unwrap();
@@ -2794,7 +2851,7 @@ mod integration_tests {
         }
         tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(10)).await;
         {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             assert_eq!(state.entries.len(), 1);
             assert!(state.pending.is_empty());
             assert!(state.entries[0].last_error.is_some());
@@ -2849,7 +2906,7 @@ mod integration_tests {
         let id = wait["waitId"].as_str().unwrap().to_owned();
         let bot = host.bots_snapshot()[0].clone();
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.fence_refused = true;
             for i in 0..200 {
                 state.pending.push(PendingWake {
@@ -2870,7 +2927,7 @@ mod integration_tests {
         fs::write(&path, b"ready").unwrap();
         fire(&host, &id, "matched", chrono::Utc::now());
         {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             assert_eq!(state.pending.len(), 200);
             for i in 0..MAX_PENDING_WAKES {
                 assert!(
@@ -2892,28 +2949,29 @@ mod integration_tests {
         }
         fs::remove_file(&path).unwrap();
         {
-            host.inner.bot.waits.lock().unwrap().entries[0].expires_at =
+            host.inner.bot.state().waits.lock().unwrap().entries[0].expires_at =
                 (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
         }
         tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(2)).await;
         assert_eq!(
-            serde_json::to_value(&host.inner.bot.waits.lock().unwrap().entries[0]).unwrap()["firedReason"],
+            serde_json::to_value(&host.inner.bot.state().waits.lock().unwrap().entries[0]).unwrap()
+                ["firedReason"],
             "matched"
         );
         let listed = value(list_waits(&host, &caller, BotListWaitsArgs {}));
         assert_eq!(listed["waits"][0]["waitId"], id);
         assert_eq!(listed["waits"][0]["lastError"], "wake outbox full");
         let wake = {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.fence_refused = false;
             state.pending[0].clone()
         };
         let now = chrono::Utc::now() + chrono::Duration::seconds(10);
         deliver(&host, wake, now).await;
-        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        host.inner.bot.state().waits.lock().unwrap().fence_refused = true;
         tick_once(&host, now + chrono::Duration::seconds(10)).await;
         {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             assert!(state.entries.is_empty());
             assert_eq!(state.pending.len(), 200);
             assert!(
@@ -2931,15 +2989,15 @@ mod integration_tests {
         let dir = tempfile::tempdir().unwrap();
         let (host, caller) = fixture(dir.path()).await;
         let (url, _reply, server) = mock_server().await;
-        host.inner.bot.waits.lock().unwrap().allow_loopback = true;
+        host.inner.bot.state().waits.lock().unwrap().allow_loopback = true;
         let mut input = url_args(format!("{url}?secret=hidden"), false);
         input.label = Some("deployment".into());
         let wait = value(wait_until(&host, &caller, input).await);
         let id = wait["waitId"].as_str().unwrap().to_owned();
-        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        host.inner.bot.state().waits.lock().unwrap().fence_refused = true;
         fire(&host, &id, "matched", chrono::Utc::now());
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.pending[0].target = format!(
                 "{}?secret=hidden",
                 url.replace("http://", "http://user:pass@")
@@ -2956,7 +3014,7 @@ mod integration_tests {
         assert!(listed["pendingWakeDetails"][0]["firedAt"].is_string());
         assert_eq!(listed["pendingWakeDetails"][0]["attempts"], 0);
         let wake = {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.fence_refused = false;
             state.pending[0].clone()
         };
@@ -2976,7 +3034,7 @@ mod integration_tests {
         let id = wait["waitId"].as_str().unwrap().to_owned();
         let bot = host.bots_snapshot()[0].clone();
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.entries[0].expires_at =
                 (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
             for i in 0..MAX_PENDING_WAKES {
@@ -2997,7 +3055,7 @@ mod integration_tests {
         }
         tick_once(&host, chrono::Utc::now()).await;
         {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             assert_eq!(state.pending.len(), MAX_PENDING_WAKES);
             assert!(state.pending.iter().any(|wake| wake.wait_id == "expiry-0"));
             assert_eq!(state.entries[0].wait_id, id);
@@ -3015,7 +3073,7 @@ mod integration_tests {
         let (host, _) = fixture(dir.path()).await;
         let bot = host.bots_snapshot()[0].clone();
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.pending.push(PendingWake {
                 wait_id: "orphan".into(),
                 bot_id: bot.bot_id,
@@ -3032,7 +3090,7 @@ mod integration_tests {
         }
         tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(1)).await;
         {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             assert_eq!(state.pending.len(), 1);
             assert_eq!(state.pending[0].attempts, 1);
         }
@@ -3046,7 +3104,7 @@ mod integration_tests {
         let bot = host.bots_snapshot()[0].clone();
         let due = chrono::Utc::now() + chrono::Duration::days(1);
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             state.pending.push(PendingWake {
                 wait_id: "archived".into(),
                 bot_id: bot.bot_id.clone(),
@@ -3062,8 +3120,8 @@ mod integration_tests {
             });
         }
         host.inner
-            .bots
-            .lock()
+            .bot
+            .lock_bots()
             .unwrap()
             .iter_mut()
             .find(|profile| profile.bot_id == bot.bot_id)
@@ -3071,7 +3129,7 @@ mod integration_tests {
             .archived_at = Some("2026-01-01T00:00:00Z".into());
         tick_once(&host, due + chrono::Duration::seconds(1)).await;
         {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             assert_eq!(state.pending.len(), 1);
             assert_eq!(state.pending[0].attempts, 1);
         }
@@ -3085,7 +3143,7 @@ mod integration_tests {
         let bot = host.bots_snapshot()[0].clone();
         let due = chrono::Utc::now() + chrono::Duration::days(1);
         {
-            let mut state = host.inner.bot.waits.lock().unwrap();
+            let mut state = host.inner.bot.state().waits.lock().unwrap();
             for i in 0..(MAX_PENDING_WAKES + 5) {
                 state.pending.push(PendingWake {
                     wait_id: format!("legacy-{i}"),
@@ -3130,11 +3188,11 @@ mod integration_tests {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         assert_eq!(
-            host.inner.bot.waits.lock().unwrap().pending.len(),
+            host.inner.bot.state().waits.lock().unwrap().pending.len(),
             MAX_PENDING_WAKES + 5
         );
         {
-            let state = host.inner.bot.waits.lock().unwrap();
+            let state = host.inner.bot.state().waits.lock().unwrap();
             assert_eq!(state.pending[0].effective_wait_id(), long_id);
             assert!(state.pending[0].wait_id.len() <= 512);
             assert_eq!(
@@ -3151,7 +3209,16 @@ mod integration_tests {
         )
         .await
         .expect("legacy wakes did not drain");
-        assert!(host.inner.bot.waits.lock().unwrap().pending.is_empty());
+        assert!(
+            host.inner
+                .bot
+                .state()
+                .waits
+                .lock()
+                .unwrap()
+                .pending
+                .is_empty()
+        );
         let ids: std::collections::HashSet<_> = host
             .store()
             .read_after(&caller.thread_id, 0)
@@ -3211,7 +3278,7 @@ mod integration_tests {
             path: path.to_string_lossy().into_owned(),
         };
         value(wait_until(&host, &caller, input).await);
-        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        host.inner.bot.state().waits.lock().unwrap().fence_refused = true;
         fs::remove_file(&path).unwrap();
         let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
@@ -3222,7 +3289,7 @@ mod integration_tests {
         .await
         .expect("FIFO poll blocked");
         assert_eq!(
-            host.inner.bot.waits.lock().unwrap().pending[0].reason,
+            host.inner.bot.state().waits.lock().unwrap().pending[0].reason,
             "matched"
         );
         host.shutdown().await;
@@ -3255,7 +3322,7 @@ fn persist_mutation(host: &Host, state: &mut WaitsState, before: WaitsState) -> 
 }
 
 fn fire(host: &Host, id: &str, reason: &str, now: Now) {
-    let mut state = host.inner.bot.waits.lock().expect("waits lock");
+    let mut state = host.inner.bot.state().waits.lock().expect("waits lock");
     let Some(index) = state.entries.iter().position(|entry| entry.wait_id == id) else {
         return;
     };
@@ -3332,7 +3399,7 @@ async fn poll_entry(
                         fire(host, &entry.wait_id, "matched", now);
                         return;
                     }
-                    let mut state = host.inner.bot.waits.lock().expect("waits lock");
+                    let mut state = host.inner.bot.state().waits.lock().expect("waits lock");
                     let Some(index) = state
                         .entries
                         .iter()
@@ -3385,7 +3452,7 @@ async fn poll_entry(
                 fire(host, &entry.wait_id, "matched", now);
                 return;
             }
-            let mut state = host.inner.bot.waits.lock().expect("waits lock");
+            let mut state = host.inner.bot.state().waits.lock().expect("waits lock");
             let Some(index) = state
                 .entries
                 .iter()
@@ -3409,7 +3476,7 @@ fn update_url_error(
     reason: String,
     retry_after: Option<std::time::Duration>,
 ) {
-    let mut state = host.inner.bot.waits.lock().expect("waits lock");
+    let mut state = host.inner.bot.state().waits.lock().expect("waits lock");
     let Some(index) = state.entries.iter().position(|entry| entry.wait_id == id) else {
         return;
     };
@@ -3480,6 +3547,7 @@ async fn deliver(host: &Host, wake: PendingWake, now: Now) {
     let refused = host
         .inner
         .bot
+        .state()
         .waits
         .lock()
         .expect("waits lock")
@@ -3496,7 +3564,13 @@ async fn deliver(host: &Host, wake: PendingWake, now: Now) {
         let fence_key = (thread.clone(), request_id.clone());
         let slot: WakeFence = std::sync::Arc::new(std::sync::Mutex::new(Some(fence)));
         let inserted = {
-            let mut fences = host.inner.bot.wait_wake_fences.lock().expect("wake fences");
+            let mut fences = host
+                .inner
+                .bot
+                .state()
+                .wait_wake_fences
+                .lock()
+                .expect("wake fences");
             if let std::collections::hash_map::Entry::Vacant(entry) =
                 fences.entry(fence_key.clone())
             {
@@ -3534,6 +3608,7 @@ async fn deliver(host: &Host, wake: PendingWake, now: Now) {
                 let hook = host
                     .inner
                     .bot
+                    .state()
                     .waits
                     .lock()
                     .expect("waits lock")
@@ -3565,7 +3640,7 @@ async fn deliver(host: &Host, wake: PendingWake, now: Now) {
 }
 
 fn settle_wake(host: &Host, wake: &PendingWake, now: Now, success: bool) {
-    let mut state = host.inner.bot.waits.lock().expect("waits lock");
+    let mut state = host.inner.bot.state().waits.lock().expect("waits lock");
     let Some(index) = state.pending.iter().position(|w| {
         w.effective_wait_id() == wake.effective_wait_id()
             && w.effective_bot_id() == wake.effective_bot_id()
@@ -3593,9 +3668,9 @@ fn settle_wake(host: &Host, wake: &PendingWake, now: Now, success: bool) {
 
 pub(crate) async fn tick_once(host: &Host, now: Now) {
     use futures_util::future::join_all;
-    let _tick = host.inner.bot.waits_tick.lock().await;
+    let _tick = host.inner.bot.state().waits_tick.lock().await;
     let (mut entries, policy) = {
-        let state = host.inner.bot.waits.lock().expect("waits lock");
+        let state = host.inner.bot.state().waits.lock().expect("waits lock");
         if !state.loaded {
             return;
         }
@@ -3631,6 +3706,7 @@ pub(crate) async fn tick_once(host: &Host, now: Now) {
     let wakes = {
         host.inner
             .bot
+            .state()
             .waits
             .lock()
             .expect("waits lock")

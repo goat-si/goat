@@ -287,7 +287,7 @@ impl SlackRuntime {
 
 /// The host's Slack runtime, when it opened.
 pub fn runtime(host: &Host) -> Option<Arc<SlackRuntime>> {
-    host.inner.slack.lock().expect("slack runtime").clone()
+    host.inner.bot.lock_slack().expect("slack runtime").clone()
 }
 
 /// Fail closed when a Slack sender is not currently linked or the link store is unavailable.
@@ -318,8 +318,8 @@ pub(crate) fn install(host: &Host, factory: Option<TransportFactory>) -> Option<
     };
     let old = host
         .inner
-        .slack
-        .lock()
+        .bot
+        .lock_slack()
         .expect("slack runtime")
         .replace(rt.clone());
     if let Some(old) = old {
@@ -355,7 +355,7 @@ pub(crate) fn install(host: &Host, factory: Option<TransportFactory>) -> Option<
 pub(crate) async fn shutdown(host: &Host) {
     // Taken: the host serves no Slack command after this, and the runtime (its state, its helper
     // slot) goes with its last task.
-    let taken = host.inner.slack.lock().expect("slack runtime").take();
+    let taken = host.inner.bot.lock_slack().expect("slack runtime").take();
     let Some(rt) = taken else {
         return;
     };

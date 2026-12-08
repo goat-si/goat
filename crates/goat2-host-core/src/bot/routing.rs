@@ -51,7 +51,7 @@ fn path(host: &Host) -> PathBuf {
 }
 
 fn with<T>(host: &Host, f: impl FnOnce(&mut HashMap<String, Route>) -> T) -> T {
-    let mut r = host.inner.bot.routes.lock().expect("routes");
+    let mut r = host.inner.bot.state().routes.lock().expect("routes");
     if !r.loaded {
         r.loaded = true;
         if let Ok(bytes) = std::fs::read(path(host))
@@ -65,7 +65,7 @@ fn with<T>(host: &Host, f: impl FnOnce(&mut HashMap<String, Route>) -> T) -> T {
 
 /// Tell inbox watchers the routing changed.
 fn changed(host: &Host) {
-    host.inner.bot.inbox_gen.send_modify(|g| *g += 1);
+    host.inner.bot.state().inbox_gen.send_modify(|g| *g += 1);
 }
 
 /// Write the route table (call under the routes lock, a unique temp file per write), so an older
@@ -252,6 +252,7 @@ fn ring_if_person(host: &Host, id: &str) {
     let fresh = host
         .inner
         .bot
+        .state()
         .routes
         .lock()
         .expect("routes")
