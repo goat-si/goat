@@ -22,6 +22,10 @@ pub struct McpGrant {
     pub provider_instance_id: Option<String>,
     /// Per-provider Code Mode setting (`auto` or `off`, default `auto`).
     pub code_mode_setting: goat2_contracts::ProviderCodeMode,
+    /// What MCP `tools/list` shows this caller: [HostSettings::agent_tool_listing](goat2_contracts::HostSettings::agent_tool_listing)
+    /// when the token was issued for an agent GOAT runs (fixed for that agent process, like Code
+    /// Mode); `Core` for outside clients. Every tool stays callable by name either way.
+    pub agent_tool_listing: goat2_contracts::AgentToolListing,
     /// External MCP client token grant when authenticated outside a GOAT thread (`None` for thread tokens).
     pub client: Option<crate::auth::ClientTokenGrant>,
 }
@@ -38,6 +42,7 @@ impl McpGrant {
             driver_kind: None,
             provider_instance_id: None,
             code_mode_setting: goat2_contracts::ProviderCodeMode::Off,
+            agent_tool_listing: goat2_contracts::AgentToolListing::Core,
             client: Some(client),
         }
     }

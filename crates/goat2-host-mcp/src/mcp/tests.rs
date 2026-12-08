@@ -3,6 +3,7 @@ use super::*;
 mod code_mode;
 mod operation;
 mod registry_contract;
+mod tool_listing;
 use async_trait::async_trait;
 use goat2_contracts::{RunId, ThreadId, ThreadKind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -590,7 +591,7 @@ impl McpHost for Fake {
         match token {
             "good" | "frontier" | "untrusted" | "inactive" | "stale-host" | "stale-process"
             | "parent" | "worker" | "antigravity" | "antigravity-parent" | "grok" | "fx"
-            | "acpRegistry" => Some(McpGrant {
+            | "acpRegistry" | "listing-full" | "listing-core-eval" => Some(McpGrant {
                 thread_id: ThreadId::from(token),
                 process_generation: 1,
                 host_generation: 1,
@@ -599,6 +600,11 @@ impl McpHost for Fake {
                 driver_kind,
                 provider_instance_id: (token == "antigravity").then(|| "antigravity".to_owned()),
                 code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+                agent_tool_listing: match token {
+                    "listing-full" => goat2_contracts::AgentToolListing::Full,
+                    "listing-core-eval" => goat2_contracts::AgentToolListing::CoreEval,
+                    _ => goat2_contracts::AgentToolListing::Core,
+                },
                 client: None,
             }),
             _ => self

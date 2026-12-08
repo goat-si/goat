@@ -121,6 +121,25 @@ fn is_available_to_caller(entry: &Value, caller: &api::Caller, switches: Switche
     availability(entry, caller, switches)["now"] == true
 }
 
+/// Whether the `full` tool listing names `entry` (GOAT 1 toolListing.ts:74: none the caller cannot
+/// use). Without a resolved caller only the host switches are known, and the worker-only
+/// `thread.report_result` stays unlisted; it remains callable by name, which answers why not.
+pub(super) fn listed_in_full(
+    entry: &Value,
+    caller: Option<&api::Caller>,
+    switches: Switches,
+) -> bool {
+    match caller {
+        Some(caller) => is_available_to_caller(entry, caller, switches),
+        None => {
+            let path = entry["path"].as_str().unwrap_or("");
+            (switches.artifacts || !super::artifacts::handles(path))
+                && (switches.proposals || !matches!(path, "bot.propose" | "bot.proposals"))
+                && path != "thread.report_result"
+        }
+    }
+}
+
 fn visible_in_describe(e: &Value, screen_capable: bool, code_mode_exposed: bool) -> bool {
     let p = e["path"].as_str().unwrap_or("");
     (screen_capable || p != "screen.run") && (code_mode_exposed || p != "code.run")

@@ -615,6 +615,37 @@ impl AcpEngineFactory {
                 run.verifying();
                 Ok(())
             }
+            SignInAction::ListSessions { cwd, cursor } => {
+                // ACP sessionCapabilities.list: omitted or null means the agent does not list
+                // sessions (v1 probe.ts:359), so it is not asked.
+                let advertised = init
+                    .raw
+                    .pointer("/agentCapabilities/sessionCapabilities/list")
+                    .is_some_and(|v| !v.is_null());
+                if !advertised {
+                    return Err(run.finish(SignInOutcome::SessionListUnsupported));
+                }
+                let mut params = json!({ "cwd": cwd });
+                if let Some(cursor) = cursor {
+                    params["cursor"] = json!(cursor);
+                }
+                Err(
+                    match shared
+                        .request("session/list", params, self.timeouts.request)
+                        .await
+                    {
+                        Ok(page) => run.finish(SignInOutcome::SessionsListed {
+                            initialize: init.raw.clone(),
+                            page,
+                        }),
+                        Err(error) => run.agent_failure(
+                            "Could not list the ACP agent's sessions.",
+                            &error.message,
+                            error.data.as_ref(),
+                        ),
+                    },
+                )
+            }
             SignInAction::Authenticate { method_id } => {
                 let Some(method) = init.auth_methods.iter().find(|m| &m.id == method_id) else {
                     return Err(

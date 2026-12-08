@@ -197,7 +197,22 @@ impl ServerHandler for CircuitGuardedService {
             Some(g) => self.inner.host.resolve_code_mode_exposed(g).await,
             None => false,
         };
-        let mut tools = listed_tools(registry());
+        // HostSettings.agent_tool_listing, as fixed on the grant when the agent's token was issued.
+        let listing = grant
+            .as_ref()
+            .map_or(goat2_contracts::AgentToolListing::Core, |g| {
+                g.agent_tool_listing
+            });
+        let caller = match (listing, grant.as_ref()) {
+            (goat2_contracts::AgentToolListing::Full, Some(g)) => {
+                self.inner.host.caller(g).await.ok()
+            }
+            _ => None,
+        };
+        let switches = describe::Switches::of(self.inner.host.as_ref());
+        let mut tools = listed_tools(registry(), listing, |e| {
+            describe::listed_in_full(e, caller.as_ref(), switches)
+        });
         // goat_screen_run is listed after the core pair, only for engines that may run cells.
         if screen_capable {
             tools.extend(

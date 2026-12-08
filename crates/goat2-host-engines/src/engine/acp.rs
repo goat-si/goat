@@ -44,12 +44,15 @@ use goat2_engine_acp::probe::support::{resolve_executable, resolve_provider_prob
 use goat2_engine_acp::registry::auth_state::{ConfirmedSignIn, binding};
 use goat2_engine_acp::registry::catalog::{Inspection, LaunchKind};
 use goat2_engine_acp::registry::contracts::{
-    AcpRegistryAcceptUrlAuthInput, AcpRegistryPrepareInput, AcpRegistrySearchInput, Contract,
+    AcpRegistryAcceptUrlAuthInput, AcpRegistryListSessionsResult, AcpRegistryPrepareInput,
+    AcpRegistrySearchInput, Contract,
 };
 use goat2_engine_acp::registry::coordinator::RuntimeCoordinator;
 use goat2_engine_acp::registry::index::cache::{HttpsFetch, RegistryFetch};
 use goat2_engine_acp::registry::local_presets::LocalPreset;
 use goat2_engine_acp::registry::runtime_temp::RuntimeTempLease;
+use goat2_engine_acp::registry::session_list::{self, ListSessionsError};
+use goat2_engine_acp::registry::session_pages::SessionPageStore;
 use goat2_engine_acp::registry::settings::{DistributionPreference, Source};
 use goat2_engine_acp::registry::{
     AcpRegistryCatalog, ArchiveDownload, CatalogOptions, HostContext, HttpsDownload,
@@ -1173,7 +1176,14 @@ pub struct RegistryAgentEngine {
     /// One probe per instance at a time: a second waits until the first answered or went on
     /// detached (two would both ask the person, and the coordinator declines the older).
     probing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Per instance: the launch binding its ACP session pages were listed under, and their
+    /// continuation tokens. Another instance, or this one under other settings or environment,
+    /// never reads them.
+    session_pages: Mutex<HashMap<String, BoundSessionPages>>,
 }
+
+/// An instance's launch binding and the session pages listed under it.
+type BoundSessionPages = (String, Arc<Mutex<SessionPageStore>>);
 
 impl RegistryAgentEngine {
     fn new(agent_id: &str, local: bool, source: Weak<SourceInner>) -> Arc<Self> {
@@ -1196,6 +1206,7 @@ impl RegistryAgentEngine {
             confirmed: Mutex::new(HashMap::new()),
             detached: Arc::default(),
             probing: Mutex::new(HashMap::new()),
+            session_pages: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1297,6 +1308,39 @@ impl RegistryAgentEngine {
         Ok(methods)
     }
 
+    /// v1 `acpSessionManagement.listSessions` (driverSessionManagement.ts:74-83): one page of the
+    /// sessions the instance's agent keeps for `cwd`, from a `cursor` an earlier page returned.
+    /// An agent that does not advertise `sessionCapabilities.list` answers
+    /// [ListSessionsError::Unsupported] without being asked.
+    pub async fn list_sessions(
+        &self,
+        target: &ProviderTarget,
+        cwd: &Path,
+        cursor: Option<&str>,
+    ) -> Result<AcpRegistryListSessionsResult, ListSessionsError> {
+        let source = self
+            .source()
+            .map_err(|error| ListSessionsError::Agent(error.to_string()))?;
+        let instance = target.instance_id.as_str();
+        let settings = self.settings_for(&source, instance);
+        let key = self.binding(&source, &settings, &instance_env(target));
+        let store = {
+            let mut pages = lock(&self.session_pages);
+            let entry = pages
+                .entry(instance.to_owned())
+                .or_insert_with(|| (key.clone(), Arc::default()));
+            if entry.0 != key {
+                *entry = (key, Arc::default());
+            }
+            Arc::clone(&entry.1)
+        };
+        let factory = self
+            .resolve(&source, &settings, false)
+            .await
+            .map_err(|_| ListSessionsError::Agent(PREPARE_FIRST_TO_LIST.to_owned()))?;
+        session_list::list_sessions(&factory.factory, target, cwd, cursor, &store).await
+    }
+
     /// The instance's setup flags from its latest probe (none yet: it cannot sign in).
     pub fn instance_setup(&self, instance_id: &str) -> ProviderSetup {
         lock(&self.setup)
@@ -1315,6 +1359,7 @@ impl RegistryAgentEngine {
     pub fn clear_deleted_instance(&self, instance_id: &str) {
         self.clear_instance_setup(instance_id);
         self.clear_instance_methods(instance_id);
+        lock(&self.session_pages).remove(instance_id);
         self.flows.end(instance_id);
         if let Some(Detached::Running { abort, .. }) = lock(&self.detached).remove(instance_id) {
             abort.abort();
@@ -1339,6 +1384,7 @@ fn not_set_up() -> ProviderSetup {
 
 /// v1 auth.ts:145-146.
 const PREPARE_FIRST: &str = "Prepare this ACP agent before signing in.";
+const PREPARE_FIRST_TO_LIST: &str = "Prepare this ACP agent before listing its sessions.";
 
 /// The instance's own environment variables (the host's secrets file), as its sessions get them.
 fn instance_env(target: &ProviderTarget) -> BTreeMap<String, String> {
@@ -2880,6 +2926,130 @@ for line in sys.stdin:
         let probed = engine.probe_instance(&target).await.unwrap();
         assert!(probed.installed, "{probed:?}");
         assert_eq!(probed.status, ServerProviderState::Ready, "{probed:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn listed_session_pages_stay_with_their_instance_and_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let python = std::process::Command::new("sh")
+            .args(["-c", "command -v python3"])
+            .output()
+            .unwrap();
+        let python = String::from_utf8(python.stdout).unwrap();
+        let agent = dir.path().join("listing-acp");
+        // Lists 300 sessions named after its --name; any cursor it did not hand out is an error.
+        write_test_script(
+            &agent,
+            &format!(
+                r#"#!{python}
+import json, sys
+name = sys.argv[sys.argv.index("--name") + 1]
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    req_id = msg.get("id")
+    method = msg.get("method")
+    if req_id is None:
+        continue
+    reply = {{"jsonrpc": "2.0", "id": req_id}}
+    if method == "initialize":
+        reply["result"] = {{"protocolVersion": 1, "agentCapabilities": {{"sessionCapabilities": {{"list": {{}}}}}}, "authMethods": []}}
+    elif method == "session/list":
+        if (msg.get("params") or {{}}).get("cursor") is None:
+            reply["result"] = {{"sessions": [{{"sessionId": "%s-%d" % (name, i), "cwd": msg["params"]["cwd"]}} for i in range(300)]}}
+        else:
+            reply["error"] = {{"code": -32602, "message": "unknown cursor"}}
+    else:
+        reply["result"] = {{}}
+    sys.stdout.write(json.dumps(reply) + "\n")
+    sys.stdout.flush()
+"#,
+                python = python.trim()
+            ),
+        );
+        let config = |name: &str| {
+            BTreeMap::from([
+                ("source".to_owned(), "local".to_owned()),
+                (
+                    "commandPath".to_owned(),
+                    agent.to_string_lossy().into_owned(),
+                ),
+                ("commandArgs".to_owned(), format!("acp --name {name}")),
+            ])
+        };
+        let target = |id: &str| ProviderTarget {
+            instance_id: id.into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        };
+        let (source, _index) = counting_source(dir.path(), serde_json::json!([]));
+        let engine = source
+            .factory_for_instance("inst-a", None, &config("a"))
+            .expect("local engine");
+        source.factory_for_instance("inst-b", None, &config("b"));
+        let cwd = dir.path();
+
+        let page = engine
+            .list_sessions(&target("inst-a"), cwd, None)
+            .await
+            .unwrap();
+        assert_eq!(page.sessions.len(), 256);
+        assert_eq!(page.sessions[0].session_id, "a-0");
+        let token = page.next_cursor.unwrap();
+        let rest = engine
+            .list_sessions(&target("inst-a"), cwd, Some(&token))
+            .await
+            .unwrap();
+        assert_eq!(rest.sessions[0].session_id, "a-256");
+
+        // The same engine serving another instance never reads instance A's pages, even once B
+        // holds pages of its own: the token reaches B's agent as a cursor it does not know.
+        let first_b = engine
+            .list_sessions(&target("inst-b"), cwd, None)
+            .await
+            .unwrap();
+        assert_eq!(first_b.sessions[0].session_id, "b-0");
+        assert_ne!(first_b.next_cursor.as_deref(), Some(token.as_str()));
+        let other = engine
+            .list_sessions(&target("inst-b"), cwd, Some(&token))
+            .await;
+        assert!(
+            matches!(&other, Err(ListSessionsError::Agent(detail)) if detail.contains("unknown cursor")),
+            "{other:?}"
+        );
+
+        // Instance A under other settings starts over: its old token is not served, even once
+        // the new store holds pages.
+        source.factory_for_instance("inst-a", None, &config("a2"));
+        let restarted = engine
+            .list_sessions(&target("inst-a"), cwd, None)
+            .await
+            .unwrap();
+        assert_eq!(restarted.sessions[0].session_id, "a2-0");
+        let changed = engine
+            .list_sessions(&target("inst-a"), cwd, Some(&token))
+            .await;
+        assert!(
+            matches!(&changed, Err(ListSessionsError::Agent(detail)) if detail.contains("unknown cursor")),
+            "{changed:?}"
+        );
+
+        // A deleted instance's pages are forgotten.
+        let page = engine
+            .list_sessions(&target("inst-b"), cwd, None)
+            .await
+            .unwrap();
+        engine.clear_deleted_instance("inst-b");
+        let gone = engine
+            .list_sessions(&target("inst-b"), cwd, page.next_cursor.as_deref())
+            .await;
+        assert!(matches!(gone, Err(ListSessionsError::Agent(_))), "{gone:?}");
     }
 
     #[test]

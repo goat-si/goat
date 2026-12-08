@@ -47,6 +47,10 @@ impl Host {
             .store
             .card(id)
             .map(|card| card.engine.model_selection.model);
+        // What MCP tools/list shows this process (GOAT 1 toolListing.ts:42-49: agents GOAT runs get
+        // the listing the settings name). Fixed for the process, like its Code Mode exposure; a
+        // changed setting reaches the next process.
+        let agent_tool_listing = self.inner.settings.get().agent_tool_listing;
         let token = crate::util::new_token();
         let mut tokens = self.inner.tokens.lock().expect("tokens");
         tokens.retain(|_, g| &g.thread_id != id);
@@ -61,6 +65,7 @@ impl Host {
                 driver_kind,
                 provider_instance_id,
                 code_mode_setting,
+                agent_tool_listing,
                 client: None,
             },
         );

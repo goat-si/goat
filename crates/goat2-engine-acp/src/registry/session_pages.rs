@@ -21,6 +21,8 @@ use super::schema::{js_len, js_trim};
 pub const MAX_LISTED_SESSIONS: usize = 256;
 /// Maximum live continuation pages held in memory at once.
 pub const MAX_CONTINUATIONS: usize = 16;
+/// Expired or evicted tokens a store still recognizes as its own.
+pub const MAX_RETIRED_TOKENS: usize = 256;
 /// Time-to-live for an in-memory continuation page.
 pub const CONTINUATION_TTL: Duration = Duration::from_secs(10 * 60);
 /// Legacy cursor length limit on `AcpRegistryListSessionsResult.next_cursor`.
@@ -39,6 +41,8 @@ const MAX_TITLE_LENGTH: usize = 1_024;
 const MAX_UPDATED_AT_LENGTH: usize = 128;
 /// Prefix for store-generated continuation cursors.
 const CONTINUATION_PREFIX: &str = "goat-sessions-";
+/// Prefix for store-generated tokens standing for an over-long agent cursor.
+const LONG_CURSOR_PREFIX: &str = "goat-cursor-";
 
 /// Uncapped result parsed from one raw ACP `session/list` JSON response.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,11 +98,9 @@ impl std::fmt::Display for SessionPageError {
             Self::ContinuationExpired => {
                 f.write_str("The ACP session list expired. List sessions again.")
             }
-            Self::RepeatedCursor(cursor) => {
-                write!(
-                    f,
-                    "The ACP agent repeated the same session list cursor ({cursor:?})."
-                )
+            // The cursor is the agent's opaque data: kept out of the message.
+            Self::RepeatedCursor(_) => {
+                f.write_str("The ACP agent repeated the same session list cursor.")
             }
         }
     }
@@ -253,12 +255,45 @@ struct Continuation {
     order: u64,
 }
 
+/// An agent cursor longer than the contract's [LEGACY_SESSION_CURSOR_MAX_LENGTH], kept here behind a
+/// short token so the next page can still be asked for.
+#[derive(Debug, Clone)]
+struct LongCursor {
+    cwd: String,
+    cursor: String,
+    expires_at: Instant,
+    order: u64,
+}
+
+/// What [SessionPageStore::begin] decided for one request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageStep {
+    /// The page came from a stored continuation; the agent is not asked.
+    Served(AcpRegistryListSessionsResult),
+    /// Ask the agent for `session/list` with this cursor, then hand the answer to
+    /// [SessionPageStore::complete].
+    Fetch { agent_cursor: Option<String> },
+}
+
 /// Paginates uncapped ACP `session/list` responses into <= 256-session slices backed by
 /// short-lived opaque continuation cursors (`#48338`), passing agent cursors (including `""`,
-/// `#48476`) through untouched once a slice finishes.
+/// `#48476`) through untouched once a slice finishes. Agent cursors too long for the contract
+/// travel as a stored token.
+///
+/// A request is [Self::begin] then, when it says [PageStep::Fetch], [Self::complete] with the
+/// agent's answer. Each step is one call, so a caller holding the store in a mutex fetches between
+/// them without holding the lock and no other request can change what `begin` decided.
 #[derive(Debug)]
 pub struct SessionPageStore {
     continuations: HashMap<String, Continuation>,
+    long_cursors: HashMap<String, LongCursor>,
+    /// Tokens this store handed out that expired or were evicted, newest last (at most
+    /// [MAX_RETIRED_TOKENS]): asking with one is [SessionPageError::ContinuationExpired], never
+    /// a cursor sent to the agent.
+    retired: std::collections::VecDeque<String>,
+    /// Random per store, so two stores (instances, or one instance after a reset) never hand out
+    /// the same token and a token cannot be guessed.
+    store_id: String,
     ttl: Duration,
     next_id: u64,
 }
@@ -273,52 +308,147 @@ impl SessionPageStore {
     pub fn new(ttl: Duration) -> Self {
         Self {
             continuations: HashMap::new(),
+            long_cursors: HashMap::new(),
+            retired: std::collections::VecDeque::new(),
+            store_id: uuid::Uuid::new_v4().simple().to_string(),
             ttl,
             next_id: 0,
         }
     }
 
-    /// Serve one <= 256-session page for `cwd` and optional `cursor`.
-    ///
-    /// If `cursor` matches a live continuation stored by this instance, the next slice is returned
-    /// without invoking `fetch`. Otherwise `fetch(cursor)` is called and any overflow past
-    /// [MAX_LISTED_SESSIONS] is buffered behind a new continuation cursor.
+    /// First step of one request for `cwd` with the client's `cursor`: serve a stored slice, or
+    /// say which agent cursor to fetch with. Only membership marks a stored token: agent cursors
+    /// are opaque and may look like ours.
+    pub fn begin(
+        &mut self,
+        now: Instant,
+        cwd: &str,
+        cursor: Option<&str>,
+    ) -> Result<PageStep, SessionPageError> {
+        if cursor.is_some_and(|token| self.retired.iter().any(|t| t == token)) {
+            return Err(SessionPageError::ContinuationExpired);
+        }
+        if let Some(entry) = cursor.and_then(|token| self.continuations.get(token)) {
+            if entry.cwd != cwd || entry.expires_at <= now {
+                return Err(SessionPageError::ContinuationExpired);
+            }
+            let page = entry.listed.clone();
+            return Ok(PageStep::Served(self.slice(now, cwd, page)));
+        }
+        if let Some(entry) = cursor.and_then(|token| self.long_cursors.get(token)) {
+            if entry.cwd != cwd || entry.expires_at <= now {
+                return Err(SessionPageError::ContinuationExpired);
+            }
+            return Ok(PageStep::Fetch {
+                agent_cursor: Some(entry.cursor.clone()),
+            });
+        }
+        Ok(PageStep::Fetch {
+            agent_cursor: cursor.map(str::to_owned),
+        })
+    }
+
+    /// Second step: the agent answered `fetched` to `agent_cursor` (the one [Self::begin] gave).
+    pub fn complete(
+        &mut self,
+        now: Instant,
+        cwd: &str,
+        agent_cursor: Option<&str>,
+        fetched: RawSessionPage,
+    ) -> Result<AcpRegistryListSessionsResult, SessionPageError> {
+        guard_next_cursor(agent_cursor, fetched.effective_next_cursor())?;
+        Ok(self.slice(now, cwd, fetched))
+    }
+
+    /// Serve one <= 256-session page for `cwd` and optional `cursor` with a synchronous `fetch`
+    /// ([Self::begin] and [Self::complete] in one call).
     pub fn list_at<E, F>(
         &mut self,
         now: Instant,
         cwd: &str,
         cursor: Option<&str>,
         fetch: F,
-    ) -> Result<(AcpRegistryListSessionsResult, Option<String>), E>
+    ) -> Result<AcpRegistryListSessionsResult, E>
     where
         E: From<SessionPageError>,
         F: FnOnce(Option<&str>) -> Result<RawSessionPage, E>,
     {
-        // Only membership marks a continuation: agent cursors are opaque and may look like ours.
-        let stored = cursor.and_then(|token| self.continuations.get(token).cloned());
-        if let Some(entry) = &stored
-            && (entry.cwd != cwd || entry.expires_at <= now)
-        {
-            return Err(SessionPageError::ContinuationExpired.into());
-        }
-
-        let mut page = match stored {
-            Some(entry) => entry.listed,
-            None => {
-                let fetched = fetch(cursor)?;
-                guard_next_cursor(cursor, fetched.effective_next_cursor())?;
-                fetched
+        match self.begin(now, cwd, cursor)? {
+            PageStep::Served(page) => Ok(page),
+            PageStep::Fetch { agent_cursor } => {
+                let fetched = fetch(agent_cursor.as_deref())?;
+                Ok(self.complete(now, cwd, agent_cursor.as_deref(), fetched)?)
             }
-        };
+        }
+    }
 
+    fn mint(&mut self, prefix: &str) -> (String, u64) {
+        self.next_id = self.next_id.wrapping_add(1);
+        (
+            format!("{prefix}{}-{:016x}", self.store_id, self.next_id),
+            self.next_id,
+        )
+    }
+
+    fn retire(&mut self, token: String) {
+        if self.retired.len() >= MAX_RETIRED_TOKENS {
+            self.retired.pop_front();
+        }
+        self.retired.push_back(token);
+    }
+
+    /// Drop expired entries, remembering what went.
+    fn sweep(&mut self, now: Instant) {
+        let mut gone: Vec<String> = Vec::new();
+        self.continuations.retain(|token, entry| {
+            let live = entry.expires_at > now;
+            if !live {
+                gone.push(token.clone());
+            }
+            live
+        });
+        self.long_cursors.retain(|token, entry| {
+            let live = entry.expires_at > now;
+            if !live {
+                gone.push(token.clone());
+            }
+            live
+        });
+        for token in gone {
+            self.retire(token);
+        }
+    }
+
+    /// The first <= 256 sessions of `page`; the rest wait behind a continuation token.
+    fn slice(
+        &mut self,
+        now: Instant,
+        cwd: &str,
+        mut page: RawSessionPage,
+    ) -> AcpRegistryListSessionsResult {
+        self.sweep(now);
         if page.sessions.len() <= MAX_LISTED_SESSIONS {
-            let long_cursor = page.long_next_cursor.clone();
-            return Ok((page.into_list_result(), long_cursor));
+            if let Some(cursor) = page.long_next_cursor.take() {
+                let (token, order) = self.mint(LONG_CURSOR_PREFIX);
+                for evicted in evict_oldest(&mut self.long_cursors, |entry| entry.order) {
+                    self.retire(evicted);
+                }
+                self.long_cursors.insert(
+                    token.clone(),
+                    LongCursor {
+                        cwd: cwd.to_owned(),
+                        cursor,
+                        expires_at: now + self.ttl,
+                        order,
+                    },
+                );
+                page.next_cursor = Some(token);
+            }
+            return page.into_list_result();
         }
 
         let tail_sessions = page.sessions.split_off(MAX_LISTED_SESSIONS);
-        self.next_id = self.next_id.wrapping_add(1);
-        let token = format!("{CONTINUATION_PREFIX}{:016x}", self.next_id);
+        let (token, order) = self.mint(CONTINUATION_PREFIX);
         let continuation = Continuation {
             cwd: cwd.to_owned(),
             listed: RawSessionPage {
@@ -330,24 +460,14 @@ impl SessionPageStore {
                 can_delete: page.can_delete,
             },
             expires_at: now + self.ttl,
-            order: self.next_id,
+            order,
         };
-        self.continuations.retain(|_, entry| entry.expires_at > now);
-        while self.continuations.len() >= MAX_CONTINUATIONS {
-            if let Some(oldest_key) = self
-                .continuations
-                .iter()
-                .min_by_key(|(_, entry)| entry.order)
-                .map(|(k, _)| k.clone())
-            {
-                self.continuations.remove(&oldest_key);
-            } else {
-                break;
-            }
+        for evicted in evict_oldest(&mut self.continuations, |entry| entry.order) {
+            self.retire(evicted);
         }
         self.continuations.insert(token.clone(), continuation);
 
-        let head = AcpRegistryListSessionsResult {
+        AcpRegistryListSessionsResult {
             sessions: page.sessions,
             truncated: None,
             next_cursor: Some(token),
@@ -355,8 +475,7 @@ impl SessionPageStore {
             can_load: page.can_load,
             can_resume: page.can_resume,
             can_delete: page.can_delete,
-        };
-        Ok((head, None))
+        }
     }
 
     /// Remove a deleted session from every buffered continuation so later pages never resurrect it.
@@ -368,6 +487,24 @@ impl SessionPageStore {
                 .retain(|session| session.session_id != session_id);
         }
     }
+}
+
+/// Make room for one more entry: at most [MAX_CONTINUATIONS] live at once, oldest out first.
+/// Returns the evicted tokens.
+fn evict_oldest<T>(entries: &mut HashMap<String, T>, order: impl Fn(&T) -> u64) -> Vec<String> {
+    let mut evicted = Vec::new();
+    while entries.len() >= MAX_CONTINUATIONS {
+        let Some(oldest) = entries
+            .iter()
+            .min_by_key(|(_, entry)| order(entry))
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        entries.remove(&oldest);
+        evicted.push(oldest);
+    }
+    evicted
 }
 
 #[cfg(test)]
@@ -404,7 +541,7 @@ mod tests {
         let now = Instant::now();
         let mut fetches = 0usize;
 
-        let (page1, long1) = store
+        let page1 = store
             .list_at::<SessionPageError, _>(now, "/workspace", None, |cursor| {
                 assert_eq!(cursor, None);
                 fetches += 1;
@@ -415,14 +552,13 @@ mod tests {
         assert_eq!(page1.sessions.len(), 256);
         assert_eq!(page1.sessions[0].session_id, "s-0");
         assert_eq!(page1.sessions[255].session_id, "s-255");
-        assert!(long1.is_none());
         let tok1 = page1
             .next_cursor
             .clone()
             .expect("continuation token for slice 2");
         assert_ne!(tok1, "agent-page-2");
 
-        let (page2, _) = store
+        let page2 = store
             .list_at::<SessionPageError, _>(now, "/workspace", Some(&tok1), |_| {
                 panic!("continuation slice must not re-fetch agent");
             })
@@ -435,7 +571,7 @@ mod tests {
             .clone()
             .expect("continuation token for slice 3");
 
-        let (page3, _) = store
+        let page3 = store
             .list_at::<SessionPageError, _>(now, "/workspace", Some(&tok2), |_| {
                 panic!("continuation slice must not re-fetch agent");
             })
@@ -459,7 +595,7 @@ mod tests {
 
         let mut store = SessionPageStore::default();
         let now = Instant::now();
-        let (page1, _) = store
+        let page1 = store
             .list_at::<SessionPageError, _>(now, "/workspace", None, |_| Ok(parsed.clone()))
             .unwrap();
         assert_eq!(page1.next_cursor.as_deref(), Some(""));
@@ -506,7 +642,7 @@ mod tests {
         let parsed = parse_list_sessions_page(&raw, true, true, true).unwrap();
         let mut store = SessionPageStore::new(Duration::from_secs(60));
         let now = Instant::now();
-        let (page1, _) = store
+        let page1 = store
             .list_at::<SessionPageError, _>(now, "/ws-a", None, |_| Ok(parsed.clone()))
             .unwrap();
         let tok = page1.next_cursor.unwrap();
@@ -532,7 +668,7 @@ mod tests {
         );
         // forget_session removes a deleted session from buffered tail.
         store.forget_session("c-257");
-        let (page2, _) = store
+        let page2 = store
             .list_at::<SessionPageError, _>(now, "/ws-a", Some(&tok), |_| unreachable!())
             .unwrap();
         let ids: Vec<&str> = page2
@@ -542,5 +678,106 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["c-256", "c-258", "c-259"]);
         assert_eq!(page2.next_cursor, None);
+    }
+    /// An agent cursor too long for the contract travels as a stored token, and asking with that
+    /// token asks the agent with its own cursor.
+    #[test]
+    fn long_agent_cursor_is_paged_through_a_stored_token() {
+        let long = "x".repeat(LEGACY_SESSION_CURSOR_MAX_LENGTH + 1);
+        let raw = json!({"sessions": make_raw_sessions(3, "l"), "nextCursor": long});
+        let parsed = parse_list_sessions_page(&raw, false, false, false).unwrap();
+        let mut store = SessionPageStore::default();
+        let now = Instant::now();
+        let page1 = store
+            .list_at::<SessionPageError, _>(now, "/ws", None, |_| Ok(parsed.clone()))
+            .unwrap();
+        let token = page1.next_cursor.clone().unwrap();
+        assert!(token.starts_with(LONG_CURSOR_PREFIX), "{token}");
+        assert!(js_len(&token) <= LEGACY_SESSION_CURSOR_MAX_LENGTH);
+        assert_eq!(
+            store.begin(now, "/ws", Some(&token)).unwrap(),
+            PageStep::Fetch {
+                agent_cursor: Some(long.clone())
+            }
+        );
+        let last = parse_list_sessions_page(
+            &json!({"sessions": make_raw_sessions(1, "m")}),
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        let page2 = store
+            .list_at::<SessionPageError, _>(now, "/ws", Some(&token), |cursor| {
+                assert_eq!(cursor, Some(long.as_str()));
+                Ok(last.clone())
+            })
+            .unwrap();
+        assert_eq!(page2.sessions[0].session_id, "m-0");
+        assert_eq!(page2.next_cursor, None);
+        // The token belongs to its folder.
+        assert_eq!(
+            store.begin(now, "/other", Some(&token)).unwrap_err(),
+            SessionPageError::ContinuationExpired
+        );
+    }
+    /// Two stores never hand out the same token, and a token a store let go (expired or evicted)
+    /// answers ContinuationExpired instead of reaching the agent as a cursor.
+    #[test]
+    fn tokens_are_per_store_and_retired_tokens_stay_expired() {
+        let raw = json!({"sessions": make_raw_sessions(300, "r")});
+        let parsed = parse_list_sessions_page(&raw, false, false, false).unwrap();
+        let now = Instant::now();
+        let mut a = SessionPageStore::default();
+        let mut b = SessionPageStore::default();
+        let token_a = a
+            .list_at::<SessionPageError, _>(now, "/ws", None, |_| Ok(parsed.clone()))
+            .unwrap()
+            .next_cursor
+            .unwrap();
+        let token_b = b
+            .list_at::<SessionPageError, _>(now, "/ws", None, |_| Ok(parsed.clone()))
+            .unwrap()
+            .next_cursor
+            .unwrap();
+        assert_ne!(token_a, token_b);
+        // A's token is not B's: B forwards it to its agent as an opaque cursor.
+        assert_eq!(
+            b.begin(now, "/ws", Some(&token_a)).unwrap(),
+            PageStep::Fetch {
+                agent_cursor: Some(token_a.clone())
+            }
+        );
+
+        // Evicted: MAX_CONTINUATIONS newer pages push the first one out.
+        for _ in 0..MAX_CONTINUATIONS {
+            a.list_at::<SessionPageError, _>(now, "/ws", None, |_| Ok(parsed.clone()))
+                .unwrap();
+        }
+        assert_eq!(
+            a.begin(now, "/ws", Some(&token_a)).unwrap_err(),
+            SessionPageError::ContinuationExpired
+        );
+        // Expired and swept by a later listing.
+        let later = now + CONTINUATION_TTL + Duration::from_secs(1);
+        a.list_at::<SessionPageError, _>(later, "/ws", None, |_| Ok(parsed.clone()))
+            .unwrap();
+        assert_eq!(
+            a.begin(later, "/ws", Some(&token_b)).unwrap(),
+            PageStep::Fetch {
+                agent_cursor: Some(token_b.clone())
+            }
+        );
+        assert!(a.continuations.len() <= MAX_CONTINUATIONS);
+        assert_eq!(
+            a.begin(later, "/ws", Some(&token_a)).unwrap_err(),
+            SessionPageError::ContinuationExpired
+        );
+    }
+
+    #[test]
+    fn a_repeated_cursor_is_kept_out_of_the_message() {
+        let error = SessionPageError::RepeatedCursor("secret-cursor-data".into());
+        assert!(!error.to_string().contains("secret-cursor-data"));
     }
 }

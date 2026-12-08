@@ -68,6 +68,7 @@ impl CodeModeMockHost {
                 driver_kind: Some("claudeAgent".to_owned()),
                 provider_instance_id: Some("claude".to_owned()),
                 code_mode_setting: ProviderCodeMode::Auto,
+                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
             },
         );
@@ -82,6 +83,7 @@ impl CodeModeMockHost {
                 driver_kind: Some("claudeAgent".to_owned()),
                 provider_instance_id: Some("claude".to_owned()),
                 code_mode_setting: ProviderCodeMode::Off,
+                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
             },
         );
@@ -96,6 +98,7 @@ impl CodeModeMockHost {
                 driver_kind: Some("codex".to_owned()),
                 provider_instance_id: Some("codex".to_owned()),
                 code_mode_setting: ProviderCodeMode::Auto,
+                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
             },
         );
@@ -110,6 +113,7 @@ impl CodeModeMockHost {
                 driver_kind: Some("opencode".to_owned()),
                 provider_instance_id: Some("opencode".to_owned()),
                 code_mode_setting: ProviderCodeMode::Auto,
+                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
             },
         );
@@ -124,6 +128,7 @@ impl CodeModeMockHost {
                 driver_kind: Some("pi".to_owned()),
                 provider_instance_id: Some("pi".to_owned()),
                 code_mode_setting: ProviderCodeMode::Auto,
+                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
             },
         );
@@ -138,6 +143,7 @@ impl CodeModeMockHost {
                 driver_kind: Some("acpRegistry".to_owned()),
                 provider_instance_id: Some("acp-custom".to_owned()),
                 code_mode_setting: ProviderCodeMode::Auto,
+                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
             },
         );
@@ -152,6 +158,7 @@ impl CodeModeMockHost {
                 driver_kind: Some("acpRegistry".to_owned()),
                 provider_instance_id: Some("acp-native".to_owned()),
                 code_mode_setting: ProviderCodeMode::Auto,
+                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
             },
         );
@@ -166,6 +173,7 @@ impl CodeModeMockHost {
                 driver_kind: Some("acpRegistry".to_owned()),
                 provider_instance_id: Some("acp-timeout".to_owned()),
                 code_mode_setting: ProviderCodeMode::Auto,
+                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
             },
         );
@@ -180,6 +188,7 @@ impl CodeModeMockHost {
                 driver_kind: Some("antigravity".to_owned()),
                 provider_instance_id: Some("antigravity".to_owned()),
                 code_mode_setting: ProviderCodeMode::Auto,
+                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
             },
         );

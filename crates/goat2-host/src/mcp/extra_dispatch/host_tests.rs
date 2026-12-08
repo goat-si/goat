@@ -31,17 +31,7 @@ async fn html_preview_registered_route_captures_png_when_browser_configured() {
         crate::mcp::circuit_breaker::CircuitBreakerConfig::default(),
     )
     .unwrap();
-    let grant = crate::api::McpGrant {
-        thread_id: tid,
-        process_generation: caller.process_generation,
-        host_generation: 1,
-        model_id: None,
-        screen_capable: true,
-        driver_kind: Some("codex".to_owned()),
-        provider_instance_id: Some("codex".to_owned()),
-        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
-        client: None,
-    };
+    let grant = codex_grant(tid, caller.process_generation);
     let result = service.call(&breaker, grant, "html.preview", json!({"width":320,"html":"<!doctype html><style>html,body{height:400px;margin:0}h1{margin:0}</style><h1>HTML preview</h1><script>console.log('preview ok')</script>"})).await;
     match result {
         SurfaceResult::Ok { value, images, .. } => {
@@ -132,17 +122,7 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
         crate::mcp::circuit_breaker::CircuitBreakerConfig::default(),
     )
     .expect("breaker");
-    let grant = crate::api::McpGrant {
-        thread_id: plan_tid.clone(),
-        process_generation: plan_caller.process_generation,
-        host_generation: 1,
-        model_id: None,
-        screen_capable: true,
-        driver_kind: Some("codex".to_owned()),
-        provider_instance_id: Some("codex".to_owned()),
-        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
-        client: None,
-    };
+    let grant = codex_grant(plan_tid.clone(), plan_caller.process_generation);
 
     // 1) Common MCP dispatch (`Service::call`) refuses terminal, screen.run (screen.tab()),
     //    workspace/worktree writes, thread.send, thread.merge_back, html.render,
@@ -424,4 +404,20 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
         ),
         "thread.fork of non-Plan thread from Plan caller must fail with interaction_mode_escalation_denied, got {fork_non_plan:?}"
     );
+}
+
+/// A screen-capable Codex thread grant for `thread_id`'s process `process_generation`.
+fn codex_grant(thread_id: ThreadId, process_generation: u64) -> crate::api::McpGrant {
+    crate::api::McpGrant {
+        thread_id,
+        process_generation,
+        host_generation: 1,
+        model_id: None,
+        screen_capable: true,
+        driver_kind: Some("codex".to_owned()),
+        provider_instance_id: Some("codex".to_owned()),
+        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
+        client: None,
+    }
 }
