@@ -410,7 +410,9 @@ async fn read_group(
             Ok(()) => {
                 if let Some(Err(error)) = activity.as_ref() {
                     ok = false;
-                    record_failure(host, watch, error.clone(), now, stop).await;
+                    if watch.retry_at_ms <= now {
+                        record_failure(host, watch, error.clone(), now, stop).await;
+                    }
                 }
                 delivered.push(true);
             }
@@ -475,7 +477,9 @@ async fn fail_all(
     stop: &AtomicBool,
 ) -> bool {
     forget(host, group);
-    for watch in group {
+    // A watch still backing off joined the read only because another one was due: the failure
+    // counts against the due ones, so it never ends an older watch before its own retry.
+    for watch in group.iter().filter(|watch| watch.retry_at_ms <= now) {
         record_failure(host, watch, error.clone(), now, stop).await;
     }
     false
