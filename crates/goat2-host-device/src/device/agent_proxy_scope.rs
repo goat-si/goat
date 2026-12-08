@@ -153,15 +153,15 @@ impl ArtifactGrants {
             // `meta.requestProgress` (`agent-device@0.21.36`) streams NDJSON progress events and wraps
             // the final JSON-RPC object in `{"type":"response","response":<jsonrpc>}`. Plain HTTP RPC
             // responses carry the JSON-RPC object directly at top level.
-            let response = match parsed.get("type").and_then(Value::as_str) {
-                Some("progress") => continue,
-                Some("response") => {
+            let response = match parsed.get("type") {
+                None => &parsed,
+                Some(ty) if ty.as_str() == Some("response") => {
                     let Some(inner) = parsed.get("response").filter(|v| v.is_object()) else {
                         continue;
                     };
                     inner
                 }
-                _ => &parsed,
+                Some(_) => continue,
             };
             let result = &response["result"];
             if !response["error"].is_null() || result["ok"] != json!(true) {

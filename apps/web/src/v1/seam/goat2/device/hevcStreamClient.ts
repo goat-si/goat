@@ -669,12 +669,13 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     if (canRetry && options.onReconnecting) {
       const attempt = ++retryAttempts;
       options.onReconnecting(attempt, error);
+      if (!wanted) return;
       const delay = Math.min(8000, 500 * 2 ** (attempt - 1));
       retryTimer = setTimeout(() => { retryTimer = null; connect(); }, delay);
       return;
     }
     options.onFallback('decoder-error', error);
-    if (!canRetry) return;
+    if (!canRetry || !wanted) return;
     const delay = Math.min(8000, 500 * 2 ** retryAttempts++);
     retryTimer = setTimeout(() => { retryTimer = null; connect(); }, delay);
   };

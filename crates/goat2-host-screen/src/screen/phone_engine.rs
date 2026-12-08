@@ -295,26 +295,16 @@ impl Goat2PhoneEngine {
             ctx.limits.image_bytes,
         )?;
 
-        // A clean, fresh post-taint observation clears session taint (never when locked/curtained/secure).
+        // A clean, fresh post-taint observation clears session taint (fail-closed: require explicit
+        // `false` for lock/secure/curtain flags so missing/null fields never clear taint).
+        let flag_false = |key: &str| reply.value.get(key).and_then(Value::as_bool) == Some(false);
         if let Some(snapshot_id) = confirmed_snapshot
             && !curtain_before.active
             && !curtain_after.active
             && curtain_before == curtain_after
-            && !reply
-                .value
-                .get("locked")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            && !reply
-                .value
-                .get("secureScreenDetected")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            && !reply
-                .value
-                .get("privacyCurtainActive")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
+            && flag_false("locked")
+            && flag_false("secureScreenDetected")
+            && flag_false("privacyCurtainActive")
         {
             let _ = self
                 .adapter

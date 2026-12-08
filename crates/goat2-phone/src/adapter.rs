@@ -568,7 +568,12 @@ impl Goat2PhoneAdapter {
                 };
             }
             match self.sidecar.act(&target, &command).await {
-                Ok(r) => r,
+                Ok(r) => {
+                    if is_mutating && r.effect.is_tainting() {
+                        self.mark_adapter_tainted(&device_id);
+                    }
+                    r
+                }
                 Err(err) => {
                     if is_mutating && matches!(err, PhoneError::Transport(_)) {
                         self.mark_adapter_tainted(&device_id);

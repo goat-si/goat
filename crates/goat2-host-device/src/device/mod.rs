@@ -243,9 +243,11 @@ pub fn shared_native_phone_daemon(
     data_dir: &Path,
 ) -> Option<Arc<crate::physical_ios::NativeDaemon>> {
     crate::physical_ios::native_rust_ios_enabled().then(|| {
-        Arc::new(crate::physical_ios::NativeDaemon::for_data_dir(
+        let daemon = Arc::new(crate::physical_ios::NativeDaemon::for_data_dir(
             data_dir.to_path_buf(),
-        ))
+        ));
+        daemon.mark_shared();
+        daemon
     })
 }
 
@@ -1937,6 +1939,12 @@ impl DeviceService {
                 self.stop_media();
                 if let Some(phys) = old_phys {
                     phys.shutdown().await;
+                }
+                #[cfg(feature = "native-rust-ios")]
+                if let Some(daemon) = &self.shared_phone_daemon {
+                    // Stop the shared child even if only screen.phone() had started it, without
+                    // sealing NativeDaemon so toggling Device Support back on recovers cleanly.
+                    daemon.stop().await;
                 }
                 self.agent_proxy.clear_all();
                 self.host.shutdown().await;

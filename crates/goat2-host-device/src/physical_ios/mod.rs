@@ -543,6 +543,12 @@ impl PhysicalIosService {
     ) -> Result<ObserveResult, PhysicalIosError> {
         let id = validate_udid(id)?;
         self.ensure(&id, false)?;
+        let shot_lock = opts.include_image.then(|| self.screenshot_lock(&id));
+        let _shot_guard = match shot_lock.as_ref() {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        self.ensure(&id, false)?;
         self.has_device_activity.store(true, Ordering::Release);
         self.idle.record_activity_at(&id, Instant::now());
         let result = self.backend.observe(&id, opts).await?;

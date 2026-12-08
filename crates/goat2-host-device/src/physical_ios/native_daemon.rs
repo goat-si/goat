@@ -32,6 +32,9 @@ use super::PhysicalIosError;
 pub(crate) const DAEMON_READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bounded wait for the daemon to exit after a kill.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// Idle window during which recent `screen.phone()` activity protects a shared daemon from
+/// `PhysicalIosService` idle reclamation.
+const SHARED_IDLE_GRACE: Duration = Duration::from_secs(300);
 /// A failed start (no binary, offline, bad pin, crash) is not retried sooner than this.
 pub(crate) const START_RETRY_BACKOFF: Duration = Duration::from_secs(15);
 /// Hard cap on the readiness line.
@@ -152,6 +155,7 @@ struct DaemonState {
     dir_created: bool,
     sealed: bool,
     last_failure: Option<(Instant, String)>,
+    last_sidecar_activity: Option<Instant>,
 }
 
 /// Owns one `agent-iphone serve` child and its private runtime directory.
@@ -159,6 +163,8 @@ pub struct NativeDaemon {
     /// Bumped on every successful start: state the previous process held (or could still apply)
     /// cannot exist in a later generation.
     generation: std::sync::atomic::AtomicU64,
+    /// True when shared across host-lifetime surfaces (`PhysicalIosService` + `Goat2PhoneEngine`).
+    shared: std::sync::atomic::AtomicBool,
     config: DaemonConfig,
     run_dir: PathBuf,
     socket_path: PathBuf,
@@ -192,10 +198,19 @@ impl NativeDaemon {
             socket_path: run_dir.join("d.sock"),
             token_path: run_dir.join("ws.token"),
             generation: std::sync::atomic::AtomicU64::new(0),
+            shared: std::sync::atomic::AtomicBool::new(false),
             run_dir,
             config,
             state: Mutex::new(DaemonState::default()),
         }
+    }
+
+    /// Marks this daemon as shared across host-lifetime surfaces so tearing down one
+    /// `PhysicalIosService` (e.g. toggling Device Support off/on) stops the child without
+    /// permanently sealing `NativeDaemon`, and idle reclamation respects `screen.phone()` activity.
+    pub fn mark_shared(&self) {
+        self.shared
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub(crate) fn generation(&self) -> u64 {
@@ -263,14 +278,54 @@ impl NativeDaemon {
         }
     }
 
-    /// Stops a running daemon (idle reclamation); the next call starts a fresh one.
-    pub(crate) async fn stop(&self) {
+    /// Stops a running daemon (idle reclamation or Device Support off); the next call starts fresh.
+    pub async fn stop(&self) {
         // Held across kill and unlink: a concurrent start must not get its fresh socket removed.
         let mut st = self.state.lock().await;
         if let Some(r) = st.running.take() {
             Self::kill(r).await;
         }
+        st.last_sidecar_activity = None;
         self.remove_runtime_files();
+    }
+
+    /// Stops a shared daemon during idle reclamation only if `screen.phone()` has also been idle
+    /// for at least `min_idle`. Returns `true` if stopped (or already stopped), `false` if skipped.
+    pub(crate) async fn stop_if_sidecar_idle(&self, min_idle: Duration) -> bool {
+        let mut st = self.state.lock().await;
+        if st
+            .last_sidecar_activity
+            .is_some_and(|last| last.elapsed() < min_idle)
+        {
+            return false;
+        }
+        if let Some(r) = st.running.take() {
+            Self::kill(r).await;
+        }
+        st.last_sidecar_activity = None;
+        self.remove_runtime_files();
+        true
+    }
+
+    /// Handles `NativeRustIosBackend::stop_sidecar`: owned daemons seal permanently on backend
+    /// shutdown; host-shared daemons stop without sealing on backend shutdown (so toggling Device
+    /// Support off -> on recovers cleanly) and skip idle reclamation while `screen.phone()` is
+    /// actively using the daemon.
+    pub(crate) async fn stop_from_backend(&self, backend_shutting_down: bool) -> bool {
+        if !self.shared.load(std::sync::atomic::Ordering::Acquire) {
+            if backend_shutting_down {
+                self.shutdown().await;
+            } else {
+                self.stop().await;
+            }
+            return true;
+        }
+        if backend_shutting_down {
+            self.stop().await;
+            true
+        } else {
+            self.stop_if_sidecar_idle(SHARED_IDLE_GRACE).await
+        }
     }
 
     async fn kill(mut r: Running) {
@@ -487,8 +542,9 @@ impl goat2_phone::SidecarDaemonProvider for NativeDaemon {
     async fn ensure_socket(&self) -> Result<PathBuf, goat2_phone::PhoneError> {
         self.ensure_running()
             .await
-            .map(|_| self.socket_path().to_path_buf())
-            .map_err(|e| goat2_phone::PhoneError::Transport(e.to_string()))
+            .map_err(|e| goat2_phone::PhoneError::Transport(e.to_string()))?;
+        self.state.lock().await.last_sidecar_activity = Some(Instant::now());
+        Ok(self.socket_path().to_path_buf())
     }
 
     async fn is_running(&self) -> bool {
@@ -504,6 +560,7 @@ impl super::native_backend::NativeRustIosBackend {
     /// Production backend sharing a host-owned [`NativeDaemon`] with `Goat2PhoneEngine` so
     /// `device.*` and `screen.phone()` never spawn competing `agent-iphone serve` processes.
     pub fn with_shared_daemon(daemon: std::sync::Arc<NativeDaemon>, data_dir: PathBuf) -> Self {
+        daemon.mark_shared();
         let mut config = goat2_phone::Goat2PhoneConfig::default();
         config.sidecar = goat2_phone::SidecarConfig {
             socket_path: Some(daemon.socket_path().to_path_buf()),

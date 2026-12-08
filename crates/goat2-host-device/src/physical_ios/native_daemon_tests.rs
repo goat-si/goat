@@ -1824,6 +1824,56 @@ async fn shared_native_daemon_spawns_at_most_one_process_for_device_and_screen_p
     assert!(ep.url.starts_with("ws://127.0.0.1:46111/stream?deviceId="));
     assert_eq!(starts(&marker), 1);
 
+    // P1 #3: PhysicalIosService idle reclamation (stop_sidecar while !shutting_down) MUST NOT
+    // kill the shared daemon out from under recent screen.phone() activity.
+    assert!(
+        phys_backend.stop_sidecar().await.is_err(),
+        "idle reclaim must skip stopping shared daemon while screen.phone() was recently active"
+    );
+    assert!(
+        phone_adapter.has_active_sidecar().await,
+        "shared daemon must stay alive for screen.phone() across PhysicalIosService idle reclaim"
+    );
+    assert_eq!(starts(&marker), 1);
+
+    // P0: Toggling Device Support OFF tears down PhysicalIosService (seal_shutdown + stop_sidecar)
+    // and stops the child WITHOUT permanently sealing the shared NativeDaemon.
+    phys_backend.seal_shutdown();
+    phys_backend
+        .stop_sidecar()
+        .await
+        .expect("shared backend shutdown stops running child cleanly");
+    assert!(
+        !phone_adapter.has_active_sidecar().await,
+        "Device Support OFF must stop the shared agent-iphone child"
+    );
+
+    // Re-enabling Device Support creates a replacement NativeRustIosBackend on the same shared
+    // daemon; both surfaces recover cleanly instead of hitting SidecarUnavailable("shutting down").
+    let phys_backend_rebuilt = Arc::new(NativeRustIosBackend::with_shared_daemon(
+        Arc::clone(&daemon),
+        dir.path().to_path_buf(),
+    ));
+    let (phone_res2, phys_res2) = tokio::join!(
+        phone_adapter.try_list_devices(),
+        phys_backend_rebuilt.ready(),
+    );
+    assert!(
+        phone_res2.is_ok(),
+        "screen.phone() must recover after Device Support OFF -> ON: {phone_res2:?}"
+    );
+    assert!(
+        phys_res2.is_ok(),
+        "PhysicalIosService must recover after Device Support OFF -> ON: {phys_res2:?}"
+    );
+    assert!(phone_adapter.has_active_sidecar().await);
+    assert_eq!(starts(&marker), 2);
+
+    // Only host shutdown permanently seals the shared daemon.
     daemon.shutdown().await;
     assert!(!phone_adapter.has_active_sidecar().await);
+    assert!(
+        phone_adapter.try_list_devices().await.is_err(),
+        "host shutdown must permanently seal the shared daemon"
+    );
 }

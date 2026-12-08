@@ -1108,7 +1108,8 @@ async fn phone_bind_prefers_booted_simulator_and_matches_explicit_udid_case_inse
     });
 
     let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock_path));
-    let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
+    let engine =
+        Goat2PhoneEngine::with_access_policy(Arc::clone(&adapter), Arc::new(AllowAllPhonePolicy));
     let ctx = || PhoneCallCtx {
         thread: goat2_contracts::ThreadId::new("t-sim-bind"),
         run_id: goat2_contracts::RunId::new("run-sim-bind"),
@@ -1246,10 +1247,15 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
                         ),
                         _ => (false, json!([])),
                     };
+                    let snap_id = match current_mode {
+                        3 => "snap-missing-flags",
+                        4 => "snap-post-taint-clean",
+                        _ => "snap-1",
+                    };
                     let mut detail = json!({
                         "method": "phone.observe",
                         "deviceId": "ios-img-1",
-                        "snapshotId": "snap-1",
+                        "snapshotId": snap_id,
                         "platform": "physical_ios",
                         "orientation": "portrait",
                         "foregroundBundle": "com.apple.Preferences",
@@ -1259,6 +1265,12 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
                         "elements": elements,
                         "imageIncluded": wants_img,
                     });
+                    if current_mode == 3
+                        && let Some(obj) = detail.as_object_mut()
+                    {
+                        obj.insert("locked".into(), Value::Null);
+                        obj.remove("secureScreenDetected");
+                    }
                     if wants_img {
                         detail["screenshotBase64"] = json!(png_b64_srv);
                     }
@@ -1268,13 +1280,25 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
                         "result": {
                             "verdict": "confirmed",
                             "effect": "done",
-                            "snapshotId": "snap-1",
+                            "snapshotId": snap_id,
                             "errorCode": null,
                             "nothingSent": false,
                             "detail": detail,
                         }
                     })
                 }
+                "act" => json!({
+                    "id": req["id"],
+                    "ok": true,
+                    "result": {
+                        "verdict": "unverifiable",
+                        "effect": "unknown",
+                        "snapshotId": "snap-1",
+                        "errorCode": "transport_dropped",
+                        "nothingSent": false,
+                        "detail": { "method": "phone.tap", "deviceId": "ios-img-1" },
+                    }
+                }),
                 _ => json!({
                     "id": req["id"],
                     "ok": false,
@@ -1288,7 +1312,8 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
     });
 
     let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock_path));
-    let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
+    let engine =
+        Goat2PhoneEngine::with_access_policy(Arc::clone(&adapter), Arc::new(AllowAllPhonePolicy));
     let make_ctx = |image_bytes: u32| PhoneCallCtx {
         thread: goat2_contracts::ThreadId::new("t-obs-img"),
         run_id: goat2_contracts::RunId::new("run-obs-img"),
@@ -1378,6 +1403,41 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
         .await
         .expect_err("oversized screenshot must fail with image_too_large");
     assert_eq!(err.code(), "image_too_large");
+
+    // 6. Fail-closed SIM-03: an observe receipt with missing/null `locked` or
+    // `secureScreenDetected` must NOT clear session taint; only explicit `false` flags do.
+    let mut tap_ctx = make_ctx(1_048_576);
+    tap_ctx.binding = Some(PhoneBinding {
+        device_id: "ios-img-1".into(),
+        control_epoch: Some(1),
+    });
+    let tap_err = engine
+        .call(tap_ctx, PhoneMethod::PhoneTap, json!({ "ref": "@e1" }))
+        .await
+        .expect_err("unknown tap effect must fail with tainting error");
+    assert_eq!(tap_err.effect, Effect::Unknown);
+    assert!(
+        adapter.is_tainted("ios-img-1").await.unwrap(),
+        "unknown tap effect over sidecar must taint adapter session"
+    );
+    mode.store(3, std::sync::atomic::Ordering::Release);
+    let _ = engine
+        .call(make_ctx(1_048_576), PhoneMethod::PhoneObserve, json!({}))
+        .await
+        .expect("observe with missing/null security flags completes");
+    assert!(
+        adapter.is_tainted("ios-img-1").await.unwrap(),
+        "missing/null locked or secureScreenDetected MUST NOT clear taint (fail-closed)"
+    );
+    mode.store(4, std::sync::atomic::Ordering::Release);
+    let _ = engine
+        .call(make_ctx(1_048_576), PhoneMethod::PhoneObserve, json!({}))
+        .await
+        .expect("clean observe with explicit false flags completes");
+    assert!(
+        !adapter.is_tainted("ios-img-1").await.unwrap(),
+        "fresh observe with explicit false lock/secure/curtain flags clears sidecar taint"
+    );
 
     server.abort();
 }

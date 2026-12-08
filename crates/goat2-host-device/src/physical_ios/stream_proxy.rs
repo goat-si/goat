@@ -1126,11 +1126,19 @@ async fn stream_socket_with_keyframe_timeout(
                 // Viewer fell behind and dropped P-frames, and upstream did not emit a fresh IDR
                 // in time. Re-dial upstream so agent-iphone immediately pushes cached VPS/SPS/PPS
                 // + IDR without closing the browser WebSocket or burning its wsTicket.
-                let _ = tokio::time::timeout(
-                    STREAM_WS_UPSTREAM_PONG_TIMEOUT,
-                    up_tx.send(UpMessage::Close(None)),
-                )
-                .await;
+                let close_ok = tokio::select! {
+                    biased;
+                    _ = revocations.changed() => false,
+                    _ = media_revoked(media_revocations) => false,
+                    _ = ticket_revoked(&mut ticket) => false,
+                    _ = tokio::time::timeout(
+                        STREAM_WS_UPSTREAM_PONG_TIMEOUT,
+                        up_tx.send(UpMessage::Close(None)),
+                    ) => true,
+                };
+                if !close_ok {
+                    break;
+                }
                 let Some(redial_req) = build_upstream_request(&endpoint) else {
                     graceful_drain = true;
                     break;
@@ -1201,12 +1209,20 @@ async fn stream_socket_with_keyframe_timeout(
                     }
                     Some(Ok(UpMessage::Ping(b))) => {
                         // Answer upstream keepalive Ping directly so agent-iphone never drops the
-                        // proxy socket for missed Pongs, and also forward Ping to the viewer.
-                        let _ = tokio::time::timeout(
-                            STREAM_WS_UPSTREAM_PONG_TIMEOUT,
-                            up_tx.send(UpMessage::Pong(b.clone())),
-                        )
-                        .await;
+                        // proxy socket for missed Pongs, racing revocations so teardown is immediate.
+                        let pong_ok = tokio::select! {
+                            biased;
+                            _ = revocations.changed() => false,
+                            _ = media_revoked(media_revocations) => false,
+                            _ = ticket_revoked(&mut ticket) => false,
+                            _ = tokio::time::timeout(
+                                STREAM_WS_UPSTREAM_PONG_TIMEOUT,
+                                up_tx.send(UpMessage::Pong(b.clone())),
+                            ) => true,
+                        };
+                        if !pong_ok {
+                            break;
+                        }
                         queue
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())

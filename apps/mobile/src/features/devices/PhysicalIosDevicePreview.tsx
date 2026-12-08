@@ -536,39 +536,43 @@ export function PhysicalIosDevicePreview({
           <AppText className="text-sm text-foreground-muted">{gt("Connecting to device...")}</AppText>
         </View>
       )}
-      {imageUri !== null && error !== null && (
-        <View
-          testID="physical-ios-device-stalled"
-          className="absolute bottom-2 left-3 right-3 flex-row items-center justify-between gap-2 rounded-md bg-subtle px-3 py-2"
-        >
-          <AppText
-            accessibilityRole="alert"
-            accessibilityLiveRegion="polite"
-            className="flex-1 text-xs text-foreground-muted"
-          >
-            {error}
-          </AppText>
-          <Button
-            label={gt("Retry")}
-            tone="secondary"
-            onPress={() => {
-              setError(null);
-              notifyUnauthorized();
-              setAttempt((value) => value + 1);
-            }}
-          />
-        </View>
-      )}
-      {actionError && (
-        <View className="absolute bottom-2 left-3 right-3 items-center rounded-md bg-subtle px-3 py-2">
-          <AppText
-            testID="physical-ios-action-error"
-            accessibilityRole="alert"
-            accessibilityLiveRegion="polite"
-            className="text-center text-sm text-foreground"
-          >
-            {gt("Could not send device action. Try again.")}
-          </AppText>
+      {((imageUri !== null && error !== null) || actionError) && (
+        <View className="absolute bottom-2 left-3 right-3 gap-2">
+          {imageUri !== null && error !== null && (
+            <View
+              testID="physical-ios-device-stalled"
+              className="flex-row items-center justify-between gap-2 rounded-md bg-subtle px-3 py-2"
+            >
+              <AppText
+                accessibilityRole="alert"
+                accessibilityLiveRegion="polite"
+                className="flex-1 text-xs text-foreground-muted"
+              >
+                {error}
+              </AppText>
+              <Button
+                label={gt("Retry")}
+                tone="secondary"
+                onPress={() => {
+                  setError(null);
+                  notifyUnauthorized();
+                  setAttempt((value) => value + 1);
+                }}
+              />
+            </View>
+          )}
+          {actionError && (
+            <View className="items-center rounded-md bg-subtle px-3 py-2">
+              <AppText
+                testID="physical-ios-action-error"
+                accessibilityRole="alert"
+                accessibilityLiveRegion="polite"
+                className="text-center text-sm text-foreground"
+              >
+                {gt("Could not send device action. Try again.")}
+              </AppText>
+            </View>
+          )}
         </View>
       )}
     </View>
