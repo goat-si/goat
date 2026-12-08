@@ -2,7 +2,7 @@
 // never wedge the lease that an automation action (dialog answer, click, key) is waiting for.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { enableLeaseFocusEmulation } from "./AutomationLeaseHelpers.ts";
+import { enableLeaseFocusEmulation, focusEmulationOwnership } from "./AutomationLeaseHelpers.ts";
 
 type Call = readonly [string, Record<string, unknown> | undefined];
 
@@ -88,4 +88,36 @@ test("focus emulation that answers in time stays on for a live lease", async () 
   const session = { send: async (method: string, params?: Record<string, unknown>) => void sent.push([method, params]) };
   assert.equal(await enableLeaseFocusEmulation(session, () => true, { hasOpen: () => false }), true);
   assert.deepEqual(sent, [["Emulation.setFocusEmulationEnabled", { enabled: true }]]);
+});
+
+test("a late enable from a replaced lease never turns off the focus emulation the replacement turned on", async () => {
+  // Both leases drive the same tab's debugger, which runs commands in the order they were sent.
+  const debuggee = pausedDebuggee();
+  const replaced = focusEmulationOwnership("tab_1");
+  const replacement = focusEmulationOwnership("tab_1");
+  assert.equal(await settlesWithin(enableLeaseFocusEmulation(debuggee.session, () => false, undefined, 20, replaced)), false);
+  const enabling = enableLeaseFocusEmulation(debuggee.session, () => true, undefined, 5_000, replacement);
+  await flush();
+  // The renderer applies both enables in order; the replaced lease's rollback must not undo the live one.
+  debuggee.answerAll();
+  assert.equal(await settlesWithin(enabling), true);
+  await flush();
+  assert.deepEqual(debuggee.sent, [
+    ["Emulation.setFocusEmulationEnabled", { enabled: true }],
+    ["Emulation.setFocusEmulationEnabled", { enabled: true }],
+  ]);
+  assert.equal(replacement.owns(), true);
+  assert.equal(replaced.owns(), false);
+  replacement.release();
+});
+
+test("an abandoned enable is still turned off when no later lease enabled focus emulation", async () => {
+  const debuggee = pausedDebuggee();
+  const abandoned = focusEmulationOwnership("tab_2");
+  assert.equal(await settlesWithin(enableLeaseFocusEmulation(debuggee.session, () => true, undefined, 20, abandoned)), false);
+  // A later lease that skipped emulation (a dialog was open) claims nothing.
+  assert.equal(await enableLeaseFocusEmulation(debuggee.session, () => true, { hasOpen: () => true }, 5_000, focusEmulationOwnership("tab_2")), false);
+  debuggee.answerAll();
+  await flush();
+  assert.deepEqual(debuggee.sent.at(-1), ["Emulation.setFocusEmulationEnabled", { enabled: false }]);
 });

@@ -15,7 +15,7 @@ import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalize
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
-import { enableLeaseFocusEmulation, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
+import { enableLeaseFocusEmulation, focusEmulationOwnership, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { attachAdoptedPopupLifecycle, createAutomationPopupActions, scrubPopupObservationDraft, syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
@@ -709,13 +709,17 @@ export function createAutomationPorts(deps: {
         const leaseId = `lease-${++leaseSeq}`;
         let leaseLive = true;
         let focusEmulated = false;
+        const focusOwner = focusEmulationOwnership(ref.tabId);
         const offs: Array<() => void> = [];
         const endLease = (reason: AutomationRefusal["reason"] | null) => {
           if (!leaseLive) return;
           leaseLive = false;
           if (focusEmulated) {
             focusEmulated = false;
-            void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+            if (focusOwner.owns()) {
+              focusOwner.release();
+              void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+            }
           }
           leases.delete(leaseId);
           allLeases.delete(endLease);
@@ -736,10 +740,16 @@ export function createAutomationPorts(deps: {
           }),
         );
         const waitForDialogOpen = deps.tabs.waitForDialogOpen;
-        focusEmulated = await enableLeaseFocusEmulation(session, () => leaseLive && !disposed && !destroyed, {
-          hasOpen: () => deps.tabs.hasOpenDialog?.(ref.tabId) === true,
-          ...(waitForDialogOpen ? { waitForOpen: () => waitForDialogOpen(ref.tabId) } : {}),
-        });
+        focusEmulated = await enableLeaseFocusEmulation(
+          session,
+          () => leaseLive && !disposed && !destroyed,
+          {
+            hasOpen: () => deps.tabs.hasOpenDialog?.(ref.tabId) === true,
+            ...(waitForDialogOpen ? { waitForOpen: () => waitForDialogOpen(ref.tabId) } : {}),
+          },
+          undefined,
+          focusOwner,
+        );
         const lease: CdpLease = {
           leaseId,
           ref,

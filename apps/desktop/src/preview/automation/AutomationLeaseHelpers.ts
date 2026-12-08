@@ -231,19 +231,53 @@ export interface LeaseDialogProbe {
 }
 
 /**
+ * Which lease last asked a tab's debugger to enable focus emulation. The debugger runs commands in the order they
+ * were sent, so only that lease may turn emulation off again: a replaced lease whose enable lands late must not undo
+ * the one its replacement turned on.
+ */
+export interface FocusEmulationOwnership {
+  readonly claim: () => void;
+  readonly owns: () => boolean;
+  readonly release: () => void;
+}
+
+const focusEmulationOwners = new Map<string, symbol>();
+
+/** One lease's claim on a tab's focus emulation (shared by every automation port on the tab's debugger). */
+export const focusEmulationOwnership = (tabId: string): FocusEmulationOwnership => {
+  const token = Symbol("focus-emulation");
+  return {
+    claim: () => {
+      focusEmulationOwners.set(tabId, token);
+    },
+    owns: () => focusEmulationOwners.get(tabId) === token,
+    release: () => {
+      if (focusEmulationOwners.get(tabId) === token) focusEmulationOwners.delete(tabId);
+    },
+  };
+};
+
+/**
  * BD-207: awaits focus emulation before returning a CDP lease, rolling back cleanly if the lease ended mid-await.
  * A confirm()/prompt() paused in the page blocks the renderer, and Emulation commands do not answer until it is
  * closed, so the lease must not wait on them: emulation is skipped while a dialog is open, given up when one opens
- * mid-flight, and bounded by a timeout. An enable that lands after it was given up is turned off again.
+ * mid-flight, and bounded by a timeout. An enable that lands after it was given up is turned off again, unless a
+ * later lease has enabled emulation since (ownership).
  */
 export async function enableLeaseFocusEmulation(
   session: Pick<AutomationCdpSession, "send">,
   isStillActive: () => boolean,
   dialogs?: LeaseDialogProbe,
   timeoutMs: number = FOCUS_EMULATION_TIMEOUT_MS,
+  ownership?: FocusEmulationOwnership,
 ): Promise<boolean> {
   if (dialogs?.hasOpen() === true) return false;
-  const disable = () => void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+  const disable = () => {
+    if (ownership !== undefined && !ownership.owns()) return;
+    ownership?.release();
+    void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+  };
+  ownership?.claim();
   const enabled = session.send("Emulation.setFocusEmulationEnabled", { enabled: true }).then(
     () => true,
     () => false,

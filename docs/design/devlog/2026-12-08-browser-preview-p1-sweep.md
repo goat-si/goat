@@ -37,19 +37,23 @@ inferred from reading code at that commit and confirmed by red-first tests (obse
   still count as human. Agent echo cap 128.
 - Focus emulation is skipped while a dialog is open, given up when one opens mid-flight, bounded by 2 s and turned
   off again if it lands late. `observe()` reports a dialog only while one is open.
+- Final review: a replaced lease's late rollback could turn off the focus emulation its replacement had turned on.
+  The lease that last sent an enable now owns the tab's emulation (`focusEmulationOwnership`), and only the owner
+  may turn it off again; the debugger runs commands in the order they were sent.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_wave_l_tab_shot_wedge_calc_click` | Wave-L | the four fixes above | see the READY report (2026-12-08) |
+| `goat2_wave_l_tab_shot_wedge_calc_click` | browser preview lane | the four fixes above | see the READY report (2026-12-08) |
 
 Commits: `771056bd47` capture deadlines, `9b8b22ab2f` timed-out unmask counts as shown, `75aaec8c1d` shown frame
-that cannot be checked refuses, `94af36aefd` agent key echoes, `c8d0bd0ee1` JS dialogs.
+that cannot be checked refuses, `94af36aefd` agent key echoes, `c8d0bd0ee1` JS dialogs, then the focus emulation ownership fix (see the READY report for the head).
 
 ## Verification Proofs
 - Red first (observed): the 8 new `CaptureRedaction.test.ts` tests failed on the code before each fix (4 as
   "wedged", 4 as "Missing expected rejection"); `Input.test.ts` 2 new tests failed on baseline `Input.ts`; 5 new
-  dialog tests (`AutomationLeaseHelpers.test.ts`, `AutomationPorts.test.ts`) failed on baseline sources.
+  dialog tests (`AutomationLeaseHelpers.test.ts`, `AutomationPorts.test.ts`) failed on baseline sources; the
+  replaced-lease test failed with ownership stubbed out (a trailing disable after the replacement's enable).
 - On `c8d0bd0ee1`: `cd apps/desktop && pnpm test` -> 1205 tests, 1200 pass, 0 fail, 5 skipped;
   `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
 - NOT RUN: live Electron reproduction of any of the four defects; heavy real pages against the capture deadlines.
